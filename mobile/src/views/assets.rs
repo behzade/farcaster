@@ -237,6 +237,7 @@ pub(crate) enum MobileIcon {
     Shield,
     SidebarSimple,
     SpinnerGap,
+    Stop,
     TerminalWindow,
     WarningCircle,
     X,
@@ -267,6 +268,7 @@ impl IconNamed for MobileIcon {
             Self::Shield => "shield",
             Self::SidebarSimple => "sidebar-simple",
             Self::SpinnerGap => "spinner-gap",
+            Self::Stop => "stop",
             Self::TerminalWindow => "terminal-window",
             Self::WarningCircle => "warning-circle",
             Self::X => "x",
@@ -278,6 +280,45 @@ impl IconNamed for MobileIcon {
 
 pub(crate) fn icon(icon: MobileIcon, size: Pixels) -> Icon {
     Icon::new(icon).with_size(size)
+}
+
+pub(crate) fn microphone(color: Rgba) -> gpui::Div {
+    div()
+        .relative()
+        .size(px(18.))
+        .child(
+            div()
+                .absolute()
+                .left(px(6.))
+                .top(px(1.))
+                .w(px(6.))
+                .h(px(10.))
+                .rounded_full()
+                .border(px(1.5))
+                .border_color(color),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(3.))
+                .top(px(7.))
+                .w(px(12.))
+                .h(px(8.))
+                .border_b(px(1.5))
+                .border_l(px(1.5))
+                .border_r(px(1.5))
+                .rounded_b(px(6.))
+                .border_color(color),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(8.25))
+                .top(px(14.))
+                .w(px(1.5))
+                .h(px(3.))
+                .bg(color),
+        )
 }
 
 /// Crisp 3-finder QR glyph constructed from GPUI rectangles.

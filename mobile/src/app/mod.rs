@@ -17,6 +17,8 @@ mod row_swipe;
 pub(crate) mod scroll_trace;
 mod shell;
 mod transcript;
+mod voice;
+pub(crate) use voice::{VoiceAction, VoiceRow};
 
 use checkpoint::Checkpoint;
 pub(crate) use pairing::{ConfirmedPeer, PairingStatus};
@@ -36,6 +38,13 @@ enum Overlay {
     Settings(SettingsTab),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) enum DictationStatus {
+    Recording,
+    Saving,
+}
+
 const COMPOSER_PLACEHOLDER: &str = "Message Farcaster…";
 
 pub(crate) const DRAWER_ANIMATION: Duration = Duration::from_millis(220);
@@ -50,6 +59,11 @@ pub(crate) struct SessionScreen {
     transcript_rows: transcript::TranscriptRows,
     composer: Entity<TextareaState>,
     composer_focused: bool,
+    #[cfg(target_os = "android")]
+    dictation: Option<Task<()>>,
+    voice: voice::VoiceMessages,
+    dictation_error: Option<String>,
+    dictation_status: Option<DictationStatus>,
     foreground: bool,
     sidebar_search: Entity<TextareaState>,
     pairing_input: Entity<TextareaState>,
@@ -74,6 +88,7 @@ impl SessionScreen {
         cx: &mut Context<Self>,
     ) -> Self {
         let checkpoint = Checkpoint::load(checkpoint_path.as_deref());
+        let voice = voice::VoiceMessages::load(checkpoint_path.as_deref());
 
         let theme = find_theme(&checkpoint.theme);
         theme.install(cx);
@@ -161,6 +176,11 @@ impl SessionScreen {
             transcript_rows: transcript::TranscriptRows::default(),
             composer,
             composer_focused: false,
+            #[cfg(target_os = "android")]
+            dictation: None,
+            voice,
+            dictation_error: None,
+            dictation_status: None,
             foreground: true,
             sidebar_search,
             pairing_input,

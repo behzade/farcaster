@@ -10,9 +10,17 @@ use crate::views::assets::{MobileIcon, icon, ui_font};
 use crate::views::composer::render_composer;
 use crate::views::header::render_header;
 use crate::views::overlays::{render_session_drawer, render_settings_sheet};
-use crate::views::transcript::{render_empty_chat, render_pending_prompt, render_transcript_row};
+use crate::views::transcript::{
+    render_empty_chat, render_pending_prompt, render_transcript_row, render_voice_row,
+};
 
-use super::{Overlay, SessionScreen};
+use super::{Overlay, SessionScreen, VoiceRow, remote::PendingPrompt};
+
+#[derive(Clone)]
+enum LocalRow {
+    Voice(VoiceRow),
+    Prompt(PendingPrompt),
+}
 
 impl Render for SessionScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -39,8 +47,13 @@ impl Render for SessionScreen {
         let transcript_rows = self.transcript_rows.0.clone();
         let first = self.remote.first;
         let base_count = transcript_rows.len();
+        let (linked_voice, voice_tail) = self.voice_rows();
         let prompt_swipe = self.remote.prompt_swipe;
-        let tail = self.remote.pending_rows().collect::<Vec<_>>();
+        let tail = voice_tail
+            .into_iter()
+            .map(LocalRow::Voice)
+            .chain(self.remote.pending_rows().map(LocalRow::Prompt))
+            .collect::<Vec<_>>();
         let row_count = base_count + tail.len();
         let new_chat = session.is_some_and(|session| session.id < 0);
         let ready = new_chat || self.remote.revision.is_some();
@@ -53,6 +66,7 @@ impl Render for SessionScreen {
         let viewport_width = f32::from(viewport.width - insets.left - insets.right);
         let expanded = self.expanded.clone();
         let running = self.remote.running;
+        let connected = self.remote.connected();
         let list_screen = screen.clone();
         let empty_screen = screen.clone();
         let edge_opacity = if theme.is_dark() { 0.22 } else { 0.08 };
@@ -128,22 +142,48 @@ impl Render for SessionScreen {
                                     .iter()
                                     .enumerate()
                                     .filter(|(index, _)| range.contains(&(tail_start + index)))
-                                    .map(|(_, prompt)| prompt.item.complete_text());
+                                    .filter_map(|(_, row)| match row {
+                                        LocalRow::Voice(voice) => {
+                                            voice.text.as_deref().map(str::to_owned)
+                                        }
+                                        LocalRow::Prompt(prompt) => {
+                                            Some(prompt.item.complete_text())
+                                        }
+                                    });
                                 text.chain(local_text).collect::<Vec<_>>().join("\n\n")
                             },
                             move |index, _, _| {
                                 if index >= base_count {
-                                    let prompt = &tail_keys[index - base_count];
-                                    return render_pending_prompt(
-                                        tail_start + index - base_count,
-                                        prompt,
-                                        prompt_swipe.offset(prompt.id),
+                                    return match &tail_keys[index - base_count] {
+                                        LocalRow::Voice(voice) => render_voice_row(
+                                            voice,
+                                            viewport_width,
+                                            theme,
+                                            list_screen.clone(),
+                                            connected,
+                                            index + 1 == row_count && running,
+                                        ),
+                                        LocalRow::Prompt(prompt) => render_pending_prompt(
+                                            tail_start + index - base_count,
+                                            prompt,
+                                            prompt_swipe.offset(prompt.id),
+                                            viewport_width,
+                                            theme,
+                                            list_screen.clone(),
+                                        ),
+                                    };
+                                }
+                                let range = &transcript_rows[index];
+                                if let Some(voice) = linked_voice.get(&range.start) {
+                                    return render_voice_row(
+                                        voice,
                                         viewport_width,
                                         theme,
                                         list_screen.clone(),
+                                        connected,
+                                        index + 1 == row_count && running,
                                     );
                                 }
-                                let range = &transcript_rows[index];
                                 render_transcript_row(
                                     range.start,
                                     &items[range.start - first..range.end - first],
@@ -224,13 +264,15 @@ impl Render for SessionScreen {
                     composer_focused,
                     self.remote.connected(),
                     running,
-                    self.remote.starting_chat(session.id),
+                    self.remote.starting_chat(session.id) || self.voice_starting_chat(session.id),
+                    self.dictation_status,
                     self.remote.queued,
                     self.remote.steering,
                     self.remote
                         .submission_error
                         .as_ref()
                         .and_then(|(id, error)| (*id == session.id).then_some(error.as_str()))
+                        .or(self.dictation_error.as_deref())
                         .or(self.remote.error.as_deref()),
                     theme,
                     insets,

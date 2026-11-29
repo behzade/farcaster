@@ -17,6 +17,21 @@ static WINDOW_INSETS: LazyLock<(
 static FOREGROUND: LazyLock<(async_channel::Sender<bool>, async_channel::Receiver<bool>)> =
     LazyLock::new(async_channel::unbounded);
 
+static VOICE_PLAYBACK: LazyLock<(
+    async_channel::Sender<(i64, bool)>,
+    async_channel::Receiver<(i64, bool)>,
+)> = LazyLock::new(async_channel::unbounded);
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeVoicePlaybackFinished(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    token: i64,
+    failed: ::jni::sys::jboolean,
+) {
+    let _ = VOICE_PLAYBACK.0.try_send((token, failed));
+}
+
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeScrollTracing(
     _env: *mut c_void,
@@ -85,6 +100,20 @@ fn open_window(checkpoint_path: Option<PathBuf>, cx: &mut App) {
         let screen = cx.new(|cx| SessionScreen::new(checkpoint_path, window, cx));
         let weak_screen = screen.downgrade();
         let activity_screen = weak_screen.clone();
+        let playback_screen = weak_screen.clone();
+        cx.spawn(async move |cx| {
+            while let Ok((token, failed)) = VOICE_PLAYBACK.1.recv().await {
+                if playback_screen
+                    .update(cx, |screen, cx| {
+                        screen.voice_playback_finished(token, failed, cx)
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |cx| {
             while let Ok(foreground) = FOREGROUND.1.recv().await {
                 if activity_screen
@@ -145,6 +174,158 @@ pub(crate) fn with_content_insets(mut insets: Edges<Pixels>) -> Edges<Pixels> {
 }
 
 type ScanResult = Result<Option<String>, String>;
+pub(crate) fn play_voice_message(path: &std::path::Path, token: i64) -> Result<(), String> {
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        let path = env
+            .new_string(path.to_string_lossy())
+            .map_err(|error| error.to_string())?;
+        env.call_method(
+            &activity,
+            ::jni::jni_str!("playVoiceMessage"),
+            ::jni::jni_sig!("(Ljava/lang/String;J)V"),
+            &[
+                ::jni::objects::JValue::Object(path.as_ref()),
+                ::jni::objects::JValue::Long(token),
+            ],
+        )
+        .map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })?;
+        Ok(())
+    })
+}
+
+pub(crate) fn stop_voice_message() {
+    let _ = jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        env.call_method(
+            &activity,
+            ::jni::jni_str!("stopVoiceMessage"),
+            ::jni::jni_sig!("()V"),
+            &[],
+        )
+        .map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })?;
+        Ok(())
+    });
+}
+
+type DictationResult = Result<Option<Vec<u8>>, String>;
+
+static DICTATION_EVENTS: std::sync::Mutex<Option<(i64, async_channel::Sender<DictationResult>)>> =
+    std::sync::Mutex::new(None);
+
+pub(crate) struct DictationCapture {
+    id: i64,
+    events: async_channel::Receiver<DictationResult>,
+}
+
+impl DictationCapture {
+    pub(crate) fn start() -> Result<Self, String> {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static NEXT_ID: AtomicI64 = AtomicI64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let (sender, events) = async_channel::bounded(1);
+        *DICTATION_EVENTS
+            .lock()
+            .map_err(|_| "Could not open the microphone.")? = Some((id, sender));
+        let capture = Self { id, events };
+        jni::with_env(|env| {
+            let activity = jni::activity(env)?;
+            env.call_method(
+                &activity,
+                ::jni::jni_str!("startDictation"),
+                ::jni::jni_sig!("(J)V"),
+                &[::jni::objects::JValue::Long(id)],
+            )
+            .map_err(|error| {
+                env.exception_clear();
+                error.to_string()
+            })?;
+            Ok(())
+        })?;
+        Ok(capture)
+    }
+
+    pub(crate) async fn result(&self) -> DictationResult {
+        self.events.recv().await.unwrap_or(Ok(None))
+    }
+}
+
+impl Drop for DictationCapture {
+    fn drop(&mut self) {
+        if let Ok(mut current) = DICTATION_EVENTS.lock()
+            && current.as_ref().is_some_and(|(id, _)| *id == self.id)
+        {
+            *current = None;
+        }
+        let _ = jni::with_env(|env| {
+            let activity = jni::activity(env)?;
+            env.call_method(
+                &activity,
+                ::jni::jni_str!("cancelDictation"),
+                ::jni::jni_sig!("(J)V"),
+                &[::jni::objects::JValue::Long(self.id)],
+            )
+            .map_err(|error| {
+                env.exception_clear();
+                error.to_string()
+            })?;
+            Ok(())
+        });
+    }
+}
+
+pub(crate) fn finish_dictation() {
+    let _ = jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        env.call_method(
+            &activity,
+            ::jni::jni_str!("finishDictation"),
+            ::jni::jni_sig!("()V"),
+            &[],
+        )
+        .map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })?;
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeDictationResult<
+    'local,
+>(
+    mut env: ::jni::EnvUnowned<'local>,
+    _class: ::jni::objects::JClass<'local>,
+    id: i64,
+    audio: ::jni::objects::JByteArray<'local>,
+    error: ::jni::objects::JString<'local>,
+) {
+    env.with_env(|env| -> ::jni::errors::Result<()> {
+        let result = if !error.is_null() {
+            Err(error.to_string())
+        } else if audio.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(env.convert_byte_array(&audio)?))
+        };
+        if let Ok(current) = DICTATION_EVENTS.lock()
+            && let Some((active_id, sender)) = current.as_ref()
+            && *active_id == id
+        {
+            let _ = sender.try_send(result);
+        }
+        Ok(())
+    })
+    .resolve::<::jni::errors::LogErrorAndDefault>();
+}
+
 static SCANS: LazyLock<(
     async_channel::Sender<(i64, ScanResult)>,
     async_channel::Receiver<(i64, ScanResult)>,

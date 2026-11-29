@@ -6,13 +6,14 @@ use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, Div, Edges, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Pixels, StatefulInteractiveElement as _, Styled as _, div, px, rgba,
+    Animation, AnimationExt as _, Context, Div, Edges, Entity, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
+    Transformation, div, percentage, px, rgba,
 };
 
-use crate::app::SessionScreen;
+use crate::app::{DictationStatus, SessionScreen};
 
-use super::assets::{MobileIcon, icon, ui_font};
+use super::assets::{MobileIcon, icon, microphone, ui_font};
 use super::theme::MobileTheme;
 
 #[allow(clippy::too_many_arguments)]
@@ -23,6 +24,7 @@ pub(crate) fn render_composer(
     connected: bool,
     running: bool,
     starting_chat: bool,
+    dictation: Option<DictationStatus>,
     queued: usize,
     steering: usize,
     error: Option<&str>,
@@ -33,6 +35,8 @@ pub(crate) fn render_composer(
     let colors = theme.colors;
     let has_content = !composer.read(cx).value().trim().is_empty();
     let action = composer_primary_action(has_content, connected && !starting_chat, false, running);
+    let dictating = dictation == Some(DictationStatus::Recording);
+    let voice_active = dictation.is_some();
     div()
         .w_full()
         .flex_none()
@@ -108,52 +112,95 @@ pub(crate) fn render_composer(
                                     ),
                             )
                         })
-                        .child({
-                            let primary = if running {
-                                ComposerAction::Steer
-                            } else {
-                                ComposerAction::Send
-                            };
-                            let delivery = if primary == ComposerAction::Steer {
-                                Delivery::Steer
-                            } else {
-                                Delivery::Queue
-                            };
-                            let enabled = action == Some(primary);
-                            let button = Button::new("composer-primary-action")
-                                .ghost()
-                                .size(px(56.))
-                                .p_0()
-                                .accessibility_label(primary.label())
-                                .disabled(!enabled)
-                                .child(icon(MobileIcon::ArrowUp, px(18.)))
-                                .on_click(cx.listener(move |screen, _, window, cx| {
-                                    cx.stop_propagation();
-                                    screen.send_from_composer(session, delivery, window, cx);
-                                }));
-                            if running && enabled {
-                                let screen = cx.entity().downgrade();
-                                button
-                                    .context_menu(move |menu, _, _| {
-                                        let screen = screen.clone();
-                                        menu.item(PopupMenuItem::new("Queue").on_click(
-                                            move |_, window, cx| {
-                                                let _ = screen.update(cx, |screen, cx| {
-                                                    screen.send_from_composer(
-                                                        session,
-                                                        Delivery::Queue,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                            },
-                                        ))
+                        .child(
+                            if cfg!(target_os = "android")
+                                && (!has_content || voice_active)
+                                && !starting_chat
+                            {
+                                Button::new("composer-dictate")
+                                    .ghost()
+                                    .size(px(56.))
+                                    .p_0()
+                                    .disabled(!dictating && voice_active)
+                                    .accessibility_label(if dictating {
+                                        "Send voice message"
+                                    } else if voice_active {
+                                        "Saving voice message"
+                                    } else {
+                                        "Record voice message"
                                     })
+                                    .child(if dictating {
+                                        div()
+                                            .text_color(colors.accent)
+                                            .child(icon(MobileIcon::Stop, px(20.)))
+                                            .into_any_element()
+                                    } else if voice_active {
+                                        progress_icon("voice-progress")
+                                    } else {
+                                        microphone(colors.text).into_any_element()
+                                    })
+                                    .on_click(cx.listener(|screen, _, window, cx| {
+                                        cx.stop_propagation();
+                                        screen.toggle_dictation(window, cx);
+                                    }))
                                     .into_any_element()
                             } else {
-                                button.into_any_element()
-                            }
-                        }),
+                                let primary = if running {
+                                    ComposerAction::Steer
+                                } else {
+                                    ComposerAction::Send
+                                };
+                                let delivery = if primary == ComposerAction::Steer {
+                                    Delivery::Steer
+                                } else {
+                                    Delivery::Queue
+                                };
+                                let enabled = action == Some(primary);
+                                let button = Button::new("composer-primary-action")
+                                    .ghost()
+                                    .size(px(56.))
+                                    .p_0()
+                                    .accessibility_label(primary.label())
+                                    .disabled(!enabled)
+                                    .child(icon(MobileIcon::ArrowUp, px(18.)))
+                                    .on_click(cx.listener(move |screen, _, window, cx| {
+                                        cx.stop_propagation();
+                                        screen.send_from_composer(session, delivery, window, cx);
+                                    }));
+                                if running && enabled {
+                                    let screen = cx.entity().downgrade();
+                                    button
+                                        .context_menu(move |menu, _, _| {
+                                            let screen = screen.clone();
+                                            menu.item(PopupMenuItem::new("Queue").on_click(
+                                                move |_, window, cx| {
+                                                    let _ = screen.update(cx, |screen, cx| {
+                                                        screen.send_from_composer(
+                                                            session,
+                                                            Delivery::Queue,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    });
+                                                },
+                                            ))
+                                        })
+                                        .into_any_element()
+                                } else {
+                                    button.into_any_element()
+                                }
+                            },
+                        ),
                 ),
         )
+}
+
+fn progress_icon(id: &'static str) -> gpui::AnyElement {
+    icon(MobileIcon::SpinnerGap, px(20.))
+        .with_animation(
+            id,
+            Animation::new(std::time::Duration::from_millis(800)).repeat(),
+            |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
+        )
+        .into_any_element()
 }

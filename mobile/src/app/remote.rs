@@ -368,6 +368,7 @@ impl SessionScreen {
             self.remote.drafts.insert(current, text);
         }
         let value = self.remote.drafts.remove(&id).unwrap_or_default();
+        self.dictation_error = None;
         self.remote.submission_error = None;
         self.composer
             .update(cx, |input, cx| input.set_value(value, window, cx));
@@ -391,11 +392,15 @@ impl SessionScreen {
         self.remote.follow = None;
         self.remote.history = None;
         self.remote.history_failed_at = None;
+        self.detach_voice_tail();
         self.detach_prompt_tail();
         self.park_transcript();
         self.remote.selected = Some(session);
         self.remote.error = None;
         self.restore_transcript(id);
+        if self.sync_voice_rows() {
+            self.save_voice_messages();
+        }
         self.sync_pending_prompts(cx);
         self.start_follow(id, cx);
         self.save(cx);
@@ -494,6 +499,9 @@ impl SessionScreen {
                             screen.remote.revision = Some(current);
                             running = page.running;
                             screen.apply_tail(page);
+                            if screen.sync_voice_rows() {
+                                screen.save_voice_messages();
+                            }
                             screen.sync_pending_prompts(cx);
                             cx.notify();
                             true
@@ -571,6 +579,9 @@ impl SessionScreen {
                         {
                             screen.expanded.insert(Disclosure::Activity(start));
                         }
+                        if screen.sync_voice_rows() {
+                            screen.save_voice_messages();
+                        }
                         screen.sync_pending_prompts(cx);
                     }
                     Ok(Response::Transcript { .. }) => {
@@ -600,6 +611,7 @@ impl SessionScreen {
             self.remote.first = page.first;
             *rows = page.rows;
             self.transcript_rows.reset(rows, page.first, &self.rows);
+            self.voice.tail.clear();
             self.remote.prompting_tail.clear();
             self.expanded.clear();
             return;
@@ -625,7 +637,7 @@ impl SessionScreen {
         if self.remote.prompting_tail.is_empty() {
             return;
         }
-        let first = self.transcript_rows.0.len();
+        let first = self.transcript_rows.0.len() + self.voice.tail.len();
         let last = first + self.remote.prompting_tail.len();
         self.rows
             .splice_with_size_hints(first..last, std::iter::empty());
@@ -656,7 +668,7 @@ impl SessionScreen {
             .map(|prompt| prompt.id)
             .collect();
         if tail != self.remote.prompting_tail {
-            let first = self.transcript_rows.0.len();
+            let first = self.transcript_rows.0.len() + self.voice.tail.len();
             let shared = tail
                 .iter()
                 .zip(&self.remote.prompting_tail)
@@ -704,9 +716,13 @@ impl SessionScreen {
             return;
         }
         let text = self.composer.read(cx).value().to_string();
-        if self.remote.starting_chat(session) || text.trim().is_empty() {
+        if self.remote.starting_chat(session)
+            || self.voice_starting_chat(session)
+            || text.trim().is_empty()
+        {
             return;
         }
+        self.dictation_error = None;
         if text.len() > sessions::MAX_PROMPT_BYTES {
             self.remote.submission_error =
                 Some((session, "Enter a message of up to 32 KB.".into()));
@@ -826,7 +842,7 @@ impl SessionScreen {
                         .iter()
                         .position(|entry| *entry == id)
                     {
-                        let row = screen.transcript_rows.0.len() + tail;
+                        let row = screen.transcript_rows.0.len() + screen.voice.tail.len() + tail;
                         screen.rows.remeasure_items(row..row + 1);
                     }
                 }
@@ -863,11 +879,22 @@ impl SessionScreen {
 
     pub(super) fn clear_remote(&mut self) {
         self.remote = Remote::default();
+        self.voice.tail.clear();
+        self.voice.linked.clear();
         self.transcript_rows.reset(&[], 0, &self.rows);
         self.expanded.clear();
     }
 
     pub(super) fn follow_started_chat(&mut self, session: Session, cx: &mut Context<Self>) {
+        if let Some(peer) = self
+            .pairing
+            .confirmed_peer()
+            .map(|peer| peer.peer_id.clone())
+            && let Some(from) = self.remote.selected.as_ref().map(|current| current.id)
+            && from < 0
+        {
+            self.move_voice_messages(&peer, from, session.id);
+        }
         self.remote.joining = Some(session.id);
         self.activate_session(session, cx);
         self.refresh_catalog(false, cx);
