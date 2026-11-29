@@ -11,6 +11,7 @@ use crate::app::{AppSurface, FarcasterApp};
 
 #[path = "voice_hex.rs"]
 mod hex;
+pub(in crate::app) use hex::{check_hex_streams, transcribe_pcm};
 #[path = "voice_shortcut.rs"]
 mod shortcut;
 #[path = "voice_speech.rs"]

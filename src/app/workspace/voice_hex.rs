@@ -2,7 +2,10 @@ use std::{
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::PathBuf,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        Mutex,
+        mpsc::{self, RecvTimeoutError},
+    },
     time::Duration,
 };
 
@@ -147,15 +150,36 @@ impl Endpoint {
         owner: Option<&str>,
         body: &Value,
     ) -> Result<Value, RequestError> {
+        // Hex reads bodies only for endpoints that accept JSON.
+        let body = if body.is_null() {
+            Vec::new()
+        } else {
+            serde_json::to_vec(body).map_err(|error| RequestError::Response(error.to_string()))?
+        };
+        self.request_bytes(method, path, owner, "application/json", &body)
+    }
+
+    fn request_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        owner: Option<&str>,
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<Value, RequestError> {
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
             .map_err(|error| RequestError::Io("Connect", error))?;
         stream
-            .set_read_timeout(Some(Duration::from_secs(if path.ends_with("/finish") {
-                125
-            } else {
-                5
-            })))
+            .set_read_timeout(Some(Duration::from_secs(
+                if path.starts_with("/transcriptions?") {
+                    25
+                } else if path.ends_with("/finish") {
+                    125
+                } else {
+                    5
+                },
+            )))
             .map_err(|error| RequestError::Io("Set read timeout", error))?;
         stream
             .set_write_timeout(Some(Duration::from_secs(2)))
@@ -168,21 +192,19 @@ impl Endpoint {
                 "Invalid Hex connection token".into(),
             ));
         }
-        // Hex reads bodies only for endpoints that accept JSON. Sending "null"
-        // to the others can leave unread bytes when it closes, resetting TCP.
-        let body = if body.is_null() {
-            Vec::new()
-        } else {
-            serde_json::to_vec(body).map_err(|error| RequestError::Response(error.to_string()))?
-        };
-        write!(stream, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n", self.port, self.token, body.len()).map_err(|error| RequestError::Io("Write headers", error))?;
+        write!(stream, "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n", self.port, self.token, body.len()).map_err(|error| RequestError::Io("Write headers", error))?;
         if let Some(owner) = owner {
-            write!(stream, "X-Hex-Dictation-Token: {owner}\r\n")
+            let token_header = if path.starts_with("/streams/") {
+                "X-Hex-Stream-Token"
+            } else {
+                "X-Hex-Dictation-Token"
+            };
+            write!(stream, "{token_header}: {owner}\r\n")
                 .map_err(|error| RequestError::Io("Write owner header", error))?;
         }
         stream
             .write_all(b"\r\n")
-            .and_then(|_| stream.write_all(&body))
+            .and_then(|_| stream.write_all(body))
             .map_err(|error| RequestError::Io("Write body", error))?;
         let mut response = Vec::new();
         stream
@@ -191,6 +213,84 @@ impl Endpoint {
             .map_err(|error| RequestError::Io("Read response", error))?;
         parse_response(&response).map_err(RequestError::Response)
     }
+}
+
+pub(in crate::app) fn check_hex_streams() -> Result<(), String> {
+    let capabilities = Endpoint::discover()?
+        .request("GET", "/capabilities", None, Value::Null)
+        .map_err(|_| "Open Hex on the paired device to dictate.".to_owned())?;
+    if capabilities["streams"] != true {
+        return Err("Update Hex on the paired device to use mobile dictation.".into());
+    }
+    Ok(())
+}
+
+pub(in crate::app) fn transcribe_pcm(audio: &[u8]) -> Result<String, String> {
+    let endpoint = Endpoint::discover()?;
+    transcribe_pcm_with_endpoint(&endpoint, audio)
+}
+
+fn transcribe_pcm_with_endpoint(endpoint: &Endpoint, audio: &[u8]) -> Result<String, String> {
+    // Hex reports the loaded dictation model and language when a stream opens.
+    // Close that empty stream before sending the recording to the clip endpoint.
+    static MODEL_LOOKUP: Mutex<()> = Mutex::new(());
+    let lookup = MODEL_LOOKUP
+        .lock()
+        .map_err(|_| "Could not prepare the recording for Hex.")?;
+    let stream = endpoint
+        .request(
+            "POST",
+            "/streams",
+            None,
+            json!({"sampleRate": 16000, "sampleFormat": "s16le"}),
+        )
+        .map_err(|_| "Open Hex and select a dictation model on the paired device.")?;
+    let id = stream["id"]
+        .as_u64()
+        .ok_or("Hex did not return a stream ID.")?;
+    let owner = stream["ownerToken"]
+        .as_str()
+        .ok_or("Hex did not return a stream token.")?;
+    endpoint
+        .request(
+            "POST",
+            &format!("/streams/{id}/cancel"),
+            Some(owner),
+            Value::Null,
+        )
+        .map_err(|_| "Could not prepare the recording for Hex.")?;
+    drop(lookup);
+    let path = transcription_path(&stream)
+        .ok_or("Update Hex on the paired device to use voice messages.")?;
+    let response = endpoint
+        .request_bytes(
+            "POST",
+            &path,
+            None,
+            "audio/wav",
+            &farcaster_pairing::sessions::pcm_wav(audio),
+        )
+        .map_err(|_| "Hex could not transcribe the recording.")?;
+    response["transcript"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "Hex did not return a transcript.".into())
+}
+
+fn transcription_path(stream: &Value) -> Option<String> {
+    let parameter = |name: &str| {
+        stream[name].as_str().filter(|value| {
+            !value.is_empty()
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        })
+    };
+    Some(format!(
+        "/transcriptions?model={}&language={}",
+        parameter("model")?,
+        parameter("language")?
+    ))
 }
 
 fn parse_response(response: &[u8]) -> Result<Value, String> {

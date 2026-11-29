@@ -79,6 +79,9 @@ impl MockHex {
                 if path.contains("/7/") {
                     assert!(request.contains("X-Hex-Dictation-Token: recording-token\r\n"));
                 }
+                if path.starts_with("POST /streams/8/") {
+                    assert!(request.contains("X-Hex-Stream-Token: preview-token\r\n"));
+                }
                 let length: usize = request
                     .lines()
                     .find_map(|line| line.strip_prefix("Content-Length: "))
@@ -92,6 +95,18 @@ impl MockHex {
                         serde_json::from_slice::<Value>(&body).unwrap()["source"],
                         "Farcaster"
                     );
+                } else if path == "POST /streams" {
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&body).unwrap(),
+                        json!({"sampleRate": 16000, "sampleFormat": "s16le"})
+                    );
+                } else if path.starts_with("POST /transcriptions?") {
+                    assert!(request.contains("Content-Type: audio/wav\r\n"));
+                    assert!(!request.contains("X-Hex-Stream-Token"));
+                    assert_eq!(&body[..12], b"RIFF*\0\0\0WAVE");
+                    assert_eq!(&body[20..28], &[1, 0, 1, 0, 0x80, 0x3e, 0, 0]);
+                    assert_eq!(&body[36..44], b"data\x06\0\0\0");
+                    assert_eq!(&body[44..], &[1, 2, 3, 4, 5, 6]);
                 } else {
                     assert!(body.is_empty(), "{path} must not send an unused body");
                 }
@@ -118,6 +133,40 @@ impl MockHex {
             server,
         }
     }
+}
+
+#[test]
+fn mobile_dictation_uploads_audio_once_using_the_loaded_model() {
+    let start = "POST /streams";
+    let cancel = "POST /streams/8/cancel";
+    let transcribe = "POST /transcriptions?model=parakeet_unified_en&language=en";
+    let hex = MockHex::start(vec![
+        (
+            start,
+            201,
+            json!({
+                "id": 8,
+                "ownerToken": "preview-token",
+                "model": "parakeet_unified_en",
+                "language": "en",
+            }),
+        ),
+        (cancel, 204, Value::Null),
+        (
+            transcribe,
+            200,
+            json!({"transcript": "Start. Middle. End."}),
+        ),
+    ]);
+    assert_eq!(
+        transcribe_pcm_with_endpoint(&hex.endpoint, &[1, 2, 3, 4, 5, 6]).unwrap(),
+        "Start. Middle. End."
+    );
+    hex.server.join().unwrap();
+    assert_eq!(
+        hex.requests.try_iter().collect::<Vec<_>>(),
+        [start, cancel, transcribe]
+    );
 }
 
 fn capture_start() -> Vec<(&'static str, u16, Value)> {
