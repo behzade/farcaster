@@ -517,7 +517,7 @@ impl WorkerPool {
             .unwrap_or_default();
         let prompt = if parent.is_some() {
             format!(
-                "You are a Farcaster child worker. Your final answer is automatically sent to your parent after each turn. Farcaster MCP is not available in this child session.\n\n{}",
+                "You are a farcaster child worker. Your final reply goes to your parent.\n\n{}",
                 request.prompt
             )
         } else {

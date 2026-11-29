@@ -374,11 +374,8 @@ fn new_worker(
 ) -> StartWorker {
     StartWorker {
         project: caller.project,
-        name: name.clone(),
-        prompt: format!(
-            "Task delegated by Farcaster parent {} to child {name}:\n\nSend clarification questions to your parent with worker_send. If you use a user-question tool, Farcaster forwards the question to your parent and closes that request; wait for the parent reply through worker messages before deciding.\n\n{message}",
-            caller.worker_name
-        ),
+        name,
+        prompt: message,
         backend: assignment.execution.harness,
         parent_session: caller.session,
         parent_worker_id: Some(caller.worker_id),
