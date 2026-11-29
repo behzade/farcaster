@@ -8,6 +8,8 @@ use gpui::{App, AppContext, Context, Entity, Subscription, Task, Window};
 
 use crate::views::theme::{MobileTheme, find_theme};
 
+mod attachment;
+pub(crate) use attachment::DraftAttachment;
 mod checkpoint;
 pub(crate) mod pairing;
 mod remote;
@@ -58,6 +60,9 @@ pub(crate) struct SessionScreen {
     rendered_following_tail: bool,
     transcript_rows: transcript::TranscriptRows,
     composer: Entity<TextareaState>,
+    draft_attachment: Option<attachment::DraftAttachment>,
+    #[cfg(target_os = "android")]
+    attachment_task: Option<Task<()>>,
     composer_focused: bool,
     #[cfg(target_os = "android")]
     dictation: Option<Task<()>>,
@@ -145,10 +150,16 @@ impl SessionScreen {
             }
             InputEvent::Focus => {
                 this.composer_focused = true;
+                #[cfg(target_os = "android")]
+                crate::platform::android::set_composer_image_target(
+                    this.remote.selected.as_ref().map(|session| session.id),
+                );
                 cx.notify();
             }
             InputEvent::Blur => {
                 this.composer_focused = false;
+                #[cfg(target_os = "android")]
+                crate::platform::android::set_composer_image_target(None);
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {}
@@ -175,6 +186,11 @@ impl SessionScreen {
             rendered_following_tail: true,
             transcript_rows: transcript::TranscriptRows::default(),
             composer,
+            draft_attachment: checkpoint
+                .draft_attachment
+                .and_then(attachment::DraftAttachment::load),
+            #[cfg(target_os = "android")]
+            attachment_task: None,
             composer_focused: false,
             #[cfg(target_os = "android")]
             dictation: None,
@@ -430,6 +446,7 @@ impl SessionScreen {
     }
 
     pub(crate) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft_attachment = None;
         self.composer.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
@@ -454,6 +471,10 @@ impl SessionScreen {
         };
         let checkpoint = Checkpoint {
             draft: self.composer.read(cx).value().to_string(),
+            draft_attachment: self
+                .draft_attachment
+                .as_ref()
+                .map(|attachment| attachment.upload.clone()),
             theme: self.theme.name.clone(),
             remote_session_id: self
                 .remote

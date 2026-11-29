@@ -11,6 +11,12 @@ use super::ConfirmedPeer;
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Checkpoint {
     pub(super) draft: String,
+    #[serde(
+        default,
+        alias = "draft_image",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) draft_attachment: Option<super::attachment::Upload>,
     #[serde(default)]
     pub(super) theme: String,
     #[serde(default)]

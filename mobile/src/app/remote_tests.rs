@@ -6,6 +6,7 @@ fn interrupted_send_restores_a_visible_prompt_without_resending_it() {
         id: [8; 16],
         session: 19,
         text: "Keep this message".into(),
+        attachment: None,
         error: None,
         first_new_row: Some(70),
     };
@@ -27,6 +28,7 @@ fn legacy_backend_echo_only_hides_a_duplicate_after_the_send_boundary() {
         id: [8; 16],
         session: 19,
         text: "Same text".into(),
+        attachment: None,
         error: None,
         first_new_row: Some(70),
     }

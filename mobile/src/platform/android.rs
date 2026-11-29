@@ -101,6 +101,20 @@ fn open_window(checkpoint_path: Option<PathBuf>, cx: &mut App) {
         let weak_screen = screen.downgrade();
         let activity_screen = weak_screen.clone();
         let playback_screen = weak_screen.clone();
+        let attachment_screen = weak_screen.clone();
+        cx.spawn(async move |cx| {
+            while let Ok((session, result)) = KEYBOARD_ATTACHMENTS.1.recv().await {
+                if attachment_screen
+                    .update(cx, |screen, cx| {
+                        screen.receive_attachment(session, result, cx)
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |cx| {
             while let Ok((token, failed)) = VOICE_PLAYBACK.1.recv().await {
                 if playback_screen
@@ -174,6 +188,95 @@ pub(crate) fn with_content_insets(mut insets: Edges<Pixels>) -> Edges<Pixels> {
 }
 
 type ScanResult = Result<Option<String>, String>;
+pub(crate) type AttachmentResult = Result<Option<(Option<String>, Vec<u8>)>, String>;
+
+type AttachmentChannel = (
+    async_channel::Sender<(i64, AttachmentResult)>,
+    async_channel::Receiver<(i64, AttachmentResult)>,
+);
+
+static PICKED_ATTACHMENTS: LazyLock<AttachmentChannel> =
+    LazyLock::new(|| async_channel::bounded(4));
+static KEYBOARD_ATTACHMENTS: LazyLock<AttachmentChannel> =
+    LazyLock::new(|| async_channel::bounded(4));
+
+pub(crate) async fn choose_attachment() -> AttachmentResult {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static PICKER_ID: AtomicI64 = AtomicI64::new(0);
+    let id = PICKER_ID.fetch_add(1, Ordering::Relaxed);
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        env.call_method(
+            &activity,
+            ::jni::jni_str!("chooseAttachment"),
+            ::jni::jni_sig!("(J)V"),
+            &[::jni::objects::JValue::Long(id)],
+        )
+        .map_err(|_| {
+            env.exception_clear();
+            "Could not open the file picker.".to_string()
+        })?;
+        Ok(())
+    })?;
+    while let Ok((result_id, result)) = PICKED_ATTACHMENTS.1.recv().await {
+        if result_id == id {
+            return result;
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn set_composer_image_target(session: Option<i64>) {
+    let _ = jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        env.call_method(
+            &activity,
+            ::jni::jni_str!("setComposerImageTarget"),
+            ::jni::jni_sig!("(J)V"),
+            &[::jni::objects::JValue::Long(session.unwrap_or_default())],
+        )
+        .map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })?;
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeAttachmentResult<
+    'local,
+>(
+    mut env: ::jni::EnvUnowned<'local>,
+    _class: ::jni::objects::JClass<'local>,
+    id: i64,
+    from_keyboard: ::jni::sys::jboolean,
+    name: ::jni::objects::JString<'local>,
+    content: ::jni::objects::JByteArray<'local>,
+    error: ::jni::objects::JString<'local>,
+) {
+    env.with_env(|env| -> ::jni::errors::Result<()> {
+        let result = if !error.is_null() {
+            Err(error.to_string())
+        } else if content.is_null() {
+            Ok(None)
+        } else {
+            let name = (!name.is_null()).then(|| name.to_string());
+            env.convert_byte_array(&content)
+                .map(|bytes| Some((name, bytes)))
+                .map_err(|_| "Could not read this attachment.".to_string())
+        };
+        let sender = if from_keyboard {
+            &KEYBOARD_ATTACHMENTS.0
+        } else {
+            &PICKED_ATTACHMENTS.0
+        };
+        let _ = sender.try_send((id, result));
+        Ok(())
+    })
+    .resolve::<::jni::errors::LogErrorAndDefault>();
+}
+
 pub(crate) fn play_voice_message(path: &std::path::Path, token: i64) -> Result<(), String> {
     jni::with_env(|env| {
         let activity = jni::activity(env)?;

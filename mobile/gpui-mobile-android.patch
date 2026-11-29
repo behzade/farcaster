@@ -30,3 +30,51 @@
      let mut boundaries = vec![0];
      for ch in text.chars() {
          boundaries.push(boundaries.last().unwrap() + ch.len_utf16());
+--- a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputActivity.java
++++ b/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputActivity.java
+@@ -13,6 +13,7 @@
+ import android.view.inputmethod.EditorInfo;
+ import android.view.inputmethod.InputConnection;
+ import android.view.inputmethod.InputConnectionWrapper;
++import android.view.inputmethod.InputContentInfo;
+ import android.view.inputmethod.InputMethodManager;
+ import android.widget.EditText;
+
+@@ -74,6 +75,20 @@
+             input.reset(session);
+             ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).restartInput(input);
+         });
++    }
++
++    protected long imeImageTarget() {
++        return 0;
++    }
++
++    protected boolean receiveImeImage(long target, InputContentInfo content, int flags) {
++        return false;
++    }
++
++    protected final void refreshImeContentTypes() {
++        if (input != null && input.hasFocus()) {
++            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).restartInput(input);
++        }
+     }
+
+     private final class InputProxy extends EditText {
+@@ -138,7 +153,16 @@
+             InputConnection connection = super.onCreateInputConnection(info);
+             if (connection == null) return null;
+             final long connectionSession = session;
++            final long imageTarget = imeImageTarget();
++            if (imageTarget != 0) {
++                info.contentMimeTypes = new String[] {"image/*"};
++            }
+             return new InputConnectionWrapper(connection, false) {
++                @Override public boolean commitContent(InputContentInfo content, int flags, Bundle opts) {
++                    return connectionSession == session && imageTarget != 0
++                            && imageTarget == imeImageTarget()
++                            && receiveImeImage(imageTarget, content, flags);
++                }
+                 @Override public boolean beginBatchEdit() {
+                     if (connectionSession != session) return false;
+                     depth++;

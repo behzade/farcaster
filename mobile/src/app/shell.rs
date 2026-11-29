@@ -260,6 +260,7 @@ impl Render for SessionScreen {
             .when_some(session, |root, session| {
                 root.child(render_composer(
                     &self.composer,
+                    self.draft_attachment.as_ref(),
                     session.id,
                     composer_focused,
                     self.remote.connected(),

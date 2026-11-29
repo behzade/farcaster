@@ -5,7 +5,9 @@ use std::{
 };
 
 use farcaster_chat_ui::{list::TranscriptListState, resident::ResidentLayouts};
-use farcaster_conversation::{ConversationState, TranscriptItem, TranscriptKind};
+use farcaster_conversation::{
+    ConversationState, EncodedImage, FileAttachment, TranscriptItem, TranscriptKind,
+};
 use farcaster_pairing::{
     Error, Peer,
     sessions::{self, Client, Delivery, Request, Response, Session, Transcript},
@@ -14,7 +16,11 @@ use gpui::{Context, ScrollEvent, Task, Window, px};
 use serde::{Deserialize, Serialize};
 
 use super::{Disclosure, PairingStatus, SessionScreen};
-use super::{row_swipe::RowSwipe, transcript::TranscriptRows};
+use super::{
+    attachment::{DraftAttachment, Upload},
+    row_swipe::RowSwipe,
+    transcript::TranscriptRows,
+};
 
 struct ResidentTranscript {
     id: i64,
@@ -35,6 +41,7 @@ struct PromptSubmission {
     session: i64,
     text: String,
     mode: Delivery,
+    attachment: Option<Upload>,
 }
 
 #[derive(Clone)]
@@ -43,6 +50,7 @@ pub(crate) struct PendingPrompt {
     session: i64,
     submission: String,
     text: Arc<str>,
+    attachment: Option<Upload>,
     first_new_row: Option<usize>,
     pub(crate) item: Arc<TranscriptItem>,
     pub(crate) error: Option<String>,
@@ -53,6 +61,8 @@ pub(super) struct SavedPrompt {
     id: [u8; 16],
     session: i64,
     text: String,
+    #[serde(default, alias = "image", skip_serializing_if = "Option::is_none")]
+    attachment: Option<Upload>,
     error: Option<String>,
     #[serde(default)]
     first_new_row: Option<usize>,
@@ -60,17 +70,32 @@ pub(super) struct SavedPrompt {
 
 impl SavedPrompt {
     fn into_pending(self) -> PendingPrompt {
-        let item = ConversationState::default().push_local_user_with_images(
+        let images = match &self.attachment {
+            Some(Upload::Image(image)) => image
+                .bytes()
+                .and_then(|bytes| EncodedImage::new(bytes, "image/jpeg"))
+                .map(|image| vec![Arc::new(image)])
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let mut item = ConversationState::default().push_local_user_with_images(
             self.text.clone(),
-            Arc::default(),
+            Arc::new(images),
             None,
         );
+        if let Some(Upload::File(file)) = &self.attachment {
+            Arc::make_mut(&mut item).files = Arc::new(vec![FileAttachment {
+                name: file.name().into(),
+                path: Default::default(),
+            }]);
+        }
         PendingPrompt {
             id: self.id,
             session: self.session,
             submission: sessions::submission_key(self.id),
             item,
             text: self.text.into(),
+            attachment: self.attachment,
             first_new_row: self.first_new_row,
             error: self.error,
         }
@@ -79,10 +104,11 @@ impl SavedPrompt {
 
 impl PendingPrompt {
     fn shadowed_by_transcript(&self, first: usize, rows: &[Arc<TranscriptItem>]) -> bool {
-        if self
-            .error
-            .as_deref()
-            .is_some_and(|error| error != "Could not confirm delivery.")
+        if self.attachment.is_some()
+            || self
+                .error
+                .as_deref()
+                .is_some_and(|error| error != "Could not confirm delivery.")
         {
             return false;
         }
@@ -115,6 +141,7 @@ pub(super) struct Remote {
     pub(super) prompt_swipe: RowSwipe,
     residents: ResidentLayouts<ResidentTranscript>,
     drafts: HashMap<i64, String>,
+    draft_attachments: HashMap<i64, DraftAttachment>,
     joining: Option<i64>,
     pub(super) revision: Option<u64>,
     pub(super) sessions: Arc<Vec<Session>>,
@@ -173,6 +200,7 @@ impl Remote {
                 id: prompt.id,
                 session: prompt.session,
                 text: prompt.text.to_string(),
+                attachment: prompt.attachment.clone(),
                 error: prompt.error.clone(),
                 first_new_row: prompt.first_new_row,
             })
@@ -368,6 +396,12 @@ impl SessionScreen {
             self.remote.drafts.insert(current, text);
         }
         let value = self.remote.drafts.remove(&id).unwrap_or_default();
+        if let Some(current) = current
+            && let Some(image) = self.draft_attachment.take()
+        {
+            self.remote.draft_attachments.insert(current, image);
+        }
+        self.draft_attachment = self.remote.draft_attachments.remove(&id);
         self.dictation_error = None;
         self.remote.submission_error = None;
         self.composer
@@ -716,9 +750,13 @@ impl SessionScreen {
             return;
         }
         let text = self.composer.read(cx).value().to_string();
+        let attachment = self
+            .draft_attachment
+            .as_ref()
+            .map(|attachment| attachment.upload.clone());
         if self.remote.starting_chat(session)
             || self.voice_starting_chat(session)
-            || text.trim().is_empty()
+            || (text.trim().is_empty() && attachment.is_none())
         {
             return;
         }
@@ -744,6 +782,7 @@ impl SessionScreen {
                 id,
                 session,
                 text: text.clone(),
+                attachment: attachment.clone(),
                 error: None,
                 first_new_row: self
                     .remote
@@ -761,6 +800,7 @@ impl SessionScreen {
             id,
             mode,
             text,
+            attachment,
         });
         self.send_next_prompt(window, cx);
         cx.notify();
@@ -776,25 +816,42 @@ impl SessionScreen {
             session,
             mode,
             text,
+            attachment,
         }) = self.remote.outbox.pop_front()
         else {
             return;
         };
         self.remote.sending_session = Some(session);
         self.remote.send = Some(cx.spawn_in(window, async move |weak, cx| {
-            let message = if session < 0 {
-                Request::StartChat {
+            let has_attachment = attachment.is_some();
+            let message = match attachment {
+                Some(Upload::Image(image)) => Request::ImagePrompt {
+                    session: session.abs(),
+                    id,
+                    mode,
+                    text,
+                    new_chat: session < 0,
+                    image,
+                },
+                Some(Upload::File(file)) => Request::FilePrompt {
+                    session: session.abs(),
+                    id,
+                    mode,
+                    text,
+                    new_chat: session < 0,
+                    file,
+                },
+                None if session < 0 => Request::StartChat {
                     from: -session,
                     id,
                     text,
-                }
-            } else {
-                Request::Prompt {
+                },
+                None => Request::Prompt {
                     session,
                     id,
                     mode,
                     text,
-                }
+                },
             };
             let result = request(client, message).await;
             let _ = weak.update_in(cx, |screen, window, cx| {
@@ -818,7 +875,9 @@ impl SessionScreen {
                         None
                     }
                     Ok(Response::Rejected(error)) => {
-                        Some(if error == "Invalid request." && session < 0 {
+                        Some(if error == "Invalid request." && has_attachment {
+                            "Update Farcaster on the paired device to send attachments.".into()
+                        } else if error == "Invalid request." && session < 0 {
                             "Update Farcaster on the paired device to start chats.".into()
                         } else {
                             error
@@ -879,6 +938,11 @@ impl SessionScreen {
 
     pub(super) fn clear_remote(&mut self) {
         self.remote = Remote::default();
+        self.draft_attachment = None;
+        #[cfg(target_os = "android")]
+        {
+            self.attachment_task = None;
+        }
         self.voice.tail.clear();
         self.voice.linked.clear();
         self.transcript_rows.reset(&[], 0, &self.rows);

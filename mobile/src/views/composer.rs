@@ -8,10 +8,10 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, Context, Div, Edges, Entity, InteractiveElement as _,
     IntoElement as _, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
-    Transformation, div, percentage, px, rgba,
+    Transformation, div, img, percentage, px, rgba,
 };
 
-use crate::app::{DictationStatus, SessionScreen};
+use crate::app::{DictationStatus, DraftAttachment, SessionScreen};
 
 use super::assets::{MobileIcon, icon, microphone, ui_font};
 use super::theme::MobileTheme;
@@ -19,6 +19,7 @@ use super::theme::MobileTheme;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_composer(
     composer: &Entity<TextareaState>,
+    attachment: Option<&DraftAttachment>,
     session: i64,
     focused: bool,
     connected: bool,
@@ -33,7 +34,7 @@ pub(crate) fn render_composer(
     cx: &Context<SessionScreen>,
 ) -> Div {
     let colors = theme.colors;
-    let has_content = !composer.read(cx).value().trim().is_empty();
+    let has_content = attachment.is_some() || !composer.read(cx).value().trim().is_empty();
     let action = composer_primary_action(has_content, connected && !starting_chat, false, running);
     let dictating = dictation == Some(DictationStatus::Recording);
     let voice_active = dictation.is_some();
@@ -79,12 +80,45 @@ pub(crate) fn render_composer(
                         .line_height(px(22.))
                         .text_color(colors.text),
                 )
+                .when_some(attachment, |card, attachment| {
+                    card.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .when_some(attachment.preview.as_ref(), |row, preview| {
+                                row.child(img(preview.clone()).w(px(76.)).h(px(56.)))
+                            })
+                            .when_some(attachment.file_name(), |row, filename| {
+                                row.child(icon(MobileIcon::Paperclip, px(16.))).child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .child(filename.to_owned()),
+                                )
+                            })
+                            .child(
+                                Button::new("remove-composer-attachment")
+                                    .ghost()
+                                    .size(px(44.))
+                                    .accessibility_label("Remove attachment")
+                                    .child(icon(MobileIcon::X, px(16.)))
+                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                        screen.remove_attachment(session, cx);
+                                    })),
+                            ),
+                    )
+                })
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_end()
                         .gap(px(8.))
+                        .when(cfg!(target_os = "android"), |bar| {
+                            bar.child(attach_button(session, cx))
+                        })
                         .when(queued > 0 || steering > 0, |bar| {
                             let status = match (steering, queued) {
                                 (0, n) => format!("{n} queued"),
@@ -193,6 +227,16 @@ pub(crate) fn render_composer(
                         ),
                 ),
         )
+}
+
+fn attach_button(session: i64, cx: &Context<SessionScreen>) -> impl gpui::IntoElement {
+    Button::new("attach-composer-file")
+        .ghost()
+        .size(px(48.))
+        .p_0()
+        .accessibility_label("Attach file")
+        .child(icon(MobileIcon::Paperclip, px(18.)))
+        .on_click(cx.listener(move |screen, _, _, cx| screen.choose_attachment(session, cx)))
 }
 
 fn progress_icon(id: &'static str) -> gpui::AnyElement {
