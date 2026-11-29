@@ -140,6 +140,7 @@ pub struct PromptPresentation {
 pub enum SessionActivityKind {
     AgentStarted,
     AgentEnded,
+    AgentWaiting,
     AgentSettled,
     MessageStarted,
     MessageUpdated,
@@ -167,6 +168,7 @@ impl SessionActivityKind {
         match name {
             "agent_start" => Self::AgentStarted,
             "agent_end" => Self::AgentEnded,
+            "agent_waiting" => Self::AgentWaiting,
             "agent_settled" => Self::AgentSettled,
             "message_start" => Self::MessageStarted,
             "message_update" => Self::MessageUpdated,

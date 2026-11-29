@@ -116,7 +116,7 @@ impl RuntimeOwner {
                                 .unwrap_or_default(),
                         }
                     }),
-                is_running: snapshot.conversation.running,
+                is_running: snapshot.conversation.has_active_turn(),
             }));
     }
 

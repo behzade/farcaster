@@ -260,6 +260,7 @@ pub struct ConversationState {
     pub items: PersistentVec<Arc<TranscriptItem>>,
     pub queue: QueueState,
     pub running: bool,
+    pub waiting: bool,
     run_started_at: Option<usize>,
     pub completed_runs: Vec<std::ops::Range<usize>>,
     pub settled: bool,
@@ -423,8 +424,12 @@ impl ConversationState {
         }
     }
 
+    pub fn has_active_turn(&self) -> bool {
+        self.running || self.waiting
+    }
+
     pub fn begin_run(&mut self) {
-        if !self.running || self.run_started_at.is_none() {
+        if !self.has_active_turn() || self.run_started_at.is_none() {
             self.run_started_at = Some(self.items.len());
         }
         self.running = true;
@@ -475,6 +480,7 @@ impl ConversationState {
 
     pub fn push_transport_error(&mut self, message: String) {
         self.running = false;
+        self.waiting = false;
         self.items.push(Arc::new(TranscriptItem {
             kind: TranscriptKind::Error,
             label: "Connection error".into(),

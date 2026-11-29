@@ -35,6 +35,7 @@ const CANCEL_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_OVERDUE_FRAME_LIMIT: usize = 1024;
 const POST_REPLY_DRAIN_LIMIT: usize = 1024;
 const POST_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+const BACKGROUND_REPLY_GRACE: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 pub struct AcpWorkerFactory {
@@ -271,6 +272,7 @@ fn spawn_session(
             thought_started: false,
             pending_inputs: HashMap::new(),
             tool_states: HashMap::new(),
+            background_turn: BackgroundTurn::default(),
             peer_messages: VecDeque::new(),
             events: VecDeque::new(),
             config_ids,
@@ -512,6 +514,50 @@ struct ToolState {
     finished: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AntigravityCommand {
+    Finite,
+    Daemon,
+}
+
+impl ToolState {
+    fn antigravity_command(&self) -> Option<AntigravityCommand> {
+        let native = self.metadata.native.as_ref()?;
+        (native["name"] == "run_command").then(|| {
+            if self.args["IsDaemon"].as_bool() == Some(true) {
+                AntigravityCommand::Daemon
+            } else {
+                AntigravityCommand::Finite
+            }
+        })
+    }
+
+    fn waiting_command(&self) -> bool {
+        !self.finished
+            && self.antigravity_command() == Some(AntigravityCommand::Finite)
+            && self
+                .metadata
+                .native
+                .as_ref()
+                .is_some_and(|native| native["status"] == "in_progress")
+    }
+}
+
+#[derive(Default)]
+enum BackgroundTurn {
+    #[default]
+    None,
+    Waiting,
+    Running(BackgroundReply),
+    Quiet,
+}
+
+enum BackgroundReply {
+    Working,
+    Text,
+    Draining(Instant),
+}
+
 struct AcpWorkerSession {
     profile: AcpProfile,
     child: Child,
@@ -529,6 +575,7 @@ struct AcpWorkerSession {
     thought_started: bool,
     pending_inputs: HashMap<String, PendingInput>,
     tool_states: HashMap<String, ToolState>,
+    background_turn: BackgroundTurn,
     peer_messages: VecDeque<PeerMessage>,
     events: VecDeque<WorkerEvent>,
     config_ids: ConfigIds,
@@ -573,7 +620,11 @@ impl AcpWorkerSession {
         let id = self.request_prompt(&inputs)?;
         self.output.clear();
         self.thought_started = false;
-        self.tool_states.clear();
+        let antigravity = self.profile.backend == Backend::Antigravity;
+        self.tool_states.retain(|_, tool| {
+            antigravity && !tool.finished && tool.antigravity_command().is_some()
+        });
+        self.background_turn = BackgroundTurn::None;
         self.pending_prompt_result = None;
         if let Some(identity) = &self.caller_identity {
             identity.begin_execution(
@@ -1256,9 +1307,104 @@ impl AcpWorkerSession {
             return Some(event);
         }
         let id = self.pending_prompt_result.take()?;
-        let output = self.output.clone();
+        let event = self.finish_observed_turn();
         self.finish_current_prompt(&id);
-        Some(WorkerEvent::Settled { output })
+        Some(event)
+    }
+
+    fn is_waited_command_completion(&self, params: &Value) -> bool {
+        let update = &params["update"];
+        self.profile.backend == Backend::Antigravity
+            && self.pending_prompt_result.is_some()
+            && params["sessionId"].as_str() == Some(self.session_id.as_str())
+            && update["sessionUpdate"] == "tool_call_update"
+            && matches!(update["status"].as_str(), Some("completed" | "failed"))
+            && update["toolCallId"]
+                .as_str()
+                .and_then(|id| self.tool_states.get(id))
+                .is_some_and(ToolState::waiting_command)
+    }
+
+    fn finish_observed_turn(&mut self) -> WorkerEvent {
+        self.thought_started = false;
+        let output = std::mem::take(&mut self.output);
+        if self.profile.backend == Backend::Antigravity
+            && self.tool_states.values().any(ToolState::waiting_command)
+        {
+            self.background_turn = BackgroundTurn::Waiting;
+            WorkerEvent::Waiting
+        } else {
+            self.background_turn = if matches!(self.background_turn, BackgroundTurn::Running(_)) {
+                BackgroundTurn::Quiet
+            } else {
+                BackgroundTurn::None
+            };
+            WorkerEvent::Settled { output }
+        }
+    }
+
+    fn observe_background_update(&mut self, event: &WorkerEvent) -> bool {
+        let WorkerEvent::Activity(activity) = event else {
+            return false;
+        };
+        if matches!(self.background_turn, BackgroundTurn::None) {
+            return false;
+        }
+        let reply = match activity {
+            WorkerActivity::TextDelta { delta, .. } if !delta.is_empty() => BackgroundReply::Text,
+            WorkerActivity::ThinkingDelta { .. } | WorkerActivity::ToolStarted { .. } => {
+                BackgroundReply::Working
+            }
+            WorkerActivity::Usage(_)
+                if matches!(
+                    self.background_turn,
+                    BackgroundTurn::Running(BackgroundReply::Text)
+                ) =>
+            {
+                // Antigravity sends usage after unsolicited text. Wait briefly for any
+                // following tool calls because there is no prompt response to end this turn.
+                let deadline = Instant::now() + BACKGROUND_REPLY_GRACE;
+                let deadline = self
+                    .wake_at(deadline, "acp-background-reply")
+                    .map_or_else(|_| Instant::now(), |()| deadline);
+                BackgroundReply::Draining(deadline)
+            }
+            _ => return false,
+        };
+        let started = !matches!(self.background_turn, BackgroundTurn::Running(_));
+        self.background_turn = BackgroundTurn::Running(reply);
+        if started && let Some(identity) = &self.caller_identity {
+            identity.set_activity(WorkerActivityState::Working);
+        }
+        started
+    }
+
+    fn wake_at(&self, deadline: Instant, name: &str) -> std::io::Result<()> {
+        if let Some(wake) = self.wake.clone() {
+            thread::Builder::new().name(name.into()).spawn(move || {
+                thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                wake.unpark();
+            })?;
+        }
+        Ok(())
+    }
+
+    fn settle_background_reply(&mut self, now: Instant) -> Option<WorkerEvent> {
+        if !matches!(
+            self.background_turn,
+            BackgroundTurn::Running(BackgroundReply::Draining(deadline)) if now >= deadline
+        ) || self.tool_states.values().any(|tool| {
+            !tool.finished
+                && tool.antigravity_command() != Some(AntigravityCommand::Daemon)
+                && !tool.waiting_command()
+        }) || !self.pending_inputs.is_empty()
+        {
+            return None;
+        }
+        if let Some(identity) = &self.caller_identity {
+            identity.set_activity(WorkerActivityState::Idle);
+        }
+        Some(self.finish_observed_turn())
     }
 
     fn cancel_is_overdue(&self) -> bool {
@@ -1304,6 +1450,10 @@ impl WorkerSession for AcpWorkerSession {
 
     fn can_retire(&self) -> bool {
         self.current_prompt.is_none()
+            && matches!(
+                self.background_turn,
+                BackgroundTurn::None | BackgroundTurn::Quiet
+            )
             && self.next_steer.is_none()
             && self.waiting_steers.is_empty()
             && self.current_inputs.is_empty()
@@ -1547,20 +1697,13 @@ impl WorkerSession for AcpWorkerSession {
                 let deadline = Instant::now() + CANCEL_TIMEOUT;
                 self.cancel_deadline = self.current_prompt.clone().map(|id| (id, deadline));
                 self.cancel_overdue_frames = 0;
-                if let Some(wake) = self.wake.clone() {
-                    thread::Builder::new()
-                        .name("acp-cancel-deadline".into())
-                        .spawn(move || {
-                            while Instant::now() < deadline {
-                                thread::park_timeout(
-                                    deadline.saturating_duration_since(Instant::now()),
-                                );
-                            }
-                            wake.unpark();
-                        })
-                        .map_err(|error| format!("schedule ACP cancel deadline: {error}"))?;
-                }
+                self.wake_at(deadline, "acp-cancel-deadline")
+                    .map_err(|error| format!("schedule ACP cancel deadline: {error}"))?;
             }
+        }
+        if self.current_prompt.is_some()
+            || matches!(self.background_turn, BackgroundTurn::Running(_))
+        {
             self.cancel_pending_inputs()?;
         }
         Ok(())
@@ -1746,7 +1889,9 @@ impl WorkerSession for AcpWorkerSession {
                 if let Some(event) = self.events.pop_front() {
                     return Some(event);
                 }
-                return self.settle_prompt_if_idle();
+                return self
+                    .settle_prompt_if_idle()
+                    .or_else(|| self.settle_background_reply(Instant::now()));
             };
             if self.cancel_is_overdue() {
                 self.cancel_overdue_frames += 1;
@@ -1818,8 +1963,21 @@ impl WorkerSession for AcpWorkerSession {
                 }
                 Ok(AcpInbound::Notification { method, params }) => {
                     if method == "session/update" {
+                        // The command can finish while updates for the prompt reply are draining.
+                        // Close that prompt before consuming the result that wakes the agent.
+                        if self.is_waited_command_completion(&params)
+                            && let Some(event) = self.settle_prompt_if_idle()
+                        {
+                            self.connection
+                                .put_back(AcpInbound::Notification { method, params });
+                            return Some(event);
+                        }
                         let proves_execution = Self::update_proves_prompt_execution(&params);
                         if let Some(event) = self.update(params) {
+                            if self.observe_background_update(&event) {
+                                self.events.push_front(event);
+                                return Some(WorkerEvent::Started);
+                            }
                             if proves_execution {
                                 return Some(self.acknowledge_current_prompt_before(event));
                             }

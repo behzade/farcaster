@@ -197,7 +197,7 @@ fn run(
                     refresh_inputs(&snapshot, &approvals, &questions, turn_active);
                     notify_status(updates, worker_id);
                 }
-                WorkerEvent::Activity(_) => {}
+                WorkerEvent::Waiting | WorkerEvent::Activity(_) => {}
                 WorkerEvent::RequestFailed { operation, error } => {
                     if let Some(parent) = &parent {
                         parent.report(format!("{operation} failed: {error}"));

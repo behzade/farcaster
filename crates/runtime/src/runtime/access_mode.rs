@@ -154,7 +154,7 @@ impl RuntimeOwner {
         let snapshot = self.active_snapshot();
         let conversation = &snapshot.conversation;
         !self.normal_prompt_in_flight
-            && !conversation.running
+            && !conversation.has_active_turn()
             && !conversation.compacting
             && !conversation.retrying
             && snapshot.pending_question.is_none()

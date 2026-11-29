@@ -104,6 +104,55 @@ fn ready_owner(
 }
 
 #[test]
+fn background_wait_survives_state_refresh_and_completes_only_after_resuming() -> Result<(), String>
+{
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let (mut owner, events) = owner_without_process(temp.path().to_owned());
+    owner.harness = Some(Backend::Antigravity);
+    owner.process = Some(Box::new(Recorder::default()));
+    owner.state = Some(SharedStateStore::open_at(
+        &temp.path().join("state.sqlite3"),
+    )?);
+    owner.active_session = Some(temp.path().join("antigravity-session"));
+    owner.snapshot.last_outcome = Some(SessionOutcome::Done);
+    let activity = |kind| SessionEvent::Activity(json!({"type":kind}).into());
+
+    owner.apply_process_item(activity("agent_start"));
+    owner.normal_prompt_in_flight = true;
+    owner.apply_process_item(activity("agent_waiting"));
+    assert_eq!(semantic_status(owner.active_snapshot()), RunStatus::Waiting);
+    assert!(!owner.normal_prompt_in_flight);
+    assert!(!owner.access_mode_change_ready());
+
+    owner.apply_response(agents::SessionResponse::success(
+        None,
+        agents::SessionResponsePayload::LoadState(Box::new(empty_session())),
+    ));
+    assert!(!owner.active_snapshot().conversation.running);
+    assert_eq!(owner.active_snapshot().status, "Waiting");
+    assert_eq!(semantic_status(owner.active_snapshot()), RunStatus::Waiting);
+    assert!(
+        !events
+            .try_iter()
+            .any(|event| matches!(event, RuntimeEvent::TurnCompletedNotification { .. }))
+    );
+
+    owner.apply_process_item(activity("agent_start"));
+    assert_eq!(semantic_status(owner.active_snapshot()), RunStatus::Working);
+    owner.apply_process_item(activity("agent_settled"));
+    assert_eq!(semantic_status(owner.active_snapshot()), RunStatus::Done);
+    assert_eq!(owner.active_snapshot().conversation.completed_runs.len(), 1);
+    assert_eq!(
+        events
+            .try_iter()
+            .filter(|event| matches!(event, RuntimeEvent::TurnCompletedNotification { .. }))
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
 fn recovered_prompt_waits_for_an_explicit_choice() -> Result<(), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     let database = temp.path().join("state.sqlite3");

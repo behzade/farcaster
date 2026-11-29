@@ -270,6 +270,10 @@ impl AcpConnection {
             .or_else(|| self.incoming.try_recv().ok())
     }
 
+    pub(super) fn put_back(&mut self, event: AcpInbound) {
+        self.queued.push_front(event);
+    }
+
     pub(super) fn drain_queued(&mut self) -> Result<VecDeque<AcpInbound>, String> {
         self.queued
             .drain(..)

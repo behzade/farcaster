@@ -253,6 +253,7 @@ impl WorkerActivity {
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkerEvent {
     Started,
+    Waiting,
     Settled {
         output: String,
     },

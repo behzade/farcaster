@@ -887,6 +887,7 @@ fn inert_session() -> AcpWorkerSession {
         thought_started: false,
         pending_inputs: HashMap::new(),
         tool_states: HashMap::new(),
+        background_turn: BackgroundTurn::default(),
         peer_messages: VecDeque::new(),
         events: VecDeque::new(),
         config_ids: ConfigIds::default(),
@@ -2810,6 +2811,98 @@ fn latest_agy_completion_settles_even_if_the_old_reply_is_late() {
     );
     assert!(session.poll().is_none());
     assert_eq!(session.current_inputs.first_submission_id(), Some("later"));
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_background_command_resumes_without_another_prompt() {
+    let update = |update| AcpInbound::Notification {
+        method: "session/update".into(),
+        params: json!({"sessionId":"one","update":update}),
+    };
+    let command = |id, daemon| {
+        update(json!({
+            "sessionUpdate":"tool_call","toolCallId":id,"name":"run_command","kind":"execute",
+            "status":"in_progress","rawInput":{"IsDaemon":daemon}
+        }))
+    };
+    let complete = |id| {
+        update(json!({
+            "sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed"
+        }))
+    };
+    let reply = |text| {
+        update(json!({
+            "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}
+        }))
+    };
+    let usage = || update(json!({"sessionUpdate":"usage_update","used":110,"size":4096}));
+    let lifecycle = |session: &mut AcpWorkerSession| {
+        std::iter::from_fn(|| session.poll())
+            .filter(|event| !matches!(event, WorkerEvent::Activity(_)))
+            .collect::<Vec<_>>()
+    };
+
+    for completion_queued in [false, true] {
+        let mut session = inert_session();
+        session.profile.backend = Backend::Antigravity;
+        let mut initial = VecDeque::from([
+            command("build", false),
+            command("daemon", true),
+            reply("Waiting for the build."),
+            AcpInbound::Response {
+                id: AcpRequestId::Number(1),
+                result: json!({"stopReason":"end_turn"}),
+            },
+        ]);
+        if completion_queued {
+            initial.push_back(complete("build"));
+        }
+        session.connection.restore_queued(initial);
+        assert_eq!(lifecycle(&mut session), [WorkerEvent::Waiting]);
+        assert!(session.current_prompt.is_none());
+        if !completion_queued {
+            session
+                .connection
+                .restore_queued([complete("build")].into());
+            assert!(lifecycle(&mut session).is_empty());
+        }
+        assert!(!session.can_retire());
+
+        session.connection.restore_queued(
+            [
+                reply("Checking the device."),
+                usage(),
+                command("device", false),
+            ]
+            .into(),
+        );
+        assert_eq!(lifecycle(&mut session), [WorkerEvent::Started]);
+        assert!(
+            session
+                .settle_background_reply(Instant::now() + BACKGROUND_REPLY_GRACE)
+                .is_none()
+        );
+
+        session
+            .connection
+            .restore_queued([complete("device"), reply("Device check passed."), usage()].into());
+        assert!(
+            std::iter::from_fn(|| session.poll())
+                .any(|event| matches!(event, WorkerEvent::Activity(WorkerActivity::Usage(_))))
+        );
+        assert_eq!(
+            session.settle_background_reply(Instant::now() + BACKGROUND_REPLY_GRACE),
+            Some(WorkerEvent::Settled {
+                output: "Checking the device.Device check passed.".into()
+            })
+        );
+
+        session
+            .connection
+            .restore_queued([reply("Another result arrived.")].into());
+        assert_eq!(lifecycle(&mut session), [WorkerEvent::Started]);
+    }
 }
 
 #[test]

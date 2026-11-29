@@ -507,11 +507,12 @@ fn live_catalog_running(snapshot: &RuntimeSnapshot) -> Option<bool> {
             RunStatus::Working
             | RunStatus::Compacting
             | RunStatus::Retrying
-            | RunStatus::NeedsInput => Some(true),
+            | RunStatus::NeedsInput
+            | RunStatus::Waiting => Some(true),
             RunStatus::Done | RunStatus::Failed | RunStatus::Stopped => Some(false),
             _ => None,
         }
-    } else if snapshot.conversation.running
+    } else if snapshot.conversation.has_active_turn()
         || snapshot.conversation.compacting
         || snapshot.conversation.retrying
         || snapshot.conversation.settled
@@ -521,7 +522,7 @@ fn live_catalog_running(snapshot: &RuntimeSnapshot) -> Option<bool> {
         )
     {
         Some(
-            snapshot.conversation.running
+            snapshot.conversation.has_active_turn()
                 || snapshot.conversation.compacting
                 || snapshot.conversation.retrying,
         )

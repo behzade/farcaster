@@ -413,7 +413,7 @@ impl QueuedSession {
                 let mut body = value.value().clone();
                 match body["type"].as_str() {
                     Some("agent_start") => self.running = true,
-                    Some("agent_settled") => self.running = false,
+                    Some("agent_waiting" | "agent_settled") => self.running = false,
                     Some("compaction_start") => self.compacting = true,
                     Some("compaction_end") => self.compacting = false,
                     Some("queue_update") => {

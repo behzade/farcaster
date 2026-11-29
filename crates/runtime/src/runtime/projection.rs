@@ -167,6 +167,13 @@ pub(super) fn update_tokens_from_event(stats: &mut Value, event: &Value) -> bool
 }
 
 impl RuntimeOwner {
+    fn update_running_from_backend(&mut self, prompt_active: bool) -> bool {
+        let active = self.backend_activity.turn.is_active();
+        let conversation = conversation_mut(self.active_snapshot_mut());
+        conversation.running = prompt_active || (active && !conversation.waiting);
+        active
+    }
+
     pub(super) fn apply_response(&mut self, response: crate::agents::SessionResponse) {
         if matches!(response.operation(), SessionOperation::Prompt(_))
             && let Some(id) = response.id.as_deref()
@@ -278,9 +285,7 @@ impl RuntimeOwner {
             }
             self.finish_current_prompt(rollback);
             if outcome == crate::agents::PromptOutcome::DeliveryUnknown {
-                let running = self.backend_activity.turn.is_active();
-                conversation_mut(self.active_snapshot_mut()).running = running;
-                if !running {
+                if !self.update_running_from_backend(false) {
                     self.active_snapshot_mut().status = "Done".into();
                 }
                 if self.parked_snapshot.is_none() {
@@ -299,9 +304,7 @@ impl RuntimeOwner {
             if is_prompt_response
                 && error.kind == crate::agents::SessionResponseErrorKind::Cancelled
             {
-                let running = self.backend_activity.turn.is_active();
-                conversation_mut(self.active_snapshot_mut()).running = running;
-                if !running {
+                if !self.update_running_from_backend(false) {
                     self.active_snapshot_mut().status = "Stopped".into();
                     self.active_snapshot_mut().last_outcome = Some(SessionOutcome::Stopped);
                     self.publish_session_metadata();
@@ -344,8 +347,7 @@ impl RuntimeOwner {
                 }
             }
             if is_prompt_response {
-                let running = self.backend_activity.turn.is_active();
-                conversation_mut(self.active_snapshot_mut()).running = running;
+                self.update_running_from_backend(false);
                 self.maybe_send_deferred_prompt();
                 if self.backend_activity.turn == ActivityObservation::Sampled {
                     self.send(SessionCommand::LoadState);
@@ -393,10 +395,9 @@ impl RuntimeOwner {
                 self.active_session = selected_session.clone();
                 self.backend_activity.turn.sample(state.is_streaming);
                 self.backend_activity.compaction.sample(state.is_compacting);
-                let run_active = self.backend_activity.turn.is_active();
+                self.update_running_from_backend(normal_prompt_active);
                 let snapshot = self.active_snapshot_mut();
                 snapshot.selected_session = selected_session;
-                conversation_mut(snapshot).running = run_active || normal_prompt_active;
                 snapshot.session = Some(*state);
                 let model_confirmed = snapshot
                     .session
@@ -420,7 +421,13 @@ impl RuntimeOwner {
                 {
                     snapshot.pending_initial_service_tier = false;
                 }
-                snapshot.status = "Ready".into();
+                snapshot.status =
+                    if snapshot.conversation.waiting && !snapshot.conversation.running {
+                        "Waiting"
+                    } else {
+                        "Ready"
+                    }
+                    .into();
                 self.startup_state_loaded = true;
                 self.active_snapshot_mut().document_ready |= self.startup_history_loaded;
                 self.send_session_metadata();

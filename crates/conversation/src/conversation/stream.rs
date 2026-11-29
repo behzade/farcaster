@@ -6,6 +6,7 @@ impl ConversationState {
             .compacting
             .then(|| self.compaction_notice(CompactionState::Interrupted, None));
         self.running = false;
+        self.waiting = false;
         if let Some(start) = self.run_started_at.take() {
             self.completed_runs.push(start..self.items.len());
         }
@@ -36,6 +37,7 @@ impl ConversationState {
         let state = |this: &Self| {
             (
                 this.running,
+                this.waiting,
                 this.settled,
                 this.compacting,
                 this.retrying,
@@ -78,12 +80,18 @@ impl ConversationState {
         match kind {
             "agent_start" => {
                 self.begin_run();
+                self.waiting = false;
                 self.settled = false;
             }
             "agent_end" => {
                 if event.get("willRetry").and_then(Value::as_bool) == Some(true) {
                     self.retrying = true;
                 }
+            }
+            "agent_waiting" => {
+                self.running = false;
+                self.waiting = true;
+                self.settled = false;
             }
             "agent_settled" => compaction_changed = self.settle_run(),
             "message_start" => self.start_message(event.get("message")),

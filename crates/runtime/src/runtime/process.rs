@@ -476,9 +476,13 @@ impl RuntimeOwner {
                     capture.observe(&event);
                 }
                 let settled = event.kind() == &SessionActivityKind::AgentSettled;
+                let waiting = event.kind() == &SessionActivityKind::AgentWaiting;
                 match event.kind() {
                     SessionActivityKind::AgentStarted => {
                         self.resumed_usage_pending = false;
+                        self.backend_activity.turn = ActivityObservation::Started;
+                    }
+                    SessionActivityKind::AgentWaiting => {
                         self.backend_activity.turn = ActivityObservation::Started;
                     }
                     SessionActivityKind::CompactionStarted => {
@@ -493,7 +497,7 @@ impl RuntimeOwner {
                 }
                 let conversation = &self.active_snapshot().conversation;
                 let notify_completion = settled
-                    && conversation.running
+                    && conversation.has_active_turn()
                     && !conversation.settled
                     && !conversation.compacting;
                 let session_starting = event.kind() == &SessionActivityKind::AgentStarted
@@ -597,7 +601,7 @@ impl RuntimeOwner {
                 if event.kind() == &SessionActivityKind::ChildSessionsChanged {
                     self.publish_child_session_metadata(event.value());
                 }
-                if settled {
+                if settled || waiting {
                     self.normal_prompt_in_flight = false;
                     if notify_completion {
                         if self.active_snapshot().conversation.ended_in_error() {
@@ -607,7 +611,9 @@ impl RuntimeOwner {
                         }
                     }
                     self.send(SessionCommand::LoadState);
-                    self.send(SessionCommand::LoadUsage);
+                    if settled {
+                        self.send(SessionCommand::LoadUsage);
+                    }
                     self.publish_session_metadata();
                     self.maybe_send_deferred_prompt();
                 }

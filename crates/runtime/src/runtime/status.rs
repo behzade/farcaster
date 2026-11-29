@@ -7,7 +7,7 @@ pub(super) fn semantic_status(snapshot: &RuntimeSnapshot) -> RunStatus {
     let status = session_badge_status(&snapshot.conversation);
     if matches!(
         status,
-        RunStatus::Working | RunStatus::Compacting | RunStatus::Retrying
+        RunStatus::Working | RunStatus::Compacting | RunStatus::Retrying | RunStatus::Waiting
     ) {
         return status;
     }
@@ -64,6 +64,8 @@ pub(super) fn run_status(conversation: &ConversationState) -> &'static str {
         "Retrying"
     } else if conversation.running {
         "Working"
+    } else if conversation.waiting {
+        "Waiting"
     } else if conversation.settled {
         "Ready"
     } else {
@@ -86,6 +88,8 @@ pub(super) fn session_badge_status(conversation: &ConversationState) -> RunStatu
         RunStatus::Retrying
     } else if conversation.running {
         RunStatus::Working
+    } else if conversation.waiting {
+        RunStatus::Waiting
     } else if conversation.ended_in_error() {
         RunStatus::Failed
     } else {

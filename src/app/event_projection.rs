@@ -1478,6 +1478,7 @@ fn clear_stopped_snapshot(snapshot: &mut RuntimeSnapshot, path: &Path) {
     }
     let conversation = Arc::make_mut(&mut snapshot.conversation);
     conversation.running = false;
+    conversation.waiting = false;
     conversation.compacting = false;
     conversation.retrying = false;
     snapshot.pending_question = None;

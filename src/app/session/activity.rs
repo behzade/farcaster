@@ -16,7 +16,7 @@ pub(in crate::app) fn status_has_active_work(status: &RunStatus) -> bool {
 
 pub(in crate::app) fn snapshot_has_active_work(snapshot: &RuntimeSnapshot) -> bool {
     !snapshot.history_preview
-        && (snapshot.conversation.running
+        && (snapshot.conversation.has_active_turn()
             || snapshot.conversation.compacting
             || snapshot.conversation.retrying
             || snapshot.pending_question.is_some())

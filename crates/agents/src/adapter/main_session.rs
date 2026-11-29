@@ -479,16 +479,20 @@ impl WorkerSessionTransport {
                         .push_back(activity(json!({"type": "agent_start"})));
                 }
             }
-            WorkerEvent::Settled { output } => {
+            WorkerEvent::Waiting | WorkerEvent::Settled { .. } => {
                 self.running = false;
-                self.reconcile_completed_output(&output);
+                let kind = if let WorkerEvent::Settled { output } = event {
+                    self.reconcile_completed_output(&output);
+                    self.observed_text.clear();
+                    self.last_native_text_start = None;
+                    "agent_settled"
+                } else {
+                    "agent_waiting"
+                };
                 if self.assistant_message.started {
                     self.finish_assistant_message(Some(self.usage.turn));
                 }
-                self.pending
-                    .push_back(activity(json!({"type": "agent_settled"})));
-                self.observed_text.clear();
-                self.last_native_text_start = None;
+                self.pending.push_back(activity(json!({"type": kind})));
             }
             WorkerEvent::SessionChanged { locator } => {
                 self.locator = locator;
