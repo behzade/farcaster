@@ -147,7 +147,7 @@ public final class FarcasterActivity extends GpuiInputActivity {
         runOnUiThread(() -> {
             if (composerImageTarget != target) {
                 composerImageTarget = target;
-                refreshImeContentTypes();
+                if (target != 0) refreshImeContentTypes();
             }
         });
     }

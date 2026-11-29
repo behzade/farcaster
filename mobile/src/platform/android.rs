@@ -158,10 +158,6 @@ fn open_window(checkpoint_path: Option<PathBuf>, cx: &mut App) {
     }
 }
 
-pub(crate) fn hide_keyboard() {
-    jni::hide_keyboard_android();
-}
-
 pub(crate) fn apply_system_chrome(theme: &MobileTheme) {
     gpui_mobile::set_system_chrome(&SystemChromeStyle {
         status_bar_color: Some(rgba_to_rgb24(theme.colors.composer)),

@@ -230,7 +230,7 @@ impl SessionScreen {
         window.blur(cx);
         self.composer_focused = false;
         #[cfg(target_os = "android")]
-        crate::platform::android::hide_keyboard();
+        window.dismiss_virtual_keyboard();
     }
 
     pub(crate) fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
