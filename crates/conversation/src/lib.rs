@@ -1,5 +1,6 @@
 #[path = "conversation/activity.rs"]
 pub mod activity;
+pub mod markdown_chunks;
 pub mod markdown_structure;
 
 use std::{

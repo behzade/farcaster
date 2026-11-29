@@ -2,7 +2,7 @@ use std::{ops::Range, sync::Arc};
 
 use farcaster_chat_ui::list::TranscriptListState;
 use farcaster_conversation::TranscriptItem;
-use farcaster_reviews::artifact::is_groupable_activity;
+use farcaster_reviews::artifact::{activity_tail, is_groupable_activity};
 use gpui::{Pixels, px};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -140,15 +140,14 @@ fn activity_rows(
     let mut items = items.iter().enumerate().peekable();
     std::iter::from_fn(move || {
         let (index, item) = items.next()?;
-        let mut end = index + 1;
-        if is_groupable_activity(item) {
-            while items
-                .next_if(|(_, item)| is_groupable_activity(item))
-                .is_some()
-            {
-                end += 1;
-            }
-        }
+        let end = if is_groupable_activity(item) {
+            activity_tail(&mut items)
+                .last()
+                .map_or(index, |(last, _)| last)
+                + 1
+        } else {
+            index + 1
+        };
         Some(first + index..first + end)
     })
 }

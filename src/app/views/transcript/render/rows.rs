@@ -1,5 +1,5 @@
 use super::*;
-use farcaster_reviews::artifact::is_groupable_activity;
+use farcaster_reviews::artifact::{activity_tail, is_groupable_activity};
 
 #[path = "review_layout.rs"]
 mod review_layout;
@@ -701,7 +701,7 @@ fn project_item_rows<'a>(
         if matches!(item.kind, TranscriptKind::Tool | TranscriptKind::Thinking) {
             let mut revision = revision;
             let mut len = 1;
-            while let Some((_, next)) = items.next_if(|(_, next)| is_groupable_activity(next)) {
+            for (_, next) in activity_tail(&mut items) {
                 revision = revision.rotate_left(5) ^ Arc::as_ptr(next) as usize;
                 len += 1;
             }

@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    iter::Peekable,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -29,6 +33,16 @@ pub fn from_item(item: &TranscriptItem) -> Option<Artifact> {
 pub fn is_groupable_activity(item: &TranscriptItem) -> bool {
     matches!(item.kind, TranscriptKind::Tool | TranscriptKind::Thinking)
         && from_item(item).is_none()
+}
+
+/// Consume adjacent activity after the first item in a transcript group.
+pub fn activity_tail<'a, 'b, I>(
+    items: &'a mut Peekable<I>,
+) -> impl Iterator<Item = (usize, &'b Arc<TranscriptItem>)> + 'a
+where
+    I: Iterator<Item = (usize, &'b Arc<TranscriptItem>)> + 'a,
+{
+    std::iter::from_fn(move || items.next_if(|(_, item)| is_groupable_activity(item)))
 }
 
 fn find(value: &Value, depth: usize, budget: &mut usize) -> Option<Artifact> {

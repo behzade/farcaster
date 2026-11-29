@@ -12,9 +12,9 @@ use gpui::component::text::TextView;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Div, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Transformation, WeakEntity,
-    Window, div, percentage, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, Transformation, WeakEntity, Window, div,
+    percentage, px,
 };
 
 use crate::app::{Disclosure, PendingPrompt, SessionScreen, VoiceAction, VoiceRow};

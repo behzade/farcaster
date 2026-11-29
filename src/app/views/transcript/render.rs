@@ -1,6 +1,5 @@
 use crate::app::ui::primitives::ContextMenuExt as _;
 use std::{
-    borrow::Cow,
     hash::{Hash, Hasher},
     sync::Arc,
 };
