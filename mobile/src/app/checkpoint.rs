@@ -2,14 +2,23 @@ use std::{fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 
+use super::ConfirmedPeer;
+
+/// Persisted non-secret mobile UI checkpoint.
+///
+/// Pairing invite secrets (`key=...`) are intentionally excluded and must never
+/// be serialized here. Only confirmed desktop peer metadata is saved.
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Checkpoint {
-    pub(super) cursor: usize,
     pub(super) draft: String,
     #[serde(default)]
     pub(super) theme: String,
     #[serde(default)]
-    pub(super) session_id: String,
+    pub(super) remote_session_id: Option<i64>,
+    #[serde(default)]
+    pub(super) authenticated_peer: Option<ConfirmedPeer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) pending_prompts: Vec<super::remote::SavedPrompt>,
 }
 
 impl Checkpoint {

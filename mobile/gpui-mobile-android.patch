@@ -1,0 +1,32 @@
+--- a/src/android/jni.rs
++++ b/src/android/jni.rs
+@@ -797,7 +797,14 @@
+                             android_activity::InputStatus::Handled
+                         }
+                         InputEvent::KeyEvent(key_event) => {
+-                            use android_activity::input::KeyAction;
++                            use android_activity::input::{KeyAction, Keycode};
++
++                            if matches!(
++                                key_event.key_code(),
++                                Keycode::VolumeUp | Keycode::VolumeDown | Keycode::VolumeMute
++                            ) {
++                                return android_activity::InputStatus::Unhandled;
++                            }
+
+                             let action = match key_event.action() {
+                                 KeyAction::Down => 0,
+--- a/src/android/text_input.rs
++++ b/src/android/text_input.rs
+@@ -151,6 +151,11 @@
+     after: usize,
+     code_points: bool,
+ ) -> std::ops::Range<usize> {
++    // The Java proxy has no local selection for this operation. GPUI owns
++    // the selection, and Delete should remove that selection alone.
++    if !selection.is_empty() {
++        return selection;
++    }
+     let mut boundaries = vec![0];
+     for ch in text.chars() {
+         boundaries.push(boundaries.last().unwrap() + ch.len_utf16());

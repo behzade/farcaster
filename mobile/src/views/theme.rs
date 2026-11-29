@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use farcaster_chat_ui::activity::ActivityStyle;
 use gpui::component::{Theme as ComponentTheme, ThemeColor, ThemeMode, ThemeTokens};
 use gpui::{
     App, BoxShadow, HighlightStyle, Overflow, Rgba, StyleRefinement, hsla, point, px, rems, rgb,
@@ -85,6 +86,7 @@ pub(crate) struct MobileTheme {
     pub(crate) appearance: Appearance,
     pub(crate) colors: Colors,
     pub(crate) syntax: SyntaxPalette,
+    pub(crate) activity: ActivityStyle,
 }
 
 impl MobileTheme {
@@ -393,6 +395,7 @@ fn parse_theme(css: &str) -> Result<MobileTheme, String> {
     };
 
     let mut vars = std::collections::HashMap::new();
+    let mut lengths = std::collections::HashMap::new();
     for declaration in body.split(';') {
         let Some((key, value)) = declaration.split_once(':') else {
             continue;
@@ -403,6 +406,11 @@ fn parse_theme(css: &str) -> Result<MobileTheme, String> {
         let value = value.trim();
         if let Ok(color) = Rgba::try_from(value) {
             vars.insert(key.to_owned(), color);
+        } else if let Some(length) = value
+            .strip_suffix("px")
+            .and_then(|value| value.parse().ok())
+        {
+            lengths.insert(key, px(length));
         }
     }
 
@@ -477,11 +485,26 @@ fn parse_theme(css: &str) -> Result<MobileTheme, String> {
         preproc: get_or("preproc", skill),
     };
 
+    let length = |key, default| lengths.get(key).copied().unwrap_or_else(|| px(default));
+    let activity = ActivityStyle {
+        inset: px(18.),
+        group_padding: px(2.),
+        gap: length("space-xs", 4.),
+        icon_width: length("icon-control", 18.),
+        body_small: length("font-body-small", 13.),
+        line_body: length("line-body", 19.),
+        radius: length("radius", 0.),
+        border: length("border-width", 1.),
+        text,
+        highlight,
+        indicator,
+    };
     Ok(MobileTheme {
         name,
         appearance,
         colors,
         syntax,
+        activity,
     })
 }
 

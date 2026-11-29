@@ -1,0 +1,60 @@
+use farcaster_pairing::Peer;
+use serde::{Deserialize, Serialize};
+
+/// The address and public key returned by a completed pairing.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct ConfirmedPeer {
+    pub(crate) host: String,
+    pub(crate) peer_id: String,
+}
+
+impl ConfirmedPeer {
+    pub(crate) fn from_peer(peer: &Peer) -> Self {
+        Self {
+            host: peer.address().to_string(),
+            peer_id: peer.id().to_string(),
+        }
+    }
+
+    pub(crate) fn validate(self) -> Option<Self> {
+        Peer::new(self.peer_id.parse().ok()?, self.host.parse().ok()?).ok()?;
+        Some(self)
+    }
+
+    pub(crate) fn short_peer_id(&self) -> String {
+        let peer_id = &self.peer_id;
+        if peer_id.len() <= 12 {
+            return peer_id.clone();
+        }
+        format!("{}…{}", &peer_id[..6], &peer_id[peer_id.len() - 4..])
+    }
+}
+
+#[derive(Default)]
+pub(crate) enum PairingStatus {
+    #[default]
+    Unpaired,
+    Connecting,
+    PendingApproval {
+        host: String,
+        verification_code: String,
+    },
+    Paired(ConfirmedPeer),
+}
+
+impl PairingStatus {
+    pub(crate) fn is_paired(&self) -> bool {
+        matches!(self, Self::Paired(_))
+    }
+
+    pub(crate) fn confirmed_peer(&self) -> Option<&ConfirmedPeer> {
+        match self {
+            Self::Paired(peer) => Some(peer),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "pairing_tests.rs"]
+mod tests;

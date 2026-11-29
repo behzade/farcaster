@@ -14,6 +14,27 @@ static WINDOW_INSETS: LazyLock<(
     async_channel::Receiver<Edges<i32>>,
 )> = LazyLock::new(async_channel::unbounded);
 
+static FOREGROUND: LazyLock<(async_channel::Sender<bool>, async_channel::Receiver<bool>)> =
+    LazyLock::new(async_channel::unbounded);
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeScrollTracing(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    enabled: u8,
+) {
+    crate::app::scroll_trace::ENABLED.store(enabled != 0, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeForeground(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    foreground: u8,
+) {
+    let _ = FOREGROUND.0.try_send(foreground != 0);
+}
+
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeInsets(
     _env: *mut c_void,
@@ -63,6 +84,18 @@ fn open_window(checkpoint_path: Option<PathBuf>, cx: &mut App) {
     let result = cx.open_window(WindowOptions::default(), move |window, cx| {
         let screen = cx.new(|cx| SessionScreen::new(checkpoint_path, window, cx));
         let weak_screen = screen.downgrade();
+        let activity_screen = weak_screen.clone();
+        cx.spawn(async move |cx| {
+            while let Ok(foreground) = FOREGROUND.1.recv().await {
+                if activity_screen
+                    .update(cx, |screen, cx| screen.set_foreground(foreground, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |cx| {
             while let Ok(insets) = WINDOW_INSETS.1.recv().await {
                 if weak_screen
@@ -88,7 +121,7 @@ pub(crate) fn hide_keyboard() {
 
 pub(crate) fn apply_system_chrome(theme: &MobileTheme) {
     gpui_mobile::set_system_chrome(&SystemChromeStyle {
-        status_bar_color: Some(rgba_to_rgb24(theme.colors.panel)),
+        status_bar_color: Some(rgba_to_rgb24(theme.colors.composer)),
         status_bar_style: if theme.is_dark() {
             StatusBarContentStyle::Light
         } else {
@@ -109,4 +142,102 @@ pub(crate) fn with_content_insets(mut insets: Edges<Pixels>) -> Edges<Pixels> {
         insets.bottom = insets.bottom.max(px(content.bottom));
     }
     insets
+}
+
+type ScanResult = Result<Option<String>, String>;
+static SCANS: LazyLock<(
+    async_channel::Sender<(i64, ScanResult)>,
+    async_channel::Receiver<(i64, ScanResult)>,
+)> = LazyLock::new(|| async_channel::bounded(4));
+
+pub(crate) async fn scan_pairing_qr() -> ScanResult {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    static SCAN_ID: AtomicI64 = AtomicI64::new(0);
+    let id = SCAN_ID.fetch_add(1, Ordering::Relaxed);
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        env.call_method(
+            &activity,
+            ::jni::jni_str!("scanPairingQr"),
+            ::jni::jni_sig!("(J)V"),
+            &[::jni::objects::JValue::Long(id)],
+        )
+        .map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })?;
+        Ok(())
+    })?;
+
+    while let Ok((result_id, result)) = SCANS.1.recv().await {
+        if result_id == id {
+            return result;
+        }
+    }
+    Ok(None)
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativePairingScanResult<
+    'local,
+>(
+    mut env: ::jni::EnvUnowned<'local>,
+    _class: ::jni::objects::JClass<'local>,
+    id: i64,
+    uri: ::jni::objects::JString<'local>,
+    error: ::jni::objects::JString<'local>,
+) {
+    env.with_env(|_| -> ::jni::errors::Result<()> {
+        let result = if !error.is_null() {
+            Err(error.to_string())
+        } else if uri.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(uri.to_string()))
+        };
+        let _ = SCANS.0.try_send((id, result));
+        Ok(())
+    })
+    .resolve::<::jni::errors::LogErrorAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_behzade_farcaster_mobile_PairingScannerActivity_nativeDecodePairingQr<
+    'local,
+>(
+    mut env: ::jni::EnvUnowned<'local>,
+    _class: ::jni::objects::JClass<'local>,
+    frame: ::jni::objects::JByteArray<'local>,
+    width: i32,
+    height: i32,
+) -> ::jni::objects::JString<'local> {
+    use ::jni::objects::JString;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static QR_DECODER: RefCell<quircs::Quirc> = RefCell::default();
+    }
+
+    env.with_env(|env| -> ::jni::errors::Result<JString<'local>> {
+        if width <= 0 || height <= 0 || i64::from(width) * i64::from(height) > 1280 * 960 {
+            return Ok(JString::default());
+        }
+        let bytes = env.convert_byte_array(&frame)?;
+        let Some(luma) = bytes.get(..width as usize * height as usize) else {
+            return Ok(JString::default());
+        };
+        let uri = QR_DECODER.with_borrow_mut(|decoder| {
+            decoder
+                .identify(width as usize, height as usize, luma)
+                .filter_map(|code| code.ok()?.decode().ok())
+                .filter_map(|decoded| String::from_utf8(decoded.payload).ok())
+                .find(|text| farcaster_pairing::Invite::from_uri(text).is_ok())
+        });
+        match uri {
+            Some(uri) => env.new_string(uri),
+            None => Ok(JString::default()),
+        }
+    })
+    .resolve::<::jni::errors::LogErrorAndDefault>()
 }

@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use gpui::component::{Icon, IconNamed, Sizable as _};
 use gpui::{
     AnyElement, App, AssetSource, Font, FontFallbacks, IntoElement, ParentElement, Pixels, Result,
-    SharedString, Styled, div, px, rgb,
+    Rgba, SharedString, Styled, div, px, rgb,
 };
 
 pub(crate) const UI_FONT_FAMILY: &str = "IBM Plex Sans";
@@ -69,19 +69,22 @@ const ICON_PATHS: &[&str] = &[
     "icons/phosphor/caret-down.svg",
     "icons/phosphor/caret-right.svg",
     "icons/phosphor/chat-circle.svg",
-    "icons/phosphor/chat-circle-dots.svg",
     "icons/phosphor/chats.svg",
     "icons/phosphor/check.svg",
     "icons/phosphor/check-circle.svg",
-    "icons/phosphor/code.svg",
     "icons/phosphor/copy.svg",
     "icons/phosphor/eraser.svg",
     "icons/phosphor/folder.svg",
-    "icons/phosphor/git-branch.svg",
+    "icons/phosphor/gear-six.svg",
+    "icons/phosphor/globe.svg",
     "icons/phosphor/info.svg",
-    "icons/phosphor/list.svg",
+    "icons/phosphor/key.svg",
+    "icons/phosphor/magnifying-glass.svg",
     "icons/phosphor/paint-roller.svg",
+    "icons/phosphor/paperclip.svg",
+    "icons/phosphor/pencil-simple.svg",
     "icons/phosphor/plus.svg",
+    "icons/phosphor/shield.svg",
     "icons/phosphor/sidebar-simple.svg",
     "icons/phosphor/spinner-gap.svg",
     "icons/phosphor/stop.svg",
@@ -107,6 +110,7 @@ impl AssetSource for MobileAssets {
             "icons/loader.svg" => "icons/phosphor/spinner-gap.svg",
             "icons/plus.svg" => "icons/phosphor/plus.svg",
             "icons/replace.svg" => "icons/phosphor/arrows-clockwise.svg",
+            "icons/search.svg" => "icons/phosphor/magnifying-glass.svg",
             "icons/triangle-alert.svg" => "icons/phosphor/warning-circle.svg",
             other => other,
         };
@@ -129,9 +133,6 @@ impl AssetSource for MobileAssets {
             "icons/phosphor/chat-circle.svg" => Some(include_bytes!(
                 "../../../assets/phosphor-icons/chat-circle.svg"
             )),
-            "icons/phosphor/chat-circle-dots.svg" => Some(include_bytes!(
-                "../../../assets/phosphor-icons/chat-circle-dots.svg"
-            )),
             "icons/phosphor/chats.svg" => {
                 Some(include_bytes!("../../../assets/phosphor-icons/chats.svg"))
             }
@@ -141,9 +142,6 @@ impl AssetSource for MobileAssets {
             "icons/phosphor/check-circle.svg" => Some(include_bytes!(
                 "../../../assets/phosphor-icons/check-circle.svg"
             )),
-            "icons/phosphor/code.svg" => {
-                Some(include_bytes!("../../../assets/phosphor-icons/code.svg"))
-            }
             "icons/phosphor/copy.svg" => {
                 Some(include_bytes!("../../../assets/phosphor-icons/copy.svg"))
             }
@@ -153,20 +151,35 @@ impl AssetSource for MobileAssets {
             "icons/phosphor/folder.svg" => {
                 Some(include_bytes!("../../../assets/phosphor-icons/folder.svg"))
             }
-            "icons/phosphor/git-branch.svg" => Some(include_bytes!(
-                "../../../assets/phosphor-icons/git-branch.svg"
+            "icons/phosphor/gear-six.svg" => Some(include_bytes!(
+                "../../../assets/phosphor-icons/gear-six.svg"
             )),
+            "icons/phosphor/globe.svg" => {
+                Some(include_bytes!("../../../assets/phosphor-icons/globe.svg"))
+            }
             "icons/phosphor/info.svg" => {
                 Some(include_bytes!("../../../assets/phosphor-icons/info.svg"))
             }
-            "icons/phosphor/list.svg" => {
-                Some(include_bytes!("../../../assets/phosphor-icons/list.svg"))
+            "icons/phosphor/key.svg" => {
+                Some(include_bytes!("../../../assets/phosphor-icons/key.svg"))
             }
+            "icons/phosphor/magnifying-glass.svg" => Some(include_bytes!(
+                "../../../assets/phosphor-icons/magnifying-glass.svg"
+            )),
             "icons/phosphor/paint-roller.svg" => Some(include_bytes!(
                 "../../../assets/phosphor-icons/paint-roller.svg"
             )),
+            "icons/phosphor/paperclip.svg" => Some(include_bytes!(
+                "../../../assets/phosphor-icons/paperclip.svg"
+            )),
+            "icons/phosphor/pencil-simple.svg" => Some(include_bytes!(
+                "../../../assets/phosphor-icons/pencil-simple.svg"
+            )),
             "icons/phosphor/plus.svg" => {
                 Some(include_bytes!("../../../assets/phosphor-icons/plus.svg"))
+            }
+            "icons/phosphor/shield.svg" => {
+                Some(include_bytes!("../../../assets/phosphor-icons/shield.svg"))
             }
             "icons/phosphor/sidebar-simple.svg" => Some(include_bytes!(
                 "../../../assets/phosphor-icons/sidebar-simple.svg"
@@ -208,17 +221,22 @@ pub(crate) enum MobileIcon {
     ArrowsClockwise,
     CaretDown,
     CaretRight,
-    ChatCircle,
-    Chats,
     CheckCircle,
     Copy,
     Eraser,
+    Folder,
+    GearSix,
+    Globe,
     Info,
+    Key,
+    MagnifyingGlass,
     PaintRoller,
+    Paperclip,
+    PencilSimple,
     Plus,
+    Shield,
     SidebarSimple,
     SpinnerGap,
-    Stop,
     TerminalWindow,
     WarningCircle,
     X,
@@ -233,17 +251,22 @@ impl IconNamed for MobileIcon {
             Self::ArrowsClockwise => "arrows-clockwise",
             Self::CaretDown => "caret-down",
             Self::CaretRight => "caret-right",
-            Self::ChatCircle => "chat-circle",
-            Self::Chats => "chats",
             Self::CheckCircle => "check-circle",
             Self::Copy => "copy",
             Self::Eraser => "eraser",
+            Self::Folder => "folder",
+            Self::GearSix => "gear-six",
+            Self::Globe => "globe",
             Self::Info => "info",
+            Self::Key => "key",
+            Self::MagnifyingGlass => "magnifying-glass",
             Self::PaintRoller => "paint-roller",
+            Self::Paperclip => "paperclip",
+            Self::PencilSimple => "pencil-simple",
             Self::Plus => "plus",
+            Self::Shield => "shield",
             Self::SidebarSimple => "sidebar-simple",
             Self::SpinnerGap => "spinner-gap",
-            Self::Stop => "stop",
             Self::TerminalWindow => "terminal-window",
             Self::WarningCircle => "warning-circle",
             Self::X => "x",
@@ -255,6 +278,49 @@ impl IconNamed for MobileIcon {
 
 pub(crate) fn icon(icon: MobileIcon, size: Pixels) -> Icon {
     Icon::new(icon).with_size(size)
+}
+
+/// Crisp 3-finder QR glyph constructed from GPUI rectangles.
+pub(crate) fn qr_glyph(size: f32, color: Rgba) -> AnyElement {
+    let finder = (size * 0.38).round().max(5.0);
+    let border = (size * 0.11).round().max(1.5);
+    let dot = (size * 0.16).round().max(2.0);
+    let box_finder = |top: bool, left: bool| {
+        div()
+            .absolute()
+            .when(top, |d| d.top_0())
+            .when(!top, |d| d.bottom_0())
+            .when(left, |d| d.left_0())
+            .when(!left, |d| d.right_0())
+            .size(px(finder))
+            .border(px(border))
+            .border_color(color)
+            .rounded(px(1.5))
+    };
+    use gpui::prelude::FluentBuilder as _;
+    div()
+        .relative()
+        .size(px(size))
+        .child(box_finder(true, true))
+        .child(box_finder(true, false))
+        .child(box_finder(false, true))
+        .child(
+            div()
+                .absolute()
+                .bottom(px(finder * 0.55))
+                .right(px(finder * 0.55))
+                .size(px(dot))
+                .bg(color),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .right_0()
+                .size(px(dot))
+                .bg(color),
+        )
+        .into_any_element()
 }
 
 /// Farcaster portal emblem rendered directly with GPUI shapes so it keeps its

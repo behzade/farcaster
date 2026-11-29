@@ -1,41 +1,70 @@
-use std::{collections::HashSet, path::PathBuf};
+use std::{collections::HashSet, path::PathBuf, time::Duration};
+
+use farcaster_chat_ui::list::TranscriptListState;
+use farcaster_pairing::{Error as PairingError, Invite, PairingEndpoint};
 
 use gpui::component::input::{InputEvent, TextareaState};
-use gpui::{
-    App, AppContext, Context, Entity, FollowMode, ListAlignment, ListState, Subscription, Window,
-    px,
-};
+use gpui::{App, AppContext, Context, Entity, Subscription, Task, Window};
 
-use crate::demo::{SessionKind, SessionStore};
 use crate::views::theme::{MobileTheme, find_theme};
 
 mod checkpoint;
+pub(crate) mod pairing;
+mod remote;
+pub(crate) use remote::PendingPrompt;
+mod row_swipe;
+#[cfg(target_os = "android")]
+pub(crate) mod scroll_trace;
 mod shell;
-mod stream;
+mod transcript;
 
 use checkpoint::Checkpoint;
+pub(crate) use pairing::{ConfirmedPeer, PairingStatus};
+pub(crate) use transcript::Disclosure;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SettingsTab {
+    Connection,
+    Theme,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Overlay {
     None,
     Drawer,
-    ThemeSheet,
+    DrawerClosing(Option<SettingsTab>),
+    Settings(SettingsTab),
 }
 
+const COMPOSER_PLACEHOLDER: &str = "Message Farcaster…";
+
+pub(crate) const DRAWER_ANIMATION: Duration = Duration::from_millis(220);
+
 pub(crate) struct SessionScreen {
-    store: SessionStore,
+    remote: remote::Remote,
     theme: &'static MobileTheme,
-    rows: ListState,
+    rows: TranscriptListState,
+    #[cfg(target_os = "android")]
+    scroll_trace: scroll_trace::ScrollTrace,
+    rendered_following_tail: bool,
+    transcript_rows: transcript::TranscriptRows,
     composer: Entity<TextareaState>,
     composer_focused: bool,
-    expanded: HashSet<usize>,
+    foreground: bool,
+    sidebar_search: Entity<TextareaState>,
+    pairing_input: Entity<TextareaState>,
+    pairing: PairingStatus,
+    pairing_error: Option<String>,
+    pairing_task: Option<Task<()>>,
+    #[cfg(target_os = "android")]
+    scan_task: Option<Task<()>>,
+    expanded: HashSet<Disclosure>,
     overlay: Overlay,
+    drawer_close: Option<Task<()>>,
     checkpoint_path: Option<PathBuf>,
-    playing: bool,
-    stream_generation: u64,
     #[cfg(target_os = "android")]
     android_insets: Option<gpui::Edges<i32>>,
-    _draft_subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl SessionScreen {
@@ -49,21 +78,52 @@ impl SessionScreen {
         let theme = find_theme(&checkpoint.theme);
         theme.install(cx);
 
-        let initial_session =
-            (!checkpoint.session_id.is_empty()).then_some(checkpoint.session_id.as_str());
-        let store = SessionStore::new(checkpoint.cursor, initial_session);
-        let initial_len = store.active_session().conversation.items.len();
-
-        let rows = ListState::new(initial_len, ListAlignment::Bottom, px(400.));
-        rows.set_follow_mode(FollowMode::Tail);
+        let rows = TranscriptListState::new();
+        rows.set_bottom_alignment();
+        rows.scroll_to_end();
+        let scroll_screen = cx.entity().downgrade();
+        rows.set_scroll_handler(move |is_following, _, cx| {
+            if scroll_screen
+                .upgrade()
+                .is_some_and(|screen| screen.read(cx).rendered_following_tail != is_following)
+            {
+                let screen = scroll_screen.clone();
+                cx.defer(move |cx| {
+                    let _ = screen.update(cx, |_, cx| cx.notify());
+                });
+            }
+        });
+        let screen = cx.entity().downgrade();
+        rows.set_history_handler(move |window, cx| {
+            let screen = screen.clone();
+            window.defer(cx, move |_, cx| {
+                let _ = screen.update(cx, |screen, cx| screen.load_earlier(cx));
+            });
+        });
 
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 5)
-                .placeholder("Message Farcaster…")
+                .placeholder(COMPOSER_PLACEHOLDER)
                 .default_value(checkpoint.draft)
         });
-        let _draft_subscription = cx.subscribe(&composer, |this, _, event, cx| match event {
+        let sidebar_search = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 1)
+                .placeholder("Search sessions")
+        });
+        let pairing = checkpoint
+            .authenticated_peer
+            .and_then(ConfirmedPeer::validate)
+            .map(PairingStatus::Paired)
+            .unwrap_or_default();
+        let pairing_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 2)
+                .placeholder("farcaster://pair?v=1&host=192.168.1.42:7433&peer=…&key=…")
+        });
+
+        let draft_sub = cx.subscribe(&composer, |this, _, event, cx| match event {
             InputEvent::Change => {
                 this.save(cx);
                 cx.notify();
@@ -78,29 +138,47 @@ impl SessionScreen {
             }
             InputEvent::PressEnter { .. } => {}
         });
+        let search_sub = cx.subscribe(&sidebar_search, |screen, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                screen.refresh_catalog(false, cx);
+                cx.notify();
+            }
+        });
+        let pairing_sub = cx.subscribe(&pairing_input, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.pairing_error = None;
+                cx.notify();
+            }
+        });
 
         let mut screen = Self {
-            store,
+            remote: remote::Remote::new(checkpoint.remote_session_id, checkpoint.pending_prompts),
             theme,
             rows,
+            #[cfg(target_os = "android")]
+            scroll_trace: scroll_trace::ScrollTrace::default(),
+            rendered_following_tail: true,
+            transcript_rows: transcript::TranscriptRows::default(),
             composer,
             composer_focused: false,
+            foreground: true,
+            sidebar_search,
+            pairing_input,
+            pairing,
+            pairing_error: None,
+            pairing_task: None,
+            #[cfg(target_os = "android")]
+            scan_task: None,
             expanded: HashSet::new(),
             overlay: Overlay::None,
+            drawer_close: None,
             checkpoint_path,
-            playing: false,
-            stream_generation: 0,
             #[cfg(target_os = "android")]
             android_insets: None,
-            _draft_subscription,
+            _subscriptions: vec![draft_sub, search_sub, pairing_sub],
         };
 
-        if screen.store.active_session().kind == SessionKind::Replay
-            && screen.store.replay_cursor() > 0
-            && !screen.store.active_session().replay_finished()
-        {
-            screen.start_streaming(cx);
-        }
+        screen.connect_paired(cx);
         screen
     }
 
@@ -119,107 +197,216 @@ impl SessionScreen {
         crate::platform::android::hide_keyboard();
     }
 
-    pub(crate) fn close_overlays(&mut self, cx: &mut Context<Self>) {
-        if self.overlay != Overlay::None {
-            self.overlay = Overlay::None;
-            cx.notify();
+    pub(crate) fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.overlay {
+            Overlay::Drawer => self.close_drawer(None, window, cx),
+            Overlay::Settings(_) => {
+                self.dismiss_keyboard(window, cx);
+                self.overlay = Overlay::None;
+                cx.notify();
+            }
+            _ => {}
         }
     }
 
     pub(crate) fn open_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_keyboard(window, cx);
+        self.drawer_close = None;
         self.overlay = Overlay::Drawer;
+        self.refresh_catalog(false, cx);
         cx.notify();
     }
 
-    pub(crate) fn open_theme_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_drawer(
+        &mut self,
+        settings: Option<SettingsTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dismiss_keyboard(window, cx);
-        self.overlay = Overlay::ThemeSheet;
+        let destination = settings.map_or(Overlay::None, Overlay::Settings);
+        if cx.reduce_motion() {
+            self.overlay = destination;
+        } else {
+            self.overlay = Overlay::DrawerClosing(settings);
+            self.drawer_close = Some(cx.spawn(async move |screen, cx| {
+                cx.background_executor().timer(DRAWER_ANIMATION).await;
+                let _ = screen.update(cx, |screen, cx| {
+                    screen.drawer_close = None;
+                    screen.overlay = destination;
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_settings(
+        &mut self,
+        tab: SettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pairing_error = None;
+        if self.overlay == Overlay::Drawer {
+            self.close_drawer(Some(tab), window, cx);
+            return;
+        }
+        self.dismiss_keyboard(window, cx);
+        self.overlay = Overlay::Settings(tab);
+        cx.notify();
+    }
+
+    pub(crate) fn set_settings_tab(
+        &mut self,
+        tab: SettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_keyboard(window, cx);
+        self.overlay = Overlay::Settings(tab);
+        cx.notify();
+    }
+
+    pub(crate) fn open_qr_scanner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_keyboard(window, cx);
+        self.pairing_error = None;
+        #[cfg(target_os = "android")]
+        if self.scan_task.is_none() {
+            self.scan_task = Some(cx.spawn_in(window, async move |weak, cx| {
+                let result = crate::platform::android::scan_pairing_qr().await;
+                let _ = weak.update_in(cx, |screen, window, cx| {
+                    screen.scan_task = None;
+                    match result {
+                        Ok(Some(uri)) => screen.apply_pairing_uri(&uri, window, cx),
+                        Ok(None) => {}
+                        Err(error) => screen.pairing_error = Some(error),
+                    }
+                    cx.notify();
+                });
+            }));
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            self.pairing_error = Some("Paste the pairing URL from the other device.".to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn apply_pairing_uri(
+        &mut self,
+        raw: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.pairing, PairingStatus::Unpaired) {
+            return;
+        }
+        let invite = match Invite::from_uri(raw.trim()) {
+            Ok(invite) => invite,
+            Err(error) => {
+                self.pairing_error = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        let Some(path) = self.pairing_key_path() else {
+            self.pairing_error =
+                Some("Farcaster could not open private storage for the device key.".to_owned());
+            cx.notify();
+            return;
+        };
+        self.pairing_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.dismiss_keyboard(window, cx);
+        self.overlay = Overlay::Settings(SettingsTab::Connection);
+        self.pairing = PairingStatus::Connecting;
+        self.pairing_error = None;
+        let host = invite.address().to_string();
+        self.pairing_task = Some(cx.spawn(async move |weak, cx| {
+            let result = async {
+                let (endpoint, pending) = farcaster_pairing::run(async move {
+                    let key = farcaster_pairing::load_or_create_identity(&path)?;
+                    let endpoint = PairingEndpoint::bind_outbound(key).await?;
+                    let pending = endpoint.begin_pairing(&invite).await?;
+                    Ok((endpoint, pending))
+                })
+                .await?;
+                let verification_code = pending.code().to_owned();
+                if weak
+                    .update(cx, |screen, cx| {
+                        screen.pairing = PairingStatus::PendingApproval {
+                            host,
+                            verification_code,
+                        };
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return Ok(None);
+                }
+
+                farcaster_pairing::run(async move {
+                    let result = pending.finish().await;
+                    drop(endpoint);
+                    result.map(Some)
+                })
+                .await
+            }
+            .await;
+            let _ = weak.update(cx, |screen, cx| {
+                match result {
+                    Ok(Some(peer)) => {
+                        screen.pairing = PairingStatus::Paired(ConfirmedPeer::from_peer(&peer));
+                        screen.save(cx);
+                        screen.connect_paired(cx);
+                    }
+                    Ok(None) => return,
+                    Err(error) => {
+                        screen.pairing = PairingStatus::Unpaired;
+                        screen.pairing_error = Some(pairing_error_message(error));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(crate) fn submit_manual_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.pairing_input.read(cx).value().to_string();
+        self.apply_pairing_uri(&value, window, cx);
+    }
+
+    pub(crate) fn disconnect_paired(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pairing_task = None;
+        self.clear_remote();
+        self.pairing = PairingStatus::Unpaired;
+        self.pairing_error = None;
+        self.pairing_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.save(cx);
         cx.notify();
     }
 
     pub(crate) fn select_theme(&mut self, theme: &'static MobileTheme, cx: &mut Context<Self>) {
         self.theme = theme;
         theme.install(cx);
-        self.rows.remeasure();
+        self.rows.remeasure_items(0..self.rows.item_count());
         self.save(cx);
         cx.notify();
     }
 
-    pub(crate) fn select_session(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.dismiss_keyboard(window, cx);
-        self.overlay = Overlay::None;
-        if self.store.select(index) {
-            self.stop_loop();
-            self.expanded.clear();
-            let count = self.store.active_session().conversation.items.len();
-            self.rows.reset(count);
-            self.rows.set_follow_mode(FollowMode::Tail);
-            if self.store.active_session().is_streaming() {
-                self.start_streaming(cx);
-            }
-            self.save(cx);
+    pub(crate) fn toggle_disclosure(&mut self, disclosure: Disclosure, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&disclosure) {
+            self.rows.pause_following_tail();
+            self.expanded.insert(disclosure);
+        }
+        if let Some(row) = self.transcript_rows.row_for(disclosure.index()) {
+            self.rows.remeasure_items(row..row + 1);
         }
         cx.notify();
-    }
-
-    pub(crate) fn new_local_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_keyboard(window, cx);
-        self.overlay = Overlay::None;
-        self.stop_loop();
-        self.expanded.clear();
-        self.store.create_local_session();
-        self.rows.reset(0);
-        self.rows.set_follow_mode(FollowMode::Tail);
-        self.save(cx);
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_disclosure(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.rows.pause_following_tail();
-        if !self.expanded.remove(&index) {
-            self.expanded.insert(index);
-        }
-        if index < self.rows.item_count() {
-            self.rows.remeasure_items(index..index + 1);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn send_prompt(
-        &mut self,
-        prompt: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let trimmed = prompt.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let old_count = self.rows.item_count();
-        let changed = self.store.active_session_mut().submit_user_message(trimmed);
-        self.sync_rows(old_count, changed);
-        self.composer.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-        });
-        self.rows.set_follow_mode(FollowMode::Tail);
-        self.rows.scroll_to_end();
-        self.start_streaming(cx);
-        self.save(cx);
-        cx.notify();
-    }
-
-    pub(crate) fn send_from_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value().to_string();
-        if text.trim().is_empty() {
-            return;
-        }
-        self.send_prompt(text, window, cx);
     }
 
     pub(crate) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -231,9 +418,14 @@ impl SessionScreen {
     }
 
     fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
-        self.rows.set_follow_mode(FollowMode::Tail);
         self.rows.scroll_to_end();
         cx.notify();
+    }
+
+    fn pairing_key_path(&self) -> Option<PathBuf> {
+        self.checkpoint_path
+            .as_ref()
+            .map(|path| path.with_file_name("pairing.key"))
     }
 
     fn save(&self, cx: &App) {
@@ -241,11 +433,26 @@ impl SessionScreen {
             return;
         };
         let checkpoint = Checkpoint {
-            cursor: self.store.replay_cursor(),
             draft: self.composer.read(cx).value().to_string(),
             theme: self.theme.name.clone(),
-            session_id: self.store.active_session().id.clone(),
+            remote_session_id: self
+                .remote
+                .selected
+                .as_ref()
+                .map(|session| session.id)
+                .or(self.remote.restore_id),
+            authenticated_peer: self.pairing.confirmed_peer().cloned(),
+            pending_prompts: self.remote.saved_prompts(),
         };
         checkpoint.save(path);
+    }
+}
+
+fn pairing_error_message(error: PairingError) -> String {
+    match error {
+        PairingError::Connection | PairingError::Timeout => {
+            "Could not complete pairing. Check that both devices are on the same network and get a fresh QR code.".to_owned()
+        }
+        other => other.to_string(),
     }
 }

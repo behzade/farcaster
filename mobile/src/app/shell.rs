@@ -1,14 +1,16 @@
+use farcaster_chat_ui::list::{LOADING_EARLIER, earlier_history_gap, transcript_list_grouped};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Window, div, list, px,
+    Render, StatefulInteractiveElement as _, Styled as _, Window, div, hsla, linear_color_stop,
+    linear_gradient, px,
 };
 
 use crate::views::assets::{MobileIcon, icon, ui_font};
 use crate::views::composer::render_composer;
 use crate::views::header::render_header;
-use crate::views::overlays::{render_session_drawer, render_theme_sheet};
-use crate::views::transcript::{render_empty_chat, render_transcript_row};
+use crate::views::overlays::{render_session_drawer, render_settings_sheet};
+use crate::views::transcript::{render_empty_chat, render_pending_prompt, render_transcript_row};
 
 use super::{Overlay, SessionScreen};
 
@@ -32,21 +34,28 @@ impl Render for SessionScreen {
             None => crate::platform::android::with_content_insets(insets),
         };
 
-        let session = self.store.active_session();
-        let items = session.conversation.items.clone();
-        let item_count = items.len();
+        let session = self.remote.selected.as_ref();
+        let items = self.remote.rows.clone();
+        let transcript_rows = self.transcript_rows.0.clone();
+        let first = self.remote.first;
+        let base_count = transcript_rows.len();
+        let prompt_swipe = self.remote.prompt_swipe;
+        let tail = self.remote.pending_rows().collect::<Vec<_>>();
+        let row_count = base_count + tail.len();
+        let new_chat = session.is_some_and(|session| session.id < 0);
+        let ready = new_chat || self.remote.revision.is_some();
 
         let composer_focused =
             self.composer_focused || self.composer.read(cx).focus_handle(cx).is_focused(window);
-        let scrolled_away = item_count > 0
-            && !self.rows.is_following_tail()
-            && self.rows.is_scrolled_to_end() == Some(false);
+        self.rendered_following_tail = self.rows.is_following_tail();
+        let scrolled_away = row_count > 0 && !self.rendered_following_tail;
 
         let viewport_width = f32::from(viewport.width - insets.left - insets.right);
         let expanded = self.expanded.clone();
-        let playing = self.playing;
+        let running = self.remote.running;
         let list_screen = screen.clone();
         let empty_screen = screen.clone();
+        let edge_opacity = if theme.is_dark() { 0.22 } else { 0.08 };
 
         div()
             .relative()
@@ -56,8 +65,8 @@ impl Render for SessionScreen {
             .font(ui_font())
             .bg(colors.canvas)
             .text_color(colors.text)
-            .child(render_header(session, playing, theme, insets, cx))
-            // Transcript region + floating Jump-to-latest pill
+            .child(render_header(session, theme, insets, cx))
+            // Transcript region + desktop-style raised top-edge shadow + Jump-to-latest pill
             .child(
                 div()
                     .id("transcript-region")
@@ -73,24 +82,104 @@ impl Render for SessionScreen {
                             cx.notify();
                         }))
                     })
-                    .child(if item_count == 0 {
-                        render_empty_chat(theme, empty_screen)
+                    .child(if new_chat && row_count == 0 {
+                        div().into_any_element()
+                    } else if row_count == 0 {
+                        render_empty_chat(
+                            theme,
+                            empty_screen,
+                            self.pairing.is_paired(),
+                            self.remote.connected(),
+                            self.remote.connecting,
+                            session.is_some(),
+                            ready,
+                            self.remote.error.as_deref(),
+                        )
                     } else {
-                        list(self.rows.clone(), move |index, _, _| {
-                            render_transcript_row(
-                                index,
-                                &items[index],
-                                index + 1 == item_count,
-                                playing,
-                                &expanded,
-                                viewport_width,
-                                theme,
-                                list_screen.clone(),
-                            )
-                        })
-                        .size_full()
-                        .into_any_element()
+                        let keys = transcript_rows.clone();
+                        let tail_keys = tail.clone();
+                        let text_rows = transcript_rows.clone();
+                        let text_items = items.clone();
+                        let text_tail = tail.clone();
+                        let tail_start = first + items.len();
+                        let transcript = transcript_list_grouped(
+                            self.rows.clone(),
+                            move |index| {
+                                if index < base_count {
+                                    keys[index].start
+                                } else {
+                                    tail_start + index - base_count
+                                }
+                            },
+                            move |range| {
+                                let start =
+                                    text_rows.partition_point(|row| row.start < *range.start());
+                                let end =
+                                    text_rows.partition_point(|row| row.start <= *range.end());
+                                let text = text_rows
+                                    .get(start..end)
+                                    .and_then(|rows| rows.first().zip(rows.last()))
+                                    .into_iter()
+                                    .flat_map(|(first_row, last_row)| {
+                                        &text_items[first_row.start - first..last_row.end - first]
+                                    })
+                                    .map(|item| item.complete_text());
+                                let local_text = text_tail
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(index, _)| range.contains(&(tail_start + index)))
+                                    .map(|(_, prompt)| prompt.item.complete_text());
+                                text.chain(local_text).collect::<Vec<_>>().join("\n\n")
+                            },
+                            move |index, _, _| {
+                                if index >= base_count {
+                                    let prompt = &tail_keys[index - base_count];
+                                    return render_pending_prompt(
+                                        tail_start + index - base_count,
+                                        prompt,
+                                        prompt_swipe.offset(prompt.id),
+                                        viewport_width,
+                                        theme,
+                                        list_screen.clone(),
+                                    );
+                                }
+                                let range = &transcript_rows[index];
+                                render_transcript_row(
+                                    range.start,
+                                    &items[range.start - first..range.end - first],
+                                    index + 1 == row_count,
+                                    running,
+                                    &expanded,
+                                    viewport_width,
+                                    theme,
+                                    list_screen.clone(),
+                                )
+                            },
+                        )
+                        .with_layout(px(1.0), px(400.0), move |height| {
+                            earlier_history_gap(height)
+                                .child(
+                                    div()
+                                        .px(px(16.))
+                                        .py(px(6.))
+                                        .text_size(px(12.))
+                                        .text_color(colors.muted)
+                                        .child(LOADING_EARLIER),
+                                )
+                                .into_any_element()
+                        });
+                        #[cfg(target_os = "android")]
+                        let transcript = transcript.observe(self.scroll_trace.clone());
+                        transcript.into_any_element()
                     })
+                    // Desktop RaisedEdge::Top subtle shadow below workspace bar
+                    .child(div().absolute().top_0().left_0().right_0().h(px(8.)).bg(
+                        linear_gradient(
+                            180.0,
+                            linear_color_stop(hsla(0.0, 0.0, 0.0, edge_opacity), 0.0),
+                            linear_color_stop(hsla(0.0, 0.0, 0.0, 0.0), 1.0),
+                        ),
+                    ))
                     .when(scrolled_away, |container| {
                         container.child(
                             div()
@@ -103,26 +192,20 @@ impl Render for SessionScreen {
                                 .child(
                                     div()
                                         .id("jump-to-latest-pill")
-                                        .h(px(38.))
+                                        .h(px(36.))
                                         .px(px(14.))
-                                        .rounded_full()
-                                        .bg(colors.panel)
-                                        .border_1()
-                                        .border_color(colors.accent.alpha(0.75))
+                                        .rounded(px(8.))
+                                        .bg(colors.accent)
                                         .shadow(theme.subtle_shadow())
                                         .flex()
                                         .items_center()
                                         .gap(px(6.))
                                         .text_size(px(13.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(colors.text)
-                                        .active(|pill| pill.bg(colors.highlight))
-                                        .child(
-                                            div()
-                                                .text_color(colors.accent)
-                                                .child(icon(MobileIcon::ArrowDown, px(15.))),
-                                        )
-                                        .child(if self.playing {
+                                        .text_color(colors.canvas)
+                                        .active(|pill| pill.bg(colors.accent_active))
+                                        .child(icon(MobileIcon::ArrowDown, px(15.)))
+                                        .child(if running {
                                             "Follow live"
                                         } else {
                                             "Jump to latest"
@@ -134,25 +217,61 @@ impl Render for SessionScreen {
                         )
                     }),
             )
-            .child(render_composer(
-                &self.composer,
-                composer_focused,
-                playing,
-                theme,
-                insets,
-                cx,
-            ))
-            // Modal overlays (Drawer or Theme Sheet)
-            .when(self.overlay == Overlay::Drawer, |root| {
-                root.child(render_session_drawer(
-                    &self.store,
+            .when_some(session, |root, session| {
+                root.child(render_composer(
+                    &self.composer,
+                    session.id,
+                    composer_focused,
+                    self.remote.connected(),
+                    running,
+                    self.remote.starting_chat(session.id),
+                    self.remote.queued,
+                    self.remote.steering,
+                    self.remote
+                        .submission_error
+                        .as_ref()
+                        .and_then(|(id, error)| (*id == session.id).then_some(error.as_str()))
+                        .or(self.remote.error.as_deref()),
                     theme,
                     insets,
-                    screen.clone(),
+                    cx,
                 ))
             })
-            .when(self.overlay == Overlay::ThemeSheet, |root| {
-                root.child(render_theme_sheet(theme, insets, screen))
-            })
+            // Modal overlays
+            .when(
+                matches!(self.overlay, Overlay::Drawer | Overlay::DrawerClosing(_)),
+                |root| {
+                    root.child(render_session_drawer(
+                        self.remote.sessions.clone(),
+                        session.map(|session| session.id),
+                        self.remote.more,
+                        matches!(self.overlay, Overlay::DrawerClosing(_)),
+                        (viewport.width * 0.86).min(px(304.)),
+                        &self.sidebar_search,
+                        &self.pairing,
+                        theme,
+                        insets,
+                        screen.clone(),
+                        cx,
+                    ))
+                },
+            )
+            .when_some(
+                match self.overlay {
+                    Overlay::Settings(tab) => Some(tab),
+                    _ => None,
+                },
+                |root, tab| {
+                    root.child(render_settings_sheet(
+                        tab,
+                        theme,
+                        &self.pairing,
+                        &self.pairing_input,
+                        self.pairing_error.as_deref(),
+                        insets,
+                        screen.clone(),
+                    ))
+                },
+            )
     }
 }

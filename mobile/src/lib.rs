@@ -2,7 +2,6 @@
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 mod app;
-mod demo;
 mod rtl;
 mod views;
 

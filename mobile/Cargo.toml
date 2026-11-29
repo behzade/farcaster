@@ -13,7 +13,10 @@ license = "GPL-3.0-or-later"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+farcaster-chat-ui = { path = "../crates/chat-ui" }
 farcaster-conversation = { path = "../crates/conversation" }
+farcaster-pairing = { path = "../crates/pairing" }
+farcaster-reviews = { path = "../crates/reviews" }
 gpui = { package = "gpui-kit", version = "=0.8.1", default-features = false, features = ["component"] }
 log = "0.4"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -24,6 +27,8 @@ android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
 async-channel = "2.5"
 gpui-mobile = { package = "gpui-pre-mobile", git = "https://github.com/longbridge/gpui-mobile", rev = "7548ebc4b24f00494af9976af8852c7163ded9ce", default-features = false, features = ["clipboard"] }
+jni = "0.22.4"
+quircs = "0.10.3"
 
 [profile.dev]
 debug = "line-tables-only"

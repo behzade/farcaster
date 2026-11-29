@@ -1,110 +1,80 @@
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, div, px,
 };
 
-use crate::app::SessionScreen;
-use crate::demo::STARTER_PROMPTS;
-use crate::rtl::is_rtl_paragraph;
-use crate::views::assets::{MobileIcon, brand_mark, icon};
-use crate::views::theme::MobileTheme;
+use crate::app::{SessionScreen, SettingsTab};
+use crate::views::{assets::brand_mark, theme::MobileTheme};
 
 pub(crate) fn render_empty_chat(
     theme: &'static MobileTheme,
     screen: WeakEntity<SessionScreen>,
+    paired: bool,
+    connected: bool,
+    connecting: bool,
+    selected: bool,
+    ready: bool,
+    error: Option<&str>,
 ) -> AnyElement {
     let colors = theme.colors;
+    let (title, action) = if !paired {
+        ("Pair with another Farcaster device", Some("Open pairing"))
+    } else if connecting {
+        ("Connecting to the paired device…", None)
+    } else if !connected {
+        ("Paired device unavailable", Some("Reconnect"))
+    } else if selected && !ready && error.is_none() {
+        ("Loading history…", None)
+    } else if selected && !ready {
+        ("Could not load session", None)
+    } else if selected {
+        ("No messages yet", None)
+    } else {
+        ("Choose a session", Some("Open sessions"))
+    };
     div()
-        .id("empty-chat-scroll")
+        .id("empty-chat")
         .size_full()
-        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .px(px(24.))
+        .gap(px(14.))
+        .child(brand_mark(46.0))
         .child(
             div()
-                .w_full()
-                .min_h_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .px(px(24.))
-                .py(px(24.))
-                .gap(px(20.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(brand_mark(56.0))
-                        .child(
-                            div()
-                                .text_size(px(20.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(colors.text)
-                                .child("Farcaster"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(colors.muted)
-                                .text_center()
-                                .child("Local mobile preview · tap a prompt or start typing below"),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(360.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .children(STARTER_PROMPTS.iter().enumerate().map(|(ix, prompt)| {
-                            let prompt_text = (*prompt).to_owned();
-                            let screen = screen.clone();
-                            let rtl = is_rtl_paragraph(prompt);
-                            let display_prompt = if rtl {
-                                crate::rtl::anchor_rtl_line(prompt)
-                            } else {
-                                prompt_text.clone()
-                            };
-                            div()
-                                .id(("starter-prompt", ix))
-                                .w_full()
-                                .min_h(px(46.))
-                                .rounded(px(12.))
-                                .bg(colors.panel)
-                                .border_1()
-                                .border_color(colors.border.alpha(0.5))
-                                .px(px(14.))
-                                .py(px(11.))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(10.))
-                                .active(|btn| btn.bg(colors.highlight))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(14.))
-                                        .text_color(colors.text)
-                                        .when(rtl, |text| text.text_right())
-                                        .child(display_prompt),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_color(colors.accent)
-                                        .child(icon(MobileIcon::ArrowUp, px(15.))),
-                                )
-                                .on_click(move |_, window, cx| {
-                                    let _ = screen.update(cx, |this, cx| {
-                                        this.send_prompt(prompt_text.clone(), window, cx);
-                                    });
-                                })
-                        })),
-                ),
+                .text_center()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
         )
+        .children(error.map(|message| {
+            div()
+                .text_size(px(13.))
+                .text_center()
+                .text_color(colors.muted)
+                .child(message.to_owned())
+        }))
+        .children(action.map(|label| {
+            div()
+                .id("empty-session-action")
+                .rounded(px(8.))
+                .px(px(14.))
+                .py(px(9.))
+                .bg(colors.panel)
+                .text_color(colors.accent)
+                .child(label)
+                .on_click(move |_, window, cx| {
+                    let _ = screen.update(cx, |screen, cx| {
+                        if !paired {
+                            screen.open_settings(SettingsTab::Connection, window, cx);
+                        } else if !connected {
+                            screen.connect_paired(cx);
+                        } else {
+                            screen.open_drawer(window, cx);
+                        }
+                    });
+                })
+        }))
         .into_any_element()
 }

@@ -1,8 +1,13 @@
+use farcaster_chat_ui::composer::{ComposerAction, composer_primary_action};
+use farcaster_pairing::sessions::Delivery;
+use gpui::component::Disableable as _;
+use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Textarea, TextareaState};
+use gpui::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, Div, Edges, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    Context, Div, Edges, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Pixels, StatefulInteractiveElement as _, Styled as _, div, px, rgba,
 };
 
 use crate::app::SessionScreen;
@@ -10,17 +15,24 @@ use crate::app::SessionScreen;
 use super::assets::{MobileIcon, icon, ui_font};
 use super::theme::MobileTheme;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_composer(
     composer: &Entity<TextareaState>,
-    composer_focused: bool,
-    playing: bool,
+    session: i64,
+    focused: bool,
+    connected: bool,
+    running: bool,
+    starting_chat: bool,
+    queued: usize,
+    steering: usize,
+    error: Option<&str>,
     theme: &MobileTheme,
     insets: Edges<Pixels>,
     cx: &Context<SessionScreen>,
 ) -> Div {
     let colors = theme.colors;
-    let has_draft = !composer.read(cx).value().trim().is_empty();
-
+    let has_content = !composer.read(cx).value().trim().is_empty();
+    let action = composer_primary_action(has_content, connected && !starting_chat, false, running);
     div()
         .w_full()
         .flex_none()
@@ -32,21 +44,27 @@ pub(crate) fn render_composer(
         .child(
             div()
                 .w_full()
-                .rounded(px(16.))
+                .rounded(px(10.))
                 .bg(colors.composer)
                 .border_1()
-                .border_color(if composer_focused {
-                    colors.focus_border
+                .border_color(if focused {
+                    colors.focus_border.alpha(0.6)
                 } else {
-                    colors.border.alpha(0.6)
+                    rgba(0)
                 })
                 .shadow(theme.surface_shadow())
-                .px(px(12.))
-                .pt(px(8.))
-                .pb(px(8.))
+                .p(px(10.))
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(px(8.))
+                .when_some(error, |card, error| {
+                    card.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(colors.error)
+                            .child(error.to_owned()),
+                    )
+                })
                 .child(
                     Textarea::new(composer)
                         .appearance(false)
@@ -57,107 +75,84 @@ pub(crate) fn render_composer(
                         .line_height(px(22.))
                         .text_color(colors.text),
                 )
-                // Composer footer row (status pill + clear + Send/Stop)
                 .child(
                     div()
-                        .w_full()
-                        .h(px(36.))
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .justify_end()
                         .gap(px(8.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(
-                                    div()
-                                        .id("composer-theme-chip")
-                                        .h(px(28.))
-                                        .px(px(9.))
-                                        .rounded(px(8.))
-                                        .bg(colors.surface)
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.))
-                                        .text_size(px(12.))
-                                        .text_color(colors.muted)
-                                        .active(|chip| chip.bg(colors.highlight))
-                                        .child(div().size(px(6.)).rounded_full().bg(colors.accent))
-                                        .child(theme.name.clone())
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_theme_sheet(window, cx);
-                                        })),
-                                )
-                                .when(has_draft, |bar| {
-                                    bar.child(
-                                        div()
-                                            .id("clear-draft-btn")
-                                            .h(px(28.))
-                                            .px(px(8.))
-                                            .rounded(px(8.))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .text_size(px(12.))
-                                            .text_color(colors.subtle)
-                                            .active(|btn| {
-                                                btn.bg(colors.highlight).text_color(colors.text)
-                                            })
-                                            .child(icon(MobileIcon::Eraser, px(13.)))
-                                            .child("Clear")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.clear_composer(window, cx);
-                                            })),
-                                    )
-                                }),
-                        )
-                        .child(if playing && !has_draft {
-                            div()
-                                .id("composer-stop-btn")
-                                .size(px(36.))
-                                .rounded_full()
-                                .bg(colors.highlight)
-                                .border_1()
-                                .border_color(colors.error.alpha(0.65))
-                                .text_color(colors.error)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .active(|btn| btn.bg(colors.surface))
-                                .child(icon(MobileIcon::Stop, px(16.)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.stop_streaming(cx);
-                                }))
-                                .into_any_element()
-                        } else {
-                            div()
-                                .id("composer-send-btn")
-                                .size(px(36.))
-                                .rounded_full()
-                                .bg(if has_draft {
-                                    colors.accent
-                                } else {
-                                    colors.surface
-                                })
-                                .text_color(if has_draft {
-                                    colors.canvas
-                                } else {
-                                    colors.subtle
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .when(has_draft, |btn| {
-                                    btn.active(|btn| btn.bg(colors.accent_active)).on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.send_from_composer(window, cx);
-                                        }),
-                                    )
-                                })
-                                .child(icon(MobileIcon::ArrowUp, px(17.)))
-                                .into_any_element()
+                        .when(queued > 0 || steering > 0, |bar| {
+                            let status = match (steering, queued) {
+                                (0, n) => format!("{n} queued"),
+                                (n, 0) => format!("{n} steering"),
+                                (s, q) => format!("{s} steering · {q} queued"),
+                            };
+                            bar.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(colors.muted)
+                                    .child(status),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .when(!connected, |row| {
+                            row.child(
+                                div()
+                                    .id("reconnect-device")
+                                    .px(px(12.))
+                                    .py(px(8.))
+                                    .text_color(colors.accent)
+                                    .child("Reconnect")
+                                    .on_click(
+                                        cx.listener(|screen, _, _, cx| screen.connect_paired(cx)),
+                                    ),
+                            )
+                        })
+                        .child({
+                            let primary = if running {
+                                ComposerAction::Steer
+                            } else {
+                                ComposerAction::Send
+                            };
+                            let delivery = if primary == ComposerAction::Steer {
+                                Delivery::Steer
+                            } else {
+                                Delivery::Queue
+                            };
+                            let enabled = action == Some(primary);
+                            let button = Button::new("composer-primary-action")
+                                .ghost()
+                                .size(px(56.))
+                                .p_0()
+                                .accessibility_label(primary.label())
+                                .disabled(!enabled)
+                                .child(icon(MobileIcon::ArrowUp, px(18.)))
+                                .on_click(cx.listener(move |screen, _, window, cx| {
+                                    cx.stop_propagation();
+                                    screen.send_from_composer(session, delivery, window, cx);
+                                }));
+                            if running && enabled {
+                                let screen = cx.entity().downgrade();
+                                button
+                                    .context_menu(move |menu, _, _| {
+                                        let screen = screen.clone();
+                                        menu.item(PopupMenuItem::new("Queue").on_click(
+                                            move |_, window, cx| {
+                                                let _ = screen.update(cx, |screen, cx| {
+                                                    screen.send_from_composer(
+                                                        session,
+                                                        Delivery::Queue,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                            },
+                                        ))
+                                    })
+                                    .into_any_element()
+                            } else {
+                                button.into_any_element()
+                            }
                         }),
                 ),
         )

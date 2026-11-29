@@ -1,17 +1,24 @@
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
-use farcaster_conversation::{CompactionState, ToolExecutionState, TranscriptItem, TranscriptKind};
+use farcaster_chat_ui::activity::command_label;
+use farcaster_conversation::activity::activity_header;
+use farcaster_conversation::{
+    CompactionState, ToolExecutionState, ToolReviewState, TranscriptItem, TranscriptKind,
+};
+use farcaster_pairing::sessions::ATTACHED_IMAGE_LABEL;
 use gpui::component::text::TextView;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, ClipboardItem, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Task, WeakEntity, Window, div, px,
+    AnyElement, App, ClipboardItem, Div, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, WeakEntity, Window, div, px,
 };
 
-use crate::app::SessionScreen;
+use crate::app::{Disclosure, PendingPrompt, SessionScreen};
 use crate::rtl::{is_rtl_paragraph, rtl_char_budget, wrap_rtl_lines};
-use crate::views::assets::{FARSI_FONT_FAMILY, MONO_FONT_FAMILY, MobileIcon, icon, ui_font};
+use crate::views::assets::{
+    FARSI_FONT_FAMILY, MONO_FONT_FAMILY, MobileIcon, UI_FONT_FAMILY, icon, ui_font,
+};
 use crate::views::theme::MobileTheme;
 
 #[derive(Default)]
@@ -72,31 +79,19 @@ impl RenderOnce for CopyCodeButton {
 
 pub(crate) fn render_transcript_row(
     index: usize,
-    item: &TranscriptItem,
+    items: &[Arc<TranscriptItem>],
     is_last: bool,
     streaming_tail: bool,
-    expanded: &HashSet<usize>,
+    expanded: &HashSet<Disclosure>,
     viewport_width: f32,
     theme: &'static MobileTheme,
     screen: WeakEntity<SessionScreen>,
 ) -> AnyElement {
-    let row = match item.kind {
-        TranscriptKind::User => render_user_row(index, item, viewport_width, theme),
-        TranscriptKind::Assistant => render_assistant_row(index, item, viewport_width, theme),
-        TranscriptKind::Thinking => {
-            render_thinking_row(index, item, expanded.contains(&index), theme, screen)
-        }
-        TranscriptKind::Tool => {
-            render_tool_row(index, item, expanded.contains(&index), theme, screen)
-        }
-        TranscriptKind::Error => render_error_row(index, item, theme),
-        TranscriptKind::Notice | TranscriptKind::Custom => render_notice_row(index, item, theme),
-        TranscriptKind::Compaction(state) => render_compaction_row(index, state, item, theme),
-        TranscriptKind::AgentResult | TranscriptKind::PeerMessage => {
-            render_assistant_row(index, item, viewport_width, theme)
-        }
+    let row = if items.len() == 1 {
+        render_item(index, &items[0], expanded, viewport_width, theme, screen)
+    } else {
+        render_activity_group(index, items, expanded, viewport_width, theme, screen)
     };
-
     div()
         .w_full()
         .child(row)
@@ -107,13 +102,81 @@ pub(crate) fn render_transcript_row(
         .into_any_element()
 }
 
+fn render_item(
+    index: usize,
+    item: &TranscriptItem,
+    expanded: &HashSet<Disclosure>,
+    viewport_width: f32,
+    theme: &'static MobileTheme,
+    screen: WeakEntity<SessionScreen>,
+) -> AnyElement {
+    let open = expanded.contains(&Disclosure::Item(index));
+    match item.kind {
+        TranscriptKind::User => render_user_row(index, item, viewport_width, theme),
+        TranscriptKind::Assistant => render_assistant_row(index, item, viewport_width, theme),
+        TranscriptKind::Thinking => render_thinking_row(index, item, open, theme, screen),
+        TranscriptKind::Tool => render_tool_row(index, item, open, theme, screen),
+        TranscriptKind::Error => render_error_row(index, item, theme),
+        TranscriptKind::Notice | TranscriptKind::Custom => render_notice_row(index, item, theme),
+        TranscriptKind::Compaction(state) => render_compaction_row(index, state, item, theme),
+        TranscriptKind::AgentResult | TranscriptKind::PeerMessage => {
+            render_assistant_row(index, item, viewport_width, theme)
+        }
+    }
+}
+
+fn render_activity_group(
+    start: usize,
+    items: &[Arc<TranscriptItem>],
+    expanded: &HashSet<Disclosure>,
+    viewport_width: f32,
+    theme: &'static MobileTheme,
+    screen: WeakEntity<SessionScreen>,
+) -> AnyElement {
+    let style = theme.activity;
+    let disclosure = Disclosure::Activity(start);
+    let open = expanded.contains(&disclosure);
+    let toggle = screen.clone();
+    let summary = activity_header(items.iter().map(AsRef::as_ref));
+    let label = format!(
+        "{} activity details for {summary}",
+        if open { "Collapse" } else { "Expand" }
+    );
+    style
+        .group()
+        .id(("activity-group", start))
+        .child(style.group_heading(
+            style.activation_row(("activity-toggle", start), label, move |_, _, cx| {
+                cx.stop_propagation();
+                let _ = toggle.update(cx, |screen, cx| screen.toggle_disclosure(disclosure, cx));
+            }),
+            summary,
+            open,
+            UI_FONT_FAMILY,
+        ))
+        .when(open, |group| {
+            group.child(style.group_detail().children(items.iter().enumerate().map(
+                |(offset, item)| {
+                    render_item(
+                        start + offset,
+                        item,
+                        expanded,
+                        viewport_width,
+                        theme,
+                        screen.clone(),
+                    )
+                },
+            )))
+        })
+        .into_any_element()
+}
+
 fn render_user_row(
     index: usize,
     item: &TranscriptItem,
     viewport_width: f32,
     theme: &'static MobileTheme,
 ) -> AnyElement {
-    let colors = theme.colors;
     let text = item.complete_text();
     let is_rtl = is_rtl_paragraph(&text);
     let content_width = (viewport_width - 56.0).max(200.0);
@@ -124,28 +187,101 @@ fn render_user_row(
         .pt(px(12.))
         .pb(px(4.))
         .child(
-            div()
-                .w_full()
-                .rounded(px(12.))
-                .bg(colors.highlight)
-                .border_1()
-                .border_color(colors.border.alpha(0.35))
-                .px(px(14.))
-                .py(px(11.))
-                .font(ui_font())
-                .font_weight(FontWeight::MEDIUM)
-                .text_size(px(15.))
-                .line_height(px(23.))
-                .text_color(colors.text)
-                .child(render_body_text(
-                    ("user-msg", index),
-                    &text,
-                    is_rtl,
-                    content_width,
-                    theme,
-                )),
+            user_bubble(theme)
+                .when(!text.is_empty(), |bubble| {
+                    bubble.child(render_body_text(
+                        ("user-msg", index),
+                        &text,
+                        is_rtl,
+                        content_width,
+                        theme,
+                    ))
+                })
+                .when(
+                    !item.images.is_empty() || item.label == ATTACHED_IMAGE_LABEL,
+                    |bubble| {
+                        bubble.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(px(13.))
+                                .child(icon(MobileIcon::Paperclip, px(14.)))
+                                .child(ATTACHED_IMAGE_LABEL),
+                        )
+                    },
+                )
+                .children(item.files.iter().map(|file| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(13.))
+                        .child(icon(MobileIcon::Paperclip, px(14.)))
+                        .child(div().min_w_0().truncate().child(file.name.clone()))
+                })),
         )
         .into_any_element()
+}
+
+pub(crate) fn render_pending_prompt(
+    index: usize,
+    prompt: &PendingPrompt,
+    swipe_offset: Pixels,
+    viewport_width: f32,
+    theme: &'static MobileTheme,
+    screen: WeakEntity<SessionScreen>,
+) -> AnyElement {
+    let id = prompt.id;
+    div()
+        .id(SharedString::from(
+            farcaster_pairing::sessions::submission_key(id),
+        ))
+        .w_full()
+        .overflow_hidden()
+        .when(prompt.error.is_some(), |row| {
+            row.on_scroll(move |event, _, cx| {
+                if screen
+                    .update(cx, |screen, cx| screen.swipe_failed_prompt(id, event, cx))
+                    .unwrap_or(false)
+                {
+                    cx.stop_propagation();
+                }
+            })
+        })
+        .child(
+            div()
+                .relative()
+                .left(swipe_offset)
+                .child(render_user_row(index, &prompt.item, viewport_width, theme))
+                .when_some(prompt.error.as_deref(), |row, error| {
+                    row.child(
+                        div()
+                            .px(px(12.))
+                            .text_size(px(12.))
+                            .text_color(theme.colors.error)
+                            .child(error.to_owned()),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+fn user_bubble(theme: &MobileTheme) -> Div {
+    let colors = theme.colors;
+    div()
+        .w_full()
+        .rounded(px(12.))
+        .bg(colors.highlight)
+        .border_1()
+        .border_color(colors.border.alpha(0.35))
+        .px(px(14.))
+        .py(px(11.))
+        .font(ui_font())
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(15.))
+        .line_height(px(23.))
+        .text_color(colors.text)
 }
 
 fn render_assistant_row(
@@ -284,7 +420,10 @@ fn render_thinking_row(
                 )
                 .when(has_details, |row| {
                     row.on_click(move |_, _, cx| {
-                        let _ = screen.update(cx, |this, cx| this.toggle_disclosure(index, cx));
+                        cx.stop_propagation();
+                        let _ = screen.update(cx, |this, cx| {
+                            this.toggle_disclosure(Disclosure::Item(index), cx)
+                        });
                     })
                 }),
         )
@@ -314,14 +453,28 @@ fn render_tool_row(
     screen: WeakEntity<SessionScreen>,
 ) -> AnyElement {
     let colors = theme.colors;
-    let status = item.tool_details.as_ref().map(|details| details.state);
-    let (status_icon, status_color) = match status {
-        Some(ToolExecutionState::Failed) => (MobileIcon::XCircle, colors.error),
-        Some(ToolExecutionState::Running) => (MobileIcon::SpinnerGap, colors.indicator),
-        Some(ToolExecutionState::Succeeded) => (MobileIcon::CheckCircle, colors.success),
-        _ => (MobileIcon::TerminalWindow, colors.muted),
+    let style = theme.activity;
+    let status = match item.tool_review.as_ref().map(|review| review.state) {
+        Some(ToolReviewState::Reviewing) => {
+            Some((MobileIcon::Shield, colors.warning, "Awaiting approval"))
+        }
+        Some(ToolReviewState::Blocked) => Some((MobileIcon::XCircle, colors.warning, "Rejected")),
+        _ => match item.tool_execution_state() {
+            Some(ToolExecutionState::Failed) => Some((MobileIcon::XCircle, colors.error, "Failed")),
+            Some(ToolExecutionState::Running) => {
+                Some((MobileIcon::SpinnerGap, colors.indicator, "Running"))
+            }
+            Some(ToolExecutionState::Succeeded) => {
+                Some((MobileIcon::CheckCircle, colors.success, "Succeeded"))
+            }
+            _ => None,
+        },
     };
-
+    let command = item
+        .tool_details
+        .as_ref()
+        .and_then(|details| details.execution_command())
+        .map(|command| command_label(&command));
     let raw_summary = item
         .tool_presentation
         .as_ref()
@@ -344,49 +497,52 @@ fn render_tool_row(
     let detail_text = build_tool_detail_text(item);
     let has_details = !detail_text.is_empty();
 
-    div()
-        .w_full()
-        .px(px(16.))
-        .py(px(3.))
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .child(
-            div()
-                .id(("tool-toggle", index))
-                .w_full()
-                .min_h(px(40.))
-                .rounded(px(10.))
-                .bg(colors.panel)
-                .border_1()
-                .border_color(colors.border.alpha(0.45))
-                .px(px(10.))
-                .py(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .active(|row| row.bg(colors.surface))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(status_color)
-                        .child(icon(status_icon, px(15.))),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors.muted)
-                        .child(item.label.clone()),
-                )
+    let label = command.as_deref().unwrap_or(&summary);
+    let status_label = status.map_or("No result", |(_, _, label)| label);
+    let title = if has_details {
+        style
+            .activation_row(
+                ("tool-toggle", index),
+                format!(
+                    "{} {label} details. {status_label}",
+                    if is_expanded { "Collapse" } else { "Expand" },
+                ),
+                move |_, _, cx| {
+                    cx.stop_propagation();
+                    let _ = screen.update(cx, |this, cx| {
+                        this.toggle_disclosure(Disclosure::Item(index), cx)
+                    });
+                },
+            )
+            .aria_expanded(is_expanded)
+    } else {
+        style
+            .row(("tool-toggle", index))
+            .aria_label(format!("{label}. {status_label}"))
+    };
+    let slot = style
+        .icon_slot()
+        .when_some(status, |slot, (glyph, color, _)| {
+            slot.text_color(color).child(icon(glyph, px(16.)))
+        });
+    let (row, heading) = if let Some(command) = command {
+        (
+            style.command(),
+            style.command_heading(title, slot, &command, is_expanded, MONO_FONT_FAMILY),
+        )
+    } else {
+        (
+            style.group(),
+            title
+                .child(slot)
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .font_family(MONO_FONT_FAMILY)
-                        .text_size(px(12.))
+                        .text_size(style.body_small)
+                        .line_height(style.line_body)
                         .text_color(colors.text)
                         .child(summary),
                 )
@@ -396,9 +552,9 @@ fn render_tool_row(
                             .flex_none()
                             .flex()
                             .items_center()
-                            .gap(px(4.))
+                            .gap(style.gap)
                             .font_family(MONO_FONT_FAMILY)
-                            .text_size(px(12.))
+                            .text_size(style.body_small)
                             .when(add > 0, |counts| {
                                 counts.child(
                                     div().text_color(colors.success).child(format!("+{add}")),
@@ -409,25 +565,14 @@ fn render_tool_row(
                                     .child(div().text_color(colors.error).child(format!("-{del}")))
                             }),
                     )
-                })
-                .when(has_details, |row| {
-                    row.child(div().flex_none().text_color(colors.subtle).child(icon(
-                        if is_expanded {
-                            MobileIcon::CaretDown
-                        } else {
-                            MobileIcon::CaretRight
-                        },
-                        px(14.),
-                    )))
-                    .on_click(move |_, _, cx| {
-                        let _ = screen.update(cx, |this, cx| this.toggle_disclosure(index, cx));
-                    })
                 }),
         )
+    };
+    row.child(heading)
         .when(is_expanded && has_details, |container| {
             let fenced = format!("```text\n{}\n```", detail_text.replace("```", "``\\`"));
             container.child(
-                div().pl(px(4.)).child(
+                div().ml(style.indent()).mt(style.gap).child(
                     TextView::markdown(("tool-detail", index), fenced)
                         .style(theme.text_view_style())
                         .selectable(true)

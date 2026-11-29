@@ -3,10 +3,10 @@ use gpui::{AnyElement, IntoElement as _, ParentElement as _, Styled as _, div, p
 use super::theme::MobileTheme;
 
 mod session_drawer;
-mod theme_sheet;
+mod settings_sheet;
 
 pub(crate) use session_drawer::render_session_drawer;
-pub(crate) use theme_sheet::render_theme_sheet;
+pub(crate) use settings_sheet::render_settings_sheet;
 
 fn theme_swatches(theme: &MobileTheme) -> AnyElement {
     let c = theme.colors;
