@@ -1,7 +1,7 @@
 diff --git a/src/android/jni.rs b/src/android/jni.rs
 --- a/src/android/jni.rs
 +++ b/src/android/jni.rs
-@@ -797,7 +797,14 @@
+@@ -797,7 +797,14 @@ fn process_input_events(app: &AndroidApp) {
                              android_activity::InputStatus::Handled
                          }
                          InputEvent::KeyEvent(key_event) => {
@@ -17,7 +17,33 @@ diff --git a/src/android/jni.rs b/src/android/jni.rs
 
                              let action = match key_event.action() {
                                  KeyAction::Down => 0,
-@@ -1538,33 +1545,25 @@
+@@ -1038,6 +1045,9 @@ pub fn run_event_loop(app: &AndroidApp) {
+         if PAUSE_PENDING.swap(false, Ordering::Relaxed) {
+             log::info!("deferred: Pause (iter={})", iteration);
+             if let Some(platform) = PLATFORM.get() {
++                if let Some(win) = platform.primary_window() {
++                    win.drain_text_input();
++                }
+                 platform.did_enter_background();
+                 if let Some(win) = platform.primary_window() {
+                     win.set_active(false);
+@@ -1109,8 +1119,14 @@ pub fn run_event_loop(app: &AndroidApp) {
+
+         // ── Render ──
+         if let Some(platform) = PLATFORM.get() {
+-            if INIT_WINDOW_DONE.load(Ordering::Relaxed) && app_is_active {
++            if INIT_WINDOW_DONE.load(Ordering::Relaxed) {
++                // Apply queued IME input before a lifecycle task captures the draft.
++                if let Some(win) = platform.primary_window() {
++                    win.drain_text_input();
++                }
+                 platform.flush_main_thread_tasks();
++            }
++            if INIT_WINDOW_DONE.load(Ordering::Relaxed) && app_is_active {
+                 // Software-keyboard text bypasses GPUI's invalidator; the
+                 // frame callback turns it into a forced render.
+                 if crate::TEXT_INPUT_DIRTY.load(Ordering::Acquire) {
+@@ -1538,33 +1554,25 @@ pub fn set_system_chrome(style: &crate::SystemChromeStyle) {
  /// the IME back; see [`restore_keyboard`].
  static SHOWN_KEYBOARD: std::sync::Mutex<Option<crate::KeyboardType>> = std::sync::Mutex::new(None);
 
@@ -69,7 +95,7 @@ diff --git a/src/android/jni.rs b/src/android/jni.rs
  }
 
  /// Re-request the keyboard on the current Activity if one was showing.
-@@ -1585,7 +1584,6 @@
+@@ -1585,7 +1593,6 @@ pub(crate) fn restore_keyboard() {
  /// supports composing text, commits and Unicode surrounding-text deletion.
  pub fn show_keyboard_android(keyboard_type: crate::KeyboardType) {
      *SHOWN_KEYBOARD.lock().expect("poisoned") = Some(keyboard_type);
@@ -77,7 +103,7 @@ diff --git a/src/android/jni.rs b/src/android/jni.rs
      let kind = match keyboard_type {
          crate::KeyboardType::Default => 0,
          crate::KeyboardType::EmailAddress => 1,
-@@ -1618,10 +1616,11 @@
+@@ -1618,10 +1625,11 @@ pub fn show_keyboard_android(keyboard_type: crate::KeyboardType) {
  ///
  /// Invalidates queued IME callbacks and clears the native composition buffer.
  pub fn hide_keyboard_android() {
@@ -92,7 +118,7 @@ diff --git a/src/android/jni.rs b/src/android/jni.rs
          let activity = activity(env)?;
          let result = env.call_method(
              &activity,
-@@ -1633,7 +1632,7 @@
+@@ -1633,12 +1641,12 @@ pub fn hide_keyboard_android() {
          result.map_err(|e| e.to_string())?;
          Ok(())
      });
@@ -101,33 +127,52 @@ diff --git a/src/android/jni.rs b/src/android/jni.rs
          app.hide_soft_input(false);
      }
  }
-@@ -1654,6 +1653,37 @@
+
+-pub(super) fn reset_keyboard_composition() {
++pub fn reset_keyboard_composition() {
+     let session = super::text_input::new_session();
+     let _ = with_env(|env| {
+         let activity = activity(env)?;
+@@ -1654,6 +1662,50 @@ pub(super) fn reset_keyboard_composition() {
      });
  }
 
++/// Notify the Android IME that the app changed the focused editor.
++pub fn refresh_ime_context() {
++    super::text_input::invalidate_context();
++    crate::mark_text_input_dirty();
++}
++
 +pub(super) fn publish_ime_context(
 +    session: u64,
 +    sequence: u64,
-+    start: usize,
-+    end: usize,
-+    before: &str,
-+    after: &str,
++    revision: u64,
++    selection: gpui::UTF16Selection,
++    marked: Option<std::ops::Range<usize>>,
++    text: &str,
 +) {
++    let (start, end) = if selection.reversed {
++        (selection.range.end, selection.range.start)
++    } else {
++        (selection.range.start, selection.range.end)
++    };
++    let unit = |value: usize| value.min(i32::MAX as usize) as i32;
 +    let _ = with_env(|env| {
 +        let activity = activity(env)?;
-+        let before = env.new_string(before).map_err(|error| error.to_string())?;
-+        let after = env.new_string(after).map_err(|error| error.to_string())?;
++        let text = env.new_string(text).map_err(|error| error.to_string())?;
 +        let result = env.call_method(
 +            &activity,
 +            jni::jni_str!("gpuiSetImeContext"),
-+            jni::jni_sig!("(JJIILjava/lang/String;Ljava/lang/String;)V"),
++            jni::jni_sig!("(JJJIIIILjava/lang/String;)V"),
 +            &[
 +                JValue::Long(session as i64),
 +                JValue::Long(sequence as i64),
-+                JValue::Int(start.min(i32::MAX as usize) as i32),
-+                JValue::Int(end.min(i32::MAX as usize) as i32),
-+                JValue::Object(before.as_ref()),
-+                JValue::Object(after.as_ref()),
++                JValue::Long(revision as i64),
++                JValue::Int(unit(start)),
++                JValue::Int(unit(end)),
++                JValue::Int(marked.as_ref().map_or(-1, |range| unit(range.start))),
++                JValue::Int(marked.as_ref().map_or(-1, |range| unit(range.end))),
++                JValue::Object(text.as_ref()),
 +            ],
 +        );
 +        env.exception_clear();
@@ -139,43 +184,109 @@ diff --git a/src/android/jni.rs b/src/android/jni.rs
  /// Receive Java InputConnection updates without touching GPUI on the UI thread.
  ///
  /// # Safety
-@@ -1663,6 +1693,7 @@
+@@ -1663,19 +1715,30 @@ pub unsafe extern "C" fn Java_dev_gpui_mobile_GpuiInputActivity_nativeIme(
      _env: *mut c_void,
      _class: *mut c_void,
      session: i64,
 +    sequence: i64,
++    revision: i64,
      kind: i32,
      text: *mut c_void,
      start: i32,
-@@ -1672,6 +1703,7 @@
+     end: i32,
++    selection_start: i32,
++    selection_end: i32,
++    marked_start: i32,
++    marked_end: i32,
+ ) {
+     let _ = with_env(|env| {
          let text = unsafe { JObject::from_raw(env, text as jni::sys::jobject) };
          super::text_input::enqueue(super::text_input::ImeEvent {
              session: session as u64,
 +            sequence: Some(sequence as u64),
++            revision: u64::try_from(revision).ok(),
              kind,
              text: get_string(env, &text),
-             start: start.max(0) as usize,
+-            start: start.max(0) as usize,
++            start: usize::try_from(start).unwrap_or(usize::MAX),
+             end: end.max(0) as usize,
++            selection: selection_start.max(0) as usize..selection_end.max(0) as usize,
++            marked: (marked_start >= 0 && marked_end > marked_start)
++                .then_some(marked_start as usize..marked_end as usize),
+         });
+         Ok(())
+     });
 diff --git a/src/android/text_input.rs b/src/android/text_input.rs
 --- a/src/android/text_input.rs
 +++ b/src/android/text_input.rs
-@@ -12,11 +12,16 @@
+@@ -1,31 +1,74 @@
+ //! UI-thread IME events are queued, then applied on GPUI's native thread.
+
+ use gpui::{
+-    DispatchEventResult, KeyDownEvent, Keystroke, Modifiers, PlatformInput, PlatformInputHandler,
++    DispatchEventResult, FocusId, KeyDownEvent, Keystroke, Modifiers, PlatformInput,
++    PlatformInputHandler, UTF16Selection,
+ };
+ use parking_lot::Mutex;
+ use std::{
+     cell::RefCell,
+     collections::VecDeque,
++    ops::Range,
+     rc::Rc,
+     sync::atomic::{AtomicBool, AtomicU64, Ordering},
  };
 
  static SESSION: AtomicU64 = AtomicU64::new(0);
 +static APPLIED: AtomicU64 = AtomicU64::new(0);
 +static CONTEXT_DIRTY: AtomicBool = AtomicBool::new(false);
-+const CONTEXT_LENGTH: usize = 256;
++const EDIT_STATE: i32 = 6;
 +
  static COMPOSING: AtomicBool = AtomicBool::new(false);
  static EVENTS: Mutex<VecDeque<ImeEvent>> = Mutex::new(VecDeque::new());
 
++thread_local! {
++    static EDITOR_STATE: RefCell<EditorState> = RefCell::default();
++}
++
++#[derive(Clone, PartialEq, Eq)]
++struct EditorContext {
++    focus: Option<FocusId>,
++    selection: Range<usize>,
++    reversed: bool,
++    marked: Option<Range<usize>>,
++    text: String,
++}
++
++#[derive(Default)]
++struct EditorState {
++    session: u64,
++    revision: u64,
++    context: Option<EditorContext>,
++}
++
++impl EditorState {
++    fn observe(&mut self, session: u64, context: Option<EditorContext>) -> u64 {
++        if self.session != session || self.context != context {
++            self.session = session;
++            self.revision += 1;
++            self.context = context;
++        }
++        self.revision
++    }
++}
++
  pub(super) struct ImeEvent {
      pub session: u64,
 +    pub sequence: Option<u64>,
++    pub revision: Option<u64>,
      pub kind: i32,
      pub text: String,
      pub start: usize,
-@@ -26,6 +31,8 @@
+     pub end: usize,
++    pub selection: std::ops::Range<usize>,
++    pub marked: Option<Range<usize>>,
+ }
+
  pub(super) fn new_session() -> u64 {
      let session = SESSION.fetch_add(1, Ordering::AcqRel) + 1;
      EVENTS.lock().clear();
@@ -184,7 +295,7 @@ diff --git a/src/android/text_input.rs b/src/android/text_input.rs
      COMPOSING.store(false, Ordering::Release);
      session
  }
-@@ -46,12 +53,14 @@
+@@ -46,12 +89,14 @@ pub(super) fn drain(
          if event.session != SESSION.load(Ordering::Acquire) {
              continue;
          }
@@ -202,7 +313,73 @@ diff --git a/src/android/text_input.rs b/src/android/text_input.rs
              continue;
          }
          if event.kind == 4 {
-@@ -112,6 +121,50 @@
+@@ -68,12 +113,23 @@ pub(super) fn drain(
+             continue;
+         }
+         // No RefCell borrow spans a GPUI update (which may replace the handler).
+-        let Some(mut handler) = slot.borrow_mut().take() else {
+-            forward_legacy_text(event.kind, &event.text, event.start, |text| {
+-                crate::dispatch_text_input(text);
+-            });
++        let handler = slot.borrow_mut().take();
++        let Some(mut handler) = handler else {
++            if event.revision.is_none() {
++                forward_legacy_text(event.kind, &event.text, event.start, |text| {
++                    crate::dispatch_text_input(text);
++                });
++            }
+             continue;
+         };
++        let context = read_context(&mut handler);
++        let revision =
++            EDITOR_STATE.with_borrow_mut(|state| state.observe(event.session, context.clone()));
++        if event.revision.is_some_and(|base| revision != base) {
++            restore_handler(slot, handler);
++            continue;
++        }
++        let mut expected = None;
+         match event.kind {
+             0 => {
+                 COMPOSING.store(true, Ordering::Release);
+@@ -103,15 +159,171 @@ pub(super) fn drain(
+                     }
+                 }
+             }
++            EDIT_STATE => {
++                expected =
++                    context.and_then(|before| apply_editor_edit(&mut handler, before, &event));
++            }
+             _ => {}
+         }
+-        let mut current = slot.borrow_mut();
+-        if current.is_none() {
+-            *current = Some(handler);
++        // Java mirrors its own edits, so they keep the same revision. A change
++        // of handler or an edit from GPUI is observed before the next event.
++        if slot.borrow().is_none() {
++            let context = read_context(&mut handler);
++            EDITOR_STATE.with_borrow_mut(|state| {
++                if let Some(expected) = expected {
++                    // If GPUI normalized the text or rejected an edit, queued
++                    // Java offsets can no longer be applied to this document.
++                    state.context = Some(expected);
++                    state.observe(event.session, context);
++                } else {
++                    state.context = context;
++                }
++            });
+         }
++        restore_handler(slot, handler);
++    }
++}
++
++fn restore_handler(
++    slot: &Rc<RefCell<Option<PlatformInputHandler>>>,
++    handler: PlatformInputHandler,
++) {
++    let mut current = slot.borrow_mut();
++    if current.is_none() {
++        *current = Some(handler);
      }
  }
 
@@ -216,44 +393,130 @@ diff --git a/src/android/text_input.rs b/src/android/text_input.rs
 +    }
 +    let session = SESSION.load(Ordering::Acquire);
 +    let sequence = APPLIED.load(Ordering::Acquire);
-+    let Some(mut handler) = slot.borrow_mut().take() else {
-+        return;
-+    };
-+    let context = handler.selected_text_range(false).map(|selection| {
-+        // Android already holds the marked text in its composition buffer.
-+        let marked = handler.marked_text_range();
-+        let range = marked.clone().unwrap_or(selection.range);
-+        let selection_end = marked.map_or(range.end, |marked| marked.start);
-+        let before = handler
-+            .text_for_range(
-+                range.start.saturating_sub(CONTEXT_LENGTH)..range.start,
-+                &mut None,
-+            )
-+            .unwrap_or_default();
-+        let after = handler
-+            .text_for_range(
-+                range.end..range.end.saturating_add(CONTEXT_LENGTH),
-+                &mut None,
-+            )
-+            .unwrap_or_default();
-+        (range.start, selection_end, before, after)
++    let handler = slot.borrow_mut().take();
++    let context = handler.and_then(|mut handler| {
++        let context = read_context(&mut handler);
++        restore_handler(slot, handler);
++        context
 +    });
-+    let mut current = slot.borrow_mut();
-+    if current.is_none() {
-+        *current = Some(handler);
-+    }
 +    if session != SESSION.load(Ordering::Acquire) {
 +        return;
 +    }
-+    if let Some((start, end, before, after)) = context {
-+        super::jni::publish_ime_context(session, sequence, start, end, &before, &after);
++    EDITOR_STATE.with_borrow_mut(|state| {
++        let revision = state.observe(session, context);
++        if let Some(context) = &state.context {
++            super::jni::publish_ime_context(
++                session,
++                sequence,
++                revision,
++                UTF16Selection {
++                    range: context.selection.clone(),
++                    reversed: context.reversed,
++                },
++                context.marked.clone(),
++                &context.text,
++            );
++        }
++    });
++}
++
++fn read_context(handler: &mut PlatformInputHandler) -> Option<EditorContext> {
++    let selection = handler.selected_text_range(false)?;
++    let reversed = selection.reversed && !selection.range.is_empty();
++    Some(EditorContext {
++        focus: handler.focus_id(),
++        selection: selection.range,
++        reversed,
++        marked: handler.marked_text_range(),
++        text: handler.text_for_range(0..usize::MAX, &mut None)?,
++    })
++}
++
++fn apply_editor_edit(
++    handler: &mut PlatformInputHandler,
++    before: EditorContext,
++    event: &ImeEvent,
++) -> Option<EditorContext> {
++    let was_marked = before.marked.is_some();
++    let expected = editor_after_edit(before, event)?;
++    let replacement = (event.start != usize::MAX).then_some(event.start..event.end);
++    let mark_text = match &event.marked {
++        Some(mark) => Some(&expected.text[utf16_range(&expected.text, mark.clone())?]),
++        None => None,
++    };
++
++    let mut marked = false;
++    if let Some(range) = replacement {
++        let inserted = event.text.encode_utf16().count();
++        if let (Some(mark), Some(text)) = (&event.marked, mark_text)
++            && mark.start <= range.start
++            && range.start + inserted <= mark.end
++        {
++            // Keep consecutive edits to the composing word in the same undo transaction.
++            let old_end = mark.end - inserted + range.len();
++            handler.replace_and_mark_text_in_range(Some(mark.start..old_end), text, None);
++            marked = true;
++        } else {
++            handler.replace_text_in_range(Some(range), &event.text);
++        }
 +    }
++    match (&event.marked, mark_text) {
++        (Some(mark), Some(text)) => {
++            if !marked && handler.marked_text_range().as_ref() != Some(mark) {
++                handler.replace_and_mark_text_in_range(Some(mark.clone()), text, None);
++            }
++        }
++        _ if was_marked => handler.unmark_text(),
++        _ => {}
++    }
++    COMPOSING.store(event.marked.is_some(), Ordering::Release);
++    if !handler.selected_text_range(false).is_some_and(|current| {
++        current.range == expected.selection
++            && (expected.selection.is_empty() || current.reversed == expected.reversed)
++    }) {
++        handler.set_selected_text_range(event.selection.clone());
++    }
++    Some(expected)
++}
++
++fn editor_after_edit(mut editor: EditorContext, event: &ImeEvent) -> Option<EditorContext> {
++    if event.start != usize::MAX {
++        let bytes = utf16_range(&editor.text, event.start..event.end)?;
++        editor.text.replace_range(bytes, &event.text);
++    }
++    editor.selection = event.selection.start.min(event.selection.end)
++        ..event.selection.start.max(event.selection.end);
++    utf16_range(&editor.text, editor.selection.clone())?;
++    if let Some(mark) = &event.marked {
++        utf16_range(&editor.text, mark.clone())?;
++    }
++    editor.reversed = event.selection.start > event.selection.end;
++    editor.marked = event.marked.clone();
++    Some(editor)
++}
++
++fn utf16_range(text: &str, range: Range<usize>) -> Option<Range<usize>> {
++    let mut start = None;
++    let mut units = 0;
++    for (offset, ch) in text
++        .char_indices()
++        .chain(std::iter::once((text.len(), '\0')))
++    {
++        if units == range.start {
++            start = Some(offset);
++        }
++        if units == range.end {
++            return Some(start?..offset);
++        }
++        units += ch.len_utf16();
++    }
++    None
 +}
 +
  pub(super) fn finish_composition(slot: &Rc<RefCell<Option<PlatformInputHandler>>>) {
      if !COMPOSING.swap(false, Ordering::AcqRel) {
          return;
-@@ -151,6 +204,11 @@
+@@ -151,6 +363,21 @@ fn deletion_range(
      after: usize,
      code_points: bool,
  ) -> std::ops::Range<usize> {
@@ -262,13 +525,143 @@ diff --git a/src/android/text_input.rs b/src/android/text_input.rs
 +    if !selection.is_empty() {
 +        return selection;
 +    }
++    surrounding_range(text, selection, before, after, code_points)
++}
++
++fn surrounding_range(
++    text: &str,
++    selection: Range<usize>,
++    before: usize,
++    after: usize,
++    code_points: bool,
++) -> Range<usize> {
      let mut boundaries = vec![0];
      for ch in text.chars() {
          boundaries.push(boundaries.last().unwrap() + ch.len_utf16());
+@@ -159,7 +386,7 @@ fn deletion_range(
+     if code_points {
+         let start_index = boundaries.partition_point(|offset| *offset < selection.start);
+         let end_index = boundaries.partition_point(|offset| *offset < selection.end);
+-        boundaries[start_index.saturating_sub(before)]
++        boundaries[start_index.saturating_sub(before).min(boundaries.len() - 1)]
+             ..boundaries[end_index.saturating_add(after).min(boundaries.len() - 1)]
+     } else {
+         let start = selection.start.saturating_sub(before);
+@@ -173,23 +400,5 @@ fn deletion_range(
+ }
+
+ #[cfg(test)]
+-mod tests {
+-    use super::{deletion_range, forward_legacy_text};
+-    #[test]
+-    fn legacy_inputs_receive_commits_and_backspace_sentinels() {
+-        let mut received = Vec::new();
+-        for (kind, text, before) in [(0, "ni", 0), (1, "你", 0), (2, "", 1), (3, "", 2)] {
+-            forward_legacy_text(kind, text, before, |text| received.push(text.to_owned()));
+-        }
+-        assert_eq!(received, vec!["你", "\x08", "\x08", "\x08"]);
+-    }
+-
+-    #[test]
+-    fn deletion_preserves_surrogate_pairs() {
+-        assert_eq!(deletion_range("你😀好", 3..3, 1, 0, false), 1..3);
+-        assert_eq!(deletion_range("你😀好", 1..1, 0, 1, false), 1..3);
+-        assert_eq!(deletion_range("你😀好", 3..3, 2, 0, true), 0..3);
+-        assert_eq!(deletion_range("你😀好", 1..1, 0, 2, true), 1..4);
+-        assert_eq!(deletion_range("你😀好", 0..0, 99, 99, true), 0..4);
+-    }
+-}
++#[path = "text_input_tests.rs"]
++mod tests;
+diff --git a/src/android/text_input_tests.rs b/src/android/text_input_tests.rs
+new file mode 100644
+--- /dev/null
++++ b/src/android/text_input_tests.rs
+@@ -0,0 +1,80 @@
++use super::{
++    EDIT_STATE, EditorContext, EditorState, ImeEvent, deletion_range, editor_after_edit,
++    forward_legacy_text, surrounding_range,
++};
++#[test]
++fn legacy_inputs_receive_commits_and_backspace_sentinels() {
++    let mut received = Vec::new();
++    for (kind, text, before) in [(0, "ni", 0), (1, "你", 0), (2, "", 1), (3, "", 2)] {
++        forward_legacy_text(kind, text, before, |text| received.push(text.to_owned()));
++    }
++    assert_eq!(received, vec!["你", "\x08", "\x08", "\x08"]);
++}
++
++#[test]
++fn deletion_preserves_surrogate_pairs() {
++    assert_eq!(deletion_range("你😀好", 3..3, 1, 0, false), 1..3);
++    assert_eq!(deletion_range("你😀好", 1..1, 0, 1, false), 1..3);
++    assert_eq!(deletion_range("你😀好", 3..3, 2, 0, true), 0..3);
++    assert_eq!(deletion_range("你😀好", 1..1, 0, 2, true), 1..4);
++    assert_eq!(deletion_range("你😀好", 0..0, 99, 99, true), 0..4);
++}
++
++#[test]
++fn external_selection_changes_invalidate_queued_absolute_edits() {
++    let context = |caret| EditorContext {
++        focus: None,
++        selection: caret..caret,
++        reversed: false,
++        marked: None,
++        text: "abcd".into(),
++    };
++    let mut state = EditorState::default();
++    let initial = state.observe(1, Some(context(0)));
++    assert_eq!(state.observe(1, Some(context(0))), initial);
++    // A Java edit advanced its own mirrored selection.
++    state.context = Some(context(1));
++    assert_eq!(state.observe(1, Some(context(1))), initial);
++    // A GPUI tap moved the selection before Java received an update.
++    let after_tap = state.observe(1, Some(context(4)));
++    assert_ne!(initial, after_tap);
++    assert_eq!(state.observe(1, Some(context(4))), after_tap);
++}
++
++#[test]
++fn long_deletion_reaches_past_the_cache_and_keeps_selected_text() {
++    let text = "a".repeat(400) + "🙂selected🙂";
++    assert_eq!(surrounding_range(&text, 400..400, 300, 0, false), 100..400);
++    assert_eq!(surrounding_range(&text, 402..410, 300, 1, true), 101..412);
++}
++
++#[test]
++fn editing_state_keeps_composition_and_selection_independent() {
++    let editor = EditorContext {
++        focus: None,
++        selection: 8..8,
++        reversed: false,
++        marked: None,
++        text: "abc defg".into(),
++    };
++    let mut edit = ImeEvent {
++        session: 1,
++        sequence: Some(1),
++        revision: Some(1),
++        kind: EDIT_STATE,
++        text: String::new(),
++        start: usize::MAX,
++        end: usize::MAX,
++        selection: 8..8,
++        marked: Some(0..3),
++    };
++    let editor = editor_after_edit(editor, &edit).unwrap();
++    assert_eq!(editor.selection, 8..8);
++    assert_eq!(editor.marked, Some(0..3));
++
++    edit.selection = std::ops::Range { start: 8, end: 2 };
++    let editor = editor_after_edit(editor, &edit).unwrap();
++    assert_eq!(editor.selection, 2..8);
++    assert!(editor.reversed);
++    assert_eq!(editor.marked, Some(0..3));
++}
 diff --git a/src/android/window.rs b/src/android/window.rs
 --- a/src/android/window.rs
 +++ b/src/android/window.rs
-@@ -55,40 +55,6 @@
+@@ -55,40 +55,6 @@ use std::sync::{Arc, OnceLock};
 
  use super::{host, AndroidKeyEvent, Bounds, DevicePixels, Pixels, Point, Size, TouchPoint};
 
@@ -309,7 +702,49 @@ diff --git a/src/android/window.rs b/src/android/window.rs
  /// Lightweight, owned window handle for wgpu surface creation.
  /// Stores the raw ANativeWindow pointer and implements the traits
  /// required by `WgpuRenderer::new` (`Clone + Debug + Send + Sync + 'static`).
-@@ -1569,13 +1535,22 @@
+@@ -370,6 +336,7 @@ struct WindowState {
+
+     // ── callbacks ─────────────────────────────────────────────────────────
+     request_frame_callback: Option<RequestFrameCallback>,
++    drain_text_input_callback: Option<RequestFrameCallback>,
+     touch_callback: Option<TouchCallback>,
+     key_callback: Option<KeyCallback>,
+     resize_callback: Option<ResizeCallback>,
+@@ -479,6 +446,7 @@ impl AndroidWindow {
+             transparent,
+             surface_window_addr,
+             request_frame_callback: None,
++            drain_text_input_callback: None,
+             touch_callback: None,
+             key_callback: None,
+             resize_callback: None,
+@@ -515,6 +483,7 @@ impl AndroidWindow {
+             transparent: false,
+             surface_window_addr: 0,
+             request_frame_callback: None,
++            drain_text_input_callback: None,
+             touch_callback: None,
+             key_callback: None,
+             resize_callback: None,
+@@ -882,6 +851,17 @@ impl AndroidWindow {
+         }
+     }
+
++    pub(super) fn drain_text_input(&self) {
++        let callback = self.state.lock().drain_text_input_callback.take();
++        if let Some(mut callback) = callback {
++            callback();
++            let mut state = self.state.lock();
++            if state.drain_text_input_callback.is_none() {
++                state.drain_text_input_callback = Some(callback);
++            }
++        }
++    }
++
+     // ── input event delivery ──────────────────────────────────────────────────
+
+     /// Deliver a touch point to the registered touch callback.
+@@ -1569,13 +1549,22 @@ impl PlatformWindow for AndroidPlatformWindow {
          self.input_handler.borrow_mut().take()
      }
 
@@ -336,15 +771,31 @@ diff --git a/src/android/window.rs b/src/android/window.rs
          }
      }
 
-@@ -1656,6 +1631,7 @@
+@@ -1651,11 +1640,22 @@ impl PlatformWindow for AndroidPlatformWindow {
+
+     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
+         let input_handler = Rc::clone(&self.input_handler);
++        let drain_handler = Rc::clone(&self.input_handler);
+         let input_callback = Arc::clone(&self.ime_input_callback);
++        let drain: Box<dyn FnMut()> = Box::new(move || {
++            super::text_input::drain(&drain_handler, &mut **input_callback.lock());
++        });
++        // Both the lifecycle and frame callbacks run on the native app thread.
++        let drain: RequestFrameCallback = unsafe { std::mem::transmute(drain) };
++        self.window.state.lock().drain_text_input_callback = Some(drain);
+         let mut callback = callback;
++        let window = Arc::downgrade(&self.window);
          let callback: Box<dyn FnMut(RequestFrameOptions)> = Box::new(move |options| {
-             super::text_input::drain(&input_handler, &mut **input_callback.lock());
+-            super::text_input::drain(&input_handler, &mut **input_callback.lock());
++            if let Some(window) = window.upgrade() {
++                window.drain_text_input();
++            }
              callback(options);
 +            super::text_input::refresh_context(&input_handler);
          });
          // PlatformWindow gives us Box<dyn FnMut(...)> (not Send).
          // AndroidWindow::on_request_frame requires Send.  On Android the
-@@ -1686,43 +1662,33 @@
+@@ -1686,43 +1686,27 @@ impl PlatformWindow for AndroidPlatformWindow {
      fn on_input(&self, callback: Box<dyn FnMut(gpui::PlatformInput) -> DispatchEventResult>) {
          let input_handler = Rc::clone(&self.input_handler);
          let mut callback = callback;
@@ -383,29 +834,23 @@ diff --git a/src/android/window.rs b/src/android/window.rs
 -                        }
 -                        gpui::TouchPhase::Cancelled => tap_start = None,
 -                    }
-+                if matches!(
-+                    &event,
-+                    gpui::PlatformInput::Touch(gpui::TouchEvent {
-+                        phase: gpui::TouchPhase::Started,
-+                        ..
-+                    })
-+                ) {
-+                    // Apply the last edit before a tap can change focus.
-+                    super::text_input::drain(&input_handler, &mut callback);
-+                    super::text_input::finish_composition(&input_handler);
-+                }
-+                let invalidate_context = matches!(
++                let sync_text_input = matches!(
 +                    &event,
 +                    gpui::PlatformInput::KeyDown(_)
++                        | gpui::PlatformInput::MouseDown(_)
 +                        | gpui::PlatformInput::MouseUp(_)
 +                        | gpui::PlatformInput::Touch(gpui::TouchEvent {
-+                            phase: gpui::TouchPhase::Ended,
++                            phase: gpui::TouchPhase::Started | gpui::TouchPhase::Ended,
 +                            ..
 +                        })
 +                );
++                if sync_text_input {
++                    super::text_input::drain(&input_handler, &mut callback);
++                }
 +                let result = callback(event);
-+                if invalidate_context {
++                if sync_text_input {
 +                    super::text_input::invalidate_context();
++                    super::text_input::refresh_context(&input_handler);
                  }
 -                callback(event)
 +                result
@@ -415,18 +860,25 @@ diff --git a/src/android/window.rs b/src/android/window.rs
 diff --git a/src/android/host.rs b/src/android/host.rs
 --- a/src/android/host.rs
 +++ b/src/android/host.rs
-@@ -757,6 +757,7 @@
+@@ -757,10 +757,14 @@ pub fn key(key_code: i32, action: i32, meta_state: i32) {
  pub fn ime_event(session: u64, kind: i32, text: String, start: usize, end: usize) {
      super::text_input::enqueue(super::text_input::ImeEvent {
          session,
 +        sequence: None,
++        revision: None,
          kind,
          text,
          start,
+         end,
++        selection: 0..0,
++        marked: None,
+     });
+ }
+
 diff --git a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputActivity.java b/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputActivity.java
 --- a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputActivity.java
 +++ b/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputActivity.java
-@@ -2,18 +2,25 @@
+@@ -2,18 +2,26 @@ package dev.gpui.mobile;
 
  import android.app.NativeActivity;
  import android.content.pm.PackageManager;
@@ -436,13 +888,14 @@ diff --git a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputA
  import android.text.InputType;
  import android.text.Selection;
 +import android.text.SpannableStringBuilder;
-+import android.text.TextUtils;
  import android.text.TextWatcher;
  import android.view.KeyEvent;
  import android.view.ViewGroup;
 +import android.view.WindowInsets;
  import android.view.inputmethod.BaseInputConnection;
  import android.view.inputmethod.EditorInfo;
++import android.view.inputmethod.ExtractedText;
++import android.view.inputmethod.ExtractedTextRequest;
  import android.view.inputmethod.InputConnection;
  import android.view.inputmethod.InputConnectionWrapper;
 +import android.view.inputmethod.InputContentInfo;
@@ -452,7 +905,7 @@ diff --git a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputA
  import android.widget.EditText;
 
  /** NativeActivity with a UI-thread InputConnection for multistage IMEs. */
-@@ -58,6 +65,17 @@
+@@ -58,6 +66,17 @@ public class GpuiInputActivity extends NativeActivity {
          });
      }
 
@@ -470,21 +923,22 @@ diff --git a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputA
      public void gpuiHideKeyboard(long session) {
          runOnUiThread(() -> {
              if (input == null) return;
-@@ -76,8 +94,46 @@
+@@ -76,8 +95,65 @@ public class GpuiInputActivity extends NativeActivity {
          });
      }
 
-+    public void gpuiSetImeContext(long session, long sequence, int start, int end,
-+            String before, String after) {
++    public void gpuiSetImeContext(long session, long sequence, long revision, int start, int end,
++            int markedStart, int markedEnd, String text) {
 +        runOnUiThread(() -> {
-+            if (input != null && imeImageTarget() != 0
-+                    && session == input.session && sequence == input.editSequence) {
-+                input.contextStart = start;
-+                input.contextEnd = end;
-+                input.before = before;
-+                input.after = after;
-+                input.reportComposerSelection();
-+            }
++            InputProxy proxy = input;
++            if (proxy == null || session != proxy.session || sequence != proxy.editSequence) return;
++            Runnable update = () -> {
++                if (session == proxy.session && sequence == proxy.editSequence) {
++                    proxy.setContext(revision, start, end, markedStart, markedEnd, text);
++                }
++            };
++            if (proxy.depth == 0) update.run();
++            else proxy.pendingContext = update;
 +        });
 +    }
 +
@@ -498,26 +952,44 @@ diff --git a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputA
 +
 +    protected final void refreshImeContentTypes() {
 +        if (input != null && input.hasFocus()) {
-+            input.clearContext();
 +            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).restartInput(input);
 +        }
 +    }
 +
++    protected final void flushImeEdits() {
++        if (input != null && input.depth > 0) {
++            int depth = input.depth;
++            input.depth = 1;
++            input.endEdit(input.editorBuffer, true);
++            input.depth = depth;
++        }
++    }
++
      private final class InputProxy extends EditText {
-+        private static final int CONTEXT_LENGTH = 256;
++        private static final int EDIT_STATE = 6;
++
          private long session;
 +        private long editSequence;
-+        private String before = "";
-+        private String after = "";
-+        private int contextStart;
-+        private int contextEnd;
-+        // A detached composing buffer cannot report the hidden EditText's
-+        // local selection changes to the keyboard.
-+        private final Editable composition = new SpannableStringBuilder();
++        private long contextRevision = -1;
++        private long connectionId;
++        private Runnable pendingContext;
++        private ExtractedTextRequest extractRequest;
++        private boolean contextReady;
++        private String previousText = "";
++        private int previousStart;
++        private int previousEnd;
++        private int previousMarkedStart = -1;
++        private int previousMarkedEnd = -1;
++        private final Editable editorBuffer = new SpannableStringBuilder();
++        private final BaseInputConnection composerConnection = new BaseInputConnection(this, true) {
++            @Override public Editable getEditable() {
++                return editorBuffer;
++            }
++        };
          private int depth;
          private boolean marked;
 
-@@ -89,116 +145,264 @@
+@@ -89,121 +165,362 @@ public class GpuiInputActivity extends NativeActivity {
                  public void afterTextChanged(Editable text) {
                      // Hardware keyboards edit the widget directly, outside its
                      // InputConnection. IME mutations are batched by depth below.
@@ -528,6 +1000,10 @@ diff --git a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputA
          }
 
          @Override public boolean onKeyDown(int code, KeyEvent event) {
++            if (code == KeyEvent.KEYCODE_DEL && contextReady) {
++                backspace();
++                return true;
++            }
              if (code == KeyEvent.KEYCODE_DEL && getText().length() == 0 && !marked) {
 -                nativeIme(session, 3, "", 1, 0);
 +                emitEdit(3, "", 1, 0);
@@ -537,53 +1013,139 @@ diff --git a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputA
          }
 
 +        private void emitEdit(int kind, String text, int start, int end) {
-+            nativeIme(session, ++editSequence, kind, text, start, end);
++            emitEdit(kind, text, start, end, 0, 0);
 +        }
 +
-+        private String lastCharacters(String text, int count) {
-+            int start = Math.max(0, text.length() - Math.max(0, count));
-+            if (start < text.length() && Character.isLowSurrogate(text.charAt(start))) start++;
-+            return text.substring(start);
-+        }
-+
-+        private String firstCharacters(String text, int count) {
-+            int end = Math.min(text.length(), Math.max(0, count));
-+            if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) end--;
-+            return text.substring(0, end);
++        private void emitEdit(int kind, String text, int start, int end, int selStart, int selEnd) {
++            nativeIme(session, ++editSequence, contextRevision, kind, text, start, end, selStart, selEnd, -1, -1);
 +        }
 +
 +        private void clearContext() {
-+            before = "";
-+            after = "";
-+            contextStart = 0;
-+            contextEnd = 0;
++            contextReady = false;
++            extractRequest = null;
++            pendingContext = null;
++            BaseInputConnection.removeComposingSpans(editorBuffer);
++            editorBuffer.clear();
++            Selection.setSelection(editorBuffer, 0);
++            rememberContext("");
++        }
++
++        private void setContext(long revision, int start, int end,
++                int markedStart, int markedEnd, String text) {
++            if (start < 0 || end < 0 || start > text.length() || end > text.length()) return;
++            boolean externalChange = contextReady && revision != contextRevision;
++            boolean textChanged = !text.contentEquals(editorBuffer);
++            boolean compositionChanged = previousMarkedStart != markedStart || previousMarkedEnd != markedEnd;
++            boolean hadComposition = previousMarkedStart >= 0;
++            contextReady = true;
++            contextRevision = revision;
++            if (textChanged || compositionChanged) {
++                BaseInputConnection.removeComposingSpans(editorBuffer);
++                if (textChanged) editorBuffer.replace(0, editorBuffer.length(), text);
++                if (markedStart >= 0 && markedEnd <= text.length() && markedStart < markedEnd) {
++                    composerConnection.setComposingRegion(markedStart, markedEnd);
++                }
++            }
++            Selection.setSelection(editorBuffer, start, end);
++            rememberContext(text);
++            reportComposerSelection();
++            if (externalChange && (textChanged || compositionChanged) && hasFocus()) {
++                InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
++                if (Build.VERSION.SDK_INT >= 33) {
++                    imm.invalidateInput(this);
++                } else if (hadComposition || textChanged) {
++                    imm.restartInput(this);
++                }
++            }
++        }
++
++        private void rememberContext(String text) {
++            previousText = text;
++            previousStart = Selection.getSelectionStart(editorBuffer);
++            previousEnd = Selection.getSelectionEnd(editorBuffer);
++            previousMarkedStart = BaseInputConnection.getComposingSpanStart(editorBuffer);
++            previousMarkedEnd = BaseInputConnection.getComposingSpanEnd(editorBuffer);
++            marked = previousMarkedStart >= 0;
++        }
++
++        private ExtractedText extractedText() {
++            ExtractedText text = new ExtractedText();
++            text.text = editorBuffer.toString();
++            text.partialStartOffset = -1;
++            text.partialEndOffset = -1;
++            text.selectionStart = Selection.getSelectionStart(editorBuffer);
++            text.selectionEnd = Selection.getSelectionEnd(editorBuffer);
++            return text;
 +        }
 +
 +        private void reportComposerSelection() {
-+            if (!hasFocus() || imeImageTarget() == 0) return;
++            if (!hasFocus() || !contextReady) return;
 +            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-+            int start = contextStart;
-+            int end = contextEnd;
-+            int composingStart = BaseInputConnection.getComposingSpanStart(composition);
-+            int composingEnd = BaseInputConnection.getComposingSpanEnd(composition);
-+            if (composingStart >= 0 && composingEnd >= 0) {
-+                start += Math.max(0, Selection.getSelectionStart(composition));
-+                end = contextStart + Math.max(0, Selection.getSelectionEnd(composition));
-+                composingStart += contextStart;
-+                composingEnd += contextStart;
++            imm.updateSelection(this, previousStart, previousEnd, previousMarkedStart, previousMarkedEnd);
++            if (extractRequest != null) {
++                imm.updateExtractedText(this, extractRequest.token, extractedText());
 +            }
-+            imm.updateSelection(this, start, end, composingStart, composingEnd);
++        }
++
++        private void publishEditorEdit() {
++            String text = editorBuffer.toString();
++            int start = Selection.getSelectionStart(editorBuffer);
++            int end = Selection.getSelectionEnd(editorBuffer);
++            int markStart = BaseInputConnection.getComposingSpanStart(editorBuffer);
++            int markEnd = BaseInputConnection.getComposingSpanEnd(editorBuffer);
++            ImeTextEdit edit = ImeTextEdit.between(previousText, text);
++            boolean selectionChanged = start != previousStart || end != previousEnd;
++            boolean markChanged = markStart != previousMarkedStart || markEnd != previousMarkedEnd;
++            if (edit == null && !selectionChanged && !markChanged) return;
++            nativeIme(session, ++editSequence, contextRevision, EDIT_STATE,
++                    edit == null ? "" : text.substring(edit.start(), edit.newEnd()),
++                    edit == null ? -1 : edit.start(), edit == null ? -1 : edit.oldEnd(),
++                    start, end, markStart, markEnd);
++            rememberContext(text);
++            reportComposerSelection();
++        }
++
++        private void backspace() {
++            int start = Selection.getSelectionStart(editorBuffer);
++            int end = Selection.getSelectionEnd(editorBuffer);
++            int left = ImeTextEdit.backspaceStart(editorBuffer, start, end);
++            int right = Math.max(start, end);
++            if (left == right) return;
++            depth++;
++            try {
++                editorBuffer.delete(left, right);
++                if (BaseInputConnection.getComposingSpanStart(editorBuffer)
++                        == BaseInputConnection.getComposingSpanEnd(editorBuffer)) {
++                    BaseInputConnection.removeComposingSpans(editorBuffer);
++                }
++                Selection.setSelection(editorBuffer, left);
++            } finally {
++                endEdit(editorBuffer, true);
++            }
++        }
++
++        private void moveCaret(boolean right) {
++            int start = Selection.getSelectionStart(editorBuffer);
++            int end = Selection.getSelectionEnd(editorBuffer);
++            int next = right ? Math.max(start, end) : Math.min(start, end);
++            if (start == end && (right ? next < editorBuffer.length() : next > 0)) {
++                next = Character.offsetByCodePoints(editorBuffer, next, right ? 1 : -1);
++            }
++            depth++;
++            try {
++                Selection.setSelection(editorBuffer, next);
++            } finally {
++                endEdit(editorBuffer, true);
++            }
 +        }
 +
          void reset(long nextSession) {
              depth++;
              getText().clear();
-+            BaseInputConnection.removeComposingSpans(composition);
-+            composition.clear();
-+            Selection.setSelection(composition, 0);
              marked = false;
              session = nextSession;
 +            editSequence = 0;
++            contextRevision = -1;
 +            clearContext();
              depth = 0;
          }
@@ -592,28 +1154,41 @@ diff --git a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputA
 +        private void endEdit(Editable text, boolean composer) {
              if (--depth != 0) return;
 -            Editable text = getText();
-             boolean composing = BaseInputConnection.getComposingSpanStart(text) >= 0;
-             if (composing || marked || text.length() > 0) {
+-            boolean composing = BaseInputConnection.getComposingSpanStart(text) >= 0;
+-            if (composing || marked || text.length() > 0) {
 -                nativeIme(session, composing ? 0 : 1, text.toString(),
-+                String edit = text.toString();
-+                emitEdit(composing ? 0 : 1, edit,
-                         Math.max(0, Selection.getSelectionStart(text)),
-                         Math.max(0, Selection.getSelectionEnd(text)));
-                 marked = composing;
-                 if (!composing) {
-+                    // Answer immediate IME queries while GPUI applies this edit.
-+                    if (composer) {
-+                        before = lastCharacters(before + edit, CONTEXT_LENGTH);
-+                        contextStart += edit.length();
-+                        contextEnd = contextStart;
+-                        Math.max(0, Selection.getSelectionStart(text)),
+-                        Math.max(0, Selection.getSelectionEnd(text)));
+-                marked = composing;
+-                if (!composing) {
+-                    depth++;
+-                    text.clear();
+-                    depth--;
++            try {
++                if (composer && contextReady) {
++                    publishEditorEdit();
++                    return;
++                }
++                boolean composing = BaseInputConnection.getComposingSpanStart(text) >= 0;
++                if (composing || marked || text.length() > 0) {
++                    emitEdit(composing ? 0 : 1, text.toString(),
++                            Math.max(0, Selection.getSelectionStart(text)),
++                            Math.max(0, Selection.getSelectionEnd(text)));
++                    marked = composing;
++                    if (!composing) {
++                        depth++;
++                        text.clear();
++                        Selection.setSelection(text, 0);
++                        depth--;
 +                    }
-                     depth++;
-                     text.clear();
-+                    Selection.setSelection(text, 0);
-                     depth--;
++                }
++            } finally {
++                if (pendingContext != null) {
++                    Runnable update = pendingContext;
++                    pendingContext = null;
++                    update.run();
                  }
              }
-+            if (composer) reportComposerSelection();
          }
 
          @Override public boolean onKeyPreIme(int code, KeyEvent event) {
@@ -627,65 +1202,65 @@ diff --git a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputA
          @Override public InputConnection onCreateInputConnection(EditorInfo info) {
 -            InputConnection connection = super.onCreateInputConnection(info);
 -            if (connection == null) return null;
-+            InputConnection original = super.onCreateInputConnection(info);
-+            if (original == null) return null;
++            if (super.onCreateInputConnection(info) == null) return null;
              final long connectionSession = session;
+-            return new InputConnectionWrapper(connection, false) {
++            final long connection = ++connectionId;
 +            final long imageTarget = imeImageTarget();
-+            final boolean composer = imageTarget != 0;
-+            final Editable buffer = composer ? composition : getText();
-+            InputConnection connection = original;
-+            if (composer) {
-+                info.contentMimeTypes = new String[] {"image/*"};
-+                if (android.os.Build.VERSION.SDK_INT >= 30 && contextStart == contextEnd) {
-+                    info.initialSelStart = contextStart;
-+                    info.initialSelEnd = contextEnd;
-+                    info.setInitialSurroundingSubText(before + after, Math.max(0, contextStart - before.length()));
-+                }
-+                connection = new BaseInputConnection(this, true) {
-+                    @Override public Editable getEditable() {
-+                        return buffer;
-+                    }
-+                };
++            final Editable buffer = editorBuffer;
++            extractRequest = null;
++            if (depth != 0) {
++                depth = 1;
++                endEdit(buffer, true);
 +            }
-             return new InputConnectionWrapper(connection, false) {
++            if (imageTarget != 0) info.contentMimeTypes = new String[] {"image/*"};
++            if (contextReady) {
++                info.initialSelStart = Selection.getSelectionStart(buffer);
++                info.initialSelEnd = Selection.getSelectionEnd(buffer);
++                if (Build.VERSION.SDK_INT >= 30) info.setInitialSurroundingText(buffer);
++            }
++            return new InputConnectionWrapper(composerConnection, false) {
++                private boolean active() {
++                    return connectionSession == session && connection == connectionId;
++                }
++
++                @Override public void closeConnection() {
++                    if (!active()) return;
++                    depth = 1;
++                    try { super.closeConnection(); }
++                    finally { endEdit(buffer, true); }
++                }
++
 +                @Override public boolean commitContent(InputContentInfo content, int flags, Bundle opts) {
-+                    return connectionSession == session && imageTarget != 0
-+                            && imageTarget == imeImageTarget()
++                    return active() && imageTarget != 0 && imageTarget == imeImageTarget()
 +                            && receiveImeImage(imageTarget, content, flags);
 +                }
++
 +                @Override public CharSequence getTextBeforeCursor(int length, int flags) {
-+                    if (connectionSession != session) return null;
-+                    CharSequence composing = super.getTextBeforeCursor(length, flags);
-+                    if (imageTarget == 0 || imageTarget != imeImageTarget()) return composing;
-+                    return lastCharacters(before + (composing == null ? "" : composing), length);
++                    return active() ? super.getTextBeforeCursor(length, flags) : null;
 +                }
 +
 +                @Override public CharSequence getTextAfterCursor(int length, int flags) {
-+                    if (connectionSession != session) return null;
-+                    CharSequence composing = super.getTextAfterCursor(length, flags);
-+                    if (imageTarget == 0 || imageTarget != imeImageTarget()) return composing;
-+                    return firstCharacters((composing == null ? "" : composing.toString()) + after, length);
++                    return active() ? super.getTextAfterCursor(length, flags) : null;
++                }
++
++                @Override public CharSequence getSelectedText(int flags) {
++                    return active() ? super.getSelectedText(flags) : null;
 +                }
 +
 +                @android.annotation.TargetApi(31)
 +                @Override public SurroundingText getSurroundingText(int beforeLength, int afterLength, int flags) {
-+                    if (connectionSession != session) return null;
-+                    if (imageTarget == 0 || imageTarget != imeImageTarget()) {
-+                        return super.getSurroundingText(beforeLength, afterLength, flags);
-+                    }
-+                    CharSequence left = getTextBeforeCursor(beforeLength, flags);
-+                    CharSequence right = getTextAfterCursor(afterLength, flags);
-+                    CharSequence selected = super.getSelectedText(flags);
-+                    if (selected == null) selected = "";
-+                    return new SurroundingText(left.toString() + selected + right,
-+                            left.length(), left.length() + selected.length(), -1);
++                    return active() ? super.getSurroundingText(beforeLength, afterLength, flags) : null;
++                }
++
++                @Override public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
++                    if (!active()) return null;
++                    extractRequest = (flags & GET_EXTRACTED_TEXT_MONITOR) != 0 ? request : null;
++                    return extractedText();
 +                }
 +
 +                @Override public int getCursorCapsMode(int modes) {
-+                    if (connectionSession != session) return 0;
-+                    if (!composer) return super.getCursorCapsMode(modes);
-+                    CharSequence preceding = getTextBeforeCursor(CONTEXT_LENGTH, 0);
-+                    return TextUtils.getCapsMode(preceding, preceding.length(), modes);
++                    return active() ? super.getCursorCapsMode(modes) : 0;
 +                }
 +
 +                @android.annotation.TargetApi(33)
@@ -706,106 +1281,127 @@ diff --git a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputA
 +                @android.annotation.TargetApi(34)
 +                @Override public boolean replaceText(int start, int end, CharSequence text,
 +                        int cursor, TextAttribute attr) {
-+                    if (connectionSession != session) return false;
-+                    if (composer) {
-+                        start -= contextStart;
-+                        end -= contextStart;
-+                        if (start < 0 || end < 0 || start > buffer.length() || end > buffer.length()) return false;
-+                    }
++                    if (!active()) return false;
 +                    depth++;
 +                    try { return super.replaceText(start, end, text, cursor, attr); }
-+                    finally { endEdit(buffer, composer); }
++                    finally { endEdit(buffer, true); }
 +                }
 +
                  @Override public boolean beginBatchEdit() {
-                     if (connectionSession != session) return false;
+-                    if (connectionSession != session) return false;
++                    if (!active()) return false;
                      depth++;
 -                    return super.beginBatchEdit();
-+                    return composer || super.beginBatchEdit();
++                    return true;
                  }
                  @Override public boolean endBatchEdit() {
-                     if (connectionSession != session) return false;
+-                    if (connectionSession != session) return false;
 -                    boolean result = super.endBatchEdit();
 -                    if (depth > 0) endEdit();
-+                    boolean result = composer || super.endBatchEdit();
-+                    if (depth > 0) endEdit(buffer, composer);
-                     return result;
+-                    return result;
++                    if (!active()) return false;
++                    if (depth > 0) endEdit(buffer, true);
++                    return depth > 0;
                  }
                  @Override public boolean setComposingText(CharSequence text, int cursor) {
-                     if (connectionSession != session) return false;
+-                    if (connectionSession != session) return false;
++                    if (!active()) return false;
                      depth++;
                      try { return super.setComposingText(text, cursor); }
 -                    finally { endEdit(); }
-+                    finally { endEdit(buffer, composer); }
++                    finally { endEdit(buffer, true); }
                  }
                  @Override public boolean setComposingRegion(int start, int end) {
-                     if (connectionSession != session) return false;
-+                    if (composer) {
-+                        start -= contextStart;
-+                        end -= contextStart;
-+                        if (start < 0 || end < 0 || start > buffer.length() || end > buffer.length()) return false;
-+                    }
+-                    if (connectionSession != session) return false;
++                    if (!active()) return false;
                      depth++;
                      try { return super.setComposingRegion(start, end); }
 -                    finally { endEdit(); }
-+                    finally { endEdit(buffer, composer); }
++                    finally { endEdit(buffer, true); }
                  }
                  @Override public boolean finishComposingText() {
-                     if (connectionSession != session) return false;
+-                    if (connectionSession != session) return false;
++                    if (!active()) return false;
                      depth++;
                      try { return super.finishComposingText(); }
 -                    finally { endEdit(); }
-+                    finally { endEdit(buffer, composer); }
++                    finally { endEdit(buffer, true); }
                  }
                  @Override public boolean commitText(CharSequence text, int cursor) {
-                     if (connectionSession != session) return false;
+-                    if (connectionSession != session) return false;
++                    if (!active()) return false;
                      depth++;
                      try { return super.commitText(text, cursor); }
 -                    finally { endEdit(); }
-+                    finally { endEdit(buffer, composer); }
++                    finally { endEdit(buffer, true); }
                  }
                  @Override public boolean setSelection(int start, int end) {
-                     if (connectionSession != session) return false;
-+                    if (composer) {
-+                        start -= contextStart;
-+                        end -= contextStart;
-+                        if (start < 0 || end < 0 || start > buffer.length() || end > buffer.length()) return false;
-+                    }
+-                    if (connectionSession != session) return false;
++                    if (!active()) return false;
                      depth++;
                      try { return super.setSelection(start, end); }
 -                    finally { endEdit(); }
-+                    finally { endEdit(buffer, composer); }
++                    finally { endEdit(buffer, true); }
                  }
                  @Override public boolean deleteSurroundingText(int before, int after) {
-                     if (connectionSession != session) return false;
+-                    if (connectionSession != session) return false;
 -                    if (getText().length() == 0 && !marked) {
 -                        nativeIme(session, 2, "", before, after);
-+                    if (buffer.length() == 0 && !marked) {
++                    if (!active()) return false;
++                    if (!contextReady && buffer.length() == 0 && !marked) {
 +                        emitEdit(2, "", before, after);
                          return true;
                      }
                      depth++;
                      try { return super.deleteSurroundingText(before, after); }
 -                    finally { endEdit(); }
-+                    finally { endEdit(buffer, composer); }
++                    finally { endEdit(buffer, true); }
                  }
                  @Override public boolean deleteSurroundingTextInCodePoints(int before, int after) {
-                     if (connectionSession != session) return false;
+-                    if (connectionSession != session) return false;
 -                    if (getText().length() == 0 && !marked) {
 -                        nativeIme(session, 3, "", before, after);
-+                    if (buffer.length() == 0 && !marked) {
++                    if (!active()) return false;
++                    if (!contextReady && buffer.length() == 0 && !marked) {
 +                        emitEdit(3, "", before, after);
                          return true;
                      }
                      depth++;
                      try { return super.deleteSurroundingTextInCodePoints(before, after); }
 -                    finally { endEdit(); }
-+                    finally { endEdit(buffer, composer); }
++                    finally { endEdit(buffer, true); }
++                }
++                @Override public boolean performContextMenuAction(int id) {
++                    if (!active()) return false;
++                    if (id == android.R.id.selectAll) return setSelection(0, buffer.length());
++                    return super.performContextMenuAction(id);
                  }
                  @Override public boolean sendKeyEvent(KeyEvent event) {
-                     if (connectionSession != session) return false;
-@@ -216,7 +420,7 @@
-                     if (connectionSession != session) return false;
+-                    if (connectionSession != session) return false;
++                    if (!active()) return false;
++                    if (contextReady && marked && event.hasNoModifiers()
++                            && (event.getKeyCode() == KeyEvent.KEYCODE_DPAD_LEFT
++                                || event.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT)) {
++                        if (event.getAction() == KeyEvent.ACTION_DOWN) {
++                            moveCaret(event.getKeyCode() == KeyEvent.KEYCODE_DPAD_RIGHT);
++                        }
++                        return true;
++                    }
+                     if (event.getKeyCode() == KeyEvent.KEYCODE_DEL) {
+-                        if (event.getAction() == KeyEvent.ACTION_DOWN) deleteSurroundingText(1, 0);
++                        if (event.getAction() == KeyEvent.ACTION_DOWN) {
++                            if (contextReady || buffer.length() > 0) backspace();
++                            else emitEdit(3, "", 1, 0);
++                        }
+                         return true;
+                     }
+                     if (event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
+@@ -213,10 +530,10 @@ public class GpuiInputActivity extends NativeActivity {
+                     return super.sendKeyEvent(event);
+                 }
+                 @Override public boolean performEditorAction(int action) {
+-                    if (connectionSession != session) return false;
++                    if (!active()) return false;
                      if (action == EditorInfo.IME_ACTION_DONE) {
                          finishComposingText();
 -                        nativeIme(session, 4, "", 0, 0);
@@ -813,11 +1409,11 @@ diff --git a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputA
                          return true;
                      }
                      return commitText("\n", 1);
-@@ -225,5 +429,6 @@
+@@ -225,5 +542,6 @@ public class GpuiInputActivity extends NativeActivity {
          }
      }
 
 -    private static native void nativeIme(long session, int kind, String text, int start, int end);
-+    private static native void nativeIme(long session, long sequence, int kind, String text,
-+            int start, int end);
++    private static native void nativeIme(long session, long sequence, long revision, int kind, String text,
++            int start, int end, int selectionStart, int selectionEnd, int markedStart, int markedEnd);
  }

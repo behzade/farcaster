@@ -145,6 +145,8 @@ impl SessionScreen {
 
         let draft_sub = cx.subscribe(&composer, |this, _, event, cx| match event {
             InputEvent::Change => {
+                #[cfg(target_os = "android")]
+                crate::platform::android::refresh_ime_context();
                 this.save(cx);
                 cx.notify();
             }
@@ -166,12 +168,16 @@ impl SessionScreen {
         });
         let search_sub = cx.subscribe(&sidebar_search, |screen, _, event, cx| {
             if matches!(event, InputEvent::Change) {
+                #[cfg(target_os = "android")]
+                crate::platform::android::refresh_ime_context();
                 screen.refresh_catalog(false, cx);
                 cx.notify();
             }
         });
         let pairing_sub = cx.subscribe(&pairing_input, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
+                #[cfg(target_os = "android")]
+                crate::platform::android::refresh_ime_context();
                 this.pairing_error = None;
                 cx.notify();
             }
@@ -446,6 +452,10 @@ impl SessionScreen {
     }
 
     pub(crate) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "android")]
+        if self.composer_focused {
+            crate::platform::android::reset_composer_ime();
+        }
         self.draft_attachment = None;
         self.composer.update(cx, |input, cx| {
             input.set_value("", window, cx);

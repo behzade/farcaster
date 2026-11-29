@@ -9,6 +9,14 @@ use crate::app::SessionScreen;
 use crate::views::assets::{MobileAssets, load_fonts};
 use crate::views::theme::{MobileTheme, default_theme, rgba_to_rgb24};
 
+pub(crate) fn reset_composer_ime() {
+    jni::reset_keyboard_composition();
+}
+
+pub(crate) fn refresh_ime_context() {
+    jni::refresh_ime_context();
+}
+
 static WINDOW_INSETS: LazyLock<(
     async_channel::Sender<Edges<i32>>,
     async_channel::Receiver<Edges<i32>>,

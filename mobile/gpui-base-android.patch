@@ -1,0 +1,27 @@
+--- a/src/input/base/state.rs
++++ b/src/input/base/state.rs
+@@ -4462,6 +4462,24 @@
+         })
+     }
+
++    fn set_selected_text_range(
++        &mut self,
++        range: Range<usize>,
++        _window: &mut Window,
++        cx: &mut Context<Self>,
++    ) {
++        // Android supplies anchor and focus in that order, independently
++        // of the composing span. A right-to-left selection uses a descending range.
++        let reversed = range.start > range.end;
++        let ordered = range.start.min(range.end)..range.start.max(range.end);
++        let bytes = self.range_from_utf16(&ordered);
++        self.selections.remove_all_but_active();
++        self.set_selection(bytes.start, bytes.end);
++        self.active_selection_mut().reversed = reversed;
++        self.update_preferred_column();
++        cx.notify();
++    }
++
+     fn marked_text_range(
+         &self,
+         _window: &mut Window,
