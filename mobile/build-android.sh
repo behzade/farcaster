@@ -4,6 +4,7 @@ set -euo pipefail
 # Build a debug-signed ARM64 APK with optimized Rust 1.98 (aarch64-linux-android),
 # an Android NDK (r28+), Android SDK 36, and Gradle 8.13+ on JDK 17+.
 # Set ANDROID_NDK_HOME and, if Gradle is outside PATH, GRADLE.
+# Set APK_BUILD_TYPE=release to build the unsigned release APK.
 mobile_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_dir=$(dirname -- "$mobile_dir")
 cd "$repo_dir"
@@ -11,6 +12,11 @@ cd "$repo_dir"
 : "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to the Android NDK directory}"
 gradle=${GRADLE:-gradle}
 command -v "$gradle" >/dev/null
+case "${APK_BUILD_TYPE:-debug}" in
+    debug) assemble=assembleDebug ;;
+    release) assemble=assembleRelease ;;
+    *) echo 'APK_BUILD_TYPE must be debug or release.' >&2; exit 1 ;;
+esac
 
 case "$(uname -s)-$(uname -m)" in
     Darwin-*) ndk_host=darwin-x86_64 ;;
@@ -85,4 +91,4 @@ mkdir -p "$native_libs/arm64-v8a"
     "$CARGO_TARGET_DIR/$target/release/libfarcaster_mobile.so"
 
 "$gradle" --project-dir "$mobile_dir/android" \
-    "-PgpuiJava=$gpui_java" "-PnativeLibs=$native_libs" assembleDebug "$@"
+    "-PgpuiJava=$gpui_java" "-PnativeLibs=$native_libs" "$assemble" "$@"

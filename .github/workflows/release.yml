@@ -66,10 +66,102 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  android:
+    name: Android arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ANDROID_NDK_VERSION: "28.2.13676358"
+      ANDROID_BUILD_TOOLS_VERSION: "36.0.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.0
+          targets: aarch64-linux-android
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Test Android text edit ranges
+        run: |
+          classes=$(mktemp -d "$RUNNER_TEMP/farcaster-ime.XXXXXX")
+          javac --release 17 -encoding UTF-8 -d "$classes" \
+            mobile/android/src/{main,test}/java/dev/gpui/mobile/ImeTextEdit*.java
+          java -cp "$classes" dev.gpui.mobile.ImeTextEditTest
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;$ANDROID_BUILD_TOOLS_VERSION" \
+            "ndk;$ANDROID_NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        env:
+          APK_BUILD_TYPE: release
+        run: |
+          version_code=$(python3 - <<'PY'
+          import os, tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+          if os.environ["GITHUB_REF_NAME"] != f"v{version}":
+              raise SystemExit("Release tag must match the desktop Cargo version.")
+          # Stable and prerelease tags share a sequence. Reruns keep their code.
+          code = 10_000 + int(os.environ["GITHUB_RUN_NUMBER"])
+          if code > 2_100_000_000:
+              raise SystemExit("Version is outside Android's versionCode range.")
+          print(code)
+          PY
+          )
+          bash mobile/build-android.sh "-PapkVersionName=${GITHUB_REF_NAME#v}" "-PapkVersionCode=$version_code"
+
+      - name: Sign and verify APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          : "${ANDROID_KEYSTORE_BASE64:?Set ANDROID_KEYSTORE_BASE64 for Android releases}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Set ANDROID_KEYSTORE_PASSWORD for Android releases}"
+          : "${ANDROID_KEY_ALIAS:?Set ANDROID_KEY_ALIAS for Android releases}"
+          : "${ANDROID_KEY_PASSWORD:?Set ANDROID_KEY_PASSWORD for Android releases}"
+          keystore=$(mktemp "$RUNNER_TEMP/farcaster-keystore.XXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          apksigner="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/apksigner"
+          mkdir -p dist
+          apk="dist/Farcaster-${GITHUB_REF_NAME}-android-arm64.apk"
+          unsigned=(mobile/android/build/outputs/apk/release/*-unsigned.apk)
+          if [ "${#unsigned[@]}" -ne 1 ] || [ ! -f "${unsigned[0]}" ]; then
+            echo 'Expected exactly one unsigned Android release APK.' >&2
+            exit 1
+          fi
+          "$apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$apk" "${unsigned[0]}"
+          "$apksigner" verify "$apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android-arm64
+          path: dist/*.apk
+          if-no-files-found: error
+
   draft:
     name: Prepare draft release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, macos]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+      && needs.linux.result == 'success' && needs.macos.result == 'success' }}
+    needs: [linux, macos, android]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -79,6 +171,10 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
+
+      - name: Report missing Android asset
+        if: needs.android.result != 'success'
+        run: echo "::warning::The Android job did not produce a signed APK. Drafting the desktop release with the available assets."
 
       - name: Create draft release and upload assets
         env:
@@ -94,7 +190,12 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" dist/* \
               --repo "$GITHUB_REPOSITORY" --clobber
           else
+            release_flags=()
+            if [[ "${GITHUB_REF_NAME%%+*}" == *-* ]]; then
+              release_flags+=(--prerelease)
+            fi
             gh release create "$GITHUB_REF_NAME" dist/* \
               --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --draft \
+              "${release_flags[@]}" \
               --title "Farcaster $GITHUB_REF_NAME"
           fi
