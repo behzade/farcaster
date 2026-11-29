@@ -194,6 +194,7 @@ impl ConversationState {
             .as_ref()
             .is_some_and(|item| Arc::ptr_eq(item, &entry.item));
         let item = Arc::make_mut(&mut entry.item);
+        item.submission_id = Some(id.to_owned());
         item.label = if entry.accepted {
             String::new()
         } else {

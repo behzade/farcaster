@@ -351,6 +351,7 @@ impl ConversationState {
             tool_details: None,
             tool_review: None,
             invocation: None,
+            submission_id: None,
         });
         if content_existed {
             self.items.set(live.start + position, projected);
@@ -408,9 +409,14 @@ impl ConversationState {
         if finalizes_user
             && let Some(optimistic) = self.optimistic_user.as_ref()
             && let Some(final_user) = final_items
-                .iter()
+                .iter_mut()
                 .find(|item| item.kind == TranscriptKind::User)
         {
+            if final_user.submission_id.is_none() && optimistic.submission_id.is_some() {
+                Arc::make_mut(final_user)
+                    .submission_id
+                    .clone_from(&optimistic.submission_id);
+            }
             for submitted in self.submitted_users.values_mut() {
                 if Arc::ptr_eq(&submitted.item, optimistic) {
                     submitted.item = final_user.clone();
@@ -478,6 +484,7 @@ impl ConversationState {
             tool_details: None,
             tool_review: None,
             invocation: None,
+            submission_id: None,
         }));
         index
     }

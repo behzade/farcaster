@@ -38,6 +38,7 @@ fn item(text: &str) -> TranscriptItem {
         tool_details: None,
         tool_review: None,
         invocation: None,
+        submission_id: None,
     }
 }
 

@@ -173,6 +173,7 @@ pub(super) fn peer_transcript_item(peer: PeerMessage) -> TranscriptItem {
         tool_details: None,
         tool_review: None,
         invocation: None,
+        submission_id: None,
     }
 }
 
@@ -250,6 +251,7 @@ pub(super) fn project_message_items(message: &Value) -> Vec<TranscriptItem> {
                             }),
                             tool_review: None,
                             invocation: None,
+                            submission_id: None,
                         })
                     })
                     .collect()
@@ -355,6 +357,14 @@ pub(super) fn project_message_items(message: &Value) -> Vec<TranscriptItem> {
         tool_details: None,
         tool_review: None,
         invocation,
+        submission_id: (kind == TranscriptKind::User)
+            .then(|| {
+                message
+                    .get("submissionId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .flatten(),
     }]
 }
 
@@ -607,5 +617,6 @@ fn model_error_item(text: String) -> TranscriptItem {
         tool_details: None,
         tool_review: None,
         invocation: None,
+        submission_id: None,
     }
 }

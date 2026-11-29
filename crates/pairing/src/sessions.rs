@@ -1,0 +1,543 @@
+//! Session requests between already-paired devices. The serving app decides
+//! which device IDs can read or send to each session.
+
+use std::{
+    future::Future,
+    hash::{DefaultHasher, Hash, Hasher},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    sync::Arc,
+    time::Duration,
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use farcaster_conversation::{TranscriptItem, TranscriptKind};
+use iroh::{
+    EndpointAddr,
+    endpoint::{Connection, IncomingAddr},
+};
+use serde::{Deserialize, Serialize};
+use tokio::{sync::Semaphore, time::timeout};
+
+use crate::{DeviceId, DeviceKey, Error, IO_TIMEOUT, Peer, bind_endpoint, is_lan};
+
+pub const PAIRING_PORT: u16 = 7433;
+pub const SESSION_PORT: u16 = 7434;
+pub const CATALOG_PAGE_SIZE: usize = 100;
+pub const TRANSCRIPT_PAGE_SIZE: usize = 80;
+pub const MAX_PROMPT_BYTES: usize = 32 * 1024;
+const MAX_REQUEST_BYTES: usize = 256 * 1024;
+pub const MAX_IMAGE_BYTES: usize = 768 * 1024;
+pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+pub const ATTACHED_IMAGE_LABEL: &str = "Attached image";
+const MAX_IMAGE_DATA_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
+const MAX_FILE_DATA_BYTES: usize = MAX_FILE_BYTES.div_ceil(3) * 4;
+pub const MAX_AUDIO_BYTES: usize = 32 * 16_000 * 2;
+pub const PCM_WAV_HEADER_BYTES: usize = 44;
+pub const PCM_BYTES_PER_MILLISECOND: usize = 32;
+const MAX_AUDIO_DATA_BYTES: usize = MAX_AUDIO_BYTES.div_ceil(3) * 4;
+const MAX_WIRE_REQUEST_BYTES: usize = MAX_FILE_DATA_BYTES + MAX_REQUEST_BYTES;
+const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const ALPN: &[u8] = b"farcaster/sessions/1";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
+const HANDLER_TIMEOUT: Duration = Duration::from_secs(20);
+const DICTATION_TIMEOUT: Duration = Duration::from_secs(45);
+
+#[derive(Serialize, Deserialize)]
+pub enum Request {
+    Catalog {
+        query: String,
+        offset: usize,
+    },
+    Transcript {
+        session: i64,
+        before: Option<usize>,
+        revision: Option<u64>,
+    },
+    Prompt {
+        session: i64,
+        id: [u8; 16],
+        mode: Delivery,
+        text: String,
+    },
+    StartChat {
+        from: i64,
+        id: [u8; 16],
+        text: String,
+    },
+    ImagePrompt {
+        session: i64,
+        id: [u8; 16],
+        mode: Delivery,
+        text: String,
+        new_chat: bool,
+        image: ImageAttachment,
+    },
+    FilePrompt {
+        session: i64,
+        id: [u8; 16],
+        mode: Delivery,
+        text: String,
+        new_chat: bool,
+        file: FileUpload,
+    },
+    Dictate {
+        pcm: String,
+    },
+}
+
+impl Request {
+    fn wire_limit(&self) -> usize {
+        match self {
+            Self::ImagePrompt { .. } => MAX_IMAGE_DATA_BYTES + MAX_REQUEST_BYTES,
+            Self::FilePrompt { .. } => MAX_WIRE_REQUEST_BYTES,
+            Self::Dictate { .. } => MAX_AUDIO_DATA_BYTES + 128,
+            _ => MAX_REQUEST_BYTES,
+        }
+    }
+
+    /// Probe the paired host with the same request tag without sending any audio.
+    pub fn dictation_probe() -> Self {
+        Self::Dictate { pcm: String::new() }
+    }
+
+    pub fn dictation(audio: &[u8]) -> Result<Self, Error> {
+        if audio.is_empty() || audio.len() > MAX_AUDIO_BYTES || !audio.len().is_multiple_of(2) {
+            return Err(Error::Protocol);
+        }
+        Ok(Self::Dictate {
+            pcm: STANDARD.encode(audio),
+        })
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct FileUpload {
+    name: Arc<str>,
+    data: Arc<str>,
+}
+
+impl FileUpload {
+    pub fn new(name: &str, bytes: &[u8]) -> Option<Self> {
+        (bytes.len() <= MAX_FILE_BYTES).then(|| Self {
+            name: name.chars().take(128).collect::<String>().into(),
+            data: STANDARD.encode(bytes).into(),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        if self.data.len() > MAX_FILE_DATA_BYTES {
+            return None;
+        }
+        STANDARD
+            .decode(self.data.as_bytes())
+            .ok()
+            .filter(|bytes| bytes.len() <= MAX_FILE_BYTES)
+    }
+}
+
+/// A bounded inline JPEG. The peer cannot submit a path on the serving device.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ImageAttachment(Arc<str>);
+
+impl ImageAttachment {
+    pub fn jpeg(bytes: &[u8]) -> Option<Self> {
+        valid_jpeg(bytes).then(|| Self(STANDARD.encode(bytes).into()))
+    }
+
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        if self.0.len() > MAX_IMAGE_DATA_BYTES {
+            return None;
+        }
+        STANDARD
+            .decode(self.0.as_bytes())
+            .ok()
+            .filter(|bytes| valid_jpeg(bytes))
+    }
+
+    pub fn into_data(self) -> String {
+        self.0.to_string()
+    }
+}
+
+fn valid_jpeg(bytes: &[u8]) -> bool {
+    (4..=MAX_IMAGE_BYTES).contains(&bytes.len())
+        && bytes.starts_with(&[0xff, 0xd8])
+        && bytes.ends_with(&[0xff, 0xd9])
+}
+
+pub fn decode_dictation(pcm: &str) -> Option<Vec<u8>> {
+    if pcm.len() > MAX_AUDIO_DATA_BYTES {
+        return None;
+    }
+    STANDARD.decode(pcm).ok().filter(|audio| {
+        !audio.is_empty() && audio.len() <= MAX_AUDIO_BYTES && audio.len().is_multiple_of(2)
+    })
+}
+
+pub fn pcm_wav(audio: &[u8]) -> Vec<u8> {
+    // The phone captures 16 kHz mono signed 16-bit little-endian samples.
+    let size = audio.len() as u32;
+    let mut wav = Vec::with_capacity(PCM_WAV_HEADER_BYTES + audio.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + size).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // one channel
+    wav.extend_from_slice(&16000u32.to_le_bytes());
+    wav.extend_from_slice(&32000u32.to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes()); // bytes per sample frame
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&size.to_le_bytes());
+    wav.extend_from_slice(audio);
+    wav
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum Delivery {
+    Steer,
+    Queue,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Session {
+    pub id: i64,
+    pub title: String,
+    pub project: String,
+    pub backend: String,
+    pub preview: String,
+    pub running: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Transcript {
+    pub first: usize,
+    pub total: usize,
+    pub rows: Vec<Arc<TranscriptItem>>,
+    pub running: bool,
+    pub steering: Vec<String>,
+    pub queued: Vec<String>,
+}
+
+impl Transcript {
+    pub fn into_response(mut self, revision: Option<u64>) -> Result<Response, serde_json::Error> {
+        for row in &mut self.rows {
+            if row.kind == TranscriptKind::User && !row.images.is_empty() && row.label.is_empty() {
+                Arc::make_mut(row).label = ATTACHED_IMAGE_LABEL.into();
+            }
+        }
+        // Leave room for the response tag and the revision field.
+        const PAGE_BYTES: usize = MAX_RESPONSE_BYTES - 128;
+        let mut bytes = serde_json::to_vec(&self)?;
+        if bytes.len() > PAGE_BYTES {
+            let rows = std::mem::take(&mut self.rows);
+            let mut used = serde_json::to_vec(&self)?.len();
+            if used > PAGE_BYTES / 2 {
+                // Mobile displays queue counts. Keep them when prompt text dominates the page.
+                self.steering
+                    .iter_mut()
+                    .chain(&mut self.queued)
+                    .for_each(String::clear);
+                used = serde_json::to_vec(&self)?.len();
+            }
+            let mut keep = 0;
+            for row in rows.iter().rev() {
+                let size = serde_json::to_vec(row)?.len();
+                if used.saturating_add(size).saturating_add(1) > PAGE_BYTES {
+                    break;
+                }
+                keep += 1;
+                used += size + 1;
+            }
+            let skip = rows.len() - keep;
+            self.first += skip;
+            if keep == 0
+                && let Some(row) = rows.last()
+            {
+                // Keep its index so the caller can continue to the preceding page.
+                self.first -= 1;
+                self.rows.push(Arc::new(TranscriptItem {
+                    kind: row.kind,
+                    label: row.label.chars().take(240).collect(),
+                    text: "Full output is available on the paired device.".into(),
+                    images: Arc::default(),
+                    files: Arc::default(),
+                    stream_chunks: Arc::default(),
+                    streaming: false,
+                    is_error: row.is_error,
+                    tool_call_id: None,
+                    tool_output: String::new(),
+                    tool_presentation: None,
+                    tool_details: None,
+                    tool_review: None,
+                    invocation: None,
+                    submission_id: None,
+                }));
+            } else {
+                self.rows = rows.into_iter().skip(skip).collect();
+            }
+            bytes = serde_json::to_vec(&self)?;
+        }
+        let mut fingerprint = DefaultHasher::new();
+        bytes.hash(&mut fingerprint);
+        let current = fingerprint.finish();
+        Ok(if revision == Some(current) {
+            Response::Current
+        } else {
+            Response::Transcript {
+                revision: current,
+                page: self,
+            }
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Response {
+    Catalog { sessions: Vec<Session>, more: bool },
+    Transcript { revision: u64, page: Transcript },
+    Current,
+    Submitted,
+    ChatStarted { session: Session },
+    DictationReady,
+    Dictated { text: String },
+    Rejected(String),
+}
+
+pub fn submission_id() -> Result<[u8; 16], Error> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id).map_err(|_| Error::Entropy)?;
+    Ok(id)
+}
+
+pub fn submission_key(id: [u8; 16]) -> String {
+    let hex = format!("{:032x}", u128::from_be_bytes(id));
+    format!(
+        "mobile-{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    )
+}
+
+pub struct Client {
+    _endpoint: iroh::Endpoint,
+    connection: Connection,
+}
+
+impl Client {
+    pub async fn connect(identity: DeviceKey, peer: &Peer) -> Result<Self, Error> {
+        let address = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+        let endpoint = bind_endpoint(identity, address, None).await?;
+        let target = EndpointAddr::new(peer.id()).with_ip_addr(peer.address().into());
+        let connection = timeout(IO_TIMEOUT, endpoint.connect(target, ALPN))
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Connection)?;
+        Ok(Self {
+            _endpoint: endpoint,
+            connection,
+        })
+    }
+
+    pub async fn request(&self, request: Request) -> Result<Response, Error> {
+        let dictation = matches!(&request, Request::Dictate { pcm } if !pcm.is_empty());
+        let deadline = if dictation {
+            DICTATION_TIMEOUT + IO_TIMEOUT
+        } else {
+            REQUEST_TIMEOUT
+        };
+        timeout(deadline, async {
+            let bytes = serde_json::to_vec(&request).map_err(|_| Error::Protocol)?;
+            if bytes.len() > request.wire_limit() {
+                return Err(Error::Protocol);
+            }
+            let (mut send, mut receive) = self
+                .connection
+                .open_bi()
+                .await
+                .map_err(|_| Error::Connection)?;
+            send.write_all(&bytes)
+                .await
+                .map_err(|_| Error::Connection)?;
+            send.finish().map_err(|_| Error::Connection)?;
+            let response = receive
+                .read_to_end(MAX_RESPONSE_BYTES)
+                .await
+                .map_err(|_| Error::Connection)?;
+            serde_json::from_slice(&response).map_err(|_| Error::Protocol)
+        })
+        .await
+        .map_err(|_| Error::Timeout)?
+    }
+}
+
+pub async fn serve<F, Reply, Authorize>(
+    identity: DeviceKey,
+    address: SocketAddrV4,
+    ready: impl FnOnce(SocketAddrV4),
+    authorize: Authorize,
+    handle: F,
+) -> Result<(), Error>
+where
+    F: Fn(DeviceId, Request) -> Reply + Clone + Send + 'static,
+    Reply: Future<Output = Response> + Send,
+    Authorize: Fn(DeviceId) -> bool + Clone + Send + 'static,
+{
+    if !is_lan((*address.ip()).into()) {
+        return Err(Error::InvalidAddress);
+    }
+    let endpoint = bind_endpoint(identity, address, Some(ALPN)).await?;
+    let bound = endpoint
+        .bound_sockets()
+        .into_iter()
+        .find_map(|socket| match socket {
+            SocketAddr::V4(socket) if socket.ip() == address.ip() => Some(socket),
+            _ => None,
+        })
+        .ok_or(Error::InvalidAddress)?;
+    ready(bound);
+    let limit = Arc::new(Semaphore::new(16));
+    let mut connections = tokio::task::JoinSet::new();
+    loop {
+        let incoming = tokio::select! {
+            incoming = endpoint.accept() => incoming.ok_or(Error::Connection)?,
+            _ = connections.join_next(), if !connections.is_empty() => continue,
+        };
+        let IncomingAddr::Ip(SocketAddr::V4(address)) = incoming.remote_addr() else {
+            incoming.ignore();
+            continue;
+        };
+        if !is_lan((*address.ip()).into()) {
+            incoming.ignore();
+            continue;
+        }
+        if !incoming.remote_addr_validated() {
+            let _ = incoming.retry();
+            continue;
+        }
+        let Ok(permit) = limit.clone().try_acquire_owned() else {
+            incoming.refuse();
+            continue;
+        };
+        let handle = handle.clone();
+        let authorize = authorize.clone();
+        connections.spawn(async move {
+            let _permit = permit;
+            if let Ok(Ok(connection)) = timeout(IO_TIMEOUT, incoming).await {
+                serve_connection(connection, authorize, handle).await;
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+#[path = "sessions_tests.rs"]
+mod tests;
+
+async fn serve_connection<F, Reply, Authorize>(
+    connection: Connection,
+    authorize: Authorize,
+    handle: F,
+) where
+    F: Fn(DeviceId, Request) -> Reply + Clone + Send + 'static,
+    Reply: Future<Output = Response> + Send,
+    Authorize: Fn(DeviceId) -> bool + Clone + Send + 'static,
+{
+    let device = connection.remote_id();
+    if !authorize(device) {
+        connection.close(1u32.into(), b"");
+        return;
+    }
+    connection.set_max_concurrent_bi_streams(2u32.into());
+    let mut voice = tokio::task::JoinSet::new();
+    loop {
+        let accepted = tokio::select! {
+            accepted = timeout(Duration::from_secs(60), connection.accept_bi()) => accepted,
+            _ = voice.join_next(), if !voice.is_empty() => continue,
+        };
+        let Ok(Ok((send, mut receive))) = accepted else {
+            break;
+        };
+        if !authorize(device) {
+            break;
+        }
+        let Ok(Ok(bytes)) = timeout(IO_TIMEOUT, receive.read_to_end(MAX_WIRE_REQUEST_BYTES)).await
+        else {
+            continue;
+        };
+        if !authorize(device) {
+            break;
+        }
+        let request = match serde_json::from_slice::<Request>(&bytes) {
+            Ok(request) if bytes.len() <= request.wire_limit() => request,
+            _ => {
+                send_response(send, Response::Rejected("Invalid request.".into())).await;
+                continue;
+            }
+        };
+        // A voice response can take much longer than a transcript page. Keep
+        // following the chat while one clip transcribes on this connection.
+        if matches!(&request, Request::Dictate { pcm } if !pcm.is_empty()) {
+            if voice.is_empty() {
+                let authorize = authorize.clone();
+                let handle = handle.clone();
+                voice.spawn(async move {
+                    let response = timeout(DICTATION_TIMEOUT, handle(device, request))
+                        .await
+                        .unwrap_or_else(|_| {
+                            Response::Rejected("Could not transcribe the recording in time.".into())
+                        });
+                    if authorize(device) {
+                        send_response(send, response).await;
+                    }
+                });
+            } else {
+                send_response(
+                    send,
+                    Response::Rejected("Another voice message is still processing.".into()),
+                )
+                .await;
+            }
+            continue;
+        }
+        let timed_out = match &request {
+            Request::Prompt { .. }
+            | Request::StartChat { .. }
+            | Request::ImagePrompt { .. }
+            | Request::FilePrompt { .. } => {
+                "Delivery is unknown. Check the transcript before sending again."
+            }
+            _ => "The desktop did not finish the request in time.",
+        };
+        let response = timeout(HANDLER_TIMEOUT, handle(device, request))
+            .await
+            .unwrap_or_else(|_| Response::Rejected(timed_out.into()));
+        if !authorize(device) {
+            break;
+        }
+        send_response(send, response).await;
+    }
+    connection.close(0u32.into(), b"");
+}
+
+async fn send_response(mut send: iroh::endpoint::SendStream, response: Response) {
+    let bytes = match serde_json::to_vec(&response) {
+        Ok(bytes) if bytes.len() <= MAX_RESPONSE_BYTES => bytes,
+        _ => br#"{"Rejected":"The paired device could not return this data."}"#.to_vec(),
+    };
+    if matches!(
+        timeout(IO_TIMEOUT, send.write_all(&bytes)).await,
+        Ok(Ok(()))
+    ) {
+        let _ = send.finish();
+    }
+}

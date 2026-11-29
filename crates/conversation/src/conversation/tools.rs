@@ -51,6 +51,7 @@ impl ConversationState {
             tool_details: Some(Arc::new(details)),
             tool_review: None,
             invocation: None,
+            submission_id: None,
         }));
         self.tools.insert(id, self.items.len() - 1);
     }
@@ -335,6 +336,7 @@ impl TranscriptItem {
             }),
             tool_review: self.tool_review.clone(),
             invocation: self.invocation.clone(),
+            submission_id: self.submission_id.clone(),
         }
     }
 }

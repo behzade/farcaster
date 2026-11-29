@@ -190,6 +190,8 @@ pub struct TranscriptItem {
     pub tool_details: Option<Arc<ToolDetails>>,
     pub tool_review: Option<ToolReview>,
     pub invocation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_id: Option<String>,
 }
 
 impl TranscriptItem {
@@ -377,6 +379,7 @@ impl ConversationState {
             tool_details: None,
             tool_review: None,
             invocation,
+            submission_id: None,
         });
         self.append_local_user(item.clone());
         item
@@ -498,6 +501,7 @@ impl ConversationState {
             tool_details: None,
             tool_review: None,
             invocation: None,
+            submission_id: None,
         }));
     }
 
@@ -531,6 +535,7 @@ impl ConversationState {
             tool_details: None,
             tool_review: None,
             invocation: None,
+            submission_id: None,
         }));
         index
     }
@@ -551,6 +556,7 @@ impl ConversationState {
             tool_details: None,
             tool_review: None,
             invocation: None,
+            submission_id: None,
         }));
     }
 
@@ -574,6 +580,7 @@ impl ConversationState {
             tool_details: None,
             tool_review: None,
             invocation: None,
+            submission_id: None,
         }));
     }
 }

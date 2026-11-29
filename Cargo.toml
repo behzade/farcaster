@@ -51,6 +51,7 @@ farcaster-conversation = { path = "crates/conversation" }
 farcaster-chat-ui = { path = "crates/chat-ui" }
 farcaster-editors = { path = "crates/editors" }
 farcaster-mcp-server = { path = "crates/mcp-server" }
+farcaster-pairing = { path = "crates/pairing" }
 farcaster-projects = { path = "crates/projects" }
 farcaster-repository = { path = "crates/repository" }
 farcaster-reviews = { path = "crates/reviews" }
