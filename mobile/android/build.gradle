@@ -6,12 +6,27 @@ def gpuiJava = providers.gradleProperty('gpuiJava').get()
 def nativeLibs = providers.gradleProperty('nativeLibs').get()
 def hostSources = layout.buildDirectory.dir('generated/gpui-host')
 def fontLicenses = layout.buildDirectory.dir('generated/font-licenses')
+def plainTextInputType = 'InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE'
+def correctedInputType = plainTextInputType + ' | InputType.TYPE_TEXT_FLAG_AUTO_CORRECT'
 
 def copyGpuiHost = tasks.register('copyGpuiHost', Sync) {
+    inputs.property('plainTextInputType', plainTextInputType)
+    inputs.property('correctedInputType', correctedInputType)
     from(gpuiJava) {
         include 'dev/gpui/mobile/GpuiInputActivity.java', 'dev/gpui/mobile/GpuiClipboard.java'
+        filesMatching('dev/gpui/mobile/GpuiInputActivity.java') {
+            // Keep GPUI's composition bridge and enable Android's correction for free-form text.
+            filter { line -> line.replace("int type = ${plainTextInputType};".toString(),
+                    "int type = ${correctedInputType};".toString()) }
+        }
     }
     into hostSources
+    doLast {
+        def host = hostSources.get().file('dev/gpui/mobile/GpuiInputActivity.java').asFile
+        if (!host.text.contains('InputType.TYPE_TEXT_FLAG_AUTO_CORRECT')) {
+            throw new GradleException('GPUI text input changed. Update the Android correction flag at the new input type assignment.')
+        }
+    }
 }
 
 def copyFontLicense = tasks.register('copyFontLicense', Sync) {
