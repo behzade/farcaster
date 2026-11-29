@@ -26,6 +26,7 @@ fn task(harness: &Harness, id: &str, model: Option<Model>) -> RuntimeCommand {
             effort: None,
             access_mode: HarnessAccessMode::Sandboxed,
         },
+        images: Vec::new(),
         message: PROMPT.into(),
     }
 }
@@ -128,6 +129,8 @@ fn comment_reuses_running_background_session_and_queues_when_steering_is_unavail
             harness
                 .runtime
                 .send(RuntimeCommand::SendToSession {
+                    mode: None,
+                    session_key: None,
                     submission_id: format!("{target}:submission"),
                     target: target.clone(),
                     session: Some(crate::sessions::SessionTarget {
@@ -136,6 +139,7 @@ fn comment_reuses_running_background_session_and_queues_when_steering_is_unavail
                         id: String::new(),
                     }),
                     project: harness.project.clone(),
+                    images: Vec::new(),
                     message: "Fix the selected code".into(),
                 })
                 .expect("send comment");
@@ -167,10 +171,13 @@ fn missing_comment_draft_is_rejected_without_sending_to_selected_chat() {
             harness
                 .runtime
                 .send(RuntimeCommand::SendToSession {
+                    mode: None,
+                    session_key: None,
                     submission_id: "draft:missing:submission".into(),
                     target: "draft:missing".into(),
                     session: None,
                     project: harness.project.clone(),
+                    images: Vec::new(),
                     message: PROMPT.into(),
                 })
                 .expect("send request");
@@ -198,6 +205,8 @@ fn comment_resumes_an_unopened_session_without_selecting_it() {
             harness
                 .runtime
                 .send(RuntimeCommand::SendToSession {
+                    mode: None,
+                    session_key: None,
                     submission_id: format!("{target}:submission"),
                     target: target.clone(),
                     session: Some(crate::sessions::SessionTarget {
@@ -206,6 +215,7 @@ fn comment_resumes_an_unopened_session_without_selecting_it() {
                         id: id.into(),
                     }),
                     project: harness.project.clone(),
+                    images: Vec::new(),
                     message: PROMPT.into(),
                 })
                 .expect("send comment");

@@ -52,6 +52,7 @@ impl Supervisor {
             submission_id,
             target,
             session,
+            session_key,
             project,
             ..
         } = &command
@@ -59,7 +60,7 @@ impl Supervisor {
             return;
         };
         let key = if let Some(session) = session {
-            let config = match configuration_for_target(
+            let mut config = match configuration_for_target(
                 &self.process_command,
                 self.catalog_state.as_ref(),
                 LaunchTarget::Session(&session.path, Some(session.harness)),
@@ -76,6 +77,13 @@ impl Supervisor {
                     return;
                 }
             };
+            if self.catalog_sessions.has_shared_path(&session.path)
+                && let Some(row) = session_key
+                    .as_ref()
+                    .and_then(|key| self.catalog_sessions.by_key(key))
+            {
+                config.profile_id = row.profile_id.clone();
+            }
             let access_mode = saved_access_mode(
                 self.catalog_state.as_ref(),
                 &session.path,
@@ -87,7 +95,7 @@ impl Supervisor {
                 harness: session.harness,
                 session_id: session.id.clone(),
                 project: project.clone(),
-                key: None,
+                key: session_key.clone(),
                 request: None,
             };
             let key = self.routed_actor_key(&select, target);
@@ -138,6 +146,7 @@ impl Supervisor {
         id: String,
         settings: TaskSettings,
         message: String,
+        images: Vec<crate::protocol::PromptImage>,
     ) {
         let key = format!("draft:{id}");
         if self.actors.contains_key(&key) {
@@ -173,7 +182,7 @@ impl Supervisor {
             message,
             display_message: None,
             invocation: None,
-            images: Vec::new(),
+            images,
             allow_while_running: false,
         });
         self.clock = self.clock.saturating_add(1);
@@ -346,6 +355,27 @@ impl Supervisor {
                     }
                     return true;
                 }
+                if let RuntimeCommand::InspectSession { session, reply } = &command {
+                    let key = documents::catalog_actor_key(
+                        session,
+                        &self.catalog_sessions,
+                        &self.actor_paths,
+                        &self.latest,
+                    );
+                    let shared = self.catalog_sessions.has_shared_path(&session.path);
+                    let snapshot = self
+                        .latest
+                        .get(&key)
+                        .filter(|snapshot| {
+                            snapshot.harness == Some(session.harness)
+                                && (snapshot.live_session.as_ref() == Some(&session.path)
+                                    || snapshot.selected_session.as_ref() == Some(&session.path))
+                                && (!shared || snapshot.matches_session_row(session))
+                        })
+                        .cloned();
+                    let _ = reply.try_send(snapshot);
+                    return true;
+                }
                 if matches!(command, RuntimeCommand::SendToSession { .. }) {
                     self.send_to_session(command);
                     return true;
@@ -355,9 +385,10 @@ impl Supervisor {
                     id,
                     settings,
                     message,
+                    images,
                 } = command
                 {
-                    self.start_background_task(submission_id, id, settings, message);
+                    self.start_background_task(submission_id, id, settings, message, images);
                     return true;
                 }
                 if let RuntimeCommand::LoadConfiguration { harness, project } = &command {

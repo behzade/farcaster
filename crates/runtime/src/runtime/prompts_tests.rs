@@ -126,10 +126,13 @@ fn send_to_current_chat_persists_the_first_editor_message_title() -> Result<(), 
     owner.startup_state_loaded = false;
     conversation_mut(&mut owner.snapshot).running = false;
     owner.apply_command(RuntimeCommand::SendToSession {
+        mode: None,
+        session_key: None,
         submission_id: "editor-submit".into(),
         target: "draft:editor".into(),
         session: None,
         project: temp.path().into(),
+        images: Vec::new(),
         message: "Inspect selection\n\nCode context: src/main.rs".into(),
     });
     let id = events
@@ -155,6 +158,34 @@ fn send_to_current_chat_persists_the_first_editor_message_title() -> Result<(), 
     assert_eq!(draft.app_session_id, id.get());
     assert!(draft.submitted);
     assert_eq!(draft.title.as_deref(), Some("Inspect selection"));
+    Ok(())
+}
+
+#[test]
+fn session_send_preserves_images_and_explicit_steer_and_queue_modes() -> Result<(), String> {
+    for mode in [PromptMode::Steer, PromptMode::FollowUp] {
+        let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let (mut owner, _, commands) = held_acks_runtime(temp.path())?;
+        owner.harness = Some(Backend::OpenCode);
+        let image = PromptImage::new("AQID".into(), "image/jpeg".into());
+        owner.apply_command(RuntimeCommand::SendToSession {
+            submission_id: "mobile-message".into(),
+            target: "session:held".into(),
+            session: None,
+            session_key: None,
+            project: temp.path().into(),
+            images: vec![image.clone()],
+            message: "From the paired device".into(),
+            mode: Some(mode),
+        });
+        assert!(matches!(
+            commands.borrow().as_slice(),
+            [SessionCommand::Prompt { mode: sent, images, .. }]
+                if *sent == mode && images.len() == 1
+                    && images[0].mime_type == image.mime_type
+                    && images[0].bytes().ok() == image.bytes().ok()
+        ));
+    }
     Ok(())
 }
 

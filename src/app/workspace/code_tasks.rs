@@ -114,10 +114,13 @@ impl FarcasterApp {
             new_task: false,
         };
         if let Err(error) = self.runtime.send(RuntimeCommand::SendToSession {
+            mode: None,
+            session_key: None,
             submission_id: chat.submission_id.clone(),
             target: target.clone(),
             session: destination.session,
             project,
+            images: Vec::new(),
             message: message.clone(),
         }) {
             self.send_to_chat_error(error, cx);
@@ -174,6 +177,7 @@ impl FarcasterApp {
             submission_id: chat.submission_id.clone(),
             id: draft.id.clone(),
             settings,
+            images: Vec::new(),
             message: message.clone(),
         }) {
             Ok(()) => self.track_code_submission(chat, target, message, cx),

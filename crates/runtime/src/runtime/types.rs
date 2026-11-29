@@ -135,13 +135,21 @@ pub enum RuntimeCommand {
         id: String,
         settings: TaskSettings,
         message: String,
+        images: Vec<PromptImage>,
+    },
+    InspectSession {
+        session: Box<crate::sessions::SessionSummary>,
+        reply: async_channel::Sender<Option<Arc<RuntimeSnapshot>>>,
     },
     SendToSession {
         submission_id: String,
         target: String,
         session: Option<crate::sessions::SessionTarget>,
+        session_key: Option<crate::sessions::SessionKey>,
         project: PathBuf,
         message: String,
+        images: Vec<PromptImage>,
+        mode: Option<PromptMode>,
     },
     ForkSession {
         path: PathBuf,

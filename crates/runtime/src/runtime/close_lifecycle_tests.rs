@@ -67,10 +67,13 @@ fn completed_send_to_chat_releases_close_guard() {
                 .expect("active session");
             let target = format!("session:{}", path.display());
             scenario.owner.apply_command(RuntimeCommand::SendToSession {
+                mode: None,
+                session_key: None,
                 submission_id: "ui-submission".into(),
                 target,
                 session: None,
                 project: scenario.owner.project.clone(),
+                images: Vec::new(),
                 message: "Inspect this archive".into(),
             });
             scenario.until(|s| {

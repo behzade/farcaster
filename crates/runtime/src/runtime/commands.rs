@@ -153,27 +153,30 @@ impl RuntimeOwner {
                 }
                 self.publish();
             }
+            RuntimeCommand::InspectSession { .. } => {}
             RuntimeCommand::SendToSession {
                 submission_id,
                 target,
                 message,
+                images,
+                mode,
                 ..
             } => {
-                let mode = if self.active_snapshot().conversation.running {
-                    if agents::supports_steering(self.harness) {
-                        PromptMode::Steer
-                    } else {
-                        PromptMode::FollowUp
-                    }
-                } else {
+                let mode = if !self.active_snapshot().conversation.running {
                     PromptMode::Normal
+                } else {
+                    match mode {
+                        Some(PromptMode::FollowUp) => PromptMode::FollowUp,
+                        _ if agents::supports_steering(self.harness) => PromptMode::Steer,
+                        _ => PromptMode::FollowUp,
+                    }
                 };
                 self.send_prompt_for_submission(
                     submission_id,
                     target,
                     mode,
                     message,
-                    Vec::new(),
+                    images,
                     false,
                 );
             }
