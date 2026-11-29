@@ -26,6 +26,11 @@ pub fn from_item(item: &TranscriptItem) -> Option<Artifact> {
     find(result, 0, &mut 1000)
 }
 
+pub fn is_groupable_activity(item: &TranscriptItem) -> bool {
+    matches!(item.kind, TranscriptKind::Tool | TranscriptKind::Thinking)
+        && from_item(item).is_none()
+}
+
 fn find(value: &Value, depth: usize, budget: &mut usize) -> Option<Artifact> {
     if depth > 8 || *budget == 0 {
         return None;

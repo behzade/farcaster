@@ -1,8 +1,8 @@
 use super::*;
-use crate::app::ui::theme::theme;
+use gpui::component as gpui_component;
 use gpui::{
     AppContext as _, Context, InteractiveElement as _, ParentElement as _, Render, ScrollDelta,
-    Styled as _, TestAppContext, VisualTestContext, div, size,
+    Styled as _, TestAppContext, VisualTestContext, canvas, div, size,
 };
 
 struct FixedHeightView {
@@ -21,19 +21,18 @@ impl Render for FixedHeightView {
             |_| String::new(),
             move |index, _, _| {
                 rendered.borrow_mut().push(index);
-                div()
-                    .debug_selector(move || format!("fixed-row-{index}"))
-                    .h(row_height)
-                    .w_full()
-                    .into_any_element()
+                div().h(row_height).w_full().into_any_element()
             },
         )
+        .with_layout(px(1.), px(400.), |height| {
+            earlier_history_gap(height).into_any_element()
+        })
     }
 }
 
 fn state_with_rows(count: usize) -> TranscriptListState {
     let state = TranscriptListState::new();
-    state.splice_with_size_hints(0..0, std::iter::repeat_n(theme().size(24.0), count));
+    state.splice_with_size_hints(0..0, std::iter::repeat_n(px(24.0), count));
     state
 }
 
@@ -46,7 +45,7 @@ fn draw_transcript(
     let rendered = Rc::new(RefCell::new(Vec::new()));
     cx.draw(
         point(px(0.0), px(0.0)),
-        size(theme().size(100.0), viewport_height),
+        size(px(100.0), viewport_height),
         |_, cx| {
             cx.new(|_| FixedHeightView {
                 state: state.clone(),
@@ -62,7 +61,7 @@ fn draw_transcript(
 fn wheel(cx: &mut VisualTestContext, delta: Pixels) {
     cx.simulate_event(ScrollEvent {
         source: gpui::ScrollSource::Pointer,
-        position: point(theme().size(1.0), theme().size(1.0)),
+        position: point(px(1.0), px(1.0)),
         delta: ScrollDelta::Pixels(point(px(0.0), delta)),
         ..Default::default()
     });
@@ -71,22 +70,22 @@ fn wheel(cx: &mut VisualTestContext, delta: Pixels) {
 #[test]
 fn height_hints_locate_rows_across_append() {
     let state = TranscriptListState::new();
-    state.splice_with_size_hints(0..0, [theme().size(10.0), theme().size(20.0)]);
-    state.splice_with_size_hints(2..2, [theme().size(30.0), theme().size(40.0)]);
+    state.splice_with_size_hints(0..0, [px(10.0), px(20.0)]);
+    state.splice_with_size_hints(2..2, [px(30.0), px(40.0)]);
 
     let heights = &state.0.borrow().heights;
-    assert_eq!(heights.row_at(theme().size(15.0)), 1);
-    assert_eq!(heights.row_at(theme().size(65.0)), 3);
-    assert_eq!(heights.total(), theme().size(100.0));
+    assert_eq!(heights.row_at(px(15.0)), 1);
+    assert_eq!(heights.row_at(px(65.0)), 3);
+    assert_eq!(heights.total(), px(100.0));
 }
 
 #[test]
 fn jump_to_end_supersedes_queued_wheel_input() {
     let state = state_with_rows(100);
-    state.0.borrow_mut().viewport_height = theme().size(100.0);
+    state.0.borrow_mut().viewport_height = px(100.0);
     state.scroll_to_end();
 
-    assert!(state.queue_scroll(theme().size(12.0)).is_some());
+    assert!(state.queue_scroll(px(12.0)).is_some());
     state.scroll_to_end();
 
     let inner = state.0.borrow();
@@ -103,18 +102,18 @@ fn wheel_events_coalesce_until_the_next_layout(cx: &mut TestAppContext) {
         item_ix: 10,
         offset_in_item: px(0.0),
     });
-    draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
+    draw_transcript(cx, &state, px(24.0), px(100.0));
 
-    wheel(cx, theme().size(12.0));
-    wheel(cx, theme().size(8.0));
-    assert_eq!(state.0.borrow().pending_scroll, theme().size(20.0));
+    wheel(cx, px(12.0));
+    wheel(cx, px(8.0));
+    assert_eq!(state.0.borrow().pending_scroll, px(20.0));
     assert_eq!(state.logical_scroll_top().item_ix, 10);
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 1);
 
-    draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
+    draw_transcript(cx, &state, px(24.0), px(100.0));
     let offset = state.logical_scroll_top();
     assert_eq!(offset.item_ix, 9);
-    assert_eq!(offset.offset_in_item, theme().size(4.0));
+    assert_eq!(offset.offset_in_item, px(4.0));
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }
 
@@ -298,15 +297,15 @@ fn cross_element_selection_marks_the_inclusive_logical_range() {
 #[test]
 fn reordered_rows_clear_affected_selection_but_appends_preserve_it() {
     let state = TranscriptListState::new();
-    state.splice_with_size_hints(0..0, [theme().size(20.0); 4]);
+    state.splice_with_size_hints(0..0, [px(20.0); 4]);
     {
         let mut inner = state.0.borrow_mut();
         inner.selection_anchor = Some(1);
         inner.selection_cursor = Some(2);
     }
-    state.splice_with_size_hints(4..4, [theme().size(20.0)]);
+    state.splice_with_size_hints(4..4, [px(20.0)]);
     assert!(state.selection_contains(1));
-    state.splice_with_size_hints(1..4, [theme().size(20.0); 3]);
+    state.splice_with_size_hints(1..4, [px(20.0); 3]);
     assert!(state.0.borrow().selection_range().is_none());
 }
 
@@ -314,22 +313,22 @@ fn reordered_rows_clear_affected_selection_but_appends_preserve_it() {
 fn selection_edge_scroll_repeats_until_stopped() {
     let state = state_with_rows(100);
     let mut inner = state.0.borrow_mut();
-    inner.viewport_height = theme().size(100.0);
-    inner.scroll_y = theme().size(240.0);
+    inner.viewport_height = px(100.0);
+    inner.scroll_y = px(240.0);
 
     let first = inner
-        .set_selection_scroll(Some(theme().size(12.0)))
+        .set_selection_scroll(Some(px(12.0)))
         .expect("first edge drag schedules a frame");
     assert!(inner.should_notify(first));
     assert!(inner.begin_frame(size(px(100.), px(100.))).1);
-    assert_eq!(inner.scroll_y, theme().size(252.0));
+    assert_eq!(inner.scroll_y, px(252.0));
 
     let second = inner
         .continue_selection_scroll()
         .expect("active edge drag schedules another frame");
     assert!(inner.should_notify(second));
     assert!(inner.begin_frame(size(px(100.), px(100.))).1);
-    assert_eq!(inner.scroll_y, theme().size(264.0));
+    assert_eq!(inner.scroll_y, px(264.0));
 
     inner.set_selection_scroll(None);
     assert!(inner.continue_selection_scroll().is_none());
@@ -339,11 +338,11 @@ fn selection_edge_scroll_repeats_until_stopped() {
 fn selection_edge_scroll_stops_at_the_document_boundary() {
     let state = state_with_rows(10);
     let mut inner = state.0.borrow_mut();
-    inner.viewport_height = theme().size(100.0);
+    inner.viewport_height = px(100.0);
     inner.scroll_y = inner.maximum_scroll();
 
     let final_frame = inner
-        .set_selection_scroll(Some(theme().size(12.0)))
+        .set_selection_scroll(Some(px(12.0)))
         .expect("the final downward frame resumes tail following");
     assert!(inner.should_notify(final_frame));
     inner.begin_frame(size(px(100.), px(100.)));
@@ -356,44 +355,70 @@ fn selection_edge_scroll_stops_at_the_document_boundary() {
 fn measurement_shrink_fills_the_viewport_in_one_layout(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let state = TranscriptListState::new();
-    state.splice_with_size_hints(0..0, std::iter::repeat_n(theme().size(100.0), 100));
+    state.splice_with_size_hints(0..0, std::iter::repeat_n(px(100.0), 100));
 
-    let rendered = draw_transcript(cx, &state, theme().size(10.0), theme().size(100.0));
+    let rendered = draw_transcript(cx, &state, px(10.0), px(100.0));
 
     assert!(rendered.into_iter().max().unwrap_or_default() >= 9);
 }
 
 #[gpui::test]
 fn history_tail_rechecks_measured_room_after_resize(cx: &mut TestAppContext) {
+    type RowBounds = Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>;
+    struct HistoryView {
+        state: TranscriptListState,
+        rows: RowBounds,
+        gap: Rc<RefCell<Option<Pixels>>>,
+    }
+    impl Render for HistoryView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.rows.borrow_mut().clear();
+            self.gap.replace(None);
+            let rows = self.rows.clone();
+            let gap = self.gap.clone();
+            transcript_list_grouped(
+                self.state.clone(),
+                |index| index,
+                |_| String::new(),
+                move |index, _, _| {
+                    let rows = rows.clone();
+                    canvas(
+                        move |bounds, _, _| {
+                            rows.borrow_mut().insert(index, bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .h(px(40.))
+                    .w_full()
+                    .into_any_element()
+                },
+            )
+            .with_layout(px(1.), px(400.), move |height| {
+                gap.replace(Some(height));
+                earlier_history_gap(height).into_any_element()
+            })
+        }
+    }
     let state = TranscriptListState::new_history_tail(Some(2));
     state.splice_with_size_hints(0..0, std::iter::repeat_n(px(200.), 5));
-    let (_, cx) = cx.add_window_view(|_, _| FixedHeightView {
+    let rows = RowBounds::default();
+    let gap = Rc::new(RefCell::new(None));
+    let (_, cx) = cx.add_window_view(|_, _| HistoryView {
         state: state.clone(),
-        row_height: px(40.),
-        rendered: Default::default(),
+        rows: rows.clone(),
+        gap: gap.clone(),
     });
     for height in [150., 120., 121.] {
         cx.simulate_resize(size(px(400.), px(height)));
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(cx.debug_bounds("transcript-loading").is_none());
-        assert_eq!(cx.debug_bounds("fixed-row-4").unwrap().bottom(), px(height));
-        assert!(cx.debug_bounds("fixed-row-1").is_none());
-        let gap = cx.debug_bounds("transcript-older-loading");
-        assert_eq!(
-            gap.map(|b| b.size.height),
-            (height > 120.).then(|| px(height - 120.))
-        );
+        assert_eq!(rows.borrow()[&4].bottom(), px(height));
+        assert!(!rows.borrow().contains_key(&1));
+        assert_eq!(*gap.borrow(), (height > 120.).then(|| px(height - 120.)));
     }
     wheel(cx, px(50.));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(!state.is_following_tail());
-    assert!(
-        cx.debug_bounds("transcript-older-loading")
-            .unwrap()
-            .size
-            .height
-            > px(1.)
-    );
+    assert!(gap.borrow().unwrap() > px(1.));
 }
 
 #[gpui::test]
@@ -444,7 +469,7 @@ fn tail_paints_only_the_last_row_when_it_fills_the_window(cx: &mut TestAppContex
     let cx = cx.add_empty_window();
     let state = state_with_rows(100);
     state.scroll_to_end();
-    let rows = draw_transcript(cx, &state, theme().size(480.), theme().size(100.));
+    let rows = draw_transcript(cx, &state, px(480.), px(100.));
     assert_eq!(rows, vec![99]);
 }
 
@@ -453,13 +478,13 @@ fn measured_overdraw_is_cached_until_invalidated(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let state = state_with_rows(100);
 
-    let cold_rows = draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
-    let cached_rows = draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
+    let cold_rows = draw_transcript(cx, &state, px(24.0), px(100.0));
+    let cached_rows = draw_transcript(cx, &state, px(24.0), px(100.0));
     assert!(cached_rows.len() < cold_rows.len());
     assert!(!cached_rows.contains(&8));
 
     state.remeasure_items(8..9);
-    let invalidated_rows = draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
+    let invalidated_rows = draw_transcript(cx, &state, px(24.0), px(100.0));
     assert!(invalidated_rows.contains(&8));
 }
 
@@ -472,8 +497,8 @@ fn growing_viewport_clamps_before_selecting_rows(cx: &mut TestAppContext) {
         offset_in_item: px(0.0),
     });
 
-    draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
-    let rendered = draw_transcript(cx, &state, theme().size(24.0), px(1_000.0));
+    draw_transcript(cx, &state, px(24.0), px(100.0));
+    let rendered = draw_transcript(cx, &state, px(24.0), px(1_000.0));
 
     let top = state.logical_scroll_top().item_ix;
     let first_rendered = rendered
@@ -489,14 +514,14 @@ fn remeasurement_clamps_an_anchor_to_the_new_row_height(cx: &mut TestAppContext)
     let state = TranscriptListState::new();
     state.splice_with_size_hints(
         0..0,
-        std::iter::once(px(1_000.0)).chain(std::iter::repeat_n(theme().size(20.0), 99)),
+        std::iter::once(px(1_000.0)).chain(std::iter::repeat_n(px(20.0), 99)),
     );
     state.scroll_to(ListOffset {
         item_ix: 0,
-        offset_in_item: theme().size(500.0),
+        offset_in_item: px(500.0),
     });
 
-    draw_transcript(cx, &state, theme().size(20.0), theme().size(100.0));
+    draw_transcript(cx, &state, px(20.0), px(100.0));
 
     let offset = state.logical_scroll_top();
     assert_eq!(offset.item_ix, 1);
@@ -520,16 +545,59 @@ fn reading_restore_measures_expanded_row_before_applying_offset(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn expanded_rows_preserve_a_restored_reading_position(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let state = state_with_rows(100);
+    state.scroll_to(ListOffset {
+        item_ix: 40,
+        offset_in_item: px(9.0),
+    });
+    draw_transcript(cx, &state, px(24.0), px(100.0));
+
+    let parked = TranscriptListState::new();
+    state.move_layout_to(&parked);
+    state.reset();
+    parked.move_layout_to(&state);
+    state.remeasure_items(32..65);
+    draw_transcript(cx, &state, px(120.0), px(100.0));
+
+    let top = state.logical_scroll_top();
+    assert_eq!(top.item_ix, 40);
+    assert_eq!(top.offset_in_item, px(9.0));
+}
+
+#[gpui::test]
+fn earlier_history_is_requested_only_near_the_loaded_boundary(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let state = state_with_rows(100);
+    let requests = Rc::new(std::cell::Cell::new(0));
+    let count = requests.clone();
+    state.set_loading_boundary(Some(0));
+    state.set_history_handler(move |_, _| count.set(count.get() + 1));
+    state.scroll_to_end();
+    draw_transcript(cx, &state, px(24.0), px(100.0));
+    assert_eq!(requests.get(), 0);
+
+    state.scroll_to_start();
+    draw_transcript(cx, &state, px(24.0), px(100.0));
+    assert_eq!(requests.get(), 1);
+
+    state.set_loading_boundary(None);
+    draw_transcript(cx, &state, px(24.0), px(100.0));
+    assert_eq!(requests.get(), 1);
+}
+
+#[gpui::test]
 fn downward_scroll_at_the_end_resumes_tail_following(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let state = state_with_rows(100);
     state.scroll_to_end();
-    draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
+    draw_transcript(cx, &state, px(24.0), px(100.0));
     state.pause_following_tail();
 
     wheel(cx, px(-10.0));
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 1);
-    draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
+    draw_transcript(cx, &state, px(24.0), px(100.0));
 
     assert!(state.is_following_tail());
 }
@@ -539,23 +607,23 @@ fn keyboard_scroll_batches_repeats_and_preserves_tail_behavior(cx: &mut TestAppC
     let cx = cx.add_empty_window();
     let state = state_with_rows(100);
     state.scroll_to_end();
-    draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
+    draw_transcript(cx, &state, px(24.0), px(100.0));
     let view = cx.update(|_, cx| cx.new(|_| ()));
     let end = state.0.borrow().scroll_y;
-    assert_eq!(state.viewport_height(), theme().size(100.0));
+    assert_eq!(state.viewport_height(), px(100.0));
 
     cx.update(|window, _| {
         state.scroll_by(px(-24.0), window, view.entity_id());
         state.scroll_by(px(-24.0), window, view.entity_id());
     });
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 1);
-    draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
-    assert_eq!(state.0.borrow().scroll_y, end - theme().size(48.0));
+    draw_transcript(cx, &state, px(24.0), px(100.0));
+    assert_eq!(state.0.borrow().scroll_y, end - px(48.0));
     assert!(!state.is_following_tail());
 
     cx.update(|window, _| state.scroll_by(state.viewport_height(), window, view.entity_id()));
     cx.update(|window, cx| window.simulate_next_frame(cx));
-    draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
+    draw_transcript(cx, &state, px(24.0), px(100.0));
     assert_eq!(state.0.borrow().scroll_y, end);
     assert!(state.is_following_tail());
 }
@@ -564,13 +632,13 @@ fn keyboard_scroll_batches_repeats_and_preserves_tail_behavior(cx: &mut TestAppC
 fn tail_resume_uses_final_measured_heights(cx: &mut TestAppContext) {
     let cx = cx.add_empty_window();
     let state = TranscriptListState::new();
-    state.splice_with_size_hints(0..0, std::iter::repeat_n(theme().size(20.0), 10));
+    state.splice_with_size_hints(0..0, std::iter::repeat_n(px(20.0), 10));
     state.scroll_to_end();
-    draw_transcript(cx, &state, theme().size(20.0), theme().size(100.0));
+    draw_transcript(cx, &state, px(20.0), px(100.0));
     state.pause_following_tail();
 
     assert!(state.queue_scroll(px(-10.0)).is_some());
-    draw_transcript(cx, &state, theme().size(100.0), theme().size(100.0));
+    draw_transcript(cx, &state, px(100.0), px(100.0));
 
     assert!(!state.is_following_tail());
     let inner = state.0.borrow();
@@ -580,19 +648,16 @@ fn tail_resume_uses_final_measured_heights(cx: &mut TestAppContext) {
 #[test]
 fn splice_preserves_anchor_after_rows_before_it_change() {
     let state = TranscriptListState::new();
-    state.splice_with_size_hints(
-        0..0,
-        [theme().size(20.0), theme().size(20.0), theme().size(20.0)],
-    );
+    state.splice_with_size_hints(0..0, [px(20.0), px(20.0), px(20.0)]);
     state.scroll_to(ListOffset {
         item_ix: 2,
-        offset_in_item: theme().size(5.0),
+        offset_in_item: px(5.0),
     });
-    state.splice_with_size_hints(0..1, [theme().size(10.0), theme().size(10.0)]);
+    state.splice_with_size_hints(0..1, [px(10.0), px(10.0)]);
 
     let offset = state.logical_scroll_top();
     assert_eq!(offset.item_ix, 3);
-    assert_eq!(offset.offset_in_item, theme().size(5.0));
+    assert_eq!(offset.offset_in_item, px(5.0));
 }
 
 #[gpui::test]
@@ -600,16 +665,16 @@ fn boundary_jumps_discard_queued_scroll_and_control_tail_following(cx: &mut Test
     let cx = cx.add_empty_window();
     let state = state_with_rows(100);
     state.scroll_to_end();
-    draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
-    assert!(state.queue_scroll(theme().size(24.0)).is_some());
+    draw_transcript(cx, &state, px(24.0), px(100.0));
+    assert!(state.queue_scroll(px(24.0)).is_some());
     state.scroll_to_start();
-    draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
+    draw_transcript(cx, &state, px(24.0), px(100.0));
     assert_eq!(state.logical_scroll_top().item_ix, 0);
     assert_eq!(state.logical_scroll_top().offset_in_item, px(0.0));
     assert!(!state.is_following_tail());
     assert!(state.queue_scroll(px(-24.0)).is_some());
     state.scroll_to_end();
-    draw_transcript(cx, &state, theme().size(24.0), theme().size(100.0));
+    draw_transcript(cx, &state, px(24.0), px(100.0));
     assert!(state.is_following_tail());
     assert_eq!(state.0.borrow().scroll_y, state.0.borrow().maximum_scroll());
 

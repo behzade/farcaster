@@ -1,4 +1,5 @@
 use super::*;
+use farcaster_reviews::artifact::is_groupable_activity;
 
 #[path = "review_layout.rs"]
 mod review_layout;
@@ -764,9 +765,4 @@ fn text_revision(text: &str) -> usize {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     hasher.finish() as usize
-}
-
-fn is_groupable_activity(item: &TranscriptItem) -> bool {
-    matches!(item.kind, TranscriptKind::Tool | TranscriptKind::Thinking)
-        && review_artifact::from_item(item).is_none()
 }

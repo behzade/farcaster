@@ -25,6 +25,7 @@ fn item(kind: TranscriptKind, label: &str, text: &str) -> Arc<TranscriptItem> {
         tool_details: None,
         tool_review: None,
         invocation: None,
+        submission_id: None,
     })
 }
 

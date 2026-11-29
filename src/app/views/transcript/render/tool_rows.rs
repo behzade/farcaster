@@ -1,7 +1,11 @@
 use std::{path::Path, sync::Arc};
 
+use farcaster_chat_ui::activity::command_label;
+use farcaster_conversation::activity::activity_header;
+pub(super) use farcaster_conversation::activity::activity_summary;
+
 use gpui::{
-    AnyElement, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, div, prelude::FluentBuilder as _,
 };
 
@@ -53,60 +57,45 @@ pub(super) fn render_activity_group(
         if expanded { "Collapse" } else { "Expand" },
     );
     let files = changed_files::render(key, items, start, len, file_tree, entity.clone(), cx);
-    div()
+    let style = tool_changes::activity_style(font_scale);
+    style
+        .group()
         .id(("activity-group", key))
-        .w_full()
-        .px(crate::app::ui::grid::transcript_inset())
-        .py(theme().size(2.0))
-        .flex()
-        .flex_col()
-        .child(
+        .child(style.group_heading(
             tool_changes::title_row(
                 ("activity-title", key),
                 disclosure_label,
                 toggle_transcript_item(entity.clone(), key, expanded),
-            )
-            .aria_expanded(expanded)
-            .font_family(UI_FONT_FAMILY)
-            .text_size(theme().type_scale.body_small * font_scale)
-            .line_height(theme().type_scale.line_body * font_scale)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme().colors.text)
-            .child(div().min_w_0().flex_1().truncate().child(summary)),
-        )
+            ),
+            summary,
+            expanded,
+            UI_FONT_FAMILY,
+        ))
         .when(expanded, |group| {
-            group.child(
-                disclosure_detail()
-                    .ml(crate::app::ui::grid::detail_indent()
-                        - crate::app::ui::grid::transcript_inset())
-                    .mr(-crate::app::ui::grid::transcript_inset())
-                    .flex()
-                    .flex_col()
-                    .gap(theme().space.xs)
-                    .children(group_items().enumerate().map(|(offset, item)| {
-                        let index = start + offset;
-                        let child_expanded =
-                            disclosure_states.get(&index).copied().unwrap_or(false);
-                        if item.kind == TranscriptKind::Thinking {
-                            super::render_thinking(
-                                font_scale,
-                                index,
-                                item,
-                                child_expanded,
-                                entity.clone(),
-                            )
-                        } else {
-                            render_tool_details(
-                                font_scale,
-                                index,
-                                item,
-                                child_expanded,
-                                entity.clone(),
-                                cx,
-                            )
-                        }
-                    })),
-            )
+            group.child(style.group_detail().children(group_items().enumerate().map(
+                |(offset, item)| {
+                    let index = start + offset;
+                    let child_expanded = disclosure_states.get(&index).copied().unwrap_or(false);
+                    if item.kind == TranscriptKind::Thinking {
+                        super::render_thinking(
+                            font_scale,
+                            index,
+                            item,
+                            child_expanded,
+                            entity.clone(),
+                        )
+                    } else {
+                        render_tool_details(
+                            font_scale,
+                            index,
+                            item,
+                            child_expanded,
+                            entity.clone(),
+                            cx,
+                        )
+                    }
+                },
+            )))
         })
         .child(files)
         .when(group_items().any(|item| item.has_attachments()), |group| {
@@ -172,8 +161,7 @@ fn render_tool_details(
     if let Some(command) = item
         .tool_details
         .as_ref()
-        .filter(|details| details.metadata.category == Some(crate::agents::ToolCategory::Execute))
-        .and_then(|details| details.display_command())
+        .and_then(|details| details.execution_command())
     {
         return command_row::render(font_scale, key, &command, item, expanded, entity);
     }
@@ -273,114 +261,6 @@ pub(super) fn tool_summary(item: &TranscriptItem) -> String {
         },
         |details| details.summary(),
     )
-}
-
-fn command_label(command: &str) -> String {
-    let mut chars = command.trim().chars();
-    let mut preview: String = chars.by_ref().take(512).collect();
-    if chars.next().is_some() {
-        preview.push('…');
-    }
-    preview
-}
-
-fn activity_header<'a>(items: impl Iterator<Item = &'a TranscriptItem>) -> String {
-    use crate::agents::ToolCategory;
-    let mut live = None;
-    let summary = activity_summary(items.inspect(|item| {
-        if matches!(
-            item.tool_execution_state(),
-            Some(ToolExecutionState::Pending | ToolExecutionState::Running)
-        ) {
-            live = Some(*item);
-        }
-    }));
-    let status = live.map(|item| {
-        if item.kind == TranscriptKind::Thinking {
-            return "Thinking…";
-        }
-        match item
-            .tool_details
-            .as_ref()
-            .and_then(|details| details.metadata.category)
-        {
-            Some(ToolCategory::Read) => "Reading…",
-            Some(ToolCategory::Search) => "Searching…",
-            Some(ToolCategory::List) => "Listing…",
-            Some(ToolCategory::Change) => "Editing…",
-            Some(ToolCategory::Execute) => "Running…",
-            Some(ToolCategory::Fetch) => "Fetching…",
-            _ => "Working…",
-        }
-    });
-    match (summary.is_empty(), status) {
-        (true, Some(status)) => status.to_owned(),
-        (true, None) => "Thinking".to_owned(),
-        (false, Some(status)) => format!("{summary} · {status}"),
-        (false, None) => summary,
-    }
-}
-
-pub(super) fn activity_summary<'a>(items: impl Iterator<Item = &'a TranscriptItem>) -> String {
-    use crate::agents::ToolCategory;
-    let mut counts = [0usize; 8];
-    let mut calls = 0;
-    let mut custom_title = None;
-    for item in items.filter(|item| item.kind == TranscriptKind::Tool) {
-        calls += 1;
-        let category = item
-            .tool_details
-            .as_ref()
-            .and_then(|details| details.metadata.category);
-        let slot = match category {
-            Some(ToolCategory::Read) => 0,
-            Some(ToolCategory::Search) => 1,
-            Some(ToolCategory::List) => 2,
-            Some(ToolCategory::Change) => 3,
-            Some(ToolCategory::Execute) => 4,
-            Some(ToolCategory::Fetch) => 5,
-            Some(ToolCategory::Delegate) => 6,
-            Some(ToolCategory::Other) | None => {
-                custom_title = Some(
-                    item.tool_details
-                        .as_ref()
-                        .map_or_else(|| item.label.clone(), |details| details.summary()),
-                );
-                7
-            }
-        };
-        counts[slot] += 1;
-    }
-    if calls == 1
-        && let Some(title) = custom_title
-    {
-        return title;
-    }
-    let mut categories = counts
-        .into_iter()
-        .zip([
-            ("read", "reads"),
-            ("search", "searches"),
-            ("listing", "listings"),
-            ("edit", "edits"),
-            ("command", "commands"),
-            ("fetch", "fetches"),
-            ("agent task", "agent tasks"),
-            ("other action", "other actions"),
-        ])
-        .filter(|(count, _)| *count > 0)
-        .collect::<Vec<_>>();
-    if categories.len() > 3 {
-        let remaining = categories.drain(2..).map(|(count, _)| count).sum();
-        categories.push((remaining, ("other action", "other actions")));
-    }
-    categories
-        .into_iter()
-        .map(|(count, (singular, plural))| {
-            format!("{count} {}", if count == 1 { singular } else { plural })
-        })
-        .collect::<Vec<_>>()
-        .join(" · ")
 }
 
 fn file_links(

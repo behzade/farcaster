@@ -110,17 +110,15 @@ impl FarcasterApp {
             .items_center()
             .justify_end()
             .when_some(primary_action, |slot, action| {
-                let (icon, label) = match action {
-                    ComposerAction::Send => (AppIcon::ArrowUp, "Send"),
-                    ComposerAction::Steer => (AppIcon::ArrowUp, "Steer"),
-                    ComposerAction::Stop => (AppIcon::Stop, "Stop"),
-                    ComposerAction::Run => (AppIcon::ArrowUp, "Run"),
+                let icon = match action {
+                    ComposerAction::Stop => AppIcon::Stop,
+                    _ => AppIcon::ArrowUp,
                 };
                 slot.child(
                     icon_button_with_size(
                         "composer-primary-action",
                         icon,
-                        label,
+                        action.label(),
                         AppIconSize::Control,
                         ButtonTone::Quiet,
                         move |window, cx| {

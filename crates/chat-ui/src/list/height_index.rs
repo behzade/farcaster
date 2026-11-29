@@ -2,8 +2,6 @@ use std::ops::Range;
 
 use gpui::{Pixels, px};
 
-use crate::app::ui::theme::theme;
-
 #[derive(Clone, Copy)]
 struct RowHeight {
     value: Pixels,
@@ -29,8 +27,8 @@ impl HeightIndex {
         &mut self,
         old_range: Range<usize>,
         size_hints: impl IntoIterator<Item = Pixels>,
+        minimum: Pixels,
     ) -> usize {
-        let minimum = theme().size(1.0);
         let replacement = size_hints.into_iter().map(|value| RowHeight {
             value: value.max(minimum),
             measured: false,
@@ -68,8 +66,8 @@ impl HeightIndex {
         }
     }
 
-    pub(super) fn set_height(&mut self, row: usize, height: Pixels) {
-        let height = height.max(theme().size(1.0));
+    pub(super) fn set_height(&mut self, row: usize, height: Pixels, minimum: Pixels) {
+        let height = height.max(minimum);
         let previous = self.rows[row].value;
         self.rows[row] = RowHeight {
             value: height,

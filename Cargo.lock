@@ -1820,6 +1820,7 @@ dependencies = [
  "farcaster-access",
  "farcaster-agent-protocol",
  "farcaster-agents",
+ "farcaster-chat-ui",
  "farcaster-contracts",
  "farcaster-conversation",
  "farcaster-editors",
@@ -1915,6 +1916,14 @@ dependencies = [
  "url",
  "uuid",
  "uzers",
+]
+
+[[package]]
+name = "farcaster-chat-ui"
+version = "0.1.0"
+dependencies = [
+ "gpui-base",
+ "gpui-kit",
 ]
 
 [[package]]

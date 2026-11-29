@@ -9,6 +9,7 @@ mod suggestions;
 mod tests;
 mod widgets;
 
+use farcaster_chat_ui::composer::{ComposerAction, composer_primary_action};
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, MouseButton,
     ParentElement as _, Styled as _, WeakEntity, div, prelude::FluentBuilder as _,
@@ -250,35 +251,6 @@ impl FarcasterApp {
             view.select_next_suggestion(suggestion_count, cx)
         })
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ComposerAction {
-    Send,
-    Steer,
-    Stop,
-    Run,
-}
-
-pub(super) fn composer_primary_action(
-    has_content: bool,
-    can_submit: bool,
-    exact_command: bool,
-    running: bool,
-) -> Option<ComposerAction> {
-    if !can_submit {
-        return None;
-    }
-    if !has_content {
-        return running.then_some(ComposerAction::Stop);
-    }
-    Some(if running {
-        ComposerAction::Steer
-    } else if exact_command {
-        ComposerAction::Run
-    } else {
-        ComposerAction::Send
-    })
 }
 
 fn composer_border_color(focused: bool) -> gpui::Rgba {

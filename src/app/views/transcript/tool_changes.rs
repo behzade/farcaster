@@ -1,14 +1,10 @@
-use std::rc::Rc;
+use farcaster_chat_ui::activity::ActivityStyle;
 
-use gpui::{
-    App, Div, ElementId, InteractiveElement as _, ParentElement as _, Role, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
-};
-use gpui_base::GlobalState;
+use gpui::{App, Div, ElementId, ParentElement as _, Stateful, Styled as _, Window, div};
 
 use crate::{
     app::ui::{
-        primitives::{AppTooltip as _, activates_button},
+        primitives::AppTooltip as _,
         theme::{MONO_FONT_FAMILY, theme},
     },
     conversation::ToolPresentation,
@@ -45,32 +41,24 @@ pub(super) fn activation_row(
     label: String,
     on_press: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let press = Rc::new(on_press);
-    let click = press.clone();
-    crate::app::ui::grid::row()
-        .id(id)
-        .rounded(theme().radius)
-        .role(Role::Button)
-        .aria_label(label)
-        .tab_index(0)
-        .cursor_pointer()
-        .hover(|row| row.bg(theme().colors.highlight))
-        .focus_visible(|row| {
-            row.shadow(crate::app::ui::primitives::focus_outline(
-                theme().colors.indicator,
-            ))
-        })
-        .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
-            window.prevent_default();
-            GlobalState::suppress_text_selection(cx);
-        })
-        .on_click(move |event, window, cx| click(event.modifiers().alt, window, cx))
-        .on_key_down(move |event, window, cx| {
-            if activates_button(event) {
-                cx.stop_propagation();
-                press(false, window, cx);
-            }
-        })
+    activity_style(1.0).activation_row(id, label, on_press)
+}
+
+pub(super) fn activity_style(font_scale: f32) -> ActivityStyle {
+    let theme = theme();
+    ActivityStyle {
+        inset: crate::app::ui::grid::transcript_inset(),
+        group_padding: theme.size(2.0),
+        gap: theme.space.xs,
+        icon_width: theme.icons.control,
+        body_small: theme.type_scale.body_small * font_scale,
+        line_body: theme.type_scale.line_body * font_scale,
+        radius: theme.radius,
+        border: theme.border,
+        text: theme.colors.text,
+        highlight: theme.colors.highlight,
+        indicator: theme.colors.indicator,
+    }
 }
 
 pub(super) fn file_label(

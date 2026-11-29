@@ -116,6 +116,12 @@ impl ToolDetails {
         self.command_preview().map(command_display::display)
     }
 
+    pub fn execution_command(&self) -> Option<Cow<'_, str>> {
+        (self.metadata.category == Some(ToolCategory::Execute))
+            .then(|| self.display_command())
+            .flatten()
+    }
+
     pub fn inspection_text(&self) -> String {
         let mut text = Vec::new();
         self.write_inspection(&mut text)

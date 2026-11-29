@@ -18,15 +18,11 @@ pub(super) fn render(
     let script = entity.clone();
     let result = entity.clone();
     let copy = entity.clone();
-    div()
+    let style = tool_changes::activity_style(font_scale);
+    style
+        .command()
         .id(("command-row", key))
-        .w_full()
-        .px(crate::app::ui::grid::transcript_inset())
-        .py(theme().space.xs)
-        .flex()
-        .flex_col()
-        .gap(theme().space.xs)
-        .child(
+        .child(style.command_heading(
             tool_changes::title_row(
                 ("command-title", key),
                 format!(
@@ -35,21 +31,12 @@ pub(super) fn render(
                     status.map_or("No result", ToolStatus::label)
                 ),
                 toggle_transcript_item(entity, key, expanded),
-            )
-            .aria_expanded(expanded)
-            .py(theme().space.xs)
-            .child(status_slot(status))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_family(MONO_FONT_FAMILY)
-                    .text_size(theme().type_scale.body_small * font_scale)
-                    .line_height(theme().type_scale.line_body * font_scale)
-                    .truncate()
-                    .child(label.lines().next().unwrap_or_default().to_owned()),
             ),
-        )
+            status_slot(status),
+            &label,
+            expanded,
+            MONO_FONT_FAMILY,
+        ))
         .when(expanded, |row| {
             row.child(
                 div()

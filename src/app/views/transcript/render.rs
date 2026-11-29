@@ -100,20 +100,13 @@ pub(crate) fn loading_history() -> AnyElement {
 }
 
 pub(crate) fn loading_earlier(height: Pixels) -> AnyElement {
-    div()
-        .w_full()
-        .h(height)
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .justify_end()
-        .debug_selector(|| "transcript-older-loading".into())
+    farcaster_chat_ui::list::earlier_history_gap(height)
         .child(
             crate::app::ui::layout::chat_column()
                 .py(theme().space.sm)
                 .text_size(theme().type_scale.body_small)
                 .text_color(theme().colors.muted)
-                .child("Loading earlier messages…"),
+                .child(farcaster_chat_ui::list::LOADING_EARLIER),
         )
         .into_any_element()
 }
@@ -308,7 +301,7 @@ pub(super) fn copy_transcript_items(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn build_list(
+fn build_list(
     list_state: &TranscriptListState,
     viewport: TranscriptViewport,
     rows: std::sync::Arc<PersistentVec<TranscriptRow>>,
@@ -384,8 +377,8 @@ pub(crate) fn build_list(
                 content,
             )
         },
+        viewport.switch_trace,
     )
-    .with_switch_trace(viewport.switch_trace)
 }
 
 #[allow(clippy::too_many_arguments)]

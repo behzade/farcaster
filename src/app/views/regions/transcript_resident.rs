@@ -2,9 +2,8 @@ use super::*;
 use crate::app::ui::change_tree::ChangeTreeState;
 use crate::sessions::{SessionKey, SessionSummary};
 use crate::storage::TranscriptStamp;
+use farcaster_chat_ui::resident::ResidentLayouts;
 use gpui::{AnyElement, InteractiveElement as _, ParentElement as _, Styled as _};
-
-const CAPACITY: usize = 4;
 
 struct ResidentDocument {
     key: crate::sessions::SessionKey,
@@ -49,7 +48,7 @@ struct ResidentLayout {
 pub(super) struct ResidentTranscripts {
     active: Option<ResidentDocument>,
     pub(super) authorized: Option<(u64, SessionKey, Option<TranscriptStamp>)>,
-    parked: std::collections::VecDeque<ResidentLayout>,
+    parked: ResidentLayouts<ResidentLayout>,
 }
 
 impl TranscriptView {
@@ -115,23 +114,21 @@ impl TranscriptView {
         if document.path != session || !document.presentation.items.shares_storage(items) {
             return;
         }
-        self.resident
-            .parked
-            .retain(|old| old.document.key != document.key);
-        if self.resident.parked.len() == CAPACITY {
-            self.resident.parked.pop_front();
-        }
+        let key = document.key.clone();
         let list = transcript::list::TranscriptListState::new();
         self.list.move_layout_to(&list);
-        self.resident.parked.push_back(ResidentLayout {
-            document,
-            rows: self.rows.clone(),
-            list,
-            markdown: std::mem::take(&mut self.markdown_cache),
-            disclosures: reading.disclosure_states(),
-            trees: reading.file_trees(),
-            unseen: self.unseen,
-        });
+        self.resident.parked.remember(
+            ResidentLayout {
+                document,
+                rows: self.rows.clone(),
+                list,
+                markdown: std::mem::take(&mut self.markdown_cache),
+                disclosures: reading.disclosure_states(),
+                trees: reading.file_trees(),
+                unseen: self.unseen,
+            },
+            |old| old.document.key == key,
+        );
     }
 
     pub(super) fn follow_resident_latest(&mut self, path: &Path, record: Option<&SessionKey>) {
