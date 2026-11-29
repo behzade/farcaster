@@ -253,19 +253,54 @@ fn unique_paste_name() -> String {
 }
 
 pub(super) fn store_attachment(source: &Path, content: String) -> Result<ComposerPaste, String> {
-    let directory = paste_directory()?.join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir_all(&directory)
-        .map_err(|error| format!("create attachment directory: {error}"))?;
-    let path = directory.join(source.file_name().ok_or("File has no name")?);
-    let mut file =
-        open_private_file(&path).map_err(|error| format!("create attachment: {error}"))?;
-    file.write_all(content.as_bytes())
-        .map_err(|error| format!("write attachment: {error}"))?;
+    let path = store_attachment_bytes(
+        source.file_name().ok_or("File has no name")?,
+        content.as_bytes(),
+    )?;
     Ok(ComposerPaste {
         path,
         line_count: content.lines().count().max(1),
         content,
     })
+}
+
+pub(in crate::app) fn append_uploaded_file(
+    message: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let name = name
+        .chars()
+        .take(128)
+        .map(|character| {
+            if character.is_alphanumeric() || matches!(character, '.' | '-' | '_' | ' ') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    // The remote name is a display label. The local leaf is generated here.
+    let name = format!("upload-{}", name.trim_matches(['.', ' ']));
+    let path = store_attachment_bytes(name.as_ref(), bytes)?;
+    let link = format!("Attached files:\n- [{name}](<{}>)", path.display());
+    Ok(if message.is_empty() {
+        link
+    } else {
+        format!("{message}\n\n{link}")
+    })
+}
+
+fn store_attachment_bytes(name: &std::ffi::OsStr, bytes: &[u8]) -> Result<PathBuf, String> {
+    let directory = paste_directory()?.join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("create attachment directory: {error}"))?;
+    let path = directory.join(name);
+    let mut file =
+        open_private_file(&path).map_err(|error| format!("create attachment: {error}"))?;
+    file.write_all(bytes)
+        .map_err(|error| format!("write attachment: {error}"))?;
+    Ok(path)
 }
 
 #[cfg(test)]

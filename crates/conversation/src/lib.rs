@@ -50,9 +50,10 @@ mod tool_details;
 mod tools;
 pub use tool_details::{ToolDetails, ToolExecutionState};
 
+pub use attachments::FileAttachment;
 #[cfg(any(test, feature = "test-support"))]
 use attachments::pasted_file_summary;
-use attachments::{FileAttachment, split_pasted_files};
+use attachments::split_pasted_files;
 pub use history::annotate_prompt_presentations;
 #[cfg(any(test, feature = "test-support"))]
 use history::user_message_text;

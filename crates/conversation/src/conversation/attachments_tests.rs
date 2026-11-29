@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn uploaded_binary_file_keeps_its_name_and_path_in_the_transcript() {
+    let root = if cfg!(windows) {
+        r"C:\uploads"
+    } else {
+        "/uploads"
+    };
+    let path = PathBuf::from(root).join("upload-trace.zip");
+    let message = format!(
+        "Inspect the trace\n\nAttached files:\n- [trace.zip](<{}>)",
+        path.display()
+    );
+    let (text, files) = split_pasted_files(&message);
+    assert_eq!(text, "Inspect the trace");
+    assert_eq!(
+        files,
+        [FileAttachment {
+            name: "trace.zip".into(),
+            path
+        }]
+    );
+}
+
+#[test]
 fn decodes_attachment_only_and_multiple_pastes() {
     let (text, files) = split_pasted_files(
         "Pasted text files:\n- [one.txt](</tmp/one.txt>)\n- [two.txt](</tmp/two.txt>)",

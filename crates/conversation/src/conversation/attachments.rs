@@ -10,11 +10,21 @@ pub struct FileAttachment {
 
 pub(super) fn split_pasted_files(message: &str) -> (&str, Vec<FileAttachment>) {
     let summary = pasted_file_summary(message);
-    let (body, links) = if let Some(links) = summary.strip_prefix("Pasted text files:\n") {
-        ("", links)
-    } else if let Some(parts) = summary.rsplit_once("\n\nPasted text files:\n") {
-        parts
-    } else {
+    let Some((body, links, is_paste)) = [
+        ("\n\nAttached files:\n", false),
+        ("\n\nPasted text files:\n", true),
+    ]
+    .into_iter()
+    .find_map(|(header, is_paste)| {
+        summary
+            .strip_prefix(&header[2..])
+            .map(|links| ("", links, is_paste))
+            .or_else(|| {
+                summary
+                    .rsplit_once(header)
+                    .map(|(body, links)| (body, links, is_paste))
+            })
+    }) else {
         return (summary, Vec::new());
     };
     let files: Option<Vec<_>> = links
@@ -28,7 +38,7 @@ pub(super) fn split_pasted_files(message: &str) -> (&str, Vec<FileAttachment>) {
                 return None;
             }
             Some(FileAttachment {
-                name: "Pasted text".into(),
+                name: if is_paste { "Pasted text" } else { name }.into(),
                 path: path.into(),
             })
         })
