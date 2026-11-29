@@ -15,6 +15,7 @@ pub(crate) mod test_support;
 #[allow(unused_imports)]
 pub(crate) use infrastructure::{launch, paths, persistence, shell_environment};
 pub(crate) mod mcp_server;
+mod mobile_sessions;
 mod navigation;
 mod project;
 pub(crate) use farcaster_runtime::runtime;
@@ -203,6 +204,7 @@ pub(crate) struct FarcasterApp {
     overlays: views::AppOverlays,
     lifecycle: infrastructure::AppLifecycle,
     worker_notices: mcp_server::NoticeBoard,
+    mobile_sessions: mobile_sessions::MobileSessions,
 }
 
 #[cfg(test)]

@@ -1,0 +1,415 @@
+use std::{path::PathBuf, time::Duration};
+
+use farcaster_pairing::{
+    Error, Invite, PairingEndpoint, Peer, PendingApproval, QrMatrix, sessions::PAIRING_PORT,
+};
+use gpui::{
+    AnyElement, App, Bounds, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, RenderOnce, Styled as _, Task, Window, canvas, div, fill,
+    point, prelude::FluentBuilder as _, px, rgb, size,
+};
+use gpui_component::{
+    Sizable as _, Size,
+    button::{Button, ButtonVariants as _},
+};
+
+use super::setting_row;
+use crate::app::{
+    FarcasterApp,
+    mobile_sessions::{directory, forget_peer, lan_address, save_peer, saved_peers},
+    ui::{
+        primitives::ButtonPressExt as _,
+        theme::{MONO_FONT_FAMILY, theme},
+    },
+};
+
+pub(super) fn render(app: gpui::WeakEntity<FarcasterApp>) -> AnyElement {
+    MobilePairingSection { app }.into_any_element()
+}
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Closed,
+    Starting,
+    Waiting {
+        invite: Invite,
+        qr: QrMatrix,
+    },
+    Approval {
+        endpoint: PairingEndpoint,
+        pending: PendingApproval,
+        directory: PathBuf,
+    },
+    Responding,
+    Paired(Peer),
+    Declined,
+    Failed(String),
+}
+
+#[derive(Default)]
+struct PairingUiState {
+    phase: Phase,
+    operation: Option<Task<()>>,
+    copied: bool,
+    copy_reset: Option<Task<()>>,
+    peers: Vec<Peer>,
+    forget_error: Option<String>,
+}
+
+impl PairingUiState {
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.operation = None;
+        self.phase = Phase::Closed;
+        self.copy_reset = None;
+        self.copied = false;
+        cx.notify();
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        self.close(cx);
+        self.phase = Phase::Starting;
+        self.operation = Some(cx.spawn(async move |weak, cx| {
+            let result = async {
+                let (endpoint, invite, directory) =
+                    farcaster_pairing::run(open_invitation()).await?;
+                let qr =
+                    QrMatrix::encode(invite.to_uri().as_bytes()).ok_or(Error::InvalidInvite)?;
+                if weak
+                    .update(cx, |state, cx| {
+                        state.phase = Phase::Waiting {
+                            invite: invite.clone(),
+                            qr,
+                        };
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return Ok(None);
+                }
+                farcaster_pairing::run(async move {
+                    let pending = endpoint.accept_pairing(&invite).await?;
+                    Ok(Some(Phase::Approval {
+                        endpoint,
+                        pending,
+                        directory,
+                    }))
+                })
+                .await
+            }
+            .await;
+            let _ = weak.update(cx, |state, cx| {
+                match result {
+                    Ok(Some(phase)) => state.phase = phase,
+                    Ok(None) => return,
+                    Err(error) => state.phase = Phase::Failed(error.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn respond(&mut self, approve: bool, cx: &mut Context<Self>) {
+        if !matches!(self.phase, Phase::Approval { .. }) {
+            return;
+        }
+        let Phase::Approval {
+            endpoint,
+            pending,
+            directory,
+        } = std::mem::replace(&mut self.phase, Phase::Responding)
+        else {
+            unreachable!()
+        };
+        self.operation = Some(cx.spawn(async move |weak, cx| {
+            let result = farcaster_pairing::run(async move {
+                let outcome = if approve {
+                    pending
+                        .approve_with(|peer| save_peer(&directory, peer))
+                        .await
+                        .map(Phase::Paired)
+                } else {
+                    pending.deny().await.map(|()| Phase::Declined)
+                };
+                drop(endpoint);
+                outcome
+            })
+            .await;
+            let _ = weak.update(cx, |state, cx| {
+                if matches!(result, Ok(Phase::Paired(_))) {
+                    state.peers = saved_peers();
+                }
+                state.phase = result.unwrap_or_else(|error| Phase::Failed(error.to_string()));
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn copied(&mut self, cx: &mut Context<Self>) {
+        self.copied = true;
+        self.copy_reset = Some(cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = weak.update(cx, |state, cx| {
+                state.copied = false;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}
+
+async fn open_invitation() -> Result<(PairingEndpoint, Invite, PathBuf), Error> {
+    let directory = directory()?;
+    let identity = farcaster_pairing::load_or_create_identity(&directory.join("device.key"))?;
+    let endpoint = PairingEndpoint::bind(identity, lan_address(PAIRING_PORT)?).await?;
+    let invite = endpoint.invite()?;
+    Ok((endpoint, invite, directory))
+}
+
+#[derive(IntoElement)]
+struct MobilePairingSection {
+    app: gpui::WeakEntity<FarcasterApp>,
+}
+
+impl RenderOnce for MobilePairingSection {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state("settings-mobile-pairing", cx, |_, _| PairingUiState {
+            peers: saved_peers(),
+            ..Default::default()
+        });
+        let model = state.read(cx);
+        let expanded = !matches!(model.phase, Phase::Closed);
+        let toggle_state = state.clone();
+
+        div()
+            .debug_selector(|| "settings-mobile-pairing".into())
+            .flex()
+            .flex_col()
+            .gap(theme().space.sm)
+            .child(
+                setting_row(
+                    "Device pairing",
+                    "Invite another Farcaster device on your local network.",
+                )
+                .child(
+                    pairing_button(
+                        "toggle-mobile-pairing-qr",
+                        if expanded { "Close" } else { "Pair device…" },
+                    )
+                    .on_press(true, move |_, cx| {
+                        let _ = self.app.update(cx, |app, cx| app.start_mobile_sessions(cx));
+                        toggle_state.update(cx, |state, cx| {
+                            if matches!(state.phase, Phase::Closed) {
+                                state.start(cx);
+                            } else {
+                                state.close(cx);
+                            }
+                        });
+                    }),
+                ),
+            )
+            .when(expanded, |section| {
+                section.child(
+                    div()
+                        .debug_selector(|| "mobile-pairing-card".into())
+                        .p(theme().space.md)
+                        .rounded(theme().size(8.0))
+                        .bg(theme().colors.surface)
+                        .border(theme().border)
+                        .border_color(theme().colors.border)
+                        .child(render_phase(model, state.clone())),
+                )
+            })
+            .children(model.peers.iter().map(|peer| {
+                let device = peer.id();
+                let entity = state.clone();
+                let id = device.to_string();
+                setting_row(
+                    format!("{} · {}", &id[..8], peer.address()),
+                    "Paired device",
+                )
+                .id(id)
+                .child(pairing_button("forget-paired-device", "Forget").on_press(true, move |_, cx| {
+                    entity.update(cx, |state, cx| {
+                        match forget_peer(device) {
+                            Ok(()) => {
+                                state.peers.retain(|peer| peer.id() != device);
+                                state.forget_error = None;
+                                if matches!(&state.phase, Phase::Paired(peer) if peer.id() == device) {
+                                    state.phase = Phase::Closed;
+                                }
+                            }
+                            Err(error) => state.forget_error = Some(error.to_string()),
+                        }
+                        cx.notify();
+                    });
+                }))
+            }))
+            .children(model.forget_error.iter().map(|error| div().child(error.clone())))
+    }
+}
+
+fn render_phase(state: &PairingUiState, entity: Entity<PairingUiState>) -> AnyElement {
+    match &state.phase {
+        Phase::Closed => div().into_any_element(),
+        Phase::Starting => div()
+            .child("Opening the pairing connection…")
+            .into_any_element(),
+        Phase::Waiting { invite, qr } => {
+            let uri = invite.to_uri();
+            let copy = entity.clone();
+            div()
+                .flex()
+                .items_start()
+                .gap(theme().space.md)
+                .child(render_qr_card(Some(qr.clone())))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme().space.sm)
+                        .child("Scan this QR code or paste the pairing URL on the other device.")
+                        .child(
+                            div()
+                                .font_family(MONO_FONT_FAMILY)
+                                .text_size(theme().type_scale.caption)
+                                .child(invite.address().to_string()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(theme().space.sm)
+                                .child(
+                                    pairing_button(
+                                        "copy-pairing-url",
+                                        if state.copied { "Copied" } else { "Copy URL" },
+                                    )
+                                    .on_press(
+                                        true,
+                                        move |_, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                uri.clone(),
+                                            ));
+                                            copy.update(cx, |state, cx| state.copied(cx));
+                                        },
+                                    ),
+                                )
+                                .child(new_invite_button(entity, "New QR")),
+                        ),
+                )
+                .into_any_element()
+        }
+        Phase::Approval { pending, .. } => {
+            let decline = entity.clone();
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(theme().space.sm)
+                .child("Check that the other device shows the same code. Approval lets that device read and send messages to your sessions.")
+                .child(
+                    div()
+                        .font_family(MONO_FONT_FAMILY)
+                        .text_size(theme().type_scale.display)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(pending.code().to_owned()),
+                )
+                .child(
+                    div().flex().gap(theme().space.sm)
+                        .child(pairing_button("approve-device", "Approve")
+                            .on_press(true, move |_, cx| entity.update(cx, |state, cx| state.respond(true, cx))))
+                        .child(pairing_button("decline-device", "Decline")
+                            .on_press(true, move |_, cx| decline.update(cx, |state, cx| state.respond(false, cx)))),
+                )
+                .into_any_element()
+        }
+        Phase::Responding => div()
+            .child("Sending the pairing decision…")
+            .into_any_element(),
+        Phase::Paired(peer) => {
+            pairing_result(format!("Device paired · {}", peer.address()), entity)
+        }
+        Phase::Declined => pairing_result("Pairing declined".to_owned(), entity),
+        Phase::Failed(error) => pairing_result(error.clone(), entity),
+    }
+}
+
+fn pairing_result(message: String, entity: Entity<PairingUiState>) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(theme().space.sm)
+        .child(message)
+        .child(new_invite_button(entity, "New QR"))
+        .into_any_element()
+}
+
+fn pairing_button(id: &'static str, label: &'static str) -> Button {
+    Button::new(id)
+        .debug_selector(move || id.into())
+        .label(label)
+        .with_size(Size::Small)
+        .secondary()
+}
+
+fn new_invite_button(entity: Entity<PairingUiState>, label: &'static str) -> Button {
+    pairing_button("rotate-pairing-key", label).on_press(true, move |_, cx| {
+        entity.update(cx, |state, cx| state.start(cx))
+    })
+}
+
+fn render_qr_card(qr: Option<QrMatrix>) -> AnyElement {
+    let qr_size = px(184.0);
+    div()
+        .debug_selector(|| "mobile-pairing-qr-canvas".into())
+        .flex_none()
+        .size(qr_size)
+        .p(px(10.0))
+        .rounded(theme().size(8.0))
+        .bg(rgb(0xffffff))
+        .border(theme().border)
+        .border_color(theme().colors.border)
+        .child(
+            canvas(
+                |bounds, _, _| bounds,
+                move |bounds, _, window, _| {
+                    let Some(matrix) = &qr else {
+                        return;
+                    };
+                    let dim = matrix.size();
+                    if dim == 0 {
+                        return;
+                    }
+                    let side = f32::from(bounds.size.width.min(bounds.size.height));
+                    let quiet = 4usize;
+                    let total = (dim + quiet * 2) as f32;
+                    let cell = (side / total).floor().max(1.0);
+                    let drawn = cell * total;
+                    let offset_x = f32::from(bounds.origin.x) + ((side - drawn) / 2.0).floor();
+                    let offset_y = f32::from(bounds.origin.y) + ((side - drawn) / 2.0).floor();
+                    let dark = rgb(0x111315);
+
+                    for row in 0..dim {
+                        for col in 0..dim {
+                            if matrix.get(row, col) {
+                                let x = offset_x + (col + quiet) as f32 * cell;
+                                let y = offset_y + (row + quiet) as f32 * cell;
+                                window.paint_quad(fill(
+                                    Bounds::new(point(px(x), px(y)), size(px(cell), px(cell))),
+                                    dark,
+                                ));
+                            }
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+#[path = "mobile_pairing_tests.rs"]
+mod tests;

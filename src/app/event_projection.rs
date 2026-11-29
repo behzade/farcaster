@@ -968,6 +968,7 @@ impl FarcasterApp {
         if sessions::draft_id(&target).is_some() {
             dirty.active_rows_changed(true);
         }
+        self.mobile_prompt_result(submission_id.as_deref(), outcome);
         let accepted = outcome == crate::agents::PromptOutcome::Accepted;
         self.workspace.voice.submission_result(
             submission_id.as_deref(),

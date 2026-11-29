@@ -4,6 +4,7 @@ use gpui_component::Selectable as _;
 mod appearance;
 mod harness_profiles;
 pub(in crate::app::views) mod harness_sign_in;
+mod mobile_pairing;
 mod worker_tasks;
 use gpui::{
     AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _,
@@ -347,6 +348,7 @@ fn connections(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>) -> AnyEleme
         .flex_col()
         .gap(theme().size(24.0))
         .child(harness_profiles::render(app, entity.clone()))
+        .child(mobile_pairing::render(entity.clone()))
         .child(toggle_setting(
             "builtin-mcp-toggle",
             "Built-in MCP",

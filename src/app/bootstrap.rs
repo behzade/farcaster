@@ -79,6 +79,7 @@ impl FarcasterApp {
             cx,
         );
         app.warm_repository_observations(cx);
+        app.restore_mobile_sessions(cx);
         app
     }
 
@@ -198,6 +199,7 @@ impl FarcasterApp {
         );
 
         let mut this = Self {
+            mobile_sessions: Default::default(),
             runtime,
             accounts: Arc::default(),
             snapshot: Arc::new(RuntimeSnapshot {
