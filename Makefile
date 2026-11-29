@@ -5,8 +5,10 @@ DEFAULT_FARCASTER_DATA_DIR := $(if $(XDG_DATA_HOME),$(XDG_DATA_HOME),$(HOME)/.lo
 LOG_FILE ?= $(if $(FARCASTER_DATA_DIR),$(FARCASTER_DATA_DIR),$(DEFAULT_FARCASTER_DATA_DIR))/logs/farcaster.log
 TAIL_ARGS ?= -n $(LOG_LINES)
 BUMP ?= patch
+CARGO_CLEAN_MIN_MIB ?= 1024
+CARGO_CLEAN_DRY_RUN ?= 0
 
-.PHONY: run test measure e2e debug release release-local release-debug release-preview release-publish bundle bundle-relaunch package logs check check-flake build-nix
+.PHONY: run test measure e2e debug release release-local release-debug release-preview release-publish bundle bundle-relaunch package logs cargo-clean check check-flake build-nix
 
 run:
 	cargo run -- "$(PROJECT)"
@@ -54,6 +56,31 @@ package:
 
 logs:
 	@tail $(TAIL_ARGS) "$(LOG_FILE)"
+
+# Preview with make cargo-clean CARGO_CLEAN_DRY_RUN=1.
+cargo-clean: export CARGO_CLEAN_MIN_MIB := $(CARGO_CLEAN_MIN_MIB)
+cargo-clean: export CARGO_CLEAN_DRY_RUN := $(CARGO_CLEAN_DRY_RUN)
+cargo-clean:
+	@set -eu; \
+	case "$$CARGO_CLEAN_MIN_MIB" in \
+		''|*[!0-9]*) echo 'CARGO_CLEAN_MIN_MIB must be a nonnegative integer' >&2; exit 2 ;; \
+	esac; \
+	case "$$CARGO_CLEAN_DRY_RUN" in \
+		0) set -- ;; \
+		1) set -- --dry-run ;; \
+		*) echo 'CARGO_CLEAN_DRY_RUN must be 0 or 1' >&2; exit 2 ;; \
+	esac; \
+	found=0; \
+	for dir in crates/*/target workgraph/target; do \
+		[ -d "$$dir" ] && [ ! -L "$$dir" ] && [ ! -L "$${dir%/target}" ] || continue; \
+		usage=$$(du -sk "$$dir"); \
+		mib=$$(printf '%s\n' "$$usage" | awk -v min="$$CARGO_CLEAN_MIN_MIB" '$$1 > min * 1024 {printf "%.1f", $$1 / 1024}'); \
+		[ -n "$$mib" ] || continue; \
+		found=1; \
+		printf '%s (%s MiB)\n' "$$dir" "$$mib"; \
+		CARGO_BUILD_BUILD_DIR="$$PWD/$$dir" cargo clean --offline --target-dir "$$dir" "$$@"; \
+	done; \
+	if [ "$$found" = 0 ]; then printf 'No crate targets exceed %s MiB.\n' "$$CARGO_CLEAN_MIN_MIB"; fi
 
 check:
 	cargo fmt --check
