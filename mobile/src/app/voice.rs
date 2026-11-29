@@ -134,10 +134,11 @@ impl VoiceMessages {
 
     fn can_dismiss(&self, message: &VoiceMessage) -> bool {
         !self.busy(message.id)
-            && matches!(
-                message.delivery,
-                DeliveryState::Unsent | DeliveryState::Failed
-            )
+            && match message.delivery {
+                DeliveryState::Unsent | DeliveryState::Failed => true,
+                DeliveryState::Sent => self.tail.contains(&message.id),
+                DeliveryState::Sending | DeliveryState::Unknown => false,
+            }
     }
 }
 

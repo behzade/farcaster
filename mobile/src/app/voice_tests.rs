@@ -70,7 +70,7 @@ fn a_voice_matches_its_submission_among_identical_user_messages() {
 }
 
 #[test]
-fn a_swipe_can_remove_only_an_unsent_voice() {
+fn a_swipe_can_remove_unsent_voice_or_an_unlinked_sent_row() {
     let mut voice = VoiceMessages::default();
     let mut message = recording();
     assert!(voice.row(&message).dismissible);
@@ -87,4 +87,18 @@ fn a_swipe_can_remove_only_an_unsent_voice() {
     }
     message.delivery = DeliveryState::Failed;
     assert!(voice.row(&message).dismissible);
+
+    voice.tail.push(message.id);
+    for state in [DeliveryState::Sending, DeliveryState::Unknown] {
+        message.delivery = state;
+        assert!(!voice.row(&message).dismissible);
+    }
+    message.delivery = DeliveryState::Sent;
+    assert!(voice.row(&message).dismissible);
+    voice.queued.push_back(message.id);
+    assert!(!voice.row(&message).dismissible);
+    voice.queued.clear();
+    voice.tail.clear();
+    voice.linked.insert(message.id, 25);
+    assert!(!voice.row(&message).dismissible);
 }
