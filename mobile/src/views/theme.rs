@@ -9,13 +9,7 @@ use gpui::{
 use super::assets::{MONO_FONT_FAMILY, UI_FONT_FAMILY};
 use super::highlight::{SyntaxPalette, highlight_code};
 
-const THEME_FILES: [&str; 5] = [
-    include_str!("../../../assets/themes/farcaster.css"),
-    include_str!("../../../assets/themes/everforest-dark.css"),
-    include_str!("../../../assets/themes/everforest-light.css"),
-    include_str!("../../../assets/themes/rose-pine.css"),
-    include_str!("../../../assets/themes/rose-pine-dawn.css"),
-];
+use farcaster_chat_ui::theme_css::{self, THEME_FILES};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Appearance {
@@ -352,7 +346,8 @@ impl MobileTheme {
 pub(crate) static BUILT_IN_THEMES: LazyLock<Vec<MobileTheme>> = LazyLock::new(|| {
     THEME_FILES
         .iter()
-        .map(|css| parse_theme(css).expect("bundled Farcaster CSS theme is valid"))
+        .flat_map(|css| theme_css::parse(css).expect("bundled Farcaster CSS theme is valid"))
+        .map(|block| theme_from_block(block).expect("bundled Farcaster theme sets required colors"))
         .collect()
 });
 
@@ -376,41 +371,20 @@ pub(crate) fn rgba_to_rgb24(color: Rgba) -> u32 {
     (channel(color.r) << 16) | (channel(color.g) << 8) | channel(color.b)
 }
 
-fn parse_theme(css: &str) -> Result<MobileTheme, String> {
-    let stripped = strip_comments(css);
-    let open = stripped
-        .find('{')
-        .ok_or_else(|| "theme CSS missing opening brace".to_owned())?;
-    let close = stripped[open..]
-        .find('}')
-        .ok_or_else(|| "theme CSS missing closing brace".to_owned())?;
-    let selector = stripped[..open].trim();
-    let body = &stripped[open + 1..open + close];
-
-    let name = extract_attr(selector, "data-theme")
-        .ok_or_else(|| "theme CSS missing data-theme".to_owned())?;
-    let appearance = match extract_attr(selector, "data-appearance").as_deref() {
-        Some("light") => Appearance::Light,
-        _ => Appearance::Dark,
+fn theme_from_block(block: theme_css::ThemeBlock) -> Result<MobileTheme, String> {
+    let name = block.name;
+    let appearance = match block.appearance {
+        theme_css::Appearance::Dark => Appearance::Dark,
+        theme_css::Appearance::Light => Appearance::Light,
     };
 
     let mut vars = std::collections::HashMap::new();
     let mut lengths = std::collections::HashMap::new();
-    for declaration in body.split(';') {
-        let Some((key, value)) = declaration.split_once(':') else {
-            continue;
-        };
-        let Some(key) = key.trim().strip_prefix("--") else {
-            continue;
-        };
-        let value = value.trim();
-        if let Ok(color) = Rgba::try_from(value) {
-            vars.insert(key.to_owned(), color);
-        } else if let Some(length) = value
-            .strip_suffix("px")
-            .and_then(|value| value.parse().ok())
-        {
-            lengths.insert(key, px(length));
+    for (key, value) in block.declarations {
+        if let Ok(color) = Rgba::try_from(value.as_str()) {
+            vars.insert(key, color);
+        } else if let Some(length) = theme_css::parse_length(&value) {
+            lengths.insert(key, length);
         }
     }
 
@@ -506,29 +480,6 @@ fn parse_theme(css: &str) -> Result<MobileTheme, String> {
         syntax,
         activity,
     })
-}
-
-fn strip_comments(css: &str) -> String {
-    let mut output = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(start) = rest.find("/*") {
-        output.push_str(&rest[..start]);
-        rest = &rest[start + 2..];
-        if let Some(end) = rest.find("*/") {
-            rest = &rest[end + 2..];
-        } else {
-            return output;
-        }
-    }
-    output.push_str(rest);
-    output
-}
-
-fn extract_attr(selector: &str, name: &str) -> Option<String> {
-    let needle = format!("[{name}=\"");
-    let start = selector.find(&needle)? + needle.len();
-    let end = selector[start..].find('"')?;
-    Some(selector[start..start + end].to_owned())
 }
 
 fn relative_luminance(color: Rgba) -> f64 {

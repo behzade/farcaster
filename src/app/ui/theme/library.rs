@@ -535,59 +535,29 @@ fn ordinal_in<T: PartialEq>(values: &[T], value: &T) -> usize {
 }
 
 fn themes_from_css(css: &str) -> Result<Vec<ThemeDefinition>, String> {
-    let css = strip_comments(css)?;
-    let mut themes = Vec::new();
-    let mut rest = css.as_str();
-    while let Some(open) = rest.find('{') {
-        let selector = rest[..open].trim().to_owned();
-        let Some(close) = rest[open..].find('}') else {
-            return Err("A theme block is missing its closing brace.".to_owned());
-        };
-        let body = rest[open + 1..open + close].to_owned();
-        rest = &rest[open + close + 1..];
-        if selector.is_empty() {
-            continue;
-        }
-        themes.push(theme_from_block(&selector, &body)?);
-    }
-    if !rest.trim().is_empty() {
-        return Err("Unexpected text outside a theme block.".to_owned());
-    }
-    Ok(themes)
+    farcaster_chat_ui::theme_css::parse(css)?
+        .into_iter()
+        .map(theme_from_block)
+        .collect()
 }
 
-fn theme_from_block(selector: &str, body: &str) -> Result<ThemeDefinition, String> {
-    let name = attribute(selector, "data-theme")
-        .ok_or_else(|| "Every theme block needs data-theme=\"Name\".".to_owned())?;
-    let name = validate_theme_name(&name)?;
-    let appearance = match attribute(selector, "data-appearance").as_deref() {
-        None | Some("dark") => Appearance::Dark,
-        Some("light") => Appearance::Light,
-        Some(other) => {
-            return Err(format!(
-                "{name} has an unknown data-appearance: {other}. Use dark or light."
-            ));
-        }
+fn theme_from_block(
+    block: farcaster_chat_ui::theme_css::ThemeBlock,
+) -> Result<ThemeDefinition, String> {
+    use farcaster_chat_ui::theme_css::{Appearance as CssAppearance, parse_length};
+
+    let name = validate_theme_name(&block.name)?;
+    let appearance = match block.appearance {
+        CssAppearance::Dark => Appearance::Dark,
+        CssAppearance::Light => Appearance::Light,
     };
     let mut colors: Option<Colors> = None;
     let mut tokens: Vec<(ThemeToken, Rgba)> = Vec::new();
     let mut lengths: Vec<(LengthKey, Pixels)> = Vec::new();
     let mut provided: Vec<ColorKey> = Vec::new();
     let mut missing = ColorKey::REQUIRED.to_vec();
-    for declaration in body.split(';') {
-        let Some((key, value)) = declaration.split_once(':') else {
-            if declaration.trim().is_empty() {
-                continue;
-            }
-            return Err(format!("{name} has a declaration without a value."));
-        };
-        let key = key.trim().strip_prefix("--").ok_or_else(|| {
-            format!(
-                "{name} uses {}. Only --color-token declarations are read.",
-                key.trim()
-            )
-        })?;
-        let value = value.trim();
+    for (key, value) in &block.declarations {
+        let (key, value) = (key.as_str(), value.as_str());
         if let Some(color_key) = ColorKey::from_name(key) {
             let Some(color) = parse_hex(value) else {
                 return Err(format!(
@@ -651,84 +621,6 @@ fn theme_from_block(selector: &str, body: &str) -> Result<ThemeDefinition, Strin
     };
     definition.validate()?;
     Ok(definition)
-}
-
-fn parse_length(value: &str) -> Option<Pixels> {
-    let number = value
-        .trim()
-        .strip_suffix("px")?
-        .trim()
-        .parse::<f32>()
-        .ok()?;
-    (number.is_finite() && number >= 0.0).then(|| px(number))
-}
-
-fn attribute(selector: &str, name: &str) -> Option<String> {
-    let mut rest = selector;
-    while let Some(start) = rest.find('[') {
-        let (key, value) = rest[start + 1..].split_once('=')?;
-        let value = value.trim_start();
-        let mut chars = value.char_indices();
-        let (_, quote @ ('"' | '\'')) = chars.next()? else {
-            return None;
-        };
-        let mut parsed = String::new();
-        loop {
-            let (index, character) = chars.next()?;
-            if character == quote {
-                rest = value[index + character.len_utf8()..]
-                    .trim_start()
-                    .strip_prefix(']')?;
-                break;
-            }
-            if character == '\\' {
-                parsed.push(chars.next()?.1);
-            } else {
-                parsed.push(character);
-            }
-        }
-        if key.trim() == name {
-            return Some(parsed);
-        }
-    }
-    None
-}
-
-fn strip_comments(css: &str) -> Result<String, String> {
-    let mut stripped = String::with_capacity(css.len());
-    let mut chars = css.chars().peekable();
-    let mut quote = None;
-    while let Some(character) = chars.next() {
-        if let Some(delimiter) = quote {
-            stripped.push(character);
-            if character == '\\' {
-                let escaped = chars.next().ok_or("A quoted theme value is incomplete.")?;
-                stripped.push(escaped);
-            } else if character == delimiter {
-                quote = None;
-            }
-        } else if character == '/' && chars.peek() == Some(&'*') {
-            chars.next();
-            loop {
-                let next = chars
-                    .next()
-                    .ok_or("A CSS comment is missing its closing */.")?;
-                if next == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    break;
-                }
-            }
-        } else {
-            if character == '"' || character == '\'' {
-                quote = Some(character);
-            }
-            stripped.push(character);
-        }
-    }
-    if quote.is_some() {
-        return Err("A quoted theme value is incomplete.".to_owned());
-    }
-    Ok(stripped)
 }
 
 #[cfg(test)]

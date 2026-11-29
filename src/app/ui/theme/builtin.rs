@@ -2,13 +2,7 @@ use std::sync::LazyLock;
 
 use super::ThemeDefinition;
 
-pub(crate) const THEME_FILES: [&str; 5] = [
-    include_str!("../../../../assets/themes/farcaster.css"),
-    include_str!("../../../../assets/themes/everforest-dark.css"),
-    include_str!("../../../../assets/themes/everforest-light.css"),
-    include_str!("../../../../assets/themes/rose-pine.css"),
-    include_str!("../../../../assets/themes/rose-pine-dawn.css"),
-];
+pub(crate) use farcaster_chat_ui::theme_css::THEME_FILES;
 
 pub(crate) static BUILT_IN_THEMES: LazyLock<[ThemeDefinition; THEME_FILES.len()]> =
     LazyLock::new(|| {
