@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "farcaster-mobile"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+license = "GPL-3.0-or-later"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+farcaster-conversation = { path = "../crates/conversation" }
+gpui = { package = "gpui-kit", version = "=0.8.1", default-features = false, features = ["component"] }
+log = "0.4"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.151", features = ["preserve_order"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.15"
+async-channel = "2.5"
+gpui-mobile = { package = "gpui-pre-mobile", git = "https://github.com/longbridge/gpui-mobile", rev = "7548ebc4b24f00494af9976af8852c7163ded9ce", default-features = false, features = ["clipboard"] }
+
+[profile.dev]
+debug = "line-tables-only"

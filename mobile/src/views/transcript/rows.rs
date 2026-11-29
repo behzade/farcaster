@@ -1,0 +1,618 @@
+use std::{collections::HashSet, time::Duration};
+
+use farcaster_conversation::{CompactionState, ToolExecutionState, TranscriptItem, TranscriptKind};
+use gpui::component::text::TextView;
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, ClipboardItem, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Task, WeakEntity, Window, div, px,
+};
+
+use crate::app::SessionScreen;
+use crate::rtl::{is_rtl_paragraph, rtl_char_budget, wrap_rtl_lines};
+use crate::views::assets::{FARSI_FONT_FAMILY, MONO_FONT_FAMILY, MobileIcon, icon, ui_font};
+use crate::views::theme::MobileTheme;
+
+#[derive(Default)]
+struct CopyCodeState {
+    copied: Option<SharedString>,
+    reset_task: Option<Task<()>>,
+}
+
+#[derive(IntoElement)]
+struct CopyCodeButton {
+    code: SharedString,
+    theme: &'static MobileTheme,
+}
+
+impl RenderOnce for CopyCodeButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state("mobile-copy-code", cx, |_, _| CopyCodeState::default());
+        let copied = state.read(cx).copied.as_ref() == Some(&self.code);
+        let colors = self.theme.colors;
+        div()
+            .id("copy-code-btn")
+            .size(px(34.))
+            .rounded(px(8.))
+            .bg(colors.surface.alpha(0.92))
+            .border_1()
+            .border_color(colors.border.alpha(0.6))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(if copied { colors.success } else { colors.muted })
+            .active(|btn| btn.bg(colors.highlight).text_color(colors.text))
+            .child(icon(
+                if copied {
+                    MobileIcon::CheckCircle
+                } else {
+                    MobileIcon::Copy
+                },
+                px(16.),
+            ))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.write_to_clipboard(ClipboardItem::new_string(self.code.to_string()));
+                state.update(cx, |state, cx| {
+                    state.copied = Some(self.code.clone());
+                    state.reset_task = Some(cx.spawn(async move |state, cx| {
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                        let _ = state.update(cx, |state, cx| {
+                            state.copied = None;
+                            state.reset_task = None;
+                            cx.notify();
+                        });
+                    }));
+                    cx.notify();
+                });
+            })
+    }
+}
+
+pub(crate) fn render_transcript_row(
+    index: usize,
+    item: &TranscriptItem,
+    is_last: bool,
+    streaming_tail: bool,
+    expanded: &HashSet<usize>,
+    viewport_width: f32,
+    theme: &'static MobileTheme,
+    screen: WeakEntity<SessionScreen>,
+) -> AnyElement {
+    let row = match item.kind {
+        TranscriptKind::User => render_user_row(index, item, viewport_width, theme),
+        TranscriptKind::Assistant => render_assistant_row(index, item, viewport_width, theme),
+        TranscriptKind::Thinking => {
+            render_thinking_row(index, item, expanded.contains(&index), theme, screen)
+        }
+        TranscriptKind::Tool => {
+            render_tool_row(index, item, expanded.contains(&index), theme, screen)
+        }
+        TranscriptKind::Error => render_error_row(index, item, theme),
+        TranscriptKind::Notice | TranscriptKind::Custom => render_notice_row(index, item, theme),
+        TranscriptKind::Compaction(state) => render_compaction_row(index, state, item, theme),
+        TranscriptKind::AgentResult | TranscriptKind::PeerMessage => {
+            render_assistant_row(index, item, viewport_width, theme)
+        }
+    };
+
+    div()
+        .w_full()
+        .child(row)
+        .when(is_last && streaming_tail, |container| {
+            container.child(render_streaming_footer(theme))
+        })
+        .when(is_last, |container| container.pb(px(16.)))
+        .into_any_element()
+}
+
+fn render_user_row(
+    index: usize,
+    item: &TranscriptItem,
+    viewport_width: f32,
+    theme: &'static MobileTheme,
+) -> AnyElement {
+    let colors = theme.colors;
+    let text = item.complete_text();
+    let is_rtl = is_rtl_paragraph(&text);
+    let content_width = (viewport_width - 56.0).max(200.0);
+
+    div()
+        .w_full()
+        .px(px(12.))
+        .pt(px(12.))
+        .pb(px(4.))
+        .child(
+            div()
+                .w_full()
+                .rounded(px(12.))
+                .bg(colors.highlight)
+                .border_1()
+                .border_color(colors.border.alpha(0.35))
+                .px(px(14.))
+                .py(px(11.))
+                .font(ui_font())
+                .font_weight(FontWeight::MEDIUM)
+                .text_size(px(15.))
+                .line_height(px(23.))
+                .text_color(colors.text)
+                .child(render_body_text(
+                    ("user-msg", index),
+                    &text,
+                    is_rtl,
+                    content_width,
+                    theme,
+                )),
+        )
+        .into_any_element()
+}
+
+fn render_assistant_row(
+    index: usize,
+    item: &TranscriptItem,
+    viewport_width: f32,
+    theme: &'static MobileTheme,
+) -> AnyElement {
+    let colors = theme.colors;
+    let text = item.complete_text();
+    let is_rtl = is_rtl_paragraph(&text);
+    let content_width = (viewport_width - 32.0).max(220.0);
+
+    div()
+        .w_full()
+        .px(px(16.))
+        .pt(px(10.))
+        .pb(px(12.))
+        .font(ui_font())
+        .text_size(px(15.))
+        .line_height(px(24.))
+        .text_color(colors.text)
+        .child(render_body_text(
+            ("assistant-msg", index),
+            &text,
+            is_rtl,
+            content_width,
+            theme,
+        ))
+        .into_any_element()
+}
+
+fn render_body_text(
+    id: (&'static str, usize),
+    text: &str,
+    is_rtl: bool,
+    available_width: f32,
+    theme: &'static MobileTheme,
+) -> AnyElement {
+    if is_rtl && !text.contains("```") {
+        let budget = rtl_char_budget(available_width, 15.0);
+        let lines = wrap_rtl_lines(text, budget);
+        return div()
+            .w_full()
+            .font_family(FARSI_FONT_FAMILY)
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(2.))
+            .children(lines.into_iter().map(|line| {
+                if line.is_empty() {
+                    div().h(px(8.)).into_any_element()
+                } else {
+                    div()
+                        .w_full()
+                        .text_right()
+                        .whitespace_nowrap()
+                        .child(line)
+                        .into_any_element()
+                }
+            }))
+            .into_any_element();
+    }
+
+    TextView::markdown(id, text.to_owned())
+        .style(theme.text_view_style())
+        .code_block_actions(move |block, _, _| CopyCodeButton {
+            code: block.code(),
+            theme,
+        })
+        .selectable(true)
+        .w_full()
+        .min_w_0()
+        .into_any_element()
+}
+
+fn render_thinking_row(
+    index: usize,
+    item: &TranscriptItem,
+    is_expanded: bool,
+    theme: &'static MobileTheme,
+    screen: WeakEntity<SessionScreen>,
+) -> AnyElement {
+    let colors = theme.colors;
+    let full_text = item.complete_text();
+    let preview = full_text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("Thinking…")
+        .trim()
+        .to_owned();
+    let has_details = full_text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count()
+        > 1
+        || preview.chars().count() > 64;
+
+    div()
+        .w_full()
+        .px(px(16.))
+        .py(px(4.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .id(("thinking-toggle", index))
+                .w_full()
+                .min_h(px(36.))
+                .rounded(px(8.))
+                .px(px(8.))
+                .py(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .active(|row| row.bg(colors.surface))
+                .child(div().flex_none().text_color(colors.subtle).child(icon(
+                    if is_expanded {
+                        MobileIcon::CaretDown
+                    } else {
+                        MobileIcon::CaretRight
+                    },
+                    px(14.),
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .italic()
+                        .text_size(px(13.))
+                        .line_height(px(19.))
+                        .text_color(colors.subtle)
+                        .child(preview),
+                )
+                .when(has_details, |row| {
+                    row.on_click(move |_, _, cx| {
+                        let _ = screen.update(cx, |this, cx| this.toggle_disclosure(index, cx));
+                    })
+                }),
+        )
+        .when(is_expanded && has_details, |container| {
+            container.child(
+                div()
+                    .ml(px(14.))
+                    .pl(px(12.))
+                    .py(px(4.))
+                    .border_l_2()
+                    .border_color(colors.border.alpha(0.65))
+                    .italic()
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .text_color(colors.subtle)
+                    .child(full_text),
+            )
+        })
+        .into_any_element()
+}
+
+fn render_tool_row(
+    index: usize,
+    item: &TranscriptItem,
+    is_expanded: bool,
+    theme: &'static MobileTheme,
+    screen: WeakEntity<SessionScreen>,
+) -> AnyElement {
+    let colors = theme.colors;
+    let status = item.tool_details.as_ref().map(|details| details.state);
+    let (status_icon, status_color) = match status {
+        Some(ToolExecutionState::Failed) => (MobileIcon::XCircle, colors.error),
+        Some(ToolExecutionState::Running) => (MobileIcon::SpinnerGap, colors.indicator),
+        Some(ToolExecutionState::Succeeded) => (MobileIcon::CheckCircle, colors.success),
+        _ => (MobileIcon::TerminalWindow, colors.muted),
+    };
+
+    let raw_summary = item
+        .tool_presentation
+        .as_ref()
+        .map(|presentation| presentation.path().to_owned())
+        .filter(|path| !path.is_empty())
+        .or_else(|| {
+            item.tool_details
+                .as_ref()
+                .map(|details| details.summary())
+                .filter(|summary| !summary.is_empty())
+        })
+        .unwrap_or_else(|| item.label.clone());
+    let summary = strip_duplicate_tool_prefix(&item.label, &raw_summary).to_owned();
+
+    let counts = item.tool_presentation.as_ref().and_then(|presentation| {
+        let (add, del) = presentation.counts();
+        (add > 0 || del > 0).then_some((add, del))
+    });
+
+    let detail_text = build_tool_detail_text(item);
+    let has_details = !detail_text.is_empty();
+
+    div()
+        .w_full()
+        .px(px(16.))
+        .py(px(3.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .id(("tool-toggle", index))
+                .w_full()
+                .min_h(px(40.))
+                .rounded(px(10.))
+                .bg(colors.panel)
+                .border_1()
+                .border_color(colors.border.alpha(0.45))
+                .px(px(10.))
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .active(|row| row.bg(colors.surface))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(status_color)
+                        .child(icon(status_icon, px(15.))),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors.muted)
+                        .child(item.label.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(MONO_FONT_FAMILY)
+                        .text_size(px(12.))
+                        .text_color(colors.text)
+                        .child(summary),
+                )
+                .when_some(counts, |row, (add, del)| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_size(px(12.))
+                            .when(add > 0, |counts| {
+                                counts.child(
+                                    div().text_color(colors.success).child(format!("+{add}")),
+                                )
+                            })
+                            .when(del > 0, |counts| {
+                                counts
+                                    .child(div().text_color(colors.error).child(format!("-{del}")))
+                            }),
+                    )
+                })
+                .when(has_details, |row| {
+                    row.child(div().flex_none().text_color(colors.subtle).child(icon(
+                        if is_expanded {
+                            MobileIcon::CaretDown
+                        } else {
+                            MobileIcon::CaretRight
+                        },
+                        px(14.),
+                    )))
+                    .on_click(move |_, _, cx| {
+                        let _ = screen.update(cx, |this, cx| this.toggle_disclosure(index, cx));
+                    })
+                }),
+        )
+        .when(is_expanded && has_details, |container| {
+            let fenced = format!("```text\n{}\n```", detail_text.replace("```", "``\\`"));
+            container.child(
+                div().pl(px(4.)).child(
+                    TextView::markdown(("tool-detail", index), fenced)
+                        .style(theme.text_view_style())
+                        .selectable(true)
+                        .w_full()
+                        .min_w_0(),
+                ),
+            )
+        })
+        .into_any_element()
+}
+
+fn strip_duplicate_tool_prefix<'a>(label: &str, summary: &'a str) -> &'a str {
+    let trimmed = summary.trim();
+    let label_len = label.len();
+    if label_len > 0
+        && trimmed.len() > label_len
+        && trimmed
+            .get(..label_len)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(label))
+    {
+        let rest = &trimmed[label_len..];
+        if rest.starts_with(char::is_whitespace) {
+            return rest.trim_start();
+        }
+    }
+    trimmed
+}
+
+fn build_tool_detail_text(item: &TranscriptItem) -> String {
+    let mut parts = Vec::new();
+    let args = item.complete_text();
+    if !args.trim().is_empty() {
+        parts.push(args.trim().to_owned());
+    }
+    if !item.tool_output.trim().is_empty() {
+        parts.push(item.tool_output.trim().to_owned());
+    }
+    if parts.is_empty()
+        && let Some(details) = &item.tool_details
+    {
+        let inspection = details.inspection_text();
+        if !inspection.trim().is_empty() {
+            parts.push(inspection.trim().to_owned());
+        }
+    }
+    parts.join("\n\n")
+}
+
+fn render_error_row(
+    index: usize,
+    item: &TranscriptItem,
+    theme: &'static MobileTheme,
+) -> AnyElement {
+    let colors = theme.colors;
+    div()
+        .id(("error-row", index))
+        .w_full()
+        .px(px(12.))
+        .py(px(6.))
+        .child(
+            div()
+                .w_full()
+                .rounded(px(10.))
+                .bg(colors.panel)
+                .border_1()
+                .border_color(colors.error.alpha(0.55))
+                .px(px(12.))
+                .py(px(10.))
+                .flex()
+                .items_start()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .pt(px(2.))
+                        .text_color(colors.error)
+                        .child(icon(MobileIcon::WarningCircle, px(16.))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.error)
+                                .child(if item.label.is_empty() {
+                                    "Error".to_owned()
+                                } else {
+                                    item.label.clone()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .line_height(px(20.))
+                                .text_color(colors.text)
+                                .child(item.complete_text()),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_notice_row(
+    index: usize,
+    item: &TranscriptItem,
+    theme: &'static MobileTheme,
+) -> AnyElement {
+    let colors = theme.colors;
+    div()
+        .id(("notice-row", index))
+        .w_full()
+        .px(px(16.))
+        .py(px(6.))
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .child(
+            div()
+                .pt(px(2.))
+                .text_color(colors.muted)
+                .child(icon(MobileIcon::Info, px(15.))),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(13.))
+                .line_height(px(19.))
+                .text_color(colors.muted)
+                .child(item.complete_text()),
+        )
+        .into_any_element()
+}
+
+fn render_compaction_row(
+    index: usize,
+    state: CompactionState,
+    item: &TranscriptItem,
+    theme: &'static MobileTheme,
+) -> AnyElement {
+    let colors = theme.colors;
+    let color = match state {
+        CompactionState::Failed => colors.error,
+        CompactionState::Aborted | CompactionState::Interrupted => colors.muted,
+    };
+    let text = if item.text.trim().is_empty() {
+        state.label().to_owned()
+    } else {
+        item.text.clone()
+    };
+    div()
+        .id(("compaction-row", index))
+        .w_full()
+        .px(px(16.))
+        .py(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_color(color)
+        .child(icon(MobileIcon::Info, px(15.)))
+        .child(div().text_size(px(13.)).child(text))
+        .into_any_element()
+}
+
+fn render_streaming_footer(theme: &'static MobileTheme) -> AnyElement {
+    let colors = theme.colors;
+    div()
+        .w_full()
+        .px(px(16.))
+        .pt(px(4.))
+        .pb(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(div().size(px(7.)).rounded_full().bg(colors.indicator))
+        .child(
+            div()
+                .text_size(px(13.))
+                .text_color(colors.muted)
+                .child("Working…"),
+        )
+        .into_any_element()
+}

@@ -1,0 +1,62 @@
+plugins {
+    id 'com.android.application' version '8.13.0'
+}
+
+def gpuiJava = providers.gradleProperty('gpuiJava').get()
+def nativeLibs = providers.gradleProperty('nativeLibs').get()
+def hostSources = layout.buildDirectory.dir('generated/gpui-host')
+def fontLicenses = layout.buildDirectory.dir('generated/font-licenses')
+
+def copyGpuiHost = tasks.register('copyGpuiHost', Sync) {
+    from(gpuiJava) {
+        include 'dev/gpui/mobile/GpuiInputActivity.java', 'dev/gpui/mobile/GpuiClipboard.java'
+    }
+    into hostSources
+}
+
+def copyFontLicense = tasks.register('copyFontLicense', Sync) {
+    from('../../assets/ibm-plex-sans/OFL.txt') {
+        rename { 'IBM-Plex-Sans-OFL.txt' }
+    }
+    from('../../assets/lilex/OFL.txt') {
+        rename { 'Lilex-OFL.txt' }
+    }
+    from('../../assets/vazirmatn/OFL.txt') {
+        rename { 'Vazirmatn-OFL.txt' }
+    }
+    into fontLicenses
+}
+
+tasks.named('preBuild').configure {
+    dependsOn copyGpuiHost, copyFontLicense
+}
+
+android {
+    namespace = 'io.github.behzade.farcaster.mobile'
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = 'io.github.behzade.farcaster.mobile'
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = '0.1.0'
+
+        ndk {
+            abiFilters += 'arm64-v8a'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            java.srcDir hostSources
+            jniLibs.srcDir nativeLibs
+            assets.srcDir fontLicenses
+        }
+    }
+}
