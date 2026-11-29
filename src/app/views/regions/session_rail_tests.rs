@@ -469,6 +469,7 @@ fn check_first_submit_rows(test_name: &str, cx: &mut gpui::TestAppContext, catal
         let store = crate::app::persistence::shared().expect("store");
         let receipt = store
             .submit_prompt(PromptSubmission {
+                client_submission_id: None,
                 target: &target,
                 harness: Backend::Codex,
                 project,

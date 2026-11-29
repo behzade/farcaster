@@ -2,6 +2,76 @@ use super::*;
 use crate::agents::Backend;
 
 #[test]
+fn transcript_links_client_ids_by_receipt_after_reopen() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let database = root.path().join("state.sqlite3");
+    let repo = SharedStateStore::open_at(&database)?;
+    let path = root.path().join("session.jsonl");
+    let other_path = root.path().join("other.jsonl");
+    let locator = |path| TranscriptSession {
+        path,
+        project: root.path(),
+        harness: Backend::Codex,
+        profile_id: None,
+    };
+    let mut receipts = Vec::new();
+    for (path, receipt, client) in [
+        (&path, "receipt-a", Some("mobile-a")),
+        (&path, "receipt-b", Some("mobile-b")),
+        (&path, "legacy", None),
+        (&other_path, "receipt-a", Some("mobile-other")),
+    ] {
+        let target = sessions::session_target(path);
+        let prompt = repo.submit_prompt(PromptSubmission {
+            client_submission_id: client,
+            target: &target,
+            harness: Backend::Codex,
+            project: root.path(),
+            session: Some(path),
+            profile_id: None,
+            provisional_title: None,
+            mode: PromptMode::Normal,
+            message: "same transcript",
+            display_message: None,
+            invocation: None,
+            images: &[],
+        })?;
+        receipts.push((prompt.outbox_id, target, path, receipt));
+    }
+    drop(repo);
+    let repo = SharedStateStore::open_at(&database)?;
+    for (outbox_id, target, path, receipt) in receipts {
+        repo.with(|store| {
+            store.complete_delivered_prompt(outbox_id, &target, Some(path), receipt, true)
+        })?;
+    }
+    repo.with(|store| {
+        store
+            .connection
+            .execute("DELETE FROM outbox WHERE state='acked'", [])
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })?;
+    drop(repo);
+    let repo = SharedStateStore::open_at(&database)?;
+    assert_eq!(
+        repo.transcript_client_submission_ids(
+            locator(&path),
+            &["receipt-a", "receipt-b", "legacy"]
+        )?,
+        HashMap::from([
+            ("receipt-a".into(), "mobile-a".into()),
+            ("receipt-b".into(), "mobile-b".into()),
+        ])
+    );
+    assert_eq!(
+        repo.transcript_client_submission_ids(locator(&other_path), &["receipt-a"])?,
+        HashMap::from([("receipt-a".into(), "mobile-other".into())])
+    );
+    Ok(())
+}
+
+#[test]
 fn prompt_submission_saves_the_draft_before_a_late_writer_save()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
@@ -15,6 +85,7 @@ fn prompt_submission_saves_the_draft_before_a_late_writer_save()
     let image = PromptImage::new("YWJj".into(), "image/png".into());
     let images = [image.clone()];
     let submit = |harness| PromptSubmission {
+        client_submission_id: None,
         target: &target,
         harness,
         project: root.path(),

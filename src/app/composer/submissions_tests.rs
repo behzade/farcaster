@@ -222,6 +222,7 @@ fn check_rejected_first_prompt(
                         })
                         .expect("prompt sent to runtime");
                     let result = repository.submit_prompt(PromptSubmission {
+                        client_submission_id: None,
                         target: &target,
                         harness: Backend::Codex,
                         project,
@@ -352,6 +353,7 @@ fn earlier_rejection_preserves_later_bound_submission(cx: &mut gpui::TestAppCont
                     let repo = persistence::shared().unwrap();
                     let queued = repo
                         .submit_prompt(PromptSubmission {
+                            client_submission_id: None,
                             target: &target,
                             harness: Backend::Codex,
                             project,

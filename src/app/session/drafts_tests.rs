@@ -1220,6 +1220,7 @@ fn submitting_draft_waits_when_only_a_sibling_has_arrived(cx: &mut gpui::TestApp
                     let queued = crate::app::persistence::shared()
                         .unwrap()
                         .submit_prompt(PromptSubmission {
+                            client_submission_id: None,
                             target: &key,
                             harness: owner.harness,
                             project,

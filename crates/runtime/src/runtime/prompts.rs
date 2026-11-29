@@ -99,6 +99,7 @@ impl RuntimeOwner {
         }
         let queued = self.session_repository().and_then(|repository| {
             repository.submit_prompt(PromptSubmission {
+                client_submission_id: Some(&submission_id),
                 target: &target,
                 harness,
                 project: &self.project,

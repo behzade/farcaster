@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use farcaster_conversation::ConversationState;
+use farcaster_conversation::{ConversationState, TranscriptKind};
 use farcaster_pairing::{
     DeviceId, Error, Peer,
     sessions::{
@@ -540,6 +540,12 @@ fn transcript(
     before: Option<usize>,
     revision: Option<u64>,
 ) -> Result<Response, String> {
+    let locator = TranscriptSession {
+        path: &session.path,
+        project: &session.project,
+        harness: session.harness,
+        profile_id: session.profile_id.as_deref(),
+    };
     let live = resident.filter(|snapshot| snapshot.document_ready);
     let stored;
     let (prefix, prefix_len, conversation) = if let Some(snapshot) = live.filter(|snapshot| {
@@ -547,12 +553,6 @@ fn transcript(
     }) {
         (None, 0, snapshot.conversation.as_ref())
     } else {
-        let locator = TranscriptSession {
-            path: &session.path,
-            project: &session.project,
-            harness: session.harness,
-            profile_id: session.profile_id.as_deref(),
-        };
         stored = saved_transcript(saved_display, locator)?;
         match live.filter(|snapshot| {
             snapshot.conversation.running && !snapshot.conversation.items.is_empty()
@@ -577,7 +577,7 @@ fn transcript(
     let queue = resident
         .map(RuntimeSnapshot::prompt_queue)
         .unwrap_or(&conversation.queue);
-    let page = Transcript {
+    let mut page = Transcript {
         first: start,
         total,
         rows: prefix
@@ -590,6 +590,27 @@ fn transcript(
         steering: queue.steering.clone(),
         queued: queue.follow_up.clone(),
     };
+    let receipts = page
+        .rows
+        .iter()
+        .filter(|item| item.kind == TranscriptKind::User)
+        .filter_map(|item| item.submission_id.as_deref())
+        .collect::<Vec<_>>();
+    if !receipts.is_empty() {
+        let client_ids =
+            persistence::shared()?.transcript_client_submission_ids(locator, &receipts)?;
+        for item in &mut page.rows {
+            if item.kind == TranscriptKind::User
+                && let Some(id) = item
+                    .submission_id
+                    .as_deref()
+                    .and_then(|id| client_ids.get(id))
+                && id.starts_with("mobile-")
+            {
+                Arc::make_mut(item).submission_id = Some(id.clone());
+            }
+        }
+    }
     page.into_response(revision)
         .map_err(|error| error.to_string())
 }

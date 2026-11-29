@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::*;
 use crate::agents::Backend;
 
@@ -6,6 +8,7 @@ use crate::agents::Backend;
 mod tests;
 
 pub struct PromptSubmission<'a> {
+    pub client_submission_id: Option<&'a str>,
     pub target: &'a str,
     pub harness: Backend,
     pub project: &'a Path,
@@ -24,6 +27,43 @@ pub struct EnqueuedPrompt {
     pub app_session_id: sessions::AppSessionId,
     pub images: Vec<PromptImage>,
     pub bound_session: Option<sessions::SessionTarget>,
+}
+
+impl SharedStateStore {
+    pub fn transcript_client_submission_ids(
+        &self,
+        session: TranscriptSession<'_>,
+        receipt_ids: &[&str],
+    ) -> Result<HashMap<String, String>, String> {
+        if receipt_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = serde_json::to_string(receipt_ids).map_err(|error| error.to_string())?;
+        self.with_transcript_connection(|store| {
+            let session_id = session
+                .find(&store.connection)
+                .map_err(|error| error.to_string())?;
+            let mut statement = store
+                .connection
+                .prepare_cached(
+                    "SELECT CAST(json_extract(body,'$.submissionId') AS TEXT),
+                        json_extract(body,'$.clientSubmissionId')
+                   FROM session_events
+                  WHERE session_id=?1 AND json_extract(body,'$.type')='accepted_prompt'
+                    AND typeof(json_extract(body,'$.clientSubmissionId'))='text'
+                    AND CAST(json_extract(body,'$.submissionId') AS TEXT) IN
+                        (SELECT value FROM json_each(?2))",
+                )
+                .map_err(|error| format!("prepare transcript submission IDs: {error}"))?;
+            statement
+                .query_map(params![session_id, ids], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .map_err(|error| format!("query transcript submission IDs: {error}"))?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(|error| format!("read transcript submission IDs: {error}"))
+        })
+    }
 }
 
 #[derive(Default)]
@@ -152,6 +192,7 @@ impl StateStore {
         images: &[PromptImage],
     ) -> Result<i64, String> {
         self.insert_prompt(PromptSubmission {
+            client_submission_id: None,
             target,
             harness,
             project,
@@ -172,6 +213,7 @@ impl StateStore {
         submission: PromptSubmission<'_>,
     ) -> Result<EnqueuedPrompt, String> {
         let PromptSubmission {
+            client_submission_id,
             target,
             mode,
             message,
@@ -186,13 +228,28 @@ impl StateStore {
                 .map_err(|error| format!("start prompt enqueue: {error}"))?;
         let (session_id, bound_session) = self.resolve_prompt_session(&transaction, &submission)?;
         let app_session_id = sessions::AppSessionId::try_from(session_id)?;
+        let created_ms = now_ms();
+        let submission_event_seq = client_submission_id
+            .map(|client_id| {
+                transaction.query_row(
+                    "INSERT INTO session_events(session_id,seq,t,schema_version,body)
+                     SELECT ?1,COALESCE(MAX(seq),0)+1,?3,1,
+                            json_object('type','prompt_submission','clientSubmissionId',?2)
+                       FROM session_events WHERE session_id=?1
+                     RETURNING seq",
+                    params![session_id, client_id, created_ms],
+                    |row| row.get::<_, i64>(0),
+                )
+            })
+            .transpose()
+            .map_err(|error| format!("save client prompt identity: {error}"))?;
         let inserted = transaction
             .execute(
                 "INSERT INTO outbox(
                    session_id, mode, message, display_message, invocation, images_json,
-                   provider, model, effort, service_tier, state, created_ms
+                   provider, model, effort, service_tier, state, created_ms, submission_event_seq
                  ) SELECT s.id, ?2, ?3, ?4, ?5, ?6,
-                          m.provider, m.model, m.effort, m.service_tier, ?7, ?8
+                          m.provider, m.model, m.effort, m.service_tier, ?7, ?8, ?9
                      FROM sessions s LEFT JOIN session_models m ON m.session_id=s.id
                     WHERE s.id=?1",
                 params![
@@ -203,7 +260,8 @@ impl StateStore {
                     invocation,
                     images_json,
                     "pending",
-                    now_ms(),
+                    created_ms,
+                    submission_event_seq,
                 ],
             )
             .map_err(|error| format!("queue prompt: {error}"))?;
@@ -919,11 +977,15 @@ fn record_prompt_delivery(
                     (SELECT COALESCE(MAX(seq),0)+1 FROM session_events WHERE session_id=o.session_id),
                     o.created_ms, 1,
                     json_object('type','accepted_prompt','submissionId',?2,'outboxId',o.id,
+                                'clientSubmissionId',json_extract(submission.body,'$.clientSubmissionId'),
                                 'deliveryStatus','accepted',
                                 'deliveryTracked',json(CASE WHEN ?3 THEN 'true' ELSE 'false' END),
                                 'promptMode',o.mode,'message',o.message,
                                 'images',json(o.images_json))
-               FROM outbox o WHERE o.id=?1
+               FROM outbox o LEFT JOIN session_events submission
+                 ON submission.session_id=o.session_id AND submission.seq=o.submission_event_seq
+                 AND json_extract(submission.body,'$.type')='prompt_submission'
+              WHERE o.id=?1
                 AND NOT EXISTS (
                     SELECT 1 FROM session_events e
                      WHERE e.session_id=o.session_id
