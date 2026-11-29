@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::SessionScreen;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
 pub(super) enum Upload {
     Image(ImageAttachment),
@@ -79,7 +79,7 @@ impl SessionScreen {
                 if let Some(attachment) = upload.and_then(DraftAttachment::load) {
                     self.draft_attachment = Some(attachment);
                     self.remote.submission_error = None;
-                    self.save(cx);
+                    self.save_draft_attachment();
                 } else {
                     self.remote.submission_error =
                         Some((session, "Could not read this attachment.".into()));
@@ -94,7 +94,7 @@ impl SessionScreen {
     pub(crate) fn remove_attachment(&mut self, session: i64, cx: &mut Context<Self>) {
         if self.remote.selected.as_ref().map(|selected| selected.id) == Some(session) {
             self.draft_attachment = None;
-            self.save(cx);
+            self.save_draft_attachment();
             cx.notify();
         }
     }

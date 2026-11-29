@@ -30,6 +30,11 @@ impl<A> Default for ComposerRecord<A> {
 pub trait ComposerPersistence<A> {
     fn save(&self, record: ComposerRecord<A>);
     fn delete(&self, target: String);
+    fn promote(&self, from: String, record: ComposerRecord<A>) {
+        // Desktop draft and session names may resolve to the same storage row.
+        self.delete(from);
+        self.save(record);
+    }
     fn flush(&self) -> Pin<Box<dyn Future<Output = Result<(), String>>>>;
     fn revision(&self) -> u64;
 }
@@ -225,12 +230,26 @@ impl<A: Clone + Eq> ComposerSessions<A> {
             .map(|(target, session)| (target, session.attachments.as_slice()))
     }
 
+    pub fn attachments_for(&self, target: &str) -> &[A] {
+        self.sessions
+            .get(target)
+            .map_or(&[], |session| session.attachments.as_slice())
+    }
+
     pub fn set_attachments(&mut self, target: &str, attachments: Vec<A>) {
         let session = self.sessions.entry(target.to_owned()).or_default();
         if session.attachments != attachments {
             session.attachments = attachments;
             self.persistence.save(session.record(target.to_owned()));
         }
+    }
+
+    /// Populate attachments already in storage without writing the record back.
+    pub fn restore_attachments(&mut self, target: &str, attachments: Vec<A>) {
+        self.sessions
+            .entry(target.to_owned())
+            .or_default()
+            .attachments = attachments;
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -280,6 +299,9 @@ impl<A: Clone + Eq> ComposerSessions<A> {
     }
 
     pub fn promote(&mut self, from: &str, to: String) {
+        if from == to {
+            return;
+        }
         let Some(mut source) = self.sessions.remove(from) else {
             if self.current_buffer == from {
                 self.current_buffer = to;
@@ -300,8 +322,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
         if self.current_buffer == from {
             self.current_buffer = to.clone();
         }
-        self.persistence.delete(from.to_owned());
-        self.persistence.save(target.record(to));
+        self.persistence.promote(from.to_owned(), target.record(to));
     }
 
     pub fn record_submission(&mut self, target: &str, text: &str) {

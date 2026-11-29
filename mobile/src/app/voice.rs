@@ -600,15 +600,10 @@ impl SessionScreen {
                         }
                     }
                     if let Some(started) = started {
-                        screen.move_voice_messages(&message.peer, message.session, started.id);
                         if same_peer {
-                            if screen.remote.selected.as_ref().map(|session| session.id)
-                                == Some(message.session)
-                            {
-                                screen.follow_started_chat(started, cx);
-                            } else {
-                                screen.refresh_catalog(false, cx);
-                            }
+                            screen.accept_started_chat(message.session, started, cx);
+                        } else {
+                            screen.move_voice_messages(&message.peer, message.session, started.id);
                         }
                     }
                     screen.finish_voice_task(id, cx);

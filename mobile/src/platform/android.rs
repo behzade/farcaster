@@ -1,4 +1,9 @@
-use std::{ffi::c_void, path::PathBuf, sync::LazyLock};
+use std::{
+    ffi::c_void,
+    path::PathBuf,
+    sync::{LazyLock, mpsc},
+    time::Duration,
+};
 
 use android_activity::AndroidApp;
 use gpui::component::Root;
@@ -22,8 +27,15 @@ static WINDOW_INSETS: LazyLock<(
     async_channel::Receiver<Edges<i32>>,
 )> = LazyLock::new(async_channel::unbounded);
 
-static FOREGROUND: LazyLock<(async_channel::Sender<bool>, async_channel::Receiver<bool>)> =
-    LazyLock::new(async_channel::unbounded);
+enum ActivityEvent {
+    Foreground(bool),
+    FlushDrafts(mpsc::SyncSender<()>),
+}
+
+static ACTIVITY_EVENTS: LazyLock<(
+    async_channel::Sender<ActivityEvent>,
+    async_channel::Receiver<ActivityEvent>,
+)> = LazyLock::new(async_channel::unbounded);
 
 static VOICE_PLAYBACK: LazyLock<(
     async_channel::Sender<(i64, bool)>,
@@ -55,7 +67,25 @@ extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nat
     _class: *mut c_void,
     foreground: u8,
 ) {
-    let _ = FOREGROUND.0.try_send(foreground != 0);
+    let _ = ACTIVITY_EVENTS
+        .0
+        .try_send(ActivityEvent::Foreground(foreground != 0));
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeFlushDrafts(
+    _env: *mut c_void,
+    _class: *mut c_void,
+) {
+    let (done, completion) = mpsc::sync_channel(1);
+    if ACTIVITY_EVENTS
+        .0
+        .try_send(ActivityEvent::FlushDrafts(done))
+        .is_ok()
+        && completion.recv_timeout(Duration::from_millis(500)).is_err()
+    {
+        log::warn!("Mobile draft flush did not finish before the activity stopped");
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -137,9 +167,14 @@ fn open_window(checkpoint_path: Option<PathBuf>, cx: &mut App) {
         })
         .detach();
         cx.spawn(async move |cx| {
-            while let Ok(foreground) = FOREGROUND.1.recv().await {
+            while let Ok(event) = ACTIVITY_EVENTS.1.recv().await {
                 if activity_screen
-                    .update(cx, |screen, cx| screen.set_foreground(foreground, cx))
+                    .update(cx, |screen, cx| match event {
+                        ActivityEvent::Foreground(foreground) => {
+                            screen.set_foreground(foreground, cx)
+                        }
+                        ActivityEvent::FlushDrafts(done) => screen.flush_drafts(done, cx),
+                    })
                     .is_err()
                 {
                     break;

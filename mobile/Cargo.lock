@@ -1925,6 +1925,7 @@ dependencies = [
  "farcaster-conversation",
  "farcaster-pairing",
  "farcaster-reviews",
+ "farcaster-sessions",
  "gpui-kit",
  "gpui-pre-mobile",
  "jni 0.22.4",
@@ -1932,6 +1933,7 @@ dependencies = [
  "quircs",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

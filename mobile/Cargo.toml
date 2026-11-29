@@ -17,15 +17,17 @@ farcaster-chat-ui = { path = "../crates/chat-ui" }
 farcaster-conversation = { path = "../crates/conversation" }
 farcaster-pairing = { path = "../crates/pairing" }
 farcaster-reviews = { path = "../crates/reviews" }
+farcaster-sessions = { path = "../crates/sessions" }
 gpui = { package = "gpui-kit", version = "=0.8.1", default-features = false, features = ["component"] }
+async-channel = "2.5"
 log = "0.4"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["preserve_order"] }
+tempfile = "3.27.0"
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
-async-channel = "2.5"
 gpui-mobile = { package = "gpui-pre-mobile", git = "https://github.com/longbridge/gpui-mobile", rev = "7548ebc4b24f00494af9976af8852c7163ded9ce", default-features = false, features = ["clipboard"] }
 jni = "0.22.4"
 quircs = "0.10.3"

@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -15,12 +15,8 @@ use farcaster_pairing::{
 use gpui::{Context, ScrollEvent, Task, Window, px};
 use serde::{Deserialize, Serialize};
 
-use super::{Disclosure, PairingStatus, SessionScreen};
-use super::{
-    attachment::{DraftAttachment, Upload},
-    row_swipe::RowSwipe,
-    transcript::TranscriptRows,
-};
+use super::{Disclosure, DraftAttachment, PairingStatus, SessionScreen};
+use super::{attachment::Upload, row_swipe::RowSwipe, transcript::TranscriptRows};
 
 struct ResidentTranscript {
     id: i64,
@@ -140,8 +136,6 @@ pub(super) struct Remote {
     prompting_tail: Vec<[u8; 16]>,
     pub(super) prompt_swipe: RowSwipe,
     residents: ResidentLayouts<ResidentTranscript>,
-    drafts: HashMap<i64, String>,
-    draft_attachments: HashMap<i64, DraftAttachment>,
     joining: Option<i64>,
     pub(super) revision: Option<u64>,
     pub(super) sessions: Arc<Vec<Session>>,
@@ -282,9 +276,27 @@ impl SessionScreen {
         if foreground {
             self.connect_paired(cx);
         } else {
+            self.capture_draft(cx);
             self.disconnect_remote();
         }
         cx.notify();
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn flush_drafts(
+        &mut self,
+        done: std::sync::mpsc::SyncSender<()>,
+        cx: &mut Context<Self>,
+    ) {
+        self.capture_draft(cx);
+        let flush = self.drafts.flush();
+        cx.spawn(async move |_, _| {
+            if let Err(error) = flush.await {
+                log::warn!("Could not flush mobile drafts: {error}");
+            }
+            let _ = done.try_send(());
+        })
+        .detach();
     }
 
     fn disconnect_remote(&mut self) {
@@ -385,27 +397,20 @@ impl SessionScreen {
     }
 
     fn switch_draft(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.remote.selected.as_ref().map(|session| session.id);
-        if current == Some(id) {
+        let target = id.to_string();
+        if self.drafts.current_buffer() == target {
             return;
         }
-        let text = self.composer.read(cx).value().to_string();
-        if let Some(current) = current
-            && !text.trim().is_empty()
-        {
-            self.remote.drafts.insert(current, text);
-        }
-        let value = self.remote.drafts.remove(&id).unwrap_or_default();
-        if let Some(current) = current
-            && let Some(image) = self.draft_attachment.take()
-        {
-            self.remote.draft_attachments.insert(current, image);
-        }
-        self.draft_attachment = self.remote.draft_attachments.remove(&id);
+        let current = self.composer_snapshot(cx);
+        let draft = self.drafts.switch_to(target, current);
+        let selection = draft.restore_range();
+        self.draft_attachment = self.drafts.current_upload().and_then(DraftAttachment::load);
         self.dictation_error = None;
         self.remote.submission_error = None;
-        self.composer
-            .update(cx, |input, cx| input.set_value(value, window, cx));
+        self.composer.update(cx, |input, cx| {
+            input.set_value(draft.text, window, cx);
+            input.set_selected_range(selection, cx);
+        });
     }
 
     pub(super) fn activate_session(&mut self, session: Session, cx: &mut Context<Self>) {
@@ -435,9 +440,9 @@ impl SessionScreen {
         if self.sync_voice_rows() {
             self.save_voice_messages();
         }
-        self.sync_pending_prompts(cx);
+        self.sync_pending_prompts();
         self.start_follow(id, cx);
-        self.save(cx);
+        self.save();
         cx.notify();
     }
 
@@ -536,7 +541,7 @@ impl SessionScreen {
                             if screen.sync_voice_rows() {
                                 screen.save_voice_messages();
                             }
-                            screen.sync_pending_prompts(cx);
+                            screen.sync_pending_prompts();
                             cx.notify();
                             true
                         }
@@ -616,7 +621,7 @@ impl SessionScreen {
                         if screen.sync_voice_rows() {
                             screen.save_voice_messages();
                         }
-                        screen.sync_pending_prompts(cx);
+                        screen.sync_pending_prompts();
                     }
                     Ok(Response::Transcript { .. }) => {
                         screen.remote.history_failed_at = Some(before)
@@ -678,7 +683,7 @@ impl SessionScreen {
         self.remote.prompting_tail.clear();
     }
 
-    fn sync_pending_prompts(&mut self, cx: &Context<Self>) {
+    fn sync_pending_prompts(&mut self) {
         let Some(session) = self.remote.selected.as_ref().map(|selected| selected.id) else {
             return;
         };
@@ -691,7 +696,7 @@ impl SessionScreen {
                     .any(|item| item.submission_id.as_deref() == Some(&prompt.submission))
         });
         if self.remote.pending.len() != before {
-            self.save(cx);
+            self.save();
         }
         let tail: Vec<_> = self
             .remote
@@ -729,8 +734,8 @@ impl SessionScreen {
             self.remote
                 .pending
                 .retain(|prompt| prompt.id != id || prompt.error.is_none());
-            self.sync_pending_prompts(cx);
-            self.save(cx);
+            self.sync_pending_prompts();
+            self.save();
         }
         cx.notify();
         true
@@ -791,7 +796,7 @@ impl SessionScreen {
             }
             .into_pending(),
         );
-        self.sync_pending_prompts(cx);
+        self.sync_pending_prompts();
         self.clear_composer(window, cx);
         self.rows.scroll_to_end();
         self.remote.outbox.push_back(PromptSubmission {
@@ -860,11 +865,7 @@ impl SessionScreen {
                 let error = match result {
                     Ok(Response::ChatStarted { session: started }) => {
                         screen.remote.pending.retain(|pending| pending.id != id);
-                        if selected == Some(session) {
-                            screen.follow_started_chat(started, cx);
-                        } else {
-                            screen.refresh_catalog(false, cx);
-                        }
+                        screen.accept_started_chat(session, started, cx);
                         None
                     }
                     Ok(Response::Submitted) => {
@@ -905,8 +906,8 @@ impl SessionScreen {
                         screen.rows.remeasure_items(row..row + 1);
                     }
                 }
-                screen.sync_pending_prompts(cx);
-                screen.save(cx);
+                screen.sync_pending_prompts();
+                screen.save();
                 if !screen.remote.outbox.is_empty() {
                     screen.send_next_prompt(window, cx);
                 }
@@ -949,18 +950,31 @@ impl SessionScreen {
         self.expanded.clear();
     }
 
-    pub(super) fn follow_started_chat(&mut self, session: Session, cx: &mut Context<Self>) {
-        if let Some(peer) = self
-            .pairing
-            .confirmed_peer()
-            .map(|peer| peer.peer_id.clone())
-            && let Some(from) = self.remote.selected.as_ref().map(|current| current.id)
-            && from < 0
-        {
-            self.move_voice_messages(&peer, from, session.id);
+    pub(super) fn accept_started_chat(
+        &mut self,
+        from: i64,
+        session: Session,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.remote.selected.as_ref().map(|current| current.id) == Some(from);
+        if from < 0 {
+            if selected {
+                self.capture_draft(cx);
+            }
+            if let Some(peer) = self
+                .pairing
+                .confirmed_peer()
+                .map(|peer| peer.peer_id.clone())
+            {
+                self.move_voice_messages(&peer, from, session.id);
+            }
+            self.drafts
+                .promote(&from.to_string(), session.id.to_string());
         }
-        self.remote.joining = Some(session.id);
-        self.activate_session(session, cx);
+        if selected {
+            self.remote.joining = Some(session.id);
+            self.activate_session(session, cx);
+        }
         self.refresh_catalog(false, cx);
     }
 }

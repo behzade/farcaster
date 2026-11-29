@@ -262,7 +262,7 @@ impl FarcasterApp {
         };
         let (reply, receipt) = async_channel::bounded(1);
         let (command, started) = if new_chat {
-            let mut draft = super::session::draft_store::new(
+            let draft = super::session::draft_store::new(
                 session.project.clone(),
                 Some(session.harness),
                 None,
@@ -280,11 +280,8 @@ impl FarcasterApp {
                 .unwrap_or_else(|| "New chat".into());
             started.preview = text.chars().take(160).collect();
             started.running = true;
-            draft.app_session_id = app_id.get();
-            self.sessions
-                .draft_session_ids
-                .insert(draft.id.clone(), app_id.get());
             self.sessions.drafts.insert(0, draft.clone());
+            self.adopt_draft_identity(draft.id.clone(), app_id);
             (
                 RuntimeCommand::StartTask {
                     submission_id: submission_id.clone(),

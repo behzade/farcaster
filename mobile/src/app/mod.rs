@@ -2,6 +2,7 @@ use std::{collections::HashSet, path::PathBuf, time::Duration};
 
 use farcaster_chat_ui::list::TranscriptListState;
 use farcaster_pairing::{Error as PairingError, Invite, PairingEndpoint};
+use farcaster_sessions::ComposerSnapshot;
 
 use gpui::component::input::{InputEvent, TextareaState};
 use gpui::{App, AppContext, Context, Entity, Subscription, Task, Window};
@@ -11,6 +12,7 @@ use crate::views::theme::{MobileTheme, find_theme};
 mod attachment;
 pub(crate) use attachment::DraftAttachment;
 mod checkpoint;
+mod drafts;
 pub(crate) mod pairing;
 mod remote;
 pub(crate) use remote::PendingPrompt;
@@ -22,7 +24,7 @@ mod transcript;
 mod voice;
 pub(crate) use voice::{VoiceAction, VoiceRow};
 
-use checkpoint::Checkpoint;
+use checkpoint::{Checkpoint, LegacyDraft};
 pub(crate) use pairing::{ConfirmedPeer, PairingStatus};
 pub(crate) use transcript::Disclosure;
 
@@ -60,6 +62,7 @@ pub(crate) struct SessionScreen {
     rendered_following_tail: bool,
     transcript_rows: transcript::TranscriptRows,
     composer: Entity<TextareaState>,
+    drafts: drafts::Drafts,
     draft_attachment: Option<attachment::DraftAttachment>,
     #[cfg(target_os = "android")]
     attachment_task: Option<Task<()>>,
@@ -81,6 +84,7 @@ pub(crate) struct SessionScreen {
     overlay: Overlay,
     drawer_close: Option<Task<()>>,
     checkpoint_path: Option<PathBuf>,
+    legacy_draft: Option<LegacyDraft>,
     #[cfg(target_os = "android")]
     android_insets: Option<gpui::Edges<i32>>,
     _subscriptions: Vec<Subscription>,
@@ -92,7 +96,8 @@ impl SessionScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let checkpoint = Checkpoint::load(checkpoint_path.as_deref());
+        let mut checkpoint = Checkpoint::load(checkpoint_path.as_deref());
+        let mut legacy_draft = checkpoint.take_legacy_draft();
         let voice = voice::VoiceMessages::load(checkpoint_path.as_deref());
 
         let theme = find_theme(&checkpoint.theme);
@@ -121,12 +126,6 @@ impl SessionScreen {
             });
         });
 
-        let composer = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 5)
-                .placeholder(COMPOSER_PLACEHOLDER)
-                .default_value(checkpoint.draft)
-        });
         let sidebar_search = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 1)
@@ -137,6 +136,23 @@ impl SessionScreen {
             .and_then(ConfirmedPeer::validate)
             .map(PairingStatus::Paired)
             .unwrap_or_default();
+        let drafts = drafts::open(
+            checkpoint_path.as_deref(),
+            pairing.confirmed_peer(),
+            checkpoint.remote_session_id,
+            &mut legacy_draft,
+        );
+        let draft = drafts.current();
+        let selection = draft.restore_range();
+        let composer = cx.new(|cx| {
+            let mut input = TextareaState::new(window, cx)
+                .auto_grow(1, 5)
+                .placeholder(COMPOSER_PLACEHOLDER)
+                .default_value(draft.text);
+            input.set_selected_range(selection, cx);
+            input
+        });
+        let draft_attachment = drafts.current_upload().and_then(DraftAttachment::load);
         let pairing_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 2)
@@ -147,7 +163,7 @@ impl SessionScreen {
             InputEvent::Change => {
                 #[cfg(target_os = "android")]
                 crate::platform::android::refresh_ime_context();
-                this.save(cx);
+                this.capture_draft(cx);
                 cx.notify();
             }
             InputEvent::Focus => {
@@ -192,9 +208,8 @@ impl SessionScreen {
             rendered_following_tail: true,
             transcript_rows: transcript::TranscriptRows::default(),
             composer,
-            draft_attachment: checkpoint
-                .draft_attachment
-                .and_then(attachment::DraftAttachment::load),
+            drafts,
+            draft_attachment,
             #[cfg(target_os = "android")]
             attachment_task: None,
             composer_focused: false,
@@ -215,6 +230,7 @@ impl SessionScreen {
             overlay: Overlay::None,
             drawer_close: None,
             checkpoint_path,
+            legacy_draft,
             #[cfg(target_os = "android")]
             android_insets: None,
             _subscriptions: vec![draft_sub, search_sub, pairing_sub],
@@ -400,7 +416,13 @@ impl SessionScreen {
                 match result {
                     Ok(Some(peer)) => {
                         screen.pairing = PairingStatus::Paired(ConfirmedPeer::from_peer(&peer));
-                        screen.save(cx);
+                        screen.drafts = drafts::open(
+                            screen.checkpoint_path.as_deref(),
+                            screen.pairing.confirmed_peer(),
+                            None,
+                            &mut screen.legacy_draft,
+                        );
+                        screen.save();
                         screen.connect_paired(cx);
                     }
                     Ok(None) => return,
@@ -424,11 +446,12 @@ impl SessionScreen {
         self.pairing_task = None;
         self.clear_remote();
         self.pairing = PairingStatus::Unpaired;
+        self.drafts = drafts::open(None, None, None, &mut None);
+        self.clear_composer(window, cx);
         self.pairing_error = None;
         self.pairing_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
-        self.save(cx);
         cx.notify();
     }
 
@@ -436,7 +459,7 @@ impl SessionScreen {
         self.theme = theme;
         theme.install(cx);
         self.rows.remeasure_items(0..self.rows.item_count());
-        self.save(cx);
+        self.save();
         cx.notify();
     }
 
@@ -457,11 +480,35 @@ impl SessionScreen {
             crate::platform::android::reset_composer_ime();
         }
         self.draft_attachment = None;
+        self.save_draft_attachment();
         self.composer.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
-        self.save(cx);
+        self.capture_draft(cx);
+        self.save();
         cx.notify();
+    }
+
+    fn composer_snapshot(&self, cx: &App) -> ComposerSnapshot {
+        let input = self.composer.read(cx);
+        ComposerSnapshot::new(
+            input.value().to_string(),
+            input.cursor(),
+            input.selected_range(),
+        )
+    }
+
+    fn capture_draft(&mut self, cx: &App) {
+        let snapshot = self.composer_snapshot(cx);
+        self.drafts.capture_current(snapshot);
+    }
+
+    fn save_draft_attachment(&mut self) {
+        let upload = self
+            .draft_attachment
+            .as_ref()
+            .map(|attachment| attachment.upload.clone());
+        self.drafts.set_upload(upload);
     }
 
     fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
@@ -475,16 +522,14 @@ impl SessionScreen {
             .map(|path| path.with_file_name("pairing.key"))
     }
 
-    fn save(&self, cx: &App) {
+    fn save(&self) {
         let Some(path) = &self.checkpoint_path else {
             return;
         };
         let checkpoint = Checkpoint {
-            draft: self.composer.read(cx).value().to_string(),
-            draft_attachment: self
-                .draft_attachment
-                .as_ref()
-                .map(|attachment| attachment.upload.clone()),
+            draft: String::new(),
+            draft_attachment: None,
+            legacy_draft: self.legacy_draft.clone(),
             theme: self.theme.name.clone(),
             remote_session_id: self
                 .remote

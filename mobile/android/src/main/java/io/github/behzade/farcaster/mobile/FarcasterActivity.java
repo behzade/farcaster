@@ -117,10 +117,18 @@ public final class FarcasterActivity extends GpuiInputActivity {
 
     @Override
     protected void onPause() {
+        flushImeEdits();
         releaseVoicePlayer(false);
         dictation.cancel();
         nativeForeground(false);
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        flushImeEdits();
+        nativeFlushDrafts();
+        super.onStop();
     }
 
     public void scanPairingQr(long id) {
@@ -314,6 +322,7 @@ public final class FarcasterActivity extends GpuiInputActivity {
     private static native void nativeInsets(int top, int right, int bottom, int left);
     private static native void nativeScrollTracing(boolean enabled);
     private static native void nativeForeground(boolean foreground);
+    private static native void nativeFlushDrafts();
     private static native void nativePairingScanResult(long id, String uri, String error);
     private static native void nativeAttachmentResult(long id, boolean fromKeyboard,
             String name, byte[] content, String error);

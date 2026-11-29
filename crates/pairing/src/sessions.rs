@@ -110,7 +110,7 @@ impl Request {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct FileUpload {
     name: Arc<str>,
     data: Arc<str>,
@@ -140,7 +140,7 @@ impl FileUpload {
 }
 
 /// A bounded inline JPEG. The peer cannot submit a path on the serving device.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ImageAttachment(Arc<str>);
 

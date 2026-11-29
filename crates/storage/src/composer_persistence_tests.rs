@@ -4,6 +4,8 @@ use crate::sessions::session_target;
 
 #[test]
 fn bound_draft_aliases_preserve_write_and_delete_order() -> Result<(), Box<dyn std::error::Error>> {
+    use sessions::ComposerPersistence;
+
     let temp = tempfile::tempdir()?;
     let mut store = StateStore::open_at(&temp.path().join("gui.sqlite3"))?;
     let mut draft = crate::sessions::DraftSession::new(
@@ -36,11 +38,28 @@ fn bound_draft_aliases_preserve_write_and_delete_order() -> Result<(), Box<dyn s
     assert!(pending.is_empty());
     assert_eq!(store.load_composer_sessions()?[0].text, "newer");
     pending.extend([
-        save(bound, "obsolete"),
+        save(bound.clone(), "obsolete"),
         PersistenceCommand::Delete("draft:draft".into()),
     ]);
     flush(&store, &mut pending)?;
     assert!(store.load_composer_sessions()?.is_empty());
+
+    let store = SharedStateStore::new(store);
+    let worker_store = store.clone();
+    let (writer, _) = ComposerPersistenceWorker::spawn(move || Ok(worker_store.clone()));
+    writer.promote(
+        "draft:draft".into(),
+        ComposerRecord {
+            target: bound,
+            text: "promoted follow-up".into(),
+            ..Default::default()
+        },
+    );
+    futures::executor::block_on(writer.flush())?;
+    assert_eq!(
+        store.with(|store| store.load_composer_sessions())?[0].text,
+        "promoted follow-up"
+    );
     Ok(())
 }
 
