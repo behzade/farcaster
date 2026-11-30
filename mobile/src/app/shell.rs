@@ -95,6 +95,9 @@ impl Render for SessionScreen {
             .child(
                 div()
                     .id("transcript-region")
+                    .when(!pinned && self.overlay == Overlay::None, |region| {
+                        region.on_scroll(cx.listener(Self::swipe_drawer))
+                    })
                     .relative()
                     .flex_1()
                     .min_h_0()

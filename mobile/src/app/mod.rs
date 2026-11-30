@@ -94,6 +94,7 @@ pub(crate) struct SessionScreen {
     overlay: Overlay,
     new_chat: Option<NewChatPicker>,
     drawer_close: Option<Task<()>>,
+    drawer_swipe: Option<gpui::Pixels>,
     host: Option<crate::DesktopHost>,
     checkpoint_path: Option<PathBuf>,
     legacy_draft: Option<LegacyDraft>,
@@ -296,6 +297,7 @@ impl SessionScreen {
             overlay: Overlay::None,
             new_chat: None,
             drawer_close: None,
+            drawer_swipe: None,
             host,
             checkpoint_path,
             legacy_draft,
@@ -369,6 +371,44 @@ impl SessionScreen {
                 cx.notify();
             }
             _ => {}
+        }
+    }
+
+    pub(crate) fn swipe_drawer(
+        &mut self,
+        event: &gpui::ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.source != gpui::ScrollSource::Touch {
+            return;
+        }
+        let opening = self.overlay == Overlay::None;
+        let delta = event.delta.pixel_delta(gpui::px(1.));
+        let toward = if opening { delta.x } else { -delta.x };
+        match event.touch_phase {
+            gpui::TouchPhase::Started => {
+                self.drawer_swipe = (toward > delta.y.abs()
+                    && (!opening || event.position.x <= gpui::px(64.)))
+                .then_some(gpui::px(0.));
+            }
+            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => {
+                self.drawer_swipe = None;
+                return;
+            }
+            gpui::TouchPhase::Moved => {}
+        }
+        if let Some(distance) = &mut self.drawer_swipe {
+            *distance += toward;
+            if *distance >= gpui::px(48.) {
+                self.drawer_swipe = None;
+                if opening {
+                    self.open_drawer(window, cx);
+                } else if self.overlay == Overlay::Drawer {
+                    self.close_overlays(window, cx);
+                }
+            }
+            cx.stop_propagation();
         }
     }
 

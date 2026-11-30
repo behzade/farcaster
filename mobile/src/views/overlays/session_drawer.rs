@@ -102,6 +102,7 @@ pub(crate) fn render_session_drawer(
     let colors = theme.colors;
     let dismiss = screen.clone();
     let dismiss_back = screen.clone();
+    let swipe = screen.clone();
     let close_btn = screen.clone();
     let new_chat = screen.clone();
     let owner = pairing.confirmed_peer().and_then(|peer| peer.device_id());
@@ -132,6 +133,11 @@ pub(crate) fn render_session_drawer(
         .flex()
         .on_click(move |_, window, cx| {
             let _ = dismiss.update(cx, |this, cx| this.close_overlays(window, cx));
+        })
+        .when(!pinned && !closing, |drawer| {
+            drawer.on_scroll(move |event, window, cx| {
+                let _ = swipe.update(cx, |this, cx| this.swipe_drawer(event, window, cx));
+            })
         })
         .on_back_gesture(move |event, window, cx| {
             if event.phase == BackGesturePhase::Committed {
