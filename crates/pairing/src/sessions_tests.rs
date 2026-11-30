@@ -113,7 +113,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                     Request::Catalog { query, offset } => {
                         assert_eq!((query.as_str(), offset), ("farcaster", 0));
                         Response::Catalog {
-                            machine_name: String::new(),
+                            machine_name: "Desktop".into(),
                             sessions: vec![],
                             more: false,
                         }
@@ -212,7 +212,8 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     ));
     let address = address.await.unwrap();
     let peer = Peer::new(server_id, address).unwrap();
-    let catalog = || Request::Catalog {
+    let session_key = MachineSessionId::new(server_id, 9);
+    let catalog = || RemoteRequest::Catalog {
         query: "farcaster".to_owned(),
         offset: 0,
     };
@@ -220,23 +221,31 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     assert!(stranger.request(catalog()).await.is_err());
     let client = Client::connect(phone, &peer).await.unwrap();
     assert!(matches!(
+        client
+            .request(RemoteRequest::SessionInfo {
+                session: MachineSessionId::new(DeviceKey::generate().public(), 9)
+            })
+            .await,
+        Err(Error::Protocol)
+    ));
+    assert!(matches!(
         client.request(catalog()).await.unwrap(),
-        Response::Catalog { .. }
+        RemoteResponse::Catalog { .. }
     ));
     assert!(matches!(
         client
-            .request(Request::Transcript {
-                session: 9,
+            .request(RemoteRequest::Transcript {
+                session: session_key,
                 before: None,
                 revision: Some(12)
             })
             .await
             .unwrap(),
-        Response::Current
+        RemoteResponse::Current
     ));
-    let Response::Transcript { revision, page } = client
-        .request(Request::Transcript {
-            session: 9,
+    let RemoteResponse::Transcript { revision, page } = client
+        .request(RemoteRequest::Transcript {
+            session: session_key,
             before: Some(1),
             revision: None,
         })
@@ -251,25 +260,28 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     for mode in [Delivery::Steer, Delivery::Queue] {
         assert!(matches!(
             client
-                .request(Request::Prompt {
-                    session: 9,
+                .request(RemoteRequest::Prompt {
+                    session: session_key,
                     mode,
                     id: submission_id().unwrap(),
                     text: "Review this".to_owned()
                 })
                 .await
                 .unwrap(),
-            Response::Submitted
+            RemoteResponse::Submitted
         ));
     }
     assert!(matches!(
-        client.request(Request::dictation_probe()).await.unwrap(),
-        Response::DictationReady
+        client
+            .request(RemoteRequest::dictation_probe())
+            .await
+            .unwrap(),
+        RemoteResponse::DictationReady
     ));
     assert!(matches!(
         client
-            .request(Request::ImagePrompt {
-                session: 9,
+            .request(RemoteRequest::ImagePrompt {
+                session: session_key,
                 id: submission_id().unwrap(),
                 mode: Delivery::Queue,
                 text: String::new(),
@@ -278,12 +290,12 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
             })
             .await
             .unwrap(),
-        Response::Submitted
+        RemoteResponse::Submitted
     ));
     assert!(matches!(
         client
-            .request(Request::FilePrompt {
-                session: 9,
+            .request(RemoteRequest::FilePrompt {
+                session: session_key,
                 id: submission_id().unwrap(),
                 mode: Delivery::Queue,
                 text: String::new(),
@@ -292,18 +304,19 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
             })
             .await
             .unwrap(),
-        Response::Submitted
+        RemoteResponse::Submitted
     ));
     let clip = [1, 2, 3, 4].repeat(20_000); // 2.5 seconds of 16 kHz mono PCM.
-    let (voice, during_voice) =
-        tokio::join!(client.request(Request::dictation(&clip).unwrap()), async {
+    let (voice, during_voice) = tokio::join!(
+        client.request(RemoteRequest::dictation(&clip).unwrap()),
+        async {
             timeout(Duration::from_secs(5), voice_entered.notified())
                 .await
                 .unwrap();
             let result = timeout(
                 Duration::from_secs(5),
-                client.request(Request::Transcript {
-                    session: 9,
+                client.request(RemoteRequest::Transcript {
+                    session: session_key,
                     before: None,
                     revision: Some(12),
                 }),
@@ -311,29 +324,30 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
             .await;
             voice_release.notify_one();
             result
-        });
-    assert!(matches!(during_voice, Ok(Ok(Response::Current))));
-    let Response::Dictated { text } = voice.unwrap() else {
+        }
+    );
+    assert!(matches!(during_voice, Ok(Ok(RemoteResponse::Current))));
+    let RemoteResponse::Dictated { text } = voice.unwrap() else {
         panic!("expected full-clip transcription");
     };
     assert_eq!(text, "Fixture transcription");
     assert!(matches!(
         client
-            .request(Request::Prompt {
-                session: 9,
+            .request(RemoteRequest::Prompt {
+                session: session_key,
                 id: submission_id().unwrap(),
                 mode: Delivery::Queue,
                 text,
             })
             .await
             .unwrap(),
-        Response::Submitted
+        RemoteResponse::Submitted
     ));
     assert!(matches!(
-        client.request(Request::StartChat {
-            from: 9, id: submission_id().unwrap(), text: "Start a chat".to_owned(),
+        client.request(RemoteRequest::StartChat {
+            from: session_key, id: submission_id().unwrap(), text: "Start a chat".to_owned(),
         }).await.unwrap(),
-        Response::ChatStarted { session } if session.id == 12
+        RemoteResponse::ChatStarted { session } if session.id == MachineSessionId::new(server_id, 12)
     ));
 
     approved.store(false, Ordering::Relaxed);
@@ -395,4 +409,146 @@ fn context_changes_invalidate_a_transcript_revision_and_old_pages_still_load() {
         page.into_response(Some(revision)).unwrap(),
         Response::Transcript { .. }
     ));
+}
+
+#[test]
+fn session_numbers_get_the_authenticated_host_in_catalogs_details_and_promotions() {
+    let a = DeviceKey::generate().public();
+    let b = DeviceKey::generate().public();
+    let entry = Session {
+        id: -7,
+        draft: true,
+        title: "New chat".into(),
+        project: String::new(),
+        backend: String::new(),
+        preview: String::new(),
+        running: false,
+    };
+    for host in [a, b] {
+        let key = MachineSessionId::new(host, -7);
+        let RemoteResponse::Catalog { sessions, .. } = (Response::Catalog {
+            sessions: vec![entry.clone()],
+            more: false,
+            machine_name: "Desk".into(),
+        })
+        .on_machine(host) else {
+            unreachable!()
+        };
+        assert_eq!(sessions[0].id, key);
+        let RemoteResponse::SessionInfo { session, .. } = (Response::SessionInfo {
+            session: entry.clone(),
+            controls: Default::default(),
+        })
+        .on_machine(host) else {
+            unreachable!()
+        };
+        assert_eq!(session.submission_target(), key);
+        let RemoteResponse::ChatStarted { session } = (Response::ChatStarted {
+            session: Session {
+                id: 7,
+                draft: false,
+                ..entry.clone()
+            },
+        })
+        .on_machine(host) else {
+            unreachable!()
+        };
+        assert_eq!(session.id, key.with_local(7));
+        assert!(matches!(
+            RemoteRequest::SessionInfo { session: key }.for_machine(host),
+            Ok(Request::SessionInfo { session: -7 })
+        ));
+        assert!(
+            RemoteRequest::StartChat {
+                from: key,
+                id: [0; 16],
+                text: "hi".into()
+            }
+            .for_machine(if host == a { b } else { a })
+            .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn two_paired_hosts_with_session_seven_receive_only_their_own_prompts() {
+    let phone = DeviceKey::generate();
+    let allowed = phone.public();
+    let mut hosts = Vec::new();
+    let mut clients = Vec::new();
+    for title in ["Laptop", "Desktop"] {
+        let key = DeviceKey::generate();
+        let machine = key.public();
+        let (ready, address) = tokio::sync::oneshot::channel();
+        let (received, prompts) = tokio::sync::mpsc::unbounded_channel();
+        hosts.push(tokio::spawn(serve(
+            key,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            move |addr| {
+                let _ = ready.send(addr);
+            },
+            move |id| id == allowed,
+            move |_, req| {
+                let received = received.clone();
+                async move {
+                    match req {
+                        Request::SessionInfo { session: 7 } => Response::SessionInfo {
+                            session: Session {
+                                id: 7,
+                                draft: false,
+                                title: title.into(),
+                                project: String::new(),
+                                backend: String::new(),
+                                preview: String::new(),
+                                running: false,
+                            },
+                            controls: Default::default(),
+                        },
+                        Request::Prompt {
+                            session: 7, text, ..
+                        } => {
+                            received.send(text).unwrap();
+                            Response::Submitted
+                        }
+                        _ => panic!("unexpected session request"),
+                    }
+                }
+            },
+        )));
+        let peer = Peer::new(machine, address.await.unwrap()).unwrap();
+        let client = Client::connect(phone.clone(), &peer).await.unwrap();
+        let RemoteResponse::SessionInfo { session, .. } = client
+            .request(RemoteRequest::SessionInfo {
+                session: MachineSessionId::new(machine, 7),
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("missing session")
+        };
+        clients.push((client, session.id, prompts));
+    }
+    let keys = [clients[0].1, clients[1].1];
+    assert_ne!(keys[0], keys[1]);
+    for (i, (client, own, incoming)) in clients.iter_mut().enumerate() {
+        let prompt = |session, text: &str| RemoteRequest::Prompt {
+            session,
+            mode: Delivery::Queue,
+            id: [0; 16],
+            text: text.into(),
+        };
+        assert!(matches!(
+            client.request(prompt(keys[1 - i], "wrong host")).await,
+            Err(Error::Protocol)
+        ));
+        assert!(matches!(
+            client.request(prompt(*own, "right host")).await.unwrap(),
+            RemoteResponse::Submitted
+        ));
+        assert_eq!(incoming.try_recv().unwrap(), "right host");
+        assert!(incoming.try_recv().is_err());
+    }
+    for host in hosts {
+        host.abort();
+    }
 }

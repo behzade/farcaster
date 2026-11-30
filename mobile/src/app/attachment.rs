@@ -5,6 +5,7 @@ use gpui::{Context, Image, ImageFormat};
 use serde::{Deserialize, Serialize};
 
 use super::SessionScreen;
+use farcaster_pairing::sessions::MachineSessionId;
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -38,8 +39,61 @@ impl DraftAttachment {
     }
 }
 
+// Android's IME API retains a long for each input connection. Hand it an
+// opaque token for a specific composer so delayed callbacks keep their owner.
+#[cfg(any(target_os = "android", test))]
+#[derive(Default)]
+pub(super) struct KeyboardTarget {
+    current: Option<(i64, MachineSessionId)>,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl KeyboardTarget {
+    pub(super) fn set(&mut self, key: Option<MachineSessionId>) -> i64 {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static NEXT: AtomicI64 = AtomicI64::new(1);
+        if self.current.map(|(_, k)| k) != key {
+            self.current = key.map(|k| (NEXT.fetch_add(1, Ordering::Relaxed), k));
+        }
+        self.current.map_or(0, |(t, _)| t)
+    }
+
+    pub(super) fn resolve(&self, token: i64) -> Option<MachineSessionId> {
+        self.current.filter(|(t, _)| *t == token).map(|(_, k)| k)
+    }
+}
+
 impl SessionScreen {
-    pub(crate) fn choose_attachment(&mut self, session: i64, cx: &mut Context<Self>) {
+    pub(super) fn refresh_keyboard_target(&mut self) {
+        #[cfg(target_os = "android")]
+        {
+            let key = self.remote_selected_key().filter(|_| self.composer_focused);
+            if self.composer_focused
+                && self
+                    .keyboard_target
+                    .current
+                    .is_some_and(|(_, old)| Some(old) != key)
+            {
+                // Retire ordinary text edits queued by the previous input connection too.
+                crate::platform::android::reset_composer_ime();
+            }
+            crate::platform::android::set_composer_image_target(self.keyboard_target.set(key));
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn receive_keyboard_image(
+        &mut self,
+        token: i64,
+        result: crate::platform::android::AttachmentResult,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(key) = self.keyboard_target.resolve(token) {
+            self.receive_attachment(key, result, cx);
+        }
+    }
+
+    pub(crate) fn choose_attachment(&mut self, session: MachineSessionId, cx: &mut Context<Self>) {
         #[cfg(target_os = "android")]
         {
             if self.attachment_task.is_some()
@@ -62,7 +116,7 @@ impl SessionScreen {
     #[cfg(target_os = "android")]
     pub(crate) fn receive_attachment(
         &mut self,
-        session: i64,
+        session: MachineSessionId,
         result: crate::platform::android::AttachmentResult,
         cx: &mut Context<Self>,
     ) {
@@ -91,7 +145,7 @@ impl SessionScreen {
         cx.notify();
     }
 
-    pub(crate) fn remove_attachment(&mut self, session: i64, cx: &mut Context<Self>) {
+    pub(crate) fn remove_attachment(&mut self, session: MachineSessionId, cx: &mut Context<Self>) {
         if self.remote.selected.as_ref().map(|selected| selected.id) == Some(session) {
             self.draft_attachment = None;
             self.save_draft_attachment();

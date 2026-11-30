@@ -62,19 +62,28 @@ impl MachineSessionId {
     }
 }
 
+// Numbers on the wire belong exclusively to the authenticated serving machine.
+// Client callers use the qualified types in both directions.
+pub type Request = SessionRequest<i64>;
+pub type RemoteRequest = SessionRequest<MachineSessionId>;
+pub type Response = SessionResponse<i64>;
+pub type RemoteResponse = SessionResponse<MachineSessionId>;
+pub type Session = SessionRecord<i64>;
+pub type RemoteSession = SessionRecord<MachineSessionId>;
+
 #[derive(Serialize, Deserialize)]
-pub enum Request {
+pub enum SessionRequest<I> {
     Identify {
         name: String,
     },
     NewDraft {
-        from: Option<i64>,
+        from: Option<I>,
     },
     SessionInfo {
-        session: i64,
+        session: I,
     },
     SetControls {
-        session: i64,
+        session: I,
         provider: String,
         model: String,
         effort: Option<String>,
@@ -84,23 +93,23 @@ pub enum Request {
         offset: usize,
     },
     Transcript {
-        session: i64,
+        session: I,
         before: Option<usize>,
         revision: Option<u64>,
     },
     Prompt {
-        session: i64,
+        session: I,
         id: [u8; 16],
         mode: Delivery,
         text: String,
     },
     StartChat {
-        from: i64,
+        from: I,
         id: [u8; 16],
         text: String,
     },
     ImagePrompt {
-        session: i64,
+        session: I,
         id: [u8; 16],
         mode: Delivery,
         text: String,
@@ -108,7 +117,7 @@ pub enum Request {
         image: ImageAttachment,
     },
     FilePrompt {
-        session: i64,
+        session: I,
         id: [u8; 16],
         mode: Delivery,
         text: String,
@@ -129,7 +138,7 @@ pub enum Request {
     },
 }
 
-impl Request {
+impl<I> SessionRequest<I> {
     fn wire_limit(&self) -> usize {
         match self {
             Self::ImagePrompt { .. } => MAX_IMAGE_DATA_BYTES + MAX_REQUEST_BYTES,
@@ -167,6 +176,97 @@ impl Request {
         }
         Ok(Self::Dictate {
             pcm: STANDARD.encode(audio),
+        })
+    }
+}
+
+impl RemoteRequest {
+    fn for_machine(self, machine: DeviceId) -> Result<Request, Error> {
+        let local = |key: MachineSessionId| {
+            if key.machine == machine {
+                Ok(key.local)
+            } else {
+                Err(Error::Protocol)
+            }
+        };
+        Ok(match self {
+            Self::Identify { name } => Request::Identify { name },
+            Self::Catalog { query, offset } => Request::Catalog { query, offset },
+            Self::NewDraft { from } => Request::NewDraft {
+                from: from.map(local).transpose()?,
+            },
+            Self::SessionInfo { session } => Request::SessionInfo {
+                session: local(session)?,
+            },
+            Self::SetControls {
+                session,
+                provider,
+                model,
+                effort,
+            } => Request::SetControls {
+                session: local(session)?,
+                provider,
+                model,
+                effort,
+            },
+            Self::Transcript {
+                session,
+                before,
+                revision,
+            } => Request::Transcript {
+                session: local(session)?,
+                before,
+                revision,
+            },
+            Self::Prompt {
+                session,
+                id,
+                mode,
+                text,
+            } => Request::Prompt {
+                session: local(session)?,
+                id,
+                mode,
+                text,
+            },
+            Self::StartChat { from, id, text } => Request::StartChat {
+                from: local(from)?,
+                id,
+                text,
+            },
+            Self::ImagePrompt {
+                session,
+                id,
+                mode,
+                text,
+                new_chat,
+                image,
+            } => Request::ImagePrompt {
+                session: local(session)?,
+                id,
+                mode,
+                text,
+                new_chat,
+                image,
+            },
+            Self::FilePrompt {
+                session,
+                id,
+                mode,
+                text,
+                new_chat,
+                file,
+            } => Request::FilePrompt {
+                session: local(session)?,
+                id,
+                mode,
+                text,
+                new_chat,
+                file,
+            },
+            Self::SaveVoicePart { id, index, pcm } => Request::SaveVoicePart { id, index, pcm },
+            Self::TranscribeVoicePart { id, index } => Request::TranscribeVoicePart { id, index },
+            Self::Dictate { pcm } => Request::Dictate { pcm },
         })
     }
 }
@@ -267,10 +367,10 @@ pub enum Delivery {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub struct Session {
+pub struct SessionRecord<I> {
     #[serde(default)]
     pub draft: bool,
-    pub id: i64,
+    pub id: I,
     pub title: String,
     pub project: String,
     pub backend: String,
@@ -284,6 +384,38 @@ impl Session {
             self.id
         } else {
             self.id.saturating_abs()
+        }
+    }
+
+    fn on_machine(self, machine: DeviceId) -> RemoteSession {
+        let Self {
+            id,
+            draft,
+            title,
+            project,
+            backend,
+            preview,
+            running,
+        } = self;
+        RemoteSession {
+            id: MachineSessionId::new(machine, id),
+            draft,
+            title,
+            project,
+            backend,
+            preview,
+            running,
+        }
+    }
+}
+
+impl RemoteSession {
+    /// Legacy local drafts use the positive ID of their source chat.
+    pub fn submission_target(&self) -> MachineSessionId {
+        if self.draft {
+            self.id
+        } else {
+            self.id.with_local(self.id.local.saturating_abs())
         }
     }
 }
@@ -389,14 +521,15 @@ impl Transcript {
 }
 
 #[derive(Serialize, Deserialize)]
-pub enum Response {
+pub enum SessionResponse<I> {
     Identified,
     SessionInfo {
-        session: Session,
+        session: SessionRecord<I>,
         controls: Controls,
     },
+
     Catalog {
-        sessions: Vec<Session>,
+        sessions: Vec<SessionRecord<I>>,
         more: bool,
         #[serde(default)]
         machine_name: String,
@@ -408,7 +541,7 @@ pub enum Response {
     Current,
     Submitted,
     ChatStarted {
-        session: Session,
+        session: SessionRecord<I>,
     },
     VoicePartSaved,
     VoicePartMissing,
@@ -417,6 +550,41 @@ pub enum Response {
         text: String,
     },
     Rejected(String),
+}
+
+impl Response {
+    fn on_machine(self, machine: DeviceId) -> RemoteResponse {
+        match self {
+            Self::SessionInfo { session, controls } => RemoteResponse::SessionInfo {
+                session: session.on_machine(machine),
+                controls,
+            },
+            Self::Catalog {
+                sessions,
+                more,
+                machine_name,
+            } => RemoteResponse::Catalog {
+                sessions: sessions
+                    .into_iter()
+                    .map(|s| s.on_machine(machine))
+                    .collect(),
+                more,
+                machine_name,
+            },
+            Self::ChatStarted { session } => RemoteResponse::ChatStarted {
+                session: session.on_machine(machine),
+            },
+            Self::Identified => RemoteResponse::Identified,
+            Self::Transcript { revision, page } => RemoteResponse::Transcript { revision, page },
+            Self::Current => RemoteResponse::Current,
+            Self::Submitted => RemoteResponse::Submitted,
+            Self::VoicePartSaved => RemoteResponse::VoicePartSaved,
+            Self::VoicePartMissing => RemoteResponse::VoicePartMissing,
+            Self::DictationReady => RemoteResponse::DictationReady,
+            Self::Dictated { text } => RemoteResponse::Dictated { text },
+            Self::Rejected(e) => RemoteResponse::Rejected(e),
+        }
+    }
 }
 
 pub fn submission_id() -> Result<[u8; 16], Error> {
@@ -482,7 +650,9 @@ impl Client {
         self.connection.remote_id()
     }
 
-    pub async fn request(&self, request: Request) -> Result<Response, Error> {
+    pub async fn request(&self, request: RemoteRequest) -> Result<RemoteResponse, Error> {
+        let machine = self.machine();
+        let request = request.for_machine(machine)?;
         let dictation = request.transcribes();
         let deadline = if dictation {
             DICTATION_TIMEOUT + IO_TIMEOUT
@@ -507,7 +677,9 @@ impl Client {
                 .read_to_end(MAX_RESPONSE_BYTES)
                 .await
                 .map_err(|_| Error::Connection)?;
-            serde_json::from_slice(&response).map_err(|_| Error::Protocol)
+            serde_json::from_slice::<Response>(&response)
+                .map(|r| r.on_machine(machine))
+                .map_err(|_| Error::Protocol)
         })
         .await
         .map_err(|_| Error::Timeout)?

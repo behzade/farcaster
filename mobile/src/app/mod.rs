@@ -13,6 +13,8 @@ mod attachment;
 pub(crate) use attachment::DraftAttachment;
 mod checkpoint;
 mod drafts;
+mod machines;
+pub(crate) use machines::MachineGroup;
 pub(crate) mod pairing;
 mod remote;
 pub(crate) use remote::PendingPrompt;
@@ -67,6 +69,8 @@ pub(crate) struct SessionScreen {
     #[cfg(target_os = "android")]
     attachment_task: Option<Task<()>>,
     composer_focused: bool,
+    #[cfg(target_os = "android")]
+    keyboard_target: attachment::KeyboardTarget,
     dictation: Option<Task<()>>,
     voice: voice::VoiceMessages,
     dictation_status: Option<DictationStatus>,
@@ -74,6 +78,10 @@ pub(crate) struct SessionScreen {
     sidebar_search: Entity<TextareaState>,
     pairing_input: Entity<TextareaState>,
     pairing: PairingStatus,
+    machines: Vec<machines::Machine>,
+    machine_name: Entity<TextareaState>,
+    device_name: String,
+    device_name_input: Entity<TextareaState>,
     pairing_error: Option<String>,
     pairing_task: Option<Task<()>>,
     #[cfg(target_os = "android")]
@@ -81,6 +89,7 @@ pub(crate) struct SessionScreen {
     expanded: HashSet<Disclosure>,
     overlay: Overlay,
     drawer_close: Option<Task<()>>,
+    host: Option<crate::DesktopHost>,
     checkpoint_path: Option<PathBuf>,
     legacy_draft: Option<LegacyDraft>,
     #[cfg(target_os = "android")]
@@ -96,23 +105,35 @@ impl SessionScreen {
     pub(crate) fn remote_selected_key(
         &self,
     ) -> Option<farcaster_pairing::sessions::MachineSessionId> {
-        Some(farcaster_pairing::sessions::MachineSessionId::new(
-            self.machine_id()?,
-            self.remote.selected.as_ref()?.id,
-        ))
+        self.remote.selected.as_ref().map(|s| s.id)
     }
 
     pub(crate) fn new(
         checkpoint_path: Option<PathBuf>,
+        host: Option<crate::DesktopHost>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut checkpoint = Checkpoint::load(checkpoint_path.as_deref());
+        if let Some(host) = &host {
+            if checkpoint.authenticated_peer.as_ref().is_some_and(|p| {
+                !(host.peers)()
+                    .iter()
+                    .any(|(peer, _)| peer.id().to_string() == p.peer_id)
+            }) {
+                checkpoint.authenticated_peer = None;
+                checkpoint.remote_session_id = None;
+                checkpoint.pending_prompts.clear();
+            }
+            checkpoint.device_name = (host.name)();
+        }
         let mut legacy_draft = checkpoint.take_legacy_draft();
         let voice = voice::VoiceMessages::load(checkpoint_path.as_deref());
 
         let theme = find_theme(&checkpoint.theme);
-        theme.install(cx);
+        if host.is_none() {
+            theme.install(cx);
+        }
 
         let rows = TranscriptListState::new();
         rows.set_bottom_alignment();
@@ -147,10 +168,34 @@ impl SessionScreen {
             .and_then(ConfirmedPeer::validate)
             .map(PairingStatus::Paired)
             .unwrap_or_default();
+        let device_name = if checkpoint.device_name.is_empty() {
+            "Android".to_owned()
+        } else {
+            checkpoint.device_name
+        };
+        let device_name_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 1)
+                .default_value(device_name.clone())
+        });
+        let machines = machines::restore(checkpoint.machines, pairing.confirmed_peer());
+        let machine_name = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 1)
+                .placeholder("Machine name")
+                .default_value(
+                    pairing
+                        .confirmed_peer()
+                        .map(ConfirmedPeer::label)
+                        .unwrap_or_default(),
+                )
+        });
+        let owner = pairing.confirmed_peer().and_then(ConfirmedPeer::device_id);
+        let restore = owner.and_then(|owner| checkpoint.remote_session_id?.resolve(owner));
         let drafts = drafts::open(
             checkpoint_path.as_deref(),
             pairing.confirmed_peer(),
-            checkpoint.remote_session_id,
+            restore,
             &mut legacy_draft,
         );
         let draft = drafts.current();
@@ -179,16 +224,12 @@ impl SessionScreen {
             }
             InputEvent::Focus => {
                 this.composer_focused = true;
-                #[cfg(target_os = "android")]
-                crate::platform::android::set_composer_image_target(
-                    this.remote.selected.as_ref().map(|session| session.id),
-                );
+                this.refresh_keyboard_target();
                 cx.notify();
             }
             InputEvent::Blur => {
                 this.composer_focused = false;
-                #[cfg(target_os = "android")]
-                crate::platform::android::set_composer_image_target(None);
+                this.refresh_keyboard_target();
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => {}
@@ -198,6 +239,7 @@ impl SessionScreen {
                 #[cfg(target_os = "android")]
                 crate::platform::android::refresh_ime_context();
                 screen.refresh_catalog(false, cx);
+                screen.refresh_machines(cx);
                 cx.notify();
             }
         });
@@ -211,7 +253,12 @@ impl SessionScreen {
         });
 
         let mut screen = Self {
-            remote: remote::Remote::new(checkpoint.remote_session_id, checkpoint.pending_prompts),
+            remote: remote::Remote::new(
+                owner,
+                restore,
+                checkpoint.desktop_draft,
+                checkpoint.pending_prompts,
+            ),
             theme,
             rows,
             #[cfg(target_os = "android")]
@@ -224,6 +271,8 @@ impl SessionScreen {
             #[cfg(target_os = "android")]
             attachment_task: None,
             composer_focused: false,
+            #[cfg(target_os = "android")]
+            keyboard_target: Default::default(),
             dictation: None,
             voice,
             dictation_status: None,
@@ -231,6 +280,10 @@ impl SessionScreen {
             sidebar_search,
             pairing_input,
             pairing,
+            machines,
+            machine_name,
+            device_name,
+            device_name_input,
             pairing_error: None,
             pairing_task: None,
             #[cfg(target_os = "android")]
@@ -238,6 +291,7 @@ impl SessionScreen {
             expanded: HashSet::new(),
             overlay: Overlay::None,
             drawer_close: None,
+            host,
             checkpoint_path,
             legacy_draft,
             #[cfg(target_os = "android")]
@@ -246,6 +300,16 @@ impl SessionScreen {
         };
 
         screen.connect_paired(cx);
+        if screen.host.is_some() {
+            screen.sync_desktop_peers(window, cx);
+            let focus = cx.observe_window_activation(window, |screen, window, cx| {
+                if window.is_window_active() {
+                    screen.sync_desktop_peers(window, cx);
+                }
+            });
+            screen._subscriptions.push(focus);
+        }
+
         screen
     }
 
@@ -281,6 +345,7 @@ impl SessionScreen {
         self.drawer_close = None;
         self.overlay = Overlay::Drawer;
         self.refresh_catalog(false, cx);
+        self.refresh_machines(cx);
         cx.notify();
     }
 
@@ -315,6 +380,10 @@ impl SessionScreen {
         cx: &mut Context<Self>,
     ) {
         self.pairing_error = None;
+        if let Some(peer) = self.pairing.confirmed_peer() {
+            self.machine_name
+                .update(cx, |input, cx| input.set_value(peer.label(), window, cx));
+        }
         if self.overlay == Overlay::Drawer {
             self.close_drawer(Some(tab), window, cx);
             return;
@@ -366,7 +435,11 @@ impl SessionScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(self.pairing, PairingStatus::Unpaired) {
+        if matches!(
+            self.pairing,
+            PairingStatus::Connecting | PairingStatus::PendingApproval { .. }
+        ) || self.machine_busy()
+        {
             return;
         }
         let invite = match Invite::from_uri(raw.trim()) {
@@ -387,10 +460,13 @@ impl SessionScreen {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.dismiss_keyboard(window, cx);
         self.overlay = Overlay::Settings(SettingsTab::Connection);
+        let previous = self.pairing.confirmed_peer().map(|p| p.peer_id.clone());
+        self.park_machine(cx);
         self.pairing = PairingStatus::Connecting;
+        self.save();
         self.pairing_error = None;
         let host = invite.address().to_string();
-        self.pairing_task = Some(cx.spawn(async move |weak, cx| {
+        self.pairing_task = Some(cx.spawn_in(window, async move |weak, cx| {
             let result = async {
                 let (endpoint, pending) = farcaster_pairing::run(async move {
                     let key = farcaster_pairing::load_or_create_identity(&path)?;
@@ -421,22 +497,36 @@ impl SessionScreen {
                 .await
             }
             .await;
-            let _ = weak.update(cx, |screen, cx| {
+            let _ = weak.update_in(cx, |screen, window, cx| {
                 match result {
                     Ok(Some(peer)) => {
-                        screen.pairing = PairingStatus::Paired(ConfirmedPeer::from_peer(&peer));
-                        screen.drafts = drafts::open(
-                            screen.checkpoint_path.as_deref(),
-                            screen.pairing.confirmed_peer(),
-                            None,
-                            &mut screen.legacy_draft,
-                        );
-                        screen.save();
-                        screen.connect_paired(cx);
+                        if let Some(host) = &screen.host
+                            && let Err(e) = (host.paired)(&peer)
+                        {
+                            screen.pairing = PairingStatus::Unpaired;
+                            screen.pairing_error = Some(e.to_string());
+                            cx.notify();
+                            return;
+                        }
+                        let confirmed = ConfirmedPeer::from_peer(&peer);
+                        let key = confirmed.peer_id.clone();
+                        if let Some(saved) = screen
+                            .machines
+                            .iter_mut()
+                            .find(|m| m.saved.peer.peer_id == key)
+                        {
+                            saved.saved.peer.host = confirmed.host;
+                        } else {
+                            screen.machines.push(machines::Machine::new(confirmed));
+                        }
+                        screen.switch_machine(&key, window, cx);
                     }
                     Ok(None) => return,
                     Err(error) => {
                         screen.pairing = PairingStatus::Unpaired;
+                        if let Some(key) = previous.as_ref() {
+                            screen.switch_machine(key, window, cx);
+                        }
                         screen.pairing_error = Some(pairing_error_message(error));
                     }
                 }
@@ -452,12 +542,28 @@ impl SessionScreen {
     }
 
     pub(crate) fn disconnect_paired(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.machine_busy() {
+            return;
+        }
+        if let Some(host) = &self.host
+            && let Some(peer) = self.pairing.confirmed_peer().and_then(|p| p.route())
+            && let Err(e) = (host.forget)(peer.id())
+        {
+            self.pairing_error = Some(e.to_string());
+            cx.notify();
+            return;
+        }
         self.pairing_task = None;
+        self.capture_draft(cx);
         self.clear_remote();
         self.pairing = PairingStatus::Unpaired;
         self.drafts = drafts::open(None, None, None, &mut None);
         self.clear_composer(window, cx);
         self.pairing_error = None;
+        if let Some(key) = self.machines.first().map(|m| m.saved.peer.peer_id.clone()) {
+            self.switch_machine(&key, window, cx);
+        }
+        self.save();
         self.pairing_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
@@ -466,7 +572,9 @@ impl SessionScreen {
 
     pub(crate) fn select_theme(&mut self, theme: &'static MobileTheme, cx: &mut Context<Self>) {
         self.theme = theme;
-        theme.install(cx);
+        if self.host.is_none() {
+            theme.install(cx);
+        }
         self.rows.remeasure_items(0..self.rows.item_count());
         self.save();
         cx.notify();
@@ -526,6 +634,9 @@ impl SessionScreen {
     }
 
     fn pairing_key_path(&self) -> Option<PathBuf> {
+        if let Some(host) = &self.host {
+            return Some(host.key.clone());
+        }
         self.checkpoint_path
             .as_ref()
             .map(|path| path.with_file_name("pairing.key"))
@@ -540,13 +651,17 @@ impl SessionScreen {
             draft_attachment: None,
             legacy_draft: self.legacy_draft.clone(),
             theme: self.theme.name.clone(),
+            desktop_draft: self.remote.desktop_draft(),
             remote_session_id: self
                 .remote
                 .selected
                 .as_ref()
                 .map(|session| session.id)
-                .or(self.remote.restore_id),
+                .or(self.remote.restore_id)
+                .map(checkpoint::SavedSession::Qualified),
             authenticated_peer: self.pairing.confirmed_peer().cloned(),
+            device_name: self.device_name.clone(),
+            machines: self.machines.iter().map(|m| m.saved.clone()).collect(),
             pending_prompts: self.remote.saved_prompts(),
         };
         checkpoint.save(path);

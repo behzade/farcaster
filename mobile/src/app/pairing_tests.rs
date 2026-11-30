@@ -24,3 +24,18 @@ fn restores_only_a_valid_lan_peer() {
         .is_none()
     );
 }
+
+#[test]
+fn legacy_peer_keeps_its_public_id_when_the_name_and_route_change() {
+    let id = DeviceKey::generate().public();
+    let mut saved: ConfirmedPeer = serde_json::from_value(
+        serde_json::json!({"host":"192.168.1.2:7433","peer_id":id.to_string()}),
+    )
+    .unwrap();
+    saved.host = "10.0.1.8:7434".into();
+    saved.name = "Office".into();
+    saved.alias = "Work".into();
+    assert_eq!(saved.label(), "Work");
+    assert_eq!(saved.route().unwrap().id(), id);
+    assert_eq!(saved.clone().validate(), Some(saved));
+}

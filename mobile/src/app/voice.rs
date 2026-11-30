@@ -6,7 +6,9 @@ use std::{
 };
 
 use farcaster_conversation::{TranscriptItem, TranscriptKind};
-use farcaster_pairing::sessions::{self, Delivery, MachineSessionId, Request, Response};
+use farcaster_pairing::sessions::{
+    self, Delivery, MachineSessionId, RemoteRequest as Request, RemoteResponse as Response,
+};
 use gpui::{Context, Pixels, ScrollEvent, Task, Window, px};
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +29,8 @@ enum DeliveryState {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct VoiceMessage {
+    #[serde(default)]
+    desktop_draft: bool,
     #[serde(default)]
     capturing: bool,
     #[serde(default)]
@@ -409,9 +413,10 @@ impl SessionScreen {
         let Some(session) = self.remote_selected_key() else {
             return;
         };
-        if self.remote.starting_chat(session.local) || self.voice_starting_chat(session) {
+        if self.remote.starting_chat(session) || self.voice_starting_chat(session) {
             return;
         }
+        let desktop_draft = self.remote.selected.as_ref().is_some_and(|s| s.draft);
         let mode = if self.remote.running {
             Delivery::Steer
         } else {
@@ -422,6 +427,7 @@ impl SessionScreen {
             let message = VoiceMessage {
                 id,
                 session,
+                desktop_draft,
                 mode,
                 capturing: true,
                 parted: true,
@@ -691,7 +697,13 @@ impl SessionScreen {
                 let Ok(Some(client)) = begin else {
                     return;
                 };
-                let target = message.session.local.saturating_abs();
+                let target = if message.session.local < 0 && !message.desktop_draft {
+                    message
+                        .session
+                        .with_local(message.session.local.saturating_abs())
+                } else {
+                    message.session
+                };
                 let request = if text.len() > sessions::MAX_PROMPT_BYTES {
                     Request::FilePrompt {
                         session: target,
@@ -710,7 +722,7 @@ impl SessionScreen {
                     }
                 } else {
                     Request::Prompt {
-                        session: message.session.local,
+                        session: message.session,
                         id,
                         mode: message.mode,
                         text: text.to_string(),
@@ -744,12 +756,9 @@ impl SessionScreen {
                     }
                     if let Some(started) = started {
                         if same_peer {
-                            screen.accept_started_chat(message.session.local, started, cx);
+                            screen.accept_started_chat(message.session, started, cx);
                         } else {
-                            screen.move_voice_messages(
-                                message.session,
-                                message.session.with_local(started.id),
-                            );
+                            screen.move_voice_messages(message.session, started.id);
                         }
                     }
                     screen.finish_voice_task(id, cx);

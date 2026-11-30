@@ -80,6 +80,27 @@ impl RenderOnce for CopyCodeButton {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct TranscriptTarget {
+    pub(crate) screen: WeakEntity<SessionScreen>,
+    pub(crate) session: farcaster_pairing::sessions::MachineSessionId,
+}
+
+impl TranscriptTarget {
+    fn update<R>(
+        &self,
+        cx: &mut App,
+        action: impl FnOnce(&mut SessionScreen, &mut gpui::Context<SessionScreen>) -> R,
+    ) -> Option<R> {
+        self.screen
+            .update(cx, |screen, cx| {
+                (screen.remote_selected_key() == Some(self.session)).then(|| action(screen, cx))
+            })
+            .ok()
+            .flatten()
+    }
+}
+
 pub(crate) fn render_transcript_row(
     index: usize,
     items: &[Arc<TranscriptItem>],
@@ -88,7 +109,7 @@ pub(crate) fn render_transcript_row(
     expanded: &HashSet<Disclosure>,
     viewport_width: f32,
     theme: &'static MobileTheme,
-    screen: WeakEntity<SessionScreen>,
+    screen: TranscriptTarget,
 ) -> AnyElement {
     let row = if items.len() == 1 {
         render_item(index, &items[0], expanded, viewport_width, theme, screen)
@@ -111,7 +132,7 @@ fn render_item(
     expanded: &HashSet<Disclosure>,
     viewport_width: f32,
     theme: &'static MobileTheme,
-    screen: WeakEntity<SessionScreen>,
+    screen: TranscriptTarget,
 ) -> AnyElement {
     let open = expanded.contains(&Disclosure::Item(index));
     match item.kind {
@@ -134,7 +155,7 @@ fn render_activity_group(
     expanded: &HashSet<Disclosure>,
     viewport_width: f32,
     theme: &'static MobileTheme,
-    screen: WeakEntity<SessionScreen>,
+    screen: TranscriptTarget,
 ) -> AnyElement {
     let style = theme.activity;
     let disclosure = Disclosure::Activity(start);
@@ -233,7 +254,7 @@ pub(crate) fn render_pending_prompt(
     swipe_offset: Pixels,
     viewport_width: f32,
     theme: &'static MobileTheme,
-    screen: WeakEntity<SessionScreen>,
+    screen: TranscriptTarget,
 ) -> AnyElement {
     let id = prompt.id;
     div()
@@ -291,7 +312,7 @@ pub(crate) fn render_voice_row(
     voice: &VoiceRow,
     viewport_width: f32,
     theme: &'static MobileTheme,
-    screen: WeakEntity<SessionScreen>,
+    screen: TranscriptTarget,
     connected: bool,
     following: bool,
 ) -> AnyElement {
@@ -487,7 +508,7 @@ fn render_thinking_row(
     item: &TranscriptItem,
     is_expanded: bool,
     theme: &'static MobileTheme,
-    screen: WeakEntity<SessionScreen>,
+    screen: TranscriptTarget,
 ) -> AnyElement {
     let colors = theme.colors;
     let full_text = item.complete_text();
@@ -574,7 +595,7 @@ fn render_tool_row(
     item: &TranscriptItem,
     is_expanded: bool,
     theme: &'static MobileTheme,
-    screen: WeakEntity<SessionScreen>,
+    screen: TranscriptTarget,
 ) -> AnyElement {
     let colors = theme.colors;
     let style = theme.activity;

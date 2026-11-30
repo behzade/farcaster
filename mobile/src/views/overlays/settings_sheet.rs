@@ -18,6 +18,8 @@ pub(crate) fn render_settings_sheet(
     active_theme: &'static MobileTheme,
     pairing: &PairingStatus,
     pairing_input: &Entity<TextareaState>,
+    machine_name: &Entity<TextareaState>,
+    device_name: &Entity<TextareaState>,
     pairing_error: Option<&str>,
     insets: Edges<Pixels>,
     screen: WeakEntity<SessionScreen>,
@@ -161,6 +163,8 @@ pub(crate) fn render_settings_sheet(
                                 active_theme,
                                 pairing,
                                 pairing_input,
+                                machine_name,
+                                device_name,
                                 pairing_error,
                                 screen,
                             ),
@@ -213,16 +217,52 @@ fn settings_tab_button(
         .into_any_element()
 }
 
+fn name_field(
+    id: &'static str,
+    label: &'static str,
+    input: &Entity<TextareaState>,
+    save: impl Fn(&mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(div().text_size(px(13.)).child(label))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(Textarea::new(input).w_full()),
+                )
+                .child(
+                    div()
+                        .id(id)
+                        .p(px(8.))
+                        .child("Save name")
+                        .on_click(move |_, _, cx| save(cx)),
+                ),
+        )
+}
+
 fn render_connection_tab(
     theme: &'static MobileTheme,
     pairing: &PairingStatus,
     pairing_input: &Entity<TextareaState>,
+    machine_name: &Entity<TextareaState>,
+    device_name: &Entity<TextareaState>,
     pairing_error: Option<&str>,
     screen: WeakEntity<SessionScreen>,
 ) -> AnyElement {
     let colors = theme.colors;
     let open_scan = screen.clone();
     let submit_manual = screen.clone();
+    let rename = screen.clone();
+    let name_phone = screen.clone();
     let disconnect = screen;
 
     let (status_dot, status_title, action_label) = match pairing {
@@ -239,6 +279,9 @@ fn render_connection_tab(
         .flex()
         .flex_col()
         .gap(px(14.))
+        .child(name_field("name-phone", "This device", device_name, move |cx| {
+            let _ = name_phone.update(cx, |screen, cx| screen.rename_device(cx));
+        }))
         // Instance status card
         .child(
             div()
@@ -295,6 +338,11 @@ fn render_connection_tab(
                             )
                         }),
                 )
+                .when(matches!(pairing, PairingStatus::Paired(_)), |card| {
+                    card.child(name_field("rename-machine", "Name on this device", machine_name, move |cx| {
+                        let _ = rename.update(cx, |screen, cx| screen.rename_machine(cx));
+                    }))
+                })
                 .child(match pairing {
                     PairingStatus::Paired(peer) => div()
                         .flex()
@@ -388,7 +436,7 @@ fn render_connection_tab(
                         .into_any_element(),
                 }),
         )
-        .when(matches!(pairing, PairingStatus::Unpaired), |section| section.child(
+        .when(matches!(pairing, PairingStatus::Unpaired | PairingStatus::Paired(_)), |section| section.when(cfg!(target_os="android"), |section| section.child(
             div()
                 .id("open-qr-scanner-btn")
                 .w_full()
@@ -409,7 +457,7 @@ fn render_connection_tab(
                 .on_click(move |_, window, cx| {
                     let _ = open_scan.update(cx, |this, cx| this.open_qr_scanner(window, cx));
                 }),
-        )
+        ))
         // Manual pairing URL entry
         .child(
             div()

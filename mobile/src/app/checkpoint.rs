@@ -4,6 +4,25 @@ use serde::{Deserialize, Serialize};
 
 use super::{ConfirmedPeer, attachment::Upload};
 
+use farcaster_pairing::{DeviceId, sessions::MachineSessionId};
+
+/// Older checkpoints stored the local number inside a named machine's record.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(untagged)]
+pub(super) enum SavedSession {
+    Qualified(MachineSessionId),
+    Legacy(i64),
+}
+
+impl SavedSession {
+    pub(super) fn resolve(self, owner: DeviceId) -> Option<MachineSessionId> {
+        match self {
+            Self::Qualified(key) => (key.machine == owner).then_some(key),
+            Self::Legacy(local) => Some(MachineSessionId::new(owner, local)),
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct LegacyDraft {
     pub(super) peer_id: Option<String>,
@@ -31,9 +50,15 @@ pub(super) struct Checkpoint {
     #[serde(default)]
     pub(super) theme: String,
     #[serde(default)]
-    pub(super) remote_session_id: Option<i64>,
+    pub(super) remote_session_id: Option<SavedSession>,
+    #[serde(default)]
+    pub(super) desktop_draft: bool,
     #[serde(default)]
     pub(super) authenticated_peer: Option<ConfirmedPeer>,
+    #[serde(default)]
+    pub(super) device_name: String,
+    #[serde(default)]
+    pub(super) machines: Vec<super::machines::SavedMachine>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) pending_prompts: Vec<super::remote::SavedPrompt>,
 }
@@ -54,7 +79,11 @@ impl Checkpoint {
                     .authenticated_peer
                     .as_ref()
                     .map(|peer| peer.peer_id.clone()),
-                session: self.remote_session_id.unwrap_or_default(),
+                session: self
+                    .authenticated_peer
+                    .as_ref()
+                    .and_then(|p| self.remote_session_id?.resolve(p.device_id()?))
+                    .map_or(0, |k| k.local),
                 text,
                 upload,
             })

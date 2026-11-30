@@ -20,7 +20,7 @@ use super::theme::MobileTheme;
 pub(crate) fn render_composer(
     composer: &Entity<TextareaState>,
     attachment: Option<&DraftAttachment>,
-    session: i64,
+    session: farcaster_pairing::sessions::MachineSessionId,
     focused: bool,
     connected: bool,
     running: bool,
@@ -62,6 +62,14 @@ pub(crate) fn render_composer(
                 .flex()
                 .flex_col()
                 .gap(px(8.))
+                .when(dictating, |card| {
+                    card.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(colors.muted)
+                            .child("Recording"),
+                    )
+                })
                 .when_some(error, |card, error| {
                     card.child(
                         div()
@@ -173,9 +181,11 @@ pub(crate) fn render_composer(
                                     } else {
                                         microphone(colors.text).into_any_element()
                                     })
-                                    .on_click(cx.listener(|screen, _, window, cx| {
+                                    .on_click(cx.listener(move |screen, _, window, cx| {
                                         cx.stop_propagation();
-                                        screen.toggle_dictation(window, cx);
+                                        if screen.remote_selected_key() == Some(session) {
+                                            screen.toggle_dictation(window, cx);
+                                        }
                                     }))
                                     .into_any_element()
                             } else {
@@ -229,7 +239,10 @@ pub(crate) fn render_composer(
         )
 }
 
-fn attach_button(session: i64, cx: &Context<SessionScreen>) -> impl gpui::IntoElement {
+fn attach_button(
+    session: farcaster_pairing::sessions::MachineSessionId,
+    cx: &Context<SessionScreen>,
+) -> impl gpui::IntoElement {
     Button::new("attach-composer-file")
         .ghost()
         .size(px(48.))

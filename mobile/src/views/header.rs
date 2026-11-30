@@ -4,7 +4,7 @@ use gpui::{
 };
 
 use crate::app::SessionScreen;
-use farcaster_pairing::sessions::Session;
+use farcaster_pairing::sessions::RemoteSession as Session;
 
 use super::assets::{MobileIcon, icon};
 use super::theme::MobileTheme;

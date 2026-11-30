@@ -3,6 +3,7 @@ use farcaster_conversation::ConversationState;
 
 fn recording() -> VoiceMessage {
     VoiceMessage {
+        desktop_draft: false,
         capturing: false,
         parted: false,
         audio_bytes: 0,

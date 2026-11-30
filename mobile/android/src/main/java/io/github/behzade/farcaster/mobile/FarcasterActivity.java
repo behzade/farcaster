@@ -36,7 +36,7 @@ public final class FarcasterActivity extends GpuiInputActivity {
     private static final int MAX_JPEG_BYTES = 768 * 1024;
     private static final int MAX_IMAGE_EDGE = 2048;
     private long scanId;
-    private long pickerId;
+    private Long pendingPicker;
     private long composerImageTarget;
     private boolean composerImageLoading;
     private final DictationRecorder dictation = new DictationRecorder(this);
@@ -152,12 +152,17 @@ public final class FarcasterActivity extends GpuiInputActivity {
 
     public void chooseAttachment(long id) {
         runOnUiThread(() -> {
+            if (pendingPicker != null) {
+                nativeAttachmentResult(id, false, null, null, null);
+                return;
+            }
+            pendingPicker = id;
             try {
-                pickerId = id;
                 Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
                 startActivityForResult(picker, PICK_FILE);
             } catch (RuntimeException failure) {
+                pendingPicker = null;
                 nativeAttachmentResult(id, false, null, null, "Could not open the file picker.");
             }
         });
@@ -299,7 +304,9 @@ public final class FarcasterActivity extends GpuiInputActivity {
             nativePairingScanResult(scanId,
                     data == null ? null : data.getStringExtra("pairing"),
                     data == null ? null : data.getStringExtra("error"));
-        } else if (request == PICK_FILE) {
+        } else if (request == PICK_FILE && pendingPicker != null) {
+            long pickerId = pendingPicker;
+            pendingPicker = null;
             if (result == RESULT_OK && data != null) {
                 loadAttachment(pickerId, data.getData());
             } else {

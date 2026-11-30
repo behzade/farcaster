@@ -3,12 +3,20 @@ use crate::app::checkpoint::Checkpoint;
 use farcaster_pairing::sessions::FileUpload;
 use farcaster_sessions::ComposerSnapshot;
 
+fn session(peer: &ConfirmedPeer, local: i64) -> farcaster_pairing::sessions::MachineSessionId {
+    farcaster_pairing::sessions::MachineSessionId::new(peer.device_id().unwrap(), local)
+}
+
 #[test]
 fn restores_multiple_drafts_and_writes_attachment_bytes_only_on_change() {
     let directory = tempfile::tempdir().unwrap();
     let peer = ConfirmedPeer {
+        alias: String::new(),
+        name: String::new(),
         host: "192.168.1.2:7433".into(),
-        peer_id: "test-peer".into(),
+        peer_id: farcaster_pairing::DeviceKey::generate()
+            .public()
+            .to_string(),
     };
     let checkpoint = directory.path().join("replay.json");
     let upload = Upload::File(FileUpload::new("example.txt", b"attachment").unwrap());
@@ -18,7 +26,12 @@ fn restores_multiple_drafts_and_writes_attachment_bytes_only_on_change() {
         text: "legacy".into(),
         upload: Some(upload.clone()),
     });
-    let mut drafts = open(Some(&checkpoint), Some(&peer), Some(1), &mut legacy);
+    let mut drafts = open(
+        Some(&checkpoint),
+        Some(&peer),
+        Some(session(&peer, 1)),
+        &mut legacy,
+    );
     assert!(legacy.is_none());
     assert_eq!(drafts.current().text, "legacy");
 
@@ -41,7 +54,12 @@ fn restores_multiple_drafts_and_writes_attachment_bytes_only_on_change() {
         .unwrap();
     drop(drafts);
 
-    let mut restored = open(Some(&checkpoint), Some(&peer), Some(2), &mut None);
+    let mut restored = open(
+        Some(&checkpoint),
+        Some(&peer),
+        Some(session(&peer, 2)),
+        &mut None,
+    );
     assert_eq!(restored.current(), second);
     assert!(restored.model.attachments_for("1").is_empty());
     assert!(!restored.loaded.contains("1"));
@@ -59,8 +77,12 @@ fn restores_multiple_drafts_and_writes_attachment_bytes_only_on_change() {
 fn failed_migration_survives_a_checkpoint_save_and_retries_the_original_chat() {
     let directory = tempfile::tempdir().unwrap();
     let peer = ConfirmedPeer {
+        alias: String::new(),
+        name: String::new(),
         host: "192.168.1.2:7433".into(),
-        peer_id: "test-peer".into(),
+        peer_id: farcaster_pairing::DeviceKey::generate()
+            .public()
+            .to_string(),
     };
     let path = directory.path().join("replay.json");
     let draft_path = directory
@@ -73,20 +95,25 @@ fn failed_migration_survives_a_checkpoint_save_and_retries_the_original_chat() {
     Checkpoint {
         draft: "legacy".into(),
         draft_attachment: Some(upload.clone()),
-        remote_session_id: Some(1),
+        remote_session_id: Some(crate::app::checkpoint::SavedSession::Legacy(1)),
         authenticated_peer: Some(peer.clone()),
         ..Default::default()
     }
     .save(&path);
 
     let mut legacy = Checkpoint::load(Some(&path)).take_legacy_draft();
-    let drafts = open(Some(&path), Some(&peer), Some(1), &mut legacy);
+    let drafts = open(
+        Some(&path),
+        Some(&peer),
+        Some(session(&peer, 1)),
+        &mut legacy,
+    );
     assert_eq!(drafts.current().text, "legacy");
     assert!(legacy.is_some());
     drop(drafts);
     Checkpoint {
         legacy_draft: legacy,
-        remote_session_id: Some(2),
+        remote_session_id: Some(crate::app::checkpoint::SavedSession::Legacy(2)),
         authenticated_peer: Some(peer.clone()),
         ..Default::default()
     }
@@ -100,7 +127,9 @@ fn failed_migration_survives_a_checkpoint_save_and_retries_the_original_chat() {
     let mut drafts = open(
         Some(&path),
         Some(&peer),
-        checkpoint.remote_session_id,
+        checkpoint
+            .remote_session_id
+            .and_then(|s| s.resolve(peer.device_id().unwrap())),
         &mut legacy,
     );
     assert!(legacy.is_none());
@@ -118,12 +147,21 @@ fn failed_migration_survives_a_checkpoint_save_and_retries_the_original_chat() {
 fn failed_offscreen_promotion_recovers_under_the_permanent_chat_on_restart() {
     let directory = tempfile::tempdir().unwrap();
     let peer = ConfirmedPeer {
+        alias: String::new(),
+        name: String::new(),
         host: "192.168.1.2:7433".into(),
-        peer_id: "test-peer".into(),
+        peer_id: farcaster_pairing::DeviceKey::generate()
+            .public()
+            .to_string(),
     };
     let checkpoint = directory.path().join("replay.json");
     let upload = Upload::File(FileUpload::new("example.txt", b"attachment").unwrap());
-    let mut drafts = open(Some(&checkpoint), Some(&peer), Some(-1), &mut None);
+    let mut drafts = open(
+        Some(&checkpoint),
+        Some(&peer),
+        Some(session(&peer, -1)),
+        &mut None,
+    );
     let follow_up = ComposerSnapshot::new("follow-up".into(), 5, 4..5);
     drafts.set_upload(Some(upload.clone()));
     drafts.switch_to("1".into(), follow_up.clone());
@@ -138,7 +176,12 @@ fn failed_offscreen_promotion_recovers_under_the_permanent_chat_on_restart() {
     assert!(path.join("-1.uploads").is_file());
     drop(drafts);
 
-    let drafts = open(Some(&checkpoint), Some(&peer), Some(2), &mut None);
+    let drafts = open(
+        Some(&checkpoint),
+        Some(&peer),
+        Some(session(&peer, 2)),
+        &mut None,
+    );
     assert_eq!(drafts.current(), follow_up);
     assert!(drafts.current_upload() == Some(upload.clone()));
     assert_eq!(drafts.model.attachments_for("2").len(), 1);
@@ -149,7 +192,12 @@ fn failed_offscreen_promotion_recovers_under_the_permanent_chat_on_restart() {
     assert!(!path.join("-1.uploads").exists());
     drop(drafts);
 
-    let reopened = open(Some(&checkpoint), Some(&peer), Some(2), &mut None);
+    let reopened = open(
+        Some(&checkpoint),
+        Some(&peer),
+        Some(session(&peer, 2)),
+        &mut None,
+    );
     assert_eq!(reopened.current(), follow_up);
     assert!(reopened.current_upload() == Some(upload));
 }
@@ -158,8 +206,12 @@ fn failed_offscreen_promotion_recovers_under_the_permanent_chat_on_restart() {
 fn flush_retries_a_failed_save_without_another_edit() {
     let directory = tempfile::tempdir().unwrap();
     let peer = ConfirmedPeer {
+        alias: String::new(),
+        name: String::new(),
         host: "192.168.1.2:7433".into(),
-        peer_id: "test-peer".into(),
+        peer_id: farcaster_pairing::DeviceKey::generate()
+            .public()
+            .to_string(),
     };
     let checkpoint = directory.path().join("replay.json");
     let occupied = directory
@@ -168,7 +220,12 @@ fn flush_retries_a_failed_save_without_another_edit() {
         .join(&peer.peer_id)
         .join("1.draft");
     fs::create_dir_all(&occupied).unwrap();
-    let mut drafts = open(Some(&checkpoint), Some(&peer), Some(1), &mut None);
+    let mut drafts = open(
+        Some(&checkpoint),
+        Some(&peer),
+        Some(session(&peer, 1)),
+        &mut None,
+    );
     let text = ComposerSnapshot::new("recent".into(), 6, 6..6);
     drafts.capture_current(text.clone());
     let runtime = farcaster_pairing::runtime().unwrap();
@@ -177,6 +234,11 @@ fn flush_retries_a_failed_save_without_another_edit() {
     fs::remove_dir(occupied).unwrap();
     runtime.block_on(drafts.flush()).unwrap();
     drop(drafts);
-    let restored = open(Some(&checkpoint), Some(&peer), Some(1), &mut None);
+    let restored = open(
+        Some(&checkpoint),
+        Some(&peer),
+        Some(session(&peer, 1)),
+        &mut None,
+    );
     assert_eq!(restored.current(), text);
 }

@@ -135,16 +135,16 @@ fn open_window(checkpoint_path: Option<PathBuf>, cx: &mut App) {
     default_theme().install(cx);
 
     let result = cx.open_window(WindowOptions::default(), move |window, cx| {
-        let screen = cx.new(|cx| SessionScreen::new(checkpoint_path, window, cx));
+        let screen = cx.new(|cx| SessionScreen::new(checkpoint_path, None, window, cx));
         let weak_screen = screen.downgrade();
         let activity_screen = weak_screen.clone();
         let playback_screen = weak_screen.clone();
         let attachment_screen = weak_screen.clone();
         cx.spawn(async move |cx| {
-            while let Ok((session, result)) = KEYBOARD_ATTACHMENTS.1.recv().await {
+            while let Ok((token, result)) = KEYBOARD_ATTACHMENTS.1.recv().await {
                 if attachment_screen
                     .update(cx, |screen, cx| {
-                        screen.receive_attachment(session, result, cx)
+                        screen.receive_keyboard_image(token, result, cx)
                     })
                     .is_err()
                 {
@@ -265,14 +265,14 @@ pub(crate) async fn choose_attachment() -> AttachmentResult {
     Ok(None)
 }
 
-pub(crate) fn set_composer_image_target(session: Option<i64>) {
+pub(crate) fn set_composer_image_target(token: i64) {
     let _ = jni::with_env(|env| {
         let activity = jni::activity(env)?;
         env.call_method(
             &activity,
             ::jni::jni_str!("setComposerImageTarget"),
             ::jni::jni_sig!("(J)V"),
-            &[::jni::objects::JValue::Long(session.unwrap_or_default())],
+            &[::jni::objects::JValue::Long(token)],
         )
         .map_err(|error| {
             env.exception_clear();

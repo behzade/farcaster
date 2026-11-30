@@ -139,10 +139,13 @@ impl Drafts {
 pub(super) fn open(
     checkpoint: Option<&Path>,
     peer: Option<&ConfirmedPeer>,
-    session: Option<i64>,
+    session: Option<farcaster_pairing::sessions::MachineSessionId>,
     legacy: &mut Option<LegacyDraft>,
 ) -> Drafts {
-    let target = session.unwrap_or_default().to_string();
+    let target = session
+        .filter(|key| Some(key.machine) == peer.and_then(ConfirmedPeer::device_id))
+        .map_or(0, |key| key.local)
+        .to_string();
     let directory = checkpoint
         .zip(peer)
         .map(|(path, peer)| path.with_file_name("composer-drafts").join(&peer.peer_id));

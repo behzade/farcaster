@@ -55,7 +55,7 @@ impl Render for SessionScreen {
             .chain(self.remote.pending_rows().map(LocalRow::Prompt))
             .collect::<Vec<_>>();
         let row_count = base_count + tail.len();
-        let new_chat = session.is_some_and(|session| session.id < 0);
+        let new_chat = session.is_some_and(|session| session.id.local < 0);
         let ready = new_chat || self.remote.revision.is_some();
 
         let composer_focused =
@@ -63,11 +63,16 @@ impl Render for SessionScreen {
         self.rendered_following_tail = self.rows.is_following_tail();
         let scrolled_away = row_count > 0 && !self.rendered_following_tail;
 
-        let viewport_width = f32::from(viewport.width - insets.left - insets.right);
+        let pinned = self.host.is_some() && viewport.width >= px(680.);
+        let sidebar = if pinned { px(280.) } else { px(0.) };
+        let viewport_width = f32::from(viewport.width - sidebar - insets.left - insets.right);
         let expanded = self.expanded.clone();
         let running = self.remote.running;
         let connected = self.remote.connected();
-        let list_screen = screen.clone();
+        let list_screen = session.map(|s| crate::views::transcript::TranscriptTarget {
+            screen: screen.clone(),
+            session: s.id,
+        });
         let empty_screen = screen.clone();
         let edge_opacity = if theme.is_dark() { 0.22 } else { 0.08 };
 
@@ -76,6 +81,7 @@ impl Render for SessionScreen {
             .size_full()
             .flex()
             .flex_col()
+            .pl(sidebar)
             .font(ui_font())
             .bg(colors.canvas)
             .text_color(colors.text)
@@ -153,6 +159,9 @@ impl Render for SessionScreen {
                                 text.chain(local_text).collect::<Vec<_>>().join("\n\n")
                             },
                             move |index, _, _| {
+                                let Some(list_screen) = &list_screen else {
+                                    return div().into_any_element();
+                                };
                                 if index >= base_count {
                                     return match &tail_keys[index - base_count] {
                                         LocalRow::Voice(voice) => render_voice_row(
@@ -265,10 +274,7 @@ impl Render for SessionScreen {
                     composer_focused,
                     self.remote.connected(),
                     running,
-                    self.remote.starting_chat(session.id)
-                        || self
-                            .remote_selected_key()
-                            .is_some_and(|key| self.voice_starting_chat(key)),
+                    self.remote.starting_chat(session.id) || self.voice_starting_chat(session.id),
                     self.dictation_status,
                     self.remote.queued,
                     self.remote.steering,
@@ -284,14 +290,19 @@ impl Render for SessionScreen {
             })
             // Modal overlays
             .when(
-                matches!(self.overlay, Overlay::Drawer | Overlay::DrawerClosing(_)),
+                pinned || matches!(self.overlay, Overlay::Drawer | Overlay::DrawerClosing(_)),
                 |root| {
                     root.child(render_session_drawer(
-                        self.remote.sessions.clone(),
+                        self.machine_groups(),
                         session.map(|session| session.id),
-                        self.remote.more,
-                        matches!(self.overlay, Overlay::DrawerClosing(_)),
-                        (viewport.width * 0.86).min(px(304.)),
+                        connected && self.remote.creating.is_none(),
+                        !pinned && matches!(self.overlay, Overlay::DrawerClosing(_)),
+                        pinned,
+                        if pinned {
+                            sidebar
+                        } else {
+                            (viewport.width * 0.86).min(px(304.))
+                        },
                         &self.sidebar_search,
                         &self.pairing,
                         theme,
@@ -312,6 +323,8 @@ impl Render for SessionScreen {
                         theme,
                         &self.pairing,
                         &self.pairing_input,
+                        &self.machine_name,
+                        &self.device_name_input,
                         self.pairing_error.as_deref(),
                         insets,
                         screen.clone(),

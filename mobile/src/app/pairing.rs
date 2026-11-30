@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct ConfirmedPeer {
     pub(crate) host: String,
     pub(crate) peer_id: String,
+    #[serde(default)]
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) alias: String,
 }
 
 impl ConfirmedPeer {
@@ -13,6 +17,8 @@ impl ConfirmedPeer {
         Self {
             host: peer.address().to_string(),
             peer_id: peer.id().to_string(),
+            alias: String::new(),
+            name: String::new(),
         }
     }
 
@@ -23,6 +29,22 @@ impl ConfirmedPeer {
 
     pub(crate) fn device_id(&self) -> Option<farcaster_pairing::DeviceId> {
         self.peer_id.parse().ok()
+    }
+
+    pub(crate) fn label(&self) -> String {
+        if !self.alias.is_empty() {
+            self.alias.clone()
+        } else if !self.name.is_empty() {
+            self.name.clone()
+        } else {
+            format!("Machine {}", self.short_peer_id())
+        }
+    }
+
+    pub(super) fn route(&self) -> Option<Peer> {
+        let mut addr = self.host.parse::<std::net::SocketAddrV4>().ok()?;
+        addr.set_port(farcaster_pairing::sessions::SESSION_PORT);
+        Peer::new(self.peer_id.parse().ok()?, addr).ok()
     }
 
     pub(crate) fn short_peer_id(&self) -> String {
