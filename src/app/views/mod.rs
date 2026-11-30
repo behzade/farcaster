@@ -11,6 +11,7 @@ mod regions;
 mod root;
 pub(in crate::app) mod run_panel;
 mod session_rail;
+pub(in crate::app) use session_rail::project_labels;
 pub(crate) mod transcript;
 pub(super) mod usage;
 pub(super) mod workgraph;

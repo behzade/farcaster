@@ -145,7 +145,6 @@ pub(super) struct Remote {
     catalog: Option<Task<()>>,
     info: Option<Task<()>>,
     pub(super) voice_upload: Option<Task<()>>,
-    pub(super) creating: Option<Task<()>>,
     pub(super) controls: sessions::Controls,
     pub(super) context_percent: Option<u8>,
     follow: Option<Task<()>>,
@@ -362,7 +361,6 @@ impl SessionScreen {
         self.remote.catalog = None;
         self.remote.info = None;
         self.remote.voice_upload = None;
-        self.remote.creating = None;
         self.remote.stop = None;
         self.remote.follow = None;
         self.remote.history = None;
@@ -464,7 +462,6 @@ impl SessionScreen {
         if !self.switch_machine(&id.machine.to_string(), window, cx) {
             return;
         }
-        self.remote.creating = None;
         self.close_overlays(window, cx);
         self.remote.restore_id = None;
         if let Some(session) = self
@@ -480,68 +477,39 @@ impl SessionScreen {
         cx.notify();
     }
 
-    pub(crate) fn start_new_chat(
+    pub(super) fn open_created_chat(
         &mut self,
-        owner: farcaster_pairing::DeviceId,
+        client: Arc<Client>,
+        session: Session,
+        controls: sessions::Controls,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(client) = self.remote.client.clone() else {
-            return;
-        };
-        if client.machine() != owner || self.remote.creating.is_some() {
-            return;
+    ) -> bool {
+        let machine = client.machine();
+        if session.id.machine != machine
+            || session.id.local >= 0
+            || !session.draft
+            || !self.activate_machine(&machine.to_string(), window, cx)
+        {
+            return false;
         }
-        let from = self
-            .remote
-            .selected
-            .as_ref()
-            .or_else(|| self.remote.sessions.first())
-            .map(|s| s.id);
-        self.remote.creating = Some(cx.spawn_in(window, async move |weak, cx| {
-            let result = request(client, Request::NewDraft { from }).await;
-            let _ = weak.update_in(cx, |screen, window, cx| {
-                if screen.machine_id() != Some(owner) {
-                    return;
-                }
-                screen.remote.creating = None;
-                screen.close_overlays(window, cx);
-                match result {
-                    Ok(Response::SessionInfo { session, controls }) => {
-                        screen.remote.restore_id = None;
-                        screen.switch_draft(session.id, window, cx);
-                        screen.activate_session(session, cx);
-                        screen.remote.controls = controls;
-                    }
-                    Ok(Response::Rejected(e))
-                        if e == "Invalid request." && from.is_some_and(|id| id.local > 0) =>
-                    {
-                        if let Some(source) = screen
-                            .remote
-                            .selected
-                            .as_ref()
-                            .or_else(|| screen.remote.sessions.first())
-                            .cloned()
-                        {
-                            let draft = new_chat(source);
-                            screen.switch_draft(draft.id, window, cx);
-                            screen.activate_session(draft, cx);
-                        }
-                    }
-                    Ok(Response::Rejected(e)) => {
-                        log::debug!("Desktop session request declined: {e}")
-                    }
-                    Err(e) => {
-                        log::debug!("Desktop session request failed: {e}");
-                        screen.disconnect_remote();
-                        screen.retry_connection(cx);
-                    }
-                    _ => log::debug!("Unexpected session response"),
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
+        if !self.remote.connected() {
+            self.remote.connect = None;
+            self.remote.connecting = false;
+            self.remote.retry = None;
+            if let PairingStatus::Paired(peer) = &mut self.pairing {
+                peer.host = client.address().to_string();
+            }
+            self.remote.client = Some(client);
+            self.identify(cx);
+            self.upload_voice_parts(cx);
+        }
+        self.remote.restore_id = None;
+        self.switch_draft(session.id, window, cx);
+        self.activate_session(session, cx);
+        self.remote.controls = controls;
+        self.refresh_catalog(false, cx);
+        true
     }
 
     pub(crate) fn set_controls(
@@ -1278,7 +1246,7 @@ impl SessionScreen {
     }
 }
 
-fn new_chat(mut source: Session) -> Session {
+pub(super) fn new_chat(mut source: Session) -> Session {
     source.id = source.id.with_local(-source.id.local);
     source.title = "New chat".to_owned();
     source.preview.clear();
@@ -1294,7 +1262,7 @@ pub(super) async fn request(client: Arc<Client>, message: Request) -> Result<Res
 #[path = "remote_tests.rs"]
 mod tests;
 
-fn connection_error(error: Error) -> String {
+pub(super) fn connection_error(error: Error) -> String {
     match error {
         Error::Connection | Error::Timeout => {
             "Could not reach the paired device. Open Farcaster there and check the local network."

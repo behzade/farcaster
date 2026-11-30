@@ -64,20 +64,43 @@ impl MachineSessionId {
 
 // Numbers on the wire belong exclusively to the authenticated serving machine.
 // Client callers use the qualified types in both directions.
-pub type Request = SessionRequest<i64>;
-pub type RemoteRequest = SessionRequest<MachineSessionId>;
-pub type Response = SessionResponse<i64>;
-pub type RemoteResponse = SessionResponse<MachineSessionId>;
+pub type Request = SessionRequest<i64, ProjectId>;
+pub type RemoteRequest = SessionRequest<MachineSessionId, MachineProjectId>;
+pub type Response = SessionResponse<i64, ProjectId>;
+pub type RemoteResponse = SessionResponse<MachineSessionId, MachineProjectId>;
 pub type Session = SessionRecord<i64>;
 pub type RemoteSession = SessionRecord<MachineSessionId>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProjectId(pub [u8; 16]);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct MachineProjectId {
+    pub machine: DeviceId,
+    pub local: ProjectId,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ProjectRecord<P> {
+    pub id: P,
+    pub label: String,
+}
+
+pub type Project = ProjectRecord<ProjectId>;
+pub type RemoteProject = ProjectRecord<MachineProjectId>;
+
 #[derive(Serialize, Deserialize)]
-pub enum SessionRequest<I> {
+pub enum SessionRequest<I, P> {
     Identify {
         name: String,
     },
     NewDraft {
         from: Option<I>,
+    },
+    Projects,
+    NewProjectDraft {
+        project: P,
     },
     SessionInfo {
         session: I,
@@ -141,7 +164,7 @@ pub enum SessionRequest<I> {
     },
 }
 
-impl<I> SessionRequest<I> {
+impl<I, P> SessionRequest<I, P> {
     fn wire_limit(&self) -> usize {
         match self {
             Self::ImagePrompt { .. } => MAX_IMAGE_DATA_BYTES + MAX_REQUEST_BYTES,
@@ -198,6 +221,13 @@ impl RemoteRequest {
             Self::NewDraft { from } => Request::NewDraft {
                 from: from.map(local).transpose()?,
             },
+            Self::Projects => Request::Projects,
+            Self::NewProjectDraft { project } if project.machine == machine => {
+                Request::NewProjectDraft {
+                    project: project.local,
+                }
+            }
+            Self::NewProjectDraft { .. } => return Err(Error::Protocol),
             Self::SessionInfo { session } => Request::SessionInfo {
                 session: local(session)?,
             },
@@ -535,11 +565,14 @@ impl Transcript {
 }
 
 #[derive(Serialize, Deserialize)]
-pub enum SessionResponse<I> {
+pub enum SessionResponse<I, P> {
     Identified,
     SessionInfo {
         session: SessionRecord<I>,
         controls: Controls,
+    },
+    Projects {
+        projects: Vec<ProjectRecord<P>>,
     },
 
     Catalog {
@@ -573,6 +606,18 @@ impl Response {
             Self::SessionInfo { session, controls } => RemoteResponse::SessionInfo {
                 session: session.on_machine(machine),
                 controls,
+            },
+            Self::Projects { projects } => RemoteResponse::Projects {
+                projects: projects
+                    .into_iter()
+                    .map(|project| ProjectRecord {
+                        id: MachineProjectId {
+                            machine,
+                            local: project.id,
+                        },
+                        label: project.label,
+                    })
+                    .collect(),
             },
             Self::Catalog {
                 sessions,

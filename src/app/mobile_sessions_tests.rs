@@ -1,6 +1,89 @@
 use super::*;
 
 #[gpui::test]
+fn mobile_project_draft_uses_chosen_registered_folder(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::mobile_project_draft_uses_chosen_registered_folder"
+        ),
+        cx,
+        |cx, app, runtime, workspace| {
+            let first = workspace.join("first/shared");
+            let second = workspace.join("second/shared");
+            fs::create_dir_all(&first).unwrap();
+            fs::create_dir_all(&second).unwrap();
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.sessions.all.clear();
+                    app.project.registered = vec![first.clone(), second.clone()];
+                    app.sessions.preferred_harness = Some(Backend::Codex);
+                    let trust_file = crate::app::paths::data_dir()
+                        .unwrap()
+                        .join("project-trust.json");
+                    crate::projects::apply(
+                        &trust_file,
+                        &second,
+                        crate::projects::TrustChoice::TrustProject,
+                    )
+                    .unwrap();
+                    let device = farcaster_pairing::DeviceKey::generate().public();
+                    let Work::Ready(Response::Projects { projects }) =
+                        app.prepare_mobile_request(device, Request::Projects, cx)
+                    else {
+                        panic!("expected projects");
+                    };
+                    assert_eq!(projects.len(), 2);
+                    assert_eq!(projects[0].label, "first/shared");
+                    assert_eq!(projects[1].label, "second/shared");
+                    assert!(matches!(
+                        app.prepare_mobile_request(
+                            device,
+                            Request::NewProjectDraft {
+                                project: mobile_project_id(workspace),
+                            },
+                            cx
+                        ),
+                        Work::Ready(Response::Rejected(_))
+                    ));
+                    let Work::Ready(Response::SessionInfo { session, .. }) = app
+                        .prepare_mobile_request(
+                            device,
+                            Request::NewProjectDraft {
+                                project: projects[1].id,
+                            },
+                            cx,
+                        )
+                    else {
+                        panic!("expected project draft");
+                    };
+                    assert_eq!(app.mobile_draft(-session.id).unwrap().project, second);
+                    while runtime.try_recv_command().is_some() {}
+                    assert!(matches!(
+                        app.prepare_mobile_request(
+                            device,
+                            Request::StartChat {
+                                from: session.id,
+                                id: [3; 16],
+                                text: "First message".into(),
+                            },
+                            cx
+                        ),
+                        Work::Prompt(_)
+                    ));
+                    let Some(RuntimeCommand::StartTask { settings, .. }) =
+                        runtime.try_recv_command()
+                    else {
+                        panic!("expected this machine's runtime to start the task");
+                    };
+                    assert_eq!(settings.project, second);
+                });
+            });
+        },
+    );
+}
+
+#[gpui::test]
 fn mobile_draft_starts_in_an_empty_catalog_with_its_selected_controls(
     cx: &mut gpui::TestAppContext,
 ) {

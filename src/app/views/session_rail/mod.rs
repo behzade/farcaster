@@ -36,6 +36,7 @@ use crate::{
     sessions::{AppSessionId, DraftSession, SessionSummary},
 };
 
+pub(in crate::app) use folders::project_labels;
 pub(in crate::app) use group_drag::GroupTarget;
 pub(in crate::app) use groups::SessionRailKind;
 pub(in crate::app) use hover::{session_hover_details, session_tooltip_content};

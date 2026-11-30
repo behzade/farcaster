@@ -151,6 +151,19 @@ impl SessionScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if !self.activate_machine(key, window, cx) {
+            return false;
+        }
+        self.connect_paired(cx);
+        true
+    }
+
+    pub(super) fn activate_machine(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self
             .pairing
             .confirmed_peer()
@@ -204,9 +217,16 @@ impl SessionScreen {
         });
         self.pairing = PairingStatus::Paired(next.saved.peer);
         self.save();
-        self.connect_paired(cx);
         cx.notify();
         true
+    }
+
+    pub(super) fn paired_machine(&self, id: farcaster_pairing::DeviceId) -> Option<&ConfirmedPeer> {
+        self.pairing
+            .confirmed_peer()
+            .into_iter()
+            .chain(self.machines.iter().map(|machine| &machine.saved.peer))
+            .find(|peer| peer.device_id() == Some(id))
     }
     pub(crate) fn rename_device(&mut self, cx: &mut Context<Self>) {
         let name = self

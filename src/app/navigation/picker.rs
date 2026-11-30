@@ -769,7 +769,7 @@ fn picker_row(
     PickerRow::new(id, icon, label, detail, shortcut, keywords).opens_page(opens_page)
 }
 
-fn ordered_projects(
+pub(in crate::app) fn ordered_projects(
     projects: &[PathBuf],
     sessions: &[SessionSummary],
     open_session_project: Option<&std::path::Path>,

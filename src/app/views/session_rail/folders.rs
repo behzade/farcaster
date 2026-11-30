@@ -142,7 +142,7 @@ pub(super) fn project_group_rows(
     rows
 }
 
-pub(super) fn project_labels(paths: Vec<PathBuf>) -> Vec<String> {
+pub(in crate::app) fn project_labels(paths: Vec<PathBuf>) -> Vec<String> {
     let suffixes = paths
         .iter()
         .map(|path| {

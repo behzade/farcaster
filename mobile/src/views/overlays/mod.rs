@@ -2,9 +2,11 @@ use gpui::{AnyElement, IntoElement as _, ParentElement as _, Styled as _, div, p
 
 use super::theme::MobileTheme;
 
+mod new_chat;
 mod session_drawer;
 mod settings_sheet;
 
+pub(crate) use new_chat::render_new_chat;
 pub(crate) use session_drawer::render_session_drawer;
 pub(crate) use settings_sheet::render_settings_sheet;
 

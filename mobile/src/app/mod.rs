@@ -15,6 +15,8 @@ mod checkpoint;
 mod drafts;
 mod machines;
 pub(crate) use machines::MachineGroup;
+mod new_chat;
+pub(crate) use new_chat::NewChatPicker;
 pub(crate) mod pairing;
 mod remote;
 pub(crate) use remote::PendingPrompt;
@@ -42,6 +44,7 @@ enum Overlay {
     Drawer,
     DrawerClosing(Option<SettingsTab>),
     Settings(SettingsTab),
+    NewChat,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -89,6 +92,7 @@ pub(crate) struct SessionScreen {
     scan_task: Option<Task<()>>,
     expanded: HashSet<Disclosure>,
     overlay: Overlay,
+    new_chat: Option<NewChatPicker>,
     drawer_close: Option<Task<()>>,
     host: Option<crate::DesktopHost>,
     checkpoint_path: Option<PathBuf>,
@@ -290,6 +294,7 @@ impl SessionScreen {
             scan_task: None,
             expanded: HashSet::new(),
             overlay: Overlay::None,
+            new_chat: None,
             drawer_close: None,
             host,
             checkpoint_path,
@@ -352,6 +357,14 @@ impl SessionScreen {
             Overlay::Drawer => self.close_drawer(None, window, cx),
             Overlay::Settings(_) => {
                 self.dismiss_keyboard(window, cx);
+                self.overlay = Overlay::None;
+                cx.notify();
+            }
+            Overlay::NewChat => {
+                if self.new_chat.as_ref().is_some_and(|picker| picker.creating) {
+                    return;
+                }
+                self.new_chat = None;
                 self.overlay = Overlay::None;
                 cx.notify();
             }

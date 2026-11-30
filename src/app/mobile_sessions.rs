@@ -20,6 +20,7 @@ use farcaster_pairing::{
 };
 use gpui::{AppContext as _, Context, Task};
 use netdev::interface::types::InterfaceType;
+use sha2::{Digest as _, Sha256};
 
 use crate::{
     app::{FarcasterApp, persistence, project::trust},
@@ -164,17 +165,45 @@ impl FarcasterApp {
                     ),
                     None => return Work::Ready(reject(UNAVAILABLE)),
                 };
-                let Some(harness) = harness else {
-                    return Work::Ready(reject("Select a backend on the desktop."));
+                self.new_mobile_draft(project, harness, profile, cx)
+            }
+            Request::Projects => {
+                let paths = super::navigation::ordered_projects(
+                    &self.project.registered,
+                    &self.sessions.all,
+                    None,
+                );
+                let labels = super::views::project_labels(paths.clone());
+                let projects = paths
+                    .into_iter()
+                    .zip(labels)
+                    .map(|(path, label)| link::Project {
+                        id: mobile_project_id(&path),
+                        label,
+                    })
+                    .collect();
+                Work::Ready(Response::Projects { projects })
+            }
+            Request::NewProjectDraft { project } => {
+                let Some(path) = self
+                    .project
+                    .registered
+                    .iter()
+                    .find(|path| mobile_project_id(path) == project)
+                    .filter(|path| path.is_dir())
+                    .cloned()
+                else {
+                    return Work::Ready(reject("This project is no longer available."));
                 };
-                let draft = super::session::draft_store::new(project, Some(harness), profile);
-                match self.save_mobile_draft(draft) {
-                    Ok(draft) => {
-                        self.invalidate_active_rail_rows(cx);
-                        self.mobile_controls(-draft.app_session_id, None)
-                    }
-                    Err(error) => Work::Ready(reject(&error)),
-                }
+                let (harness, profile) = if self.sessions.preferred_harness.is_some() {
+                    (
+                        self.sessions.preferred_harness,
+                        self.sessions.preferred_profile_id.clone(),
+                    )
+                } else {
+                    (self.active_harness(), self.active_profile_id())
+                };
+                self.new_mobile_draft(path, harness, profile, cx)
             }
             Request::SessionInfo { session } => self.mobile_controls(session, None),
             Request::SetControls {
@@ -353,6 +382,26 @@ impl FarcasterApp {
             .drafts
             .iter()
             .find(|d| id > 0 && d.app_session_id == id && !d.archived && d.can_change_project())
+    }
+
+    fn new_mobile_draft(
+        &mut self,
+        project: PathBuf,
+        harness: Option<Backend>,
+        profile: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Work {
+        let Some(harness) = harness else {
+            return Work::Ready(reject("Select a backend on the desktop."));
+        };
+        let draft = super::session::draft_store::new(project, Some(harness), profile);
+        match self.save_mobile_draft(draft) {
+            Ok(draft) => {
+                self.invalidate_active_rail_rows(cx);
+                self.mobile_controls(-draft.app_session_id, None)
+            }
+            Err(error) => Work::Ready(reject(&error)),
+        }
     }
 
     fn save_mobile_draft(&mut self, mut draft: DraftSession) -> Result<DraftSession, String> {
@@ -848,6 +897,16 @@ pub(in crate::app) fn forget_peer(device: DeviceId) -> io::Result<()> {
 }
 
 const UNAVAILABLE: &str = "This session is no longer available.";
+
+fn mobile_project_id(path: &Path) -> link::ProjectId {
+    let mut hash = Sha256::new();
+    hash.update(b"farcaster/mobile-project/v1\0");
+    hash.update(path.as_os_str().as_encoded_bytes());
+    let digest = hash.finalize();
+    let mut id = [0; 16];
+    id.copy_from_slice(&digest[..16]);
+    link::ProjectId(id)
+}
 
 struct MobileTarget {
     info: Session,

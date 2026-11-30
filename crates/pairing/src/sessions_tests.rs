@@ -521,7 +521,8 @@ fn session_numbers_get_the_authenticated_host_in_catalogs_details_and_promotions
 }
 
 #[tokio::test]
-async fn two_paired_hosts_with_session_seven_receive_only_their_own_prompts() {
+async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
+    const PROJECT: ProjectId = ProjectId([8; 16]);
     let phone = DeviceKey::generate();
     let allowed = phone.public();
     let mut hosts = Vec::new();
@@ -542,6 +543,29 @@ async fn two_paired_hosts_with_session_seven_receive_only_their_own_prompts() {
                 let received = received.clone();
                 async move {
                     match req {
+                        Request::Projects => Response::Projects {
+                            projects: vec![Project {
+                                id: PROJECT,
+                                label: "Shared project".into(),
+                            }],
+                        },
+                        Request::NewProjectDraft { project: PROJECT } => Response::SessionInfo {
+                            session: Session {
+                                id: -7,
+                                draft: true,
+                                title: "New chat".into(),
+                                project: "Shared project".into(),
+                                backend: String::new(),
+                                preview: String::new(),
+                                running: false,
+                                updated_ms: None,
+                            },
+                            controls: Default::default(),
+                        },
+                        Request::StartChat { from: -7, text, .. } => {
+                            received.send(text).unwrap();
+                            Response::Submitted
+                        }
                         Request::SessionInfo { session: 7 } => Response::SessionInfo {
                             session: Session {
                                 id: 7,
@@ -577,11 +601,19 @@ async fn two_paired_hosts_with_session_seven_receive_only_their_own_prompts() {
         else {
             panic!("missing session")
         };
-        clients.push((client, session.id, prompts));
+        let RemoteResponse::Projects { projects } =
+            client.request(RemoteRequest::Projects).await.unwrap()
+        else {
+            panic!("missing projects");
+        };
+        assert_eq!(projects[0].id.local, PROJECT);
+        assert_eq!(projects[0].id.machine, machine);
+        clients.push((client, session.id, projects[0].id, prompts));
     }
     let keys = [clients[0].1, clients[1].1];
     assert_ne!(keys[0], keys[1]);
-    for (i, (client, own, incoming)) in clients.iter_mut().enumerate() {
+    let project_keys = [clients[0].2, clients[1].2];
+    for (i, (client, own, project, incoming)) in clients.iter_mut().enumerate() {
         let prompt = |session, text: &str| RemoteRequest::Prompt {
             session,
             mode: Delivery::Queue,
@@ -597,6 +629,34 @@ async fn two_paired_hosts_with_session_seven_receive_only_their_own_prompts() {
             RemoteResponse::Submitted
         ));
         assert_eq!(incoming.try_recv().unwrap(), "right host");
+        assert!(matches!(
+            client
+                .request(RemoteRequest::NewProjectDraft {
+                    project: project_keys[1 - i],
+                })
+                .await,
+            Err(Error::Protocol)
+        ));
+        let RemoteResponse::SessionInfo { session: draft, .. } = client
+            .request(RemoteRequest::NewProjectDraft { project: *project })
+            .await
+            .unwrap()
+        else {
+            panic!("missing project draft");
+        };
+        assert_eq!(draft.id, own.with_local(-7));
+        assert!(matches!(
+            client
+                .request(RemoteRequest::StartChat {
+                    from: draft.submission_target(),
+                    id: [1; 16],
+                    text: "first message on this host".into(),
+                })
+                .await
+                .unwrap(),
+            RemoteResponse::Submitted
+        ));
+        assert_eq!(incoming.try_recv().unwrap(), "first message on this host");
         assert!(incoming.try_recv().is_err());
     }
     for host in hosts {

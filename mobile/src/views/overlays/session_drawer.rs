@@ -104,7 +104,7 @@ pub(crate) fn render_session_drawer(
     let dismiss_back = screen.clone();
     let close_btn = screen.clone();
     let new_chat = screen.clone();
-    let owner = pairing.confirmed_peer().and_then(|p| p.device_id());
+    let owner = pairing.confirmed_peer().and_then(|peer| peer.device_id());
     let open_settings = screen.clone();
     let open_connection = screen.clone();
     let load_more = screen.clone();
@@ -207,9 +207,7 @@ pub(crate) fn render_session_drawer(
                                 .child(icon(MobileIcon::Plus, px(17.)))
                                 .on_click(move |_, window, cx| {
                                     let _ = new_chat.update(cx, |screen, cx| {
-                                        if let Some(owner) = owner {
-                                            screen.start_new_chat(owner, window, cx)
-                                        }
+                                        screen.open_new_chat_picker(window, cx);
                                     });
                                 }),
                         )

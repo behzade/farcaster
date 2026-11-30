@@ -9,7 +9,7 @@ use gpui::{
 use crate::views::assets::{MobileIcon, icon, ui_font};
 use crate::views::composer::render_composer;
 use crate::views::header::render_header;
-use crate::views::overlays::{render_session_drawer, render_settings_sheet};
+use crate::views::overlays::{render_new_chat, render_session_drawer, render_settings_sheet};
 use crate::views::transcript::{
     render_empty_chat, render_pending_prompt, render_transcript_row, render_voice_row,
 };
@@ -43,6 +43,10 @@ impl Render for SessionScreen {
         };
 
         let session = self.remote.selected.as_ref();
+        let machine = self
+            .pairing
+            .confirmed_peer()
+            .map(super::ConfirmedPeer::label);
         let items = self.remote.rows.clone();
         let transcript_rows = self.transcript_rows.0.clone();
         let first = self.remote.first;
@@ -86,7 +90,7 @@ impl Render for SessionScreen {
             .font(ui_font())
             .bg(colors.canvas)
             .text_color(colors.text)
-            .child(render_header(session, theme, insets, cx))
+            .child(render_header(session, machine, theme, insets, cx))
             // Transcript region + desktop-style raised top-edge shadow + Jump-to-latest pill
             .child(
                 div()
@@ -301,7 +305,7 @@ impl Render for SessionScreen {
                         self.machine_groups(),
                         self.group_sessions_by_project,
                         session.map(|session| session.id),
-                        connected && self.remote.creating.is_none(),
+                        self.pairing.is_paired(),
                         !pinned && matches!(self.overlay, Overlay::DrawerClosing(_)),
                         pinned,
                         if pinned {
@@ -314,6 +318,21 @@ impl Render for SessionScreen {
                         theme,
                         insets,
                         screen.clone(),
+                        cx,
+                    ))
+                },
+            )
+            .when_some(
+                self.new_chat
+                    .as_ref()
+                    .filter(|_| self.overlay == Overlay::NewChat),
+                |root, picker| {
+                    root.child(render_new_chat(
+                        picker,
+                        self.machine_groups(),
+                        theme,
+                        insets,
+                        viewport.height,
                         cx,
                     ))
                 },
