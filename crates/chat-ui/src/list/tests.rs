@@ -118,6 +118,41 @@ fn wheel_events_coalesce_until_the_next_layout(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn touch_momentum_does_not_schedule_a_second_frame(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    let state = state_with_rows(100);
+    state.scroll_to(ListOffset {
+        item_ix: 10,
+        offset_in_item: px(0.0),
+    });
+    draw_transcript(cx, &state, px(24.0), px(100.0));
+
+    cx.update(|window, cx| {
+        window.on_next_frame(|window, cx| {
+            for delta in [12.0, 8.0] {
+                window.dispatch_event(
+                    gpui::PlatformInput::Scroll(ScrollEvent {
+                        source: gpui::ScrollSource::Touch,
+                        position: point(px(1.0), px(1.0)),
+                        delta: ScrollDelta::Pixels(point(px(0.0), px(delta))),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            }
+        });
+        assert_eq!(window.simulate_next_frame(cx), 1);
+        assert_eq!(window.simulate_next_frame(cx), 0);
+    });
+
+    assert_eq!(state.0.borrow().pending_scroll, px(20.0));
+    draw_transcript(cx, &state, px(24.0), px(100.0));
+    let offset = state.logical_scroll_top();
+    assert_eq!(offset.item_ix, 9);
+    assert_eq!(offset.offset_in_item, px(4.0));
+}
+
+#[gpui::test]
 fn web_link_opens_despite_pointer_jitter(cx: &mut TestAppContext) {
     check_transcript_link_gesture(cx, 1.0, true);
 }

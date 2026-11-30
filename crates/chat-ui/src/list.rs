@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Div, Element, ElementId,
     EntityId, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement as _,
     IntoElement, LayoutId, ListOffset, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, ScrollEvent, Size, Style, Styled as _, Window, div, point, px, relative,
+    Pixels, ScrollEvent, ScrollSource, Size, Style, Styled as _, Window, div, point, px, relative,
 };
 
 #[path = "list/height_index.rs"]
@@ -165,9 +165,9 @@ impl StateInner {
         }
     }
 
-    fn queue_scroll(&mut self, delta: Pixels) -> Option<u64> {
+    fn accumulate_scroll(&mut self, delta: Pixels) -> bool {
         if delta == px(0.0) {
-            return None;
+            return false;
         }
         self.pending_restore = None;
         self.pending_scroll += delta;
@@ -178,9 +178,13 @@ impl StateInner {
             && self.scroll_y >= maximum - self.unit();
         if projected == self.scroll_y && !resumes_tail {
             self.pending_scroll = px(0.0);
-            return None;
+            return false;
         }
-        if self.scheduled_frame.is_some() {
+        true
+    }
+
+    fn queue_scroll(&mut self, delta: Pixels) -> Option<u64> {
+        if !self.accumulate_scroll(delta) || self.scheduled_frame.is_some() {
             return None;
         }
         self.next_frame_token = self.next_frame_token.wrapping_add(1);
@@ -892,16 +896,21 @@ impl<Observer: ListObserver + Clone> Element for TranscriptList<Observer> {
         let state = self.state.clone();
         let observer = self.observer.clone();
         let line_height = self.state.0.borrow().unit() * 20.0;
-        window.on_mouse_event(move |event: &ScrollEvent, phase, window, _cx| {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !hitbox_id.should_handle_scroll(window) {
                 return;
             }
             observer.did_scroll(event.touch_phase);
-            state.scroll_by(
-                -event.delta.pixel_delta(line_height).y,
-                window,
-                current_view,
-            );
+            let delta = event.delta.pixel_delta(line_height).y;
+            if event.source == ScrollSource::Touch {
+                // GPUI emits touch momentum from its frame callback. Invalidate
+                // within that frame; layout still consumes the batched deltas.
+                if state.0.borrow_mut().accumulate_scroll(delta) {
+                    cx.notify(current_view);
+                }
+            } else {
+                state.scroll_by(-delta, window, current_view);
+            }
         });
 
         if self.state.is_history_tail() {
