@@ -67,10 +67,8 @@ pub(crate) struct SessionScreen {
     #[cfg(target_os = "android")]
     attachment_task: Option<Task<()>>,
     composer_focused: bool,
-    #[cfg(target_os = "android")]
     dictation: Option<Task<()>>,
     voice: voice::VoiceMessages,
-    dictation_error: Option<String>,
     dictation_status: Option<DictationStatus>,
     foreground: bool,
     sidebar_search: Entity<TextareaState>,
@@ -91,6 +89,19 @@ pub(crate) struct SessionScreen {
 }
 
 impl SessionScreen {
+    pub(crate) fn machine_id(&self) -> Option<farcaster_pairing::DeviceId> {
+        self.pairing.confirmed_peer()?.device_id()
+    }
+
+    pub(crate) fn remote_selected_key(
+        &self,
+    ) -> Option<farcaster_pairing::sessions::MachineSessionId> {
+        Some(farcaster_pairing::sessions::MachineSessionId::new(
+            self.machine_id()?,
+            self.remote.selected.as_ref()?.id,
+        ))
+    }
+
     pub(crate) fn new(
         checkpoint_path: Option<PathBuf>,
         window: &mut Window,
@@ -213,10 +224,8 @@ impl SessionScreen {
             #[cfg(target_os = "android")]
             attachment_task: None,
             composer_focused: false,
-            #[cfg(target_os = "android")]
             dictation: None,
             voice,
-            dictation_error: None,
             dictation_status: None,
             foreground: true,
             sidebar_search,

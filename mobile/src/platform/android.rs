@@ -356,7 +356,7 @@ pub(crate) fn stop_voice_message() {
     });
 }
 
-type DictationResult = Result<Option<Vec<u8>>, String>;
+type DictationResult = Result<(), String>;
 
 static DICTATION_EVENTS: std::sync::Mutex<Option<(i64, async_channel::Sender<DictationResult>)>> =
     std::sync::Mutex::new(None);
@@ -367,7 +367,7 @@ pub(crate) struct DictationCapture {
 }
 
 impl DictationCapture {
-    pub(crate) fn start() -> Result<Self, String> {
+    pub(crate) fn start(directory: &std::path::Path) -> Result<Self, String> {
         use std::sync::atomic::{AtomicI64, Ordering};
         static NEXT_ID: AtomicI64 = AtomicI64::new(0);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -378,11 +378,20 @@ impl DictationCapture {
         let capture = Self { id, events };
         jni::with_env(|env| {
             let activity = jni::activity(env)?;
+            let path = env
+                .new_string(directory.to_string_lossy())
+                .map_err(|e| e.to_string())?;
             env.call_method(
                 &activity,
                 ::jni::jni_str!("startDictation"),
-                ::jni::jni_sig!("(J)V"),
-                &[::jni::objects::JValue::Long(id)],
+                ::jni::jni_sig!("(JLjava/lang/String;I)V"),
+                &[
+                    ::jni::objects::JValue::Long(id),
+                    ::jni::objects::JValue::Object(path.as_ref()),
+                    ::jni::objects::JValue::Int(
+                        farcaster_pairing::sessions::VOICE_PART_BYTES as i32,
+                    ),
+                ],
             )
             .map_err(|error| {
                 env.exception_clear();
@@ -394,7 +403,10 @@ impl DictationCapture {
     }
 
     pub(crate) async fn result(&self) -> DictationResult {
-        self.events.recv().await.unwrap_or(Ok(None))
+        self.events
+            .recv()
+            .await
+            .unwrap_or_else(|_| Err("Microphone disconnected.".into()))
     }
 }
 
@@ -446,16 +458,13 @@ extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nat
     mut env: ::jni::EnvUnowned<'local>,
     _class: ::jni::objects::JClass<'local>,
     id: i64,
-    audio: ::jni::objects::JByteArray<'local>,
     error: ::jni::objects::JString<'local>,
 ) {
-    env.with_env(|env| -> ::jni::errors::Result<()> {
-        let result = if !error.is_null() {
-            Err(error.to_string())
-        } else if audio.is_null() {
-            Ok(None)
+    env.with_env(|_env| -> ::jni::errors::Result<()> {
+        let result = if error.is_null() {
+            Ok(())
         } else {
-            Ok(Some(env.convert_byte_array(&audio)?))
+            Err(error.to_string())
         };
         if let Ok(current) = DICTATION_EVENTS.lock()
             && let Some((active_id, sender)) = current.as_ref()

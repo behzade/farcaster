@@ -1,5 +1,7 @@
 package io.github.behzade.farcaster.mobile;
 
+import java.io.File;
+
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -41,10 +43,10 @@ public final class FarcasterActivity extends GpuiInputActivity {
     private MediaPlayer voicePlayer;
     private long voiceToken;
 
-    public void startDictation(long id) {
+    public void startDictation(long id, String directory, int partBytes) {
         runOnUiThread(() -> {
             releaseVoicePlayer(false);
-            dictation.start(id);
+            dictation.start(id, directory, partBytes);
         });
     }
 
@@ -59,35 +61,45 @@ public final class FarcasterActivity extends GpuiInputActivity {
     public void playVoiceMessage(String path, long token) {
         runOnUiThread(() -> {
             releaseVoicePlayer(false);
-            MediaPlayer player = new MediaPlayer();
-            voicePlayer = player;
-            voiceToken = token;
-            try {
-                player.setAudioAttributes(new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
-                player.setDataSource(path);
-                player.setOnPreparedListener(ready -> {
-                    if (voicePlayer == ready) {
-                        ready.start();
-                    }
-                });
-                player.setOnCompletionListener(done -> {
-                    if (voicePlayer == done) {
+            playVoicePart(new File(path), 0, token);
+        });
+    }
+
+    private void playVoicePart(File source, long index, long token) {
+        MediaPlayer player = new MediaPlayer();
+        voicePlayer = player;
+        voiceToken = token;
+        try {
+            player.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+            File part = source.isDirectory() ? new File(source, index + ".wav") : source;
+            player.setDataSource(part.getPath());
+            player.setOnPreparedListener(ready -> {
+                if (voicePlayer == ready) {
+                    ready.start();
+                }
+            });
+            player.setOnCompletionListener(done -> {
+                if (voicePlayer == done) {
+                    if (source.isDirectory() && new File(source, (index + 1) + ".wav").isFile()) {
+                        done.release();
+                        playVoicePart(source, index + 1, token);
+                    } else {
                         releaseVoicePlayer(false);
                     }
-                });
-                player.setOnErrorListener((failed, what, extra) -> {
-                    if (voicePlayer == failed) {
-                        releaseVoicePlayer(true);
-                    }
-                    return true;
-                });
-                player.prepareAsync();
-            } catch (java.io.IOException | RuntimeException failure) {
-                releaseVoicePlayer(true);
-            }
-        });
+                }
+            });
+            player.setOnErrorListener((failed, what, extra) -> {
+                if (voicePlayer == failed) {
+                    releaseVoicePlayer(true);
+                }
+                return true;
+            });
+            player.prepareAsync();
+        } catch (java.io.IOException | RuntimeException failure) {
+            releaseVoicePlayer(true);
+        }
     }
 
     public void stopVoiceMessage() {
@@ -119,7 +131,7 @@ public final class FarcasterActivity extends GpuiInputActivity {
     protected void onPause() {
         flushImeEdits();
         releaseVoicePlayer(false);
-        dictation.cancel();
+        dictation.finish();
         nativeForeground(false);
         super.onPause();
     }
@@ -326,6 +338,6 @@ public final class FarcasterActivity extends GpuiInputActivity {
     private static native void nativePairingScanResult(long id, String uri, String error);
     private static native void nativeAttachmentResult(long id, boolean fromKeyboard,
             String name, byte[] content, String error);
-    static native void nativeDictationResult(long id, byte[] audio, String error);
+    static native void nativeDictationResult(long id, String error);
     private static native void nativeVoicePlaybackFinished(long token, boolean failed);
 }

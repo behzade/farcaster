@@ -3,9 +3,12 @@ use farcaster_conversation::ConversationState;
 
 fn recording() -> VoiceMessage {
     VoiceMessage {
+        capturing: false,
+        parted: false,
+        audio_bytes: 0,
+        uploaded_parts: 0,
         id: [42; 16],
-        peer: "desktop".into(),
-        session: 3,
+        session: MachineSessionId::new(farcaster_pairing::DeviceKey::generate().public(), 3),
         mode: Delivery::Queue,
         duration_ms: 1750,
         text: None,
@@ -101,4 +104,80 @@ fn a_swipe_can_remove_unsent_voice_or_an_unlinked_sent_row() {
     voice.tail.clear();
     voice.linked.insert(message.id, 25);
     assert!(!voice.row(&message).dismissible);
+}
+
+#[test]
+fn recovered_long_recording_resumes_at_missing_parts_and_preserves_the_tail() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let size = sessions::VOICE_PART_BYTES;
+    for i in 0..5 {
+        std::fs::write(
+            dir.join(format!("{i}.wav")),
+            sessions::pcm_wav(&vec![i as u8; size]),
+        )
+        .unwrap();
+    }
+    let mut tail = sessions::pcm_wav(&[6; 22]);
+    tail[40..44].copy_from_slice(&(size as u32).to_le_bytes());
+    tail.push(99);
+    std::fs::write(dir.join("5.wav"), tail).unwrap();
+    let bytes = finish_parts(dir).unwrap();
+    assert_eq!(bytes, (5 * size + 22) as u64);
+    let tail = std::fs::read(dir.join("5.wav")).unwrap();
+    assert_eq!(tail, sessions::pcm_wav(&[6; 22]));
+    let mut stored = 3u64;
+    let text = farcaster_pairing::runtime()
+        .unwrap()
+        .block_on(transcribe_recording([8; 16], dir, bytes, |req| {
+            std::future::ready(Ok(match req {
+                Request::TranscribeVoicePart { index, .. } if index < stored => {
+                    Response::Dictated {
+                        text: index.to_string(),
+                    }
+                }
+                Request::TranscribeVoicePart { .. } => Response::VoicePartMissing,
+                Request::SaveVoicePart { index, pcm, .. } => {
+                    assert_eq!(index, stored);
+                    let expected = read_part(dir, index).unwrap();
+                    assert_eq!(sessions::decode_dictation(&pcm).unwrap(), expected);
+                    stored += 1;
+                    Response::VoicePartSaved
+                }
+                _ => panic!("unexpected request"),
+            }))
+        }))
+        .unwrap();
+    assert_eq!(text, "0 1 2 3 4 5");
+}
+
+#[test]
+fn later_transcription_error_never_returns_partial_text() {
+    let runtime = farcaster_pairing::runtime().unwrap();
+    let text = runtime.block_on(transcribe_recording(
+        [2; 16],
+        Path::new("unused"),
+        2 * sessions::VOICE_PART_BYTES as u64,
+        |request| {
+            std::future::ready(Ok(match request {
+                Request::TranscribeVoicePart { index: 0, .. } => Response::Dictated {
+                    text: "first part".into(),
+                },
+                _ => Response::Rejected("Hex is offline".into()),
+            }))
+        },
+    ));
+    assert_eq!(text.unwrap_err(), "Hex is offline");
+}
+
+#[test]
+fn old_voice_metadata_restores_the_original_machine_and_session() {
+    let a = farcaster_pairing::DeviceKey::generate().public();
+    let b = farcaster_pairing::DeviceKey::generate().public();
+    let mut old = serde_json::to_value(recording()).unwrap();
+    old["peer"] = serde_json::json!(a.to_string());
+    old["session"] = serde_json::json!(7);
+    let restored: VoiceMessage = serde_json::from_value(old).unwrap();
+    assert_eq!(restored.session, MachineSessionId::new(a, 7));
+    assert_ne!(restored.session, MachineSessionId::new(b, 7));
 }

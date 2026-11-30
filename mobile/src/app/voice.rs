@@ -1,15 +1,15 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use farcaster_conversation::{TranscriptItem, TranscriptKind};
-use farcaster_pairing::sessions::{self, Delivery, Request, Response};
+use farcaster_pairing::sessions::{self, Delivery, MachineSessionId, Request, Response};
 use gpui::{Context, Pixels, ScrollEvent, Task, Window, px};
 use serde::{Deserialize, Serialize};
 
-#[cfg(target_os = "android")]
 use super::DictationStatus;
 use super::{SessionScreen, remote, row_swipe::RowSwipe};
 
@@ -27,14 +27,30 @@ enum DeliveryState {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct VoiceMessage {
+    #[serde(default)]
+    capturing: bool,
+    #[serde(default)]
+    parted: bool,
+    #[serde(default)]
+    audio_bytes: u64,
+    #[serde(default)]
+    uploaded_parts: u64,
     id: VoiceId,
-    peer: String,
-    session: i64,
+    #[serde(flatten)]
+    session: MachineSessionId,
     mode: Delivery,
     duration_ms: usize,
     text: Option<Arc<str>>,
     delivery: DeliveryState,
     linked_row: Option<usize>,
+}
+
+impl VoiceMessage {
+    fn set_length(&mut self, bytes: u64) {
+        self.audio_bytes = bytes;
+        self.duration_ms = usize::try_from(bytes / sessions::PCM_BYTES_PER_MILLISECOND as u64)
+            .unwrap_or(usize::MAX);
+    }
 }
 
 #[derive(Default)]
@@ -77,7 +93,30 @@ impl VoiceMessages {
             .and_then(|path| std::fs::read(path.with_file_name("voice-messages.json")).ok())
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
-        Self::restore(messages)
+        let mut voice = Self::restore(messages);
+        if let Some(checkpoint) = checkpoint
+            && voice.messages.iter().any(|m| m.capturing)
+        {
+            voice.messages.retain_mut(|m| {
+                if !m.capturing {
+                    return true;
+                }
+                let directory = recording_path(checkpoint, m.id, true);
+                match finish_parts(&directory) {
+                    Ok(bytes) => {
+                        m.capturing = false;
+                        m.set_length(bytes);
+                        bytes > 0
+                    }
+                    Err(e) => {
+                        log::warn!("Could not recover recording: {e}");
+                        true
+                    }
+                }
+            });
+            let _ = voice.save(Some(checkpoint));
+        }
+        voice
     }
 
     fn save(&self, checkpoint: Option<&Path>) -> std::io::Result<()> {
@@ -128,12 +167,17 @@ impl VoiceMessages {
         }
     }
 
+    pub(super) fn delivering(&self) -> bool {
+        !self.tasks.is_empty() || !self.queued.is_empty()
+    }
+
     fn busy(&self, id: VoiceId) -> bool {
         self.tasks.contains_key(&id) || self.queued.contains(&id)
     }
 
     fn can_dismiss(&self, message: &VoiceMessage) -> bool {
-        !self.busy(message.id)
+        !message.capturing
+            && !self.busy(message.id)
             && match message.delivery {
                 DeliveryState::Unsent | DeliveryState::Failed => true,
                 DeliveryState::Sent => self.tail.contains(&message.id),
@@ -200,21 +244,25 @@ impl SessionScreen {
             crate::platform::android::stop_voice_message();
             self.voice.playing = None;
         }
-        if let Some(path) = self.voice_path(id) {
-            let _ = std::fs::remove_file(path);
+        if let Some(path) = self.voice_path(&removed) {
+            if removed.parted {
+                let _ = std::fs::remove_dir_all(path);
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
         }
         self.sync_voice_rows();
         cx.notify();
     }
 
     pub(super) fn voice_rows(&self) -> (HashMap<usize, VoiceRow>, Vec<VoiceRow>) {
-        let Some((peer, session)) = self.voice_scope() else {
+        let Some(session) = self.remote_selected_key() else {
             return Default::default();
         };
         let mut linked = HashMap::new();
         let mut tail = Vec::new();
         for message in &self.voice.messages {
-            if message.peer != peer || message.session != session {
+            if message.session != session {
                 continue;
             }
             if let Some(&index) = self.voice.linked.get(&message.id) {
@@ -226,17 +274,8 @@ impl SessionScreen {
         (linked, tail)
     }
 
-    fn voice_scope(&self) -> Option<(&str, i64)> {
-        Some((
-            self.pairing.confirmed_peer()?.peer_id.as_str(),
-            self.remote.selected.as_ref()?.id,
-        ))
-    }
-
     pub(super) fn sync_voice_rows(&mut self) -> bool {
-        let scope = self
-            .voice_scope()
-            .map(|(peer, session)| (peer.to_owned(), session));
+        let scope = self.remote_selected_key();
         let first = self.remote.first;
         let items = &self.remote.rows;
         let mut submissions = None;
@@ -245,10 +284,7 @@ impl SessionScreen {
         let mut tail = Vec::new();
         self.voice.linked.clear();
         for message in &mut self.voice.messages {
-            if scope
-                .as_ref()
-                .is_none_or(|(peer, session)| message.peer != *peer || message.session != *session)
-            {
+            if message.capturing || scope != Some(message.session) {
                 continue;
             }
             let submissions = submissions.get_or_insert_with(|| {
@@ -298,21 +334,22 @@ impl SessionScreen {
         changed
     }
 
-    pub(super) fn voice_starting_chat(&self, session: i64) -> bool {
-        session < 0
-            && self.pairing.confirmed_peer().is_some_and(|peer| {
-                self.voice.messages.iter().any(|message| {
-                    message.session == session
-                        && message.peer == peer.peer_id
-                        && self.voice.busy(message.id)
-                })
-            })
+    pub(super) fn voice_starting_chat(&self, session: MachineSessionId) -> bool {
+        session.local < 0
+            && self
+                .voice
+                .messages
+                .iter()
+                .any(|m| m.session == session && self.voice.busy(m.id))
     }
 
-    pub(super) fn move_voice_messages(&mut self, peer: &str, from: i64, to: i64) {
+    pub(super) fn move_voice_messages(&mut self, from: MachineSessionId, to: MachineSessionId) {
+        if from.machine != to.machine {
+            return;
+        }
         let mut changed = false;
         for message in &mut self.voice.messages {
-            if message.session == from && message.peer == peer {
+            if message.session == from {
                 message.session = to;
                 changed = true;
             }
@@ -338,14 +375,12 @@ impl SessionScreen {
         }
     }
 
-    fn voice_path(&self, id: VoiceId) -> Option<PathBuf> {
-        Some(
-            self.checkpoint_path
-                .as_ref()?
-                .parent()?
-                .join("voice-messages")
-                .join(format!("{:032x}.wav", u128::from_be_bytes(id),)),
-        )
+    fn voice_path(&self, message: &VoiceMessage) -> Option<PathBuf> {
+        Some(recording_path(
+            self.checkpoint_path.as_deref()?,
+            message.id,
+            message.parted,
+        ))
     }
 
     #[cfg(target_os = "android")]
@@ -360,47 +395,102 @@ impl SessionScreen {
             }
             return;
         }
-        let Some((peer, session)) = self.voice_scope() else {
+        self.record_voice(window, cx, |dir| {
+            DictationCapture::start(dir).map(|capture| async move { capture.result().await })
+        });
+    }
+
+    fn record_voice<F: Future<Output = Result<(), String>> + 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        start_capture: impl FnOnce(&Path) -> Result<F, String>,
+    ) {
+        let Some(session) = self.remote_selected_key() else {
             return;
         };
-        if self.remote.starting_chat(session) || self.voice_starting_chat(session) {
+        if self.remote.starting_chat(session.local) || self.voice_starting_chat(session) {
             return;
         }
-        let peer = peer.to_owned();
         let mode = if self.remote.running {
             Delivery::Steer
         } else {
             Delivery::Queue
         };
-        self.dictation_error = None;
-        let Ok(capture) = DictationCapture::start() else {
-            self.dictation_error = Some("Could not open the microphone.".into());
-            cx.notify();
-            return;
+        let start = (|| -> Result<_, String> {
+            let id = sessions::submission_id().map_err(|e| e.to_string())?;
+            let message = VoiceMessage {
+                id,
+                session,
+                mode,
+                capturing: true,
+                parted: true,
+                audio_bytes: 0,
+                uploaded_parts: 0,
+                duration_ms: 0,
+                text: None,
+                delivery: DeliveryState::Unsent,
+                linked_row: None,
+            };
+            let dir = self.voice_path(&message).ok_or("No private app storage.")?;
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            self.voice.messages.push(message);
+            if let Err(e) = self.voice.save(self.checkpoint_path.as_deref()) {
+                self.voice.messages.pop();
+                return Err(e.to_string());
+            }
+            Ok((id, dir))
+        })();
+        let (id, dir) = match start {
+            Ok(recording) => recording,
+            Err(e) => {
+                log::warn!("Could not start recording: {e}");
+                return;
+            }
         };
+        let capture = match start_capture(&dir) {
+            Ok(capture) => capture,
+            Err(e) => {
+                self.voice.messages.retain(|m| m.id != id);
+                self.save_voice_messages();
+                log::warn!("Could not open microphone: {e}");
+                cx.notify();
+                return;
+            }
+        };
+        self.upload_voice_parts(cx);
         self.dictation_status = Some(DictationStatus::Recording);
         self.dictation = Some(cx.spawn_in(window, async move |weak, cx| {
-            let result = capture.result().await;
+            let result = capture.await;
+            let saved = cx
+                .background_executor()
+                .spawn(async move { finish_parts(&dir) })
+                .await;
             let _ = weak.update_in(cx, |screen, _, cx| {
-                let stopped = screen.dictation_status == Some(DictationStatus::Saving);
+                let send =
+                    result.is_ok() && screen.dictation_status == Some(DictationStatus::Saving);
                 screen.dictation = None;
                 screen.dictation_status = None;
-                if screen
-                    .pairing
-                    .confirmed_peer()
-                    .is_some_and(|current| current.peer_id == peer)
-                {
-                    match result {
-                        Ok(Some(audio)) => match screen.store_voice(peer, session, mode, audio) {
-                            Ok(id) => screen.retry_voice(id, cx),
-                            Err(error) => screen.dictation_error = Some(error),
-                        },
-                        Ok(None) if stopped && screen.foreground => {
-                            screen.dictation_error = Some("Try recording again.".into());
-                        }
-                        Err(error) => screen.dictation_error = Some(error),
-                        Ok(None) => {}
+                if let Err(e) = result {
+                    log::warn!("Capture interrupted: {e}");
+                }
+                match saved {
+                    Ok(0) => {
+                        screen.voice.messages.retain(|m| m.id != id);
                     }
+                    Ok(bytes) => {
+                        if let Some(m) = screen.voice.messages.iter_mut().find(|m| m.id == id) {
+                            m.capturing = false;
+                            m.set_length(bytes);
+                        }
+                    }
+                    Err(e) => log::warn!("Could not finish recording: {e}"),
+                }
+                screen.save_voice_messages();
+                screen.upload_voice_parts(cx);
+                screen.sync_voice_rows();
+                if send {
+                    screen.retry_voice(id, cx);
                 }
                 cx.notify();
             });
@@ -411,69 +501,108 @@ impl SessionScreen {
     #[cfg(not(target_os = "android"))]
     pub(crate) fn toggle_dictation(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 
-    #[cfg(target_os = "android")]
-    fn store_voice(
-        &mut self,
-        peer: String,
-        session: i64,
-        mode: Delivery,
-        audio: Vec<u8>,
-    ) -> Result<VoiceId, String> {
-        let save_error = "Could not save the recording on this phone.";
-        if audio.is_empty()
-            || audio.len() > sessions::MAX_AUDIO_BYTES
-            || !audio.len().is_multiple_of(2)
-        {
-            return Err(save_error.into());
+    pub(super) fn upload_voice_parts(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.remote.client.clone() else {
+            return;
+        };
+        let peer = client.machine();
+        if self.remote.voice_upload.is_some() {
+            return;
         }
-        let id = sessions::submission_id().map_err(|_| save_error)?;
-        let path = self.voice_path(id).ok_or(save_error)?;
-        std::fs::create_dir_all(path.parent().ok_or(save_error)?).map_err(|_| save_error)?;
-        std::fs::write(&path, sessions::pcm_wav(&audio)).map_err(|_| save_error)?;
-        self.voice.messages.push(VoiceMessage {
-            id,
-            peer,
-            session,
-            mode,
-            duration_ms: audio.len() / sessions::PCM_BYTES_PER_MILLISECOND,
-            text: None,
-            delivery: DeliveryState::Unsent,
-            linked_row: None,
-        });
-        if self.voice.save(self.checkpoint_path.as_deref()).is_err() {
-            self.voice.messages.pop();
-            let _ = std::fs::remove_file(path);
-            return Err(save_error.into());
-        }
-        self.sync_voice_rows();
-        if self
-            .remote
-            .selected
-            .as_ref()
-            .is_some_and(|current| current.id == session)
-        {
-            self.rows.scroll_to_end();
-        }
-        Ok(id)
+        // One in-flight part per connection. The files are also the offline queue.
+        self.remote.voice_upload = Some(cx.spawn(async move |weak, cx| {
+            let mut skipped = HashSet::new();
+            loop {
+                let Ok(Some((id, index, capturing, path))) = weak.update(cx, |screen, _| {
+                    screen.voice.messages.iter().find_map(|m| {
+                        if m.session.machine != peer
+                            || !m.parted
+                            || skipped.contains(&m.id)
+                            || (!m.capturing
+                                && m.uploaded_parts
+                                    >= m.audio_bytes.div_ceil(sessions::VOICE_PART_BYTES as u64))
+                        {
+                            return None;
+                        }
+                        Some((m.id, m.uploaded_parts, m.capturing, screen.voice_path(m)?))
+                    })
+                }) else {
+                    break;
+                };
+                let client = client.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if capturing
+                            && !std::fs::metadata(path.join(format!("{index}.wav"))).is_ok_and(
+                                |m| {
+                                    m.len()
+                                        == (sessions::VOICE_PART_BYTES
+                                            + sessions::PCM_WAV_HEADER_BYTES)
+                                            as u64
+                                },
+                            )
+                        {
+                            return Ok(None);
+                        }
+                        let bytes = read_part(&path, index).map_err(|e| e.to_string())?;
+                        let part =
+                            Request::voice_part(id, index, &bytes).map_err(|e| e.to_string())?;
+                        remote::request(client, part)
+                            .await
+                            .map(Some)
+                            .map_err(|e| e.to_string())
+                    })
+                    .await;
+                match result {
+                    Ok(None) => {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(1))
+                            .await
+                    }
+                    Ok(Some(Response::VoicePartSaved)) => {
+                        let _ = weak.update(cx, |screen, _| {
+                            if let Some(m) = screen.voice.messages.iter_mut().find(|m| m.id == id) {
+                                m.uploaded_parts = index + 1;
+                                screen.save_voice_messages();
+                            }
+                        });
+                    }
+                    Ok(Some(Response::Rejected(reason))) if reason == "Invalid request." => break,
+                    Ok(Some(_)) => {
+                        skipped.insert(id);
+                    }
+                    Err(e) => {
+                        log::debug!("Voice upload paused: {e}");
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_secs(5))
+                            .await;
+                    }
+                }
+            }
+            let _ = weak.update(cx, |screen, _| screen.remote.voice_upload = None);
+        }));
     }
 
     pub(crate) fn retry_voice(&mut self, id: VoiceId, cx: &mut Context<Self>) {
-        let Some(peer) = self.pairing.confirmed_peer() else {
+        let Some(client) = self.remote.client.clone() else {
             return;
         };
         let Some(message) = self
             .voice
             .messages
             .iter()
-            .find(|message| message.id == id && message.peer == peer.peer_id)
+            .find(|message| {
+                message.id == id
+                    && message.session.machine == client.machine()
+                    && self.machine_id() == Some(client.machine())
+            })
             .cloned()
         else {
             return;
         };
-        let Some(client) = self.remote.client.clone() else {
-            return;
-        };
-        if self.voice.busy(id)
+        if message.capturing
+            || self.voice.busy(id)
             || message.delivery != DeliveryState::Unsent
             || self.voice_starting_chat(message.session)
         {
@@ -484,42 +613,43 @@ impl SessionScreen {
             self.notify_voice(id, cx);
             return;
         }
-        let Some(path) = self.voice_path(id) else {
+        let Some(path) = self.voice_path(&message) else {
             return;
         };
-        let reading = message.text.is_none().then(|| {
-            cx.background_executor().spawn(async move {
-                let wav = std::fs::read(path).ok()?;
-                Request::dictation(wav.get(sessions::PCM_WAV_HEADER_BYTES..)?).ok()
-            })
-        });
         self.voice.tasks.insert(
             id,
             cx.spawn(async move |weak, cx| {
-                let text = if let Some(reading) = reading {
-                    match reading.await {
-                        Some(request) if !client_is_replaced(&weak, cx, &message.peer) => {
-                            match remote::request(client.clone(), request).await {
-                                Ok(Response::Dictated { text }) if !text.trim().is_empty() => {
-                                    Some(Arc::<str>::from(text))
-                                }
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    }
+                let text = if let Some(text) = &message.text {
+                    text.clone()
                 } else {
-                    message.text.clone()
-                };
-                let Some(text) = text else {
-                    let _ = weak.update(cx, |screen, cx| screen.finish_voice_task(id, cx));
-                    return;
+                    let client = client.clone();
+                    let transcription = cx
+                        .background_executor()
+                        .spawn(async move {
+                            transcribe_recording(id, &path, message.audio_bytes, |request| {
+                                let client = client.clone();
+                                async move {
+                                    remote::request(client, request)
+                                        .await
+                                        .map_err(|e| e.to_string())
+                                }
+                            })
+                            .await
+                        })
+                        .await;
+                    match transcription {
+                        Ok(text) => Arc::<str>::from(text),
+                        Err(e) => {
+                            let _ = weak.update(cx, |screen, cx| {
+                                log::warn!("Voice transcription failed: {e}");
+                                screen.finish_voice_task(id, cx);
+                            });
+                            return;
+                        }
+                    }
                 };
                 let begin = weak.update(cx, |screen, cx| {
-                    let same_peer = screen
-                        .pairing
-                        .confirmed_peer()
-                        .is_some_and(|peer| peer.peer_id == message.peer);
+                    let same_peer = screen.machine_id() == Some(message.session.machine);
                     let Some(entry) = screen
                         .voice
                         .messages
@@ -529,6 +659,11 @@ impl SessionScreen {
                         return None;
                     };
                     entry.text = Some(text.clone());
+                    if text.len() > sessions::MAX_FILE_BYTES {
+                        log::warn!("Voice transcript exceeds the attachment limit.");
+                        screen.finish_voice_task(id, cx);
+                        return None;
+                    }
                     let Some(client) = screen.remote.client.clone().filter(|_| same_peer) else {
                         screen.finish_voice_task(id, cx);
                         return None;
@@ -556,15 +691,26 @@ impl SessionScreen {
                 let Ok(Some(client)) = begin else {
                     return;
                 };
-                let request = if message.session < 0 {
+                let target = message.session.local.saturating_abs();
+                let request = if text.len() > sessions::MAX_PROMPT_BYTES {
+                    Request::FilePrompt {
+                        session: target,
+                        id,
+                        mode: message.mode,
+                        text: String::new(),
+                        new_chat: message.session.local < 0,
+                        file: sessions::FileUpload::new("Voice transcript.txt", text.as_bytes())
+                            .expect("checked attachment size"),
+                    }
+                } else if message.session.local < 0 {
                     Request::StartChat {
-                        from: -message.session,
+                        from: target,
                         id,
                         text: text.to_string(),
                     }
                 } else {
                     Request::Prompt {
-                        session: message.session,
+                        session: message.session.local,
                         id,
                         mode: message.mode,
                         text: text.to_string(),
@@ -572,10 +718,7 @@ impl SessionScreen {
                 };
                 let result = remote::request(client, request).await;
                 let _ = weak.update(cx, |screen, cx| {
-                    let same_peer = screen
-                        .pairing
-                        .confirmed_peer()
-                        .is_some_and(|peer| peer.peer_id == message.peer);
+                    let same_peer = screen.machine_id() == Some(message.session.machine);
                     let (delivery, started) = match result {
                         Ok(Response::ChatStarted { session }) => {
                             (DeliveryState::Sent, Some(session))
@@ -601,9 +744,12 @@ impl SessionScreen {
                     }
                     if let Some(started) = started {
                         if same_peer {
-                            screen.accept_started_chat(message.session, started, cx);
+                            screen.accept_started_chat(message.session.local, started, cx);
                         } else {
-                            screen.move_voice_messages(&message.peer, message.session, started.id);
+                            screen.move_voice_messages(
+                                message.session,
+                                message.session.with_local(started.id),
+                            );
                         }
                     }
                     screen.finish_voice_task(id, cx);
@@ -654,7 +800,13 @@ impl SessionScreen {
         if self.voice.playing.is_some_and(|(active, _)| active == id) {
             stop_voice_message();
             self.voice.playing = None;
-        } else if let Some(path) = self.voice_path(id) {
+        } else if let Some(path) = self
+            .voice
+            .messages
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| self.voice_path(m))
+        {
             self.voice.playback_token = self.voice.playback_token.wrapping_add(1);
             self.voice.playback_error = None;
             match play_voice_message(&path, self.voice.playback_token) {
@@ -685,20 +837,135 @@ impl SessionScreen {
     }
 }
 
-fn client_is_replaced(
-    weak: &gpui::WeakEntity<SessionScreen>,
-    cx: &mut gpui::AsyncApp,
-    peer: &str,
-) -> bool {
-    !matches!(
-        weak.update(cx, |screen, _| {
-            screen
-                .pairing
-                .confirmed_peer()
-                .is_some_and(|current| current.peer_id == peer)
-        }),
-        Ok(true)
-    )
+fn recording_path(checkpoint: &Path, id: VoiceId, parted: bool) -> PathBuf {
+    let name = format!("{:032x}", u128::from_be_bytes(id));
+    checkpoint.with_file_name("voice-messages").join(if parted {
+        name
+    } else {
+        format!("{name}.wav")
+    })
+}
+
+// Only the last file can have an unfinished header if Android killed the process.
+fn finish_parts(directory: &Path) -> io::Result<u64> {
+    let mut bytes = 0u64;
+    for index in 0u64.. {
+        let path = directory.join(format!("{index}.wav"));
+        let size = match std::fs::metadata(&path) {
+            Ok(m) => m.len(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e),
+        };
+        let payload = size.saturating_sub(sessions::PCM_WAV_HEADER_BYTES as u64) & !1;
+        if payload == 0 {
+            std::fs::remove_file(path)?;
+            break;
+        }
+        if payload > sessions::VOICE_PART_BYTES as u64 {
+            return Err(io::Error::other("Invalid voice part length."));
+        }
+        bytes = bytes
+            .checked_add(payload)
+            .ok_or_else(|| io::Error::other("Recording size overflow"))?;
+        if payload < sessions::VOICE_PART_BYTES as u64 {
+            let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+            f.set_len(payload + sessions::PCM_WAV_HEADER_BYTES as u64)?;
+            f.seek(SeekFrom::Start(4))?;
+            f.write_all(&(36 + payload as u32).to_le_bytes())?;
+            f.seek(SeekFrom::Start(40))?;
+            f.write_all(&(payload as u32).to_le_bytes())?;
+            f.sync_data()?;
+            break;
+        }
+    }
+    Ok(bytes)
+}
+
+fn read_part(path: &Path, index: u64) -> io::Result<Vec<u8>> {
+    let (file, offset) = if path.is_dir() {
+        (std::fs::File::open(path.join(format!("{index}.wav")))?, 0)
+    } else {
+        (
+            std::fs::File::open(path)?,
+            index * sessions::VOICE_PART_BYTES as u64,
+        )
+    };
+    let mut file = file;
+    file.seek(SeekFrom::Start(
+        sessions::PCM_WAV_HEADER_BYTES as u64 + offset,
+    ))?;
+    let mut audio = Vec::new();
+    file.take(sessions::VOICE_PART_BYTES as u64)
+        .read_to_end(&mut audio)?;
+    if audio.is_empty() || !audio.len().is_multiple_of(2) {
+        return Err(io::Error::other("Incomplete recording on this device."));
+    }
+    Ok(audio)
+}
+
+async fn transcribe_recording<F: Future<Output = Result<Response, String>>>(
+    id: VoiceId,
+    path: &Path,
+    bytes: u64,
+    mut request: impl FnMut(Request) -> F,
+) -> Result<String, String> {
+    let bytes = if bytes == 0 && path.is_file() {
+        std::fs::metadata(path)
+            .map_err(|e| e.to_string())?
+            .len()
+            .saturating_sub(sessions::PCM_WAV_HEADER_BYTES as u64)
+    } else {
+        bytes
+    };
+    let part_size = sessions::VOICE_PART_BYTES as u64;
+    let mut transcript = String::new();
+    let mut legacy = false;
+    for index in 0..bytes.div_ceil(part_size) {
+        let query = || Request::TranscribeVoicePart { id, index };
+        let mut response = if legacy {
+            Response::VoicePartMissing
+        } else {
+            request(query()).await?
+        };
+        if matches!(&response, Response::Rejected(reason) if reason == "Invalid request.") {
+            legacy = true;
+        }
+        if legacy || matches!(response, Response::VoicePartMissing) {
+            let audio = read_part(path, index).map_err(|e| e.to_string())?;
+            if audio.len() as u64 != (bytes - index * part_size).min(part_size) {
+                return Err("A saved voice part is incomplete.".into());
+            }
+            if legacy {
+                response = request(Request::dictation(&audio).map_err(|e| e.to_string())?).await?;
+            } else {
+                match request(Request::voice_part(id, index, &audio).map_err(|e| e.to_string())?)
+                    .await?
+                {
+                    Response::VoicePartSaved => response = request(query()).await?,
+                    Response::Rejected(e) => return Err(e),
+                    _ => return Err("The desktop could not save this voice part.".into()),
+                }
+            }
+        }
+        match response {
+            Response::Dictated { text } => {
+                let words = text.trim();
+                if !words.is_empty() {
+                    if !transcript.is_empty() {
+                        transcript.push(' ');
+                    }
+                    transcript.push_str(words);
+                }
+            }
+            Response::Rejected(reason) => return Err(reason),
+            _ => return Err("The desktop could not transcribe this voice message.".into()),
+        }
+    }
+    if transcript.is_empty() {
+        Err("No speech detected in this recording.".into())
+    } else {
+        Ok(transcript)
+    }
 }
 
 #[cfg(test)]

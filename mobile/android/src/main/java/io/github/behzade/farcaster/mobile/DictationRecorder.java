@@ -6,14 +6,15 @@ import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 
-import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 final class DictationRecorder {
     private static final int PERMISSION = 18734;
     private static final int RATE = 16000;
-    private static final int MAX_BYTES = 32 * RATE * 2;
     private final FarcasterActivity activity;
     private Recording active;
 
@@ -21,12 +22,12 @@ final class DictationRecorder {
         this.activity = activity;
     }
 
-    void start(long id) {
+    void start(long id, String directory, int partBytes) {
         if (active != null) {
-            FarcasterActivity.nativeDictationResult(id, null, "The microphone is still in use.");
+            FarcasterActivity.nativeDictationResult(id, "The microphone is still in use.");
             return;
         }
-        active = new Recording(id);
+        active = new Recording(id, directory, partBytes);
         if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(new String[]{ Manifest.permission.RECORD_AUDIO }, PERMISSION);
@@ -42,25 +43,18 @@ final class DictationRecorder {
         if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) {
             begin(active);
         } else {
-            complete(active, null, "Allow microphone access to dictate.");
+            complete(active, "Allow microphone access to dictate.");
         }
     }
 
     private void begin(Recording recording) {
+        activity.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         recording.started = true;
         new Thread(() -> capture(recording), "Farcaster microphone").start();
     }
 
     void finish() {
-        if (active != null) {
-            active.finished = true;
-        }
-    }
-
-    void cancel() {
-        // Android can briefly pause the activity for its own permission dialog.
         if (active != null && active.started) {
-            active.cancelled = true;
             active.finished = true;
         }
     }
@@ -70,16 +64,18 @@ final class DictationRecorder {
             return;
         }
         if (active.started) {
-            cancel();
+            active.finished = true;
         } else {
-            complete(active, null, null);
+            complete(active, null);
         }
     }
 
     private void capture(Recording recording) {
-        byte[] audio = null;
         String error = null;
         AudioRecord microphone = null;
+        RandomAccessFile output = null;
+        long index = 0;
+        int written = 0;
         try {
             int channel = AudioFormat.CHANNEL_IN_MONO;
             int encoding = AudioFormat.ENCODING_PCM_16BIT;
@@ -94,41 +90,67 @@ final class DictationRecorder {
                     .setBufferSizeInBytes(Math.max(6400, minimum * 2))
                     .build();
             microphone.startRecording();
-            ByteArrayOutputStream captured = new ByteArrayOutputStream();
             short[] samples = new short[1600];
             ByteBuffer pcm = ByteBuffer.allocate(samples.length * 2).order(ByteOrder.LITTLE_ENDIAN);
-            int totalBytes = 0;
-            while (!recording.finished && totalBytes < MAX_BYTES) {
-                int count = Math.min(samples.length, (MAX_BYTES - totalBytes) / 2);
+            while (!recording.finished) {
+                int count = Math.min(samples.length, (recording.partBytes - written) / 2);
                 int read = microphone.read(samples, 0, count, AudioRecord.READ_BLOCKING);
                 if (read <= 0) {
                     throw new IllegalStateException("Audio capture stopped");
                 }
                 pcm.clear();
                 pcm.asShortBuffer().put(samples, 0, read);
-                captured.write(pcm.array(), 0, read * 2);
-                totalBytes += read * 2;
+                if (output == null) {
+                    output = new RandomAccessFile(new File(recording.directory, index + ".wav"), "rw");
+                    output.write(header(recording.partBytes));
+                }
+                output.write(pcm.array(), 0, read * 2);
+                written += read * 2;
+                if (written == recording.partBytes) {
+                    output.getFD().sync();
+                    output.close();
+                    output = null;
+                    written = 0;
+                    index++;
+                }
             }
-            if (!recording.cancelled && captured.size() > 0) {
-                audio = captured.toByteArray();
-            }
-        } catch (RuntimeException failure) {
-            error = "Could not record from the microphone.";
+        } catch (RuntimeException | IOException failure) {
+            error = "Recording stopped. Check the microphone and available storage.";
         } finally {
+            if (output != null) {
+                try (RandomAccessFile tail = output) {
+                    tail.seek(0);
+                    tail.write(header(written));
+                    tail.getFD().sync();
+                } catch (IOException failure) {
+                    error = "Could not finish saving the recording.";
+                }
+            }
             if (microphone != null) {
                 microphone.release();
             }
         }
-        byte[] result = audio;
         String reason = error;
-        activity.runOnUiThread(() -> complete(recording, result, reason));
+        activity.runOnUiThread(() -> complete(recording, reason));
     }
 
-    private void complete(Recording recording, byte[] audio, String error) {
+    private static byte[] header(int bytes) {
+        ByteBuffer wav = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+        wav.putInt(0x46464952).putInt(36 + bytes).putInt(0x45564157);
+        wav.putInt(0x20746d66).putInt(16).putShort((short) 1).putShort((short) 1);
+        wav.putInt(RATE).putInt(RATE * 2).putShort((short) 2).putShort((short) 16);
+        wav.putInt(0x61746164).putInt(bytes);
+        return wav.array();
+    }
+
+    private void complete(Recording recording, String error) {
         if (active == recording) {
+            if (recording.started) {
+                activity.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
             active = null;
             FarcasterActivity.nativeDictationResult(recording.id,
-                    recording.cancelled ? null : audio, recording.cancelled ? null : error);
+                    error);
         }
     }
 
@@ -136,9 +158,13 @@ final class DictationRecorder {
         final long id;
         boolean started;
         volatile boolean finished;
-        volatile boolean cancelled;
 
-        Recording(long id) {
+        final String directory;
+        final int partBytes;
+
+        Recording(long id, String directory, int partBytes) {
+            this.directory = directory;
+            this.partBytes = partBytes;
             this.id = id;
         }
     }

@@ -43,6 +43,25 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 const HANDLER_TIMEOUT: Duration = Duration::from_secs(20);
 const DICTATION_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// A session in a machine's database, including its negative draft IDs.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub struct MachineSessionId {
+    #[serde(rename = "peer")]
+    pub machine: DeviceId,
+    #[serde(rename = "session")]
+    pub local: i64,
+}
+
+impl MachineSessionId {
+    pub fn new(machine: DeviceId, local: i64) -> Self {
+        Self { machine, local }
+    }
+
+    pub fn with_local(self, local: i64) -> Self {
+        Self { local, ..self }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum Request {
     Catalog {
@@ -396,6 +415,10 @@ impl Client {
 
     pub fn address(&self) -> SocketAddrV4 {
         self.address
+    }
+
+    pub fn machine(&self) -> DeviceId {
+        self.connection.remote_id()
     }
 
     pub async fn request(&self, request: Request) -> Result<Response, Error> {

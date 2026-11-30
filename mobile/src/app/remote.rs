@@ -122,6 +122,7 @@ impl PendingPrompt {
 
 #[derive(Default)]
 pub(super) struct Remote {
+    pub(super) voice_upload: Option<Task<()>>,
     pub(super) client: Option<Arc<Client>>,
     connect: Option<Task<()>>,
     retry: Option<Task<()>>,
@@ -238,6 +239,7 @@ impl SessionScreen {
                 match result {
                     Ok(client) => {
                         screen.remote.client = Some(Arc::new(client));
+                        screen.upload_voice_parts(cx);
                         screen.refresh_catalog(false, cx);
                         if let Some(session) = screen.remote.selected.as_ref() {
                             screen.start_follow(session.id, cx);
@@ -303,6 +305,7 @@ impl SessionScreen {
         self.remote.connect = None;
         self.remote.connecting = false;
         self.remote.retry = None;
+        self.remote.voice_upload = None;
         self.remote.client = None;
         self.remote.catalog = None;
         self.remote.follow = None;
@@ -405,7 +408,6 @@ impl SessionScreen {
         let draft = self.drafts.switch_to(target, current);
         let selection = draft.restore_range();
         self.draft_attachment = self.drafts.current_upload().and_then(DraftAttachment::load);
-        self.dictation_error = None;
         self.remote.submission_error = None;
         self.composer.update(cx, |input, cx| {
             input.set_value(draft.text, window, cx);
@@ -760,12 +762,15 @@ impl SessionScreen {
             .as_ref()
             .map(|attachment| attachment.upload.clone());
         if self.remote.starting_chat(session)
-            || self.voice_starting_chat(session)
+            || self.machine_id().is_some_and(|machine| {
+                self.voice_starting_chat(farcaster_pairing::sessions::MachineSessionId::new(
+                    machine, session,
+                ))
+            })
             || (text.trim().is_empty() && attachment.is_none())
         {
             return;
         }
-        self.dictation_error = None;
         if text.len() > sessions::MAX_PROMPT_BYTES {
             self.remote.submission_error =
                 Some((session, "Enter a message of up to 32 KB.".into()));
@@ -961,12 +966,9 @@ impl SessionScreen {
             if selected {
                 self.capture_draft(cx);
             }
-            if let Some(peer) = self
-                .pairing
-                .confirmed_peer()
-                .map(|peer| peer.peer_id.clone())
-            {
-                self.move_voice_messages(&peer, from, session.id);
+            if let Some(machine) = self.machine_id() {
+                let from = farcaster_pairing::sessions::MachineSessionId::new(machine, from);
+                self.move_voice_messages(from, from.with_local(session.id));
             }
             self.drafts
                 .promote(&from.to_string(), session.id.to_string());

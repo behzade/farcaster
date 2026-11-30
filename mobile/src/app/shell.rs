@@ -265,7 +265,10 @@ impl Render for SessionScreen {
                     composer_focused,
                     self.remote.connected(),
                     running,
-                    self.remote.starting_chat(session.id) || self.voice_starting_chat(session.id),
+                    self.remote.starting_chat(session.id)
+                        || self
+                            .remote_selected_key()
+                            .is_some_and(|key| self.voice_starting_chat(key)),
                     self.dictation_status,
                     self.remote.queued,
                     self.remote.steering,
@@ -273,7 +276,6 @@ impl Render for SessionScreen {
                         .submission_error
                         .as_ref()
                         .and_then(|(id, error)| (*id == session.id).then_some(error.as_str()))
-                        .or(self.dictation_error.as_deref())
                         .or(self.remote.error.as_deref()),
                     theme,
                     insets,

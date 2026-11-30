@@ -21,6 +21,10 @@ impl ConfirmedPeer {
         Some(self)
     }
 
+    pub(crate) fn device_id(&self) -> Option<farcaster_pairing::DeviceId> {
+        self.peer_id.parse().ok()
+    }
+
     pub(crate) fn short_peer_id(&self) -> String {
         let peer_id = &self.peer_id;
         if peer_id.len() <= 12 {
