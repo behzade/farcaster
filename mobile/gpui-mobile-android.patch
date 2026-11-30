@@ -1417,3 +1417,308 @@ diff --git a/example/android/gradle/app/src/main/java/dev/gpui/mobile/GpuiInputA
 +    private static native void nativeIme(long session, long sequence, long revision, int kind, String text,
 +            int start, int end, int selectionStart, int selectionEnd, int markedStart, int markedEnd);
  }
+diff --git a/src/android/jni.rs b/src/android/jni.rs
+--- a/src/android/jni.rs
++++ b/src/android/jni.rs
+@@ -231,11 +231,11 @@
+ /// The `AndroidApp` handle from `android-activity`.
+ ///
+-/// Set once in `android_main`; read-only thereafter.
+-static ANDROID_APP: OnceLock<AndroidApp> = OnceLock::new();
++/// Owned by the current NativeActivity.
++static ANDROID_APP: Mutex<Option<AndroidApp>> = Mutex::new(None);
+
+ /// Process-global `AndroidPlatform` instance.
+ ///
+-/// Initialised once during `android_main`; read-only thereafter.
+-static PLATFORM: OnceLock<Arc<AndroidPlatform>> = OnceLock::new();
++/// Each NativeActivity owns a platform bound to its native thread.
++static PLATFORM: Mutex<Option<Arc<AndroidPlatform>>> = Mutex::new(None);
+
+ /// Open `url` for the user: offer it to the host Activity first, then fall back to the system.
+@@ -384,5 +384,5 @@
+
+ fn register_host_activity(env: &mut jni::Env<'_>, activity: &JObject<'_>) -> Result<(), String> {
+-    if ANDROID_APP.get().is_some() {
++    if android_app().is_some() {
+         return Ok(());
+     }
+@@ -502,6 +502,5 @@
+ /// Used by `platform.rs` for JNI calls.
+ pub fn java_vm() -> *mut c_void {
+-    ANDROID_APP
+-        .get()
++    android_app()
+         .map(|app| app.vm_as_ptr())
+         .unwrap_or_else(|| HOST_VM.load(std::sync::atomic::Ordering::SeqCst))
+@@ -518,6 +517,5 @@
+ /// as the activity jobject.
+ pub fn activity_as_ptr() -> *mut c_void {
+-    ANDROID_APP
+-        .get()
++    android_app()
+         .map(|app| app.activity_as_ptr())
+         .unwrap_or_else(|| {
+@@ -534,5 +532,5 @@
+ /// Returns a clone of the stored `AndroidApp`, if initialised.
+ pub fn android_app() -> Option<AndroidApp> {
+-    ANDROID_APP.get().cloned()
++    ANDROID_APP.lock().expect("activity lock poisoned").clone()
+ }
+
+@@ -542,5 +540,8 @@
+ /// slot so every accessor in this module keeps working regardless of entry point.
+ pub(crate) fn set_host_platform(platform: Arc<AndroidPlatform>) {
+-    if PLATFORM.set(platform).is_err() {
++    let mut slot = PLATFORM.lock().expect("platform lock poisoned");
++    if slot.is_none() {
++        *slot = Some(platform);
++    } else {
+         log::warn!("set_host_platform: PLATFORM already set — both entry points in one process?");
+     }
+@@ -550,6 +551,6 @@
+ ///
+ /// Returns `None` before `android_main` has set it up.
+-pub fn platform() -> Option<&'static Arc<AndroidPlatform>> {
+-    PLATFORM.get()
++pub fn platform() -> Option<Arc<AndroidPlatform>> {
++    PLATFORM.lock().expect("platform lock poisoned").clone()
+ }
+
+@@ -565,7 +566,5 @@
+ /// Returns `None` before `init_platform` has been called.
+ pub fn shared_platform() -> Option<SharedPlatform> {
+-    PLATFORM
+-        .get()
+-        .map(|arc| SharedPlatform::new(Arc::clone(arc)))
++    platform().map(SharedPlatform::new)
+ }
+
+@@ -669,5 +668,5 @@
+ /// Process input events from the `AndroidApp` and dispatch them to the window.
+ fn process_input_events(app: &AndroidApp) {
+-    let platform = match PLATFORM.get() {
++    let platform = match platform() {
+         Some(p) => p,
+         None => {
+@@ -900,5 +899,8 @@
+
+         // Check if quit was requested.
+-        if let Some(platform) = PLATFORM.get() {
++        if let Some(platform) = platform() {
++            if RUNNING_ACTIVITY.load(Ordering::Acquire) != NEXT_ACTIVITY.load(Ordering::Acquire) {
++                platform.quit();
++            }
+             if platform.should_quit() {
+                 log::info!("run_event_loop: platform requested quit");
+@@ -917,6 +919,5 @@
+         // the clock fallback without a choreographer.
+         let timeout = super::frame_source::poll_timeout(
+-            PLATFORM
+-                .get()
++            platform()
+                 .and_then(|platform| platform.next_delayed_due()),
+             INIT_WINDOW_DONE.load(Ordering::Relaxed) && app_is_active,
+@@ -952,5 +953,5 @@
+             INIT_WINDOW_DONE.store(false, Ordering::Relaxed);
+             *LAST_CHROME_STYLE.lock().unwrap() = None;
+-            if let Some(platform) = PLATFORM.get() {
++            if let Some(platform) = platform() {
+                 if let Some(win) = platform.primary_window() {
+                     win.term_window();
+@@ -964,5 +965,5 @@
+         if INIT_WINDOW_PENDING.swap(false, Ordering::Relaxed) {
+             log::info!("deferred: InitWindow (iter={})", iteration);
+-            if let Some(platform) = PLATFORM.get() {
++            if let Some(platform) = platform() {
+                 if let Some(native_window) = app.native_window() {
+                     let width = native_window.width();
+@@ -1024,5 +1025,5 @@
+         if WINDOW_RESIZED_PENDING.swap(false, Ordering::Relaxed) {
+             log::debug!("deferred: WindowResized");
+-            if let Some(platform) = PLATFORM.get() {
++            if let Some(platform) = platform() {
+                 if let Some(win) = platform.primary_window() {
+                     win.handle_resize();
+@@ -1036,5 +1037,5 @@
+         if CONFIG_CHANGED_PENDING.swap(false, Ordering::Relaxed) {
+             log::debug!("deferred: ConfigChanged");
+-            if let Some(platform) = PLATFORM.get() {
++            if let Some(platform) = platform() {
+                 platform.notify_keyboard_layout_change();
+                 platform.refresh_appearance();
+@@ -1045,5 +1046,5 @@
+         if PAUSE_PENDING.swap(false, Ordering::Relaxed) {
+             log::info!("deferred: Pause (iter={})", iteration);
+-            if let Some(platform) = PLATFORM.get() {
++            if let Some(platform) = platform() {
+                 if let Some(win) = platform.primary_window() {
+                     win.drain_text_input();
+@@ -1061,5 +1062,5 @@
+         if RESUME_PENDING.swap(false, Ordering::Relaxed) {
+             log::info!("deferred: Resume (iter={})", iteration);
+-            if let Some(platform) = PLATFORM.get() {
++            if let Some(platform) = platform() {
+                 platform.did_become_active();
+                 if let Some(win) = platform.primary_window() {
+@@ -1072,5 +1073,5 @@
+
+         // Track active/focused state.
+-        if let Some(platform) = PLATFORM.get() {
++        if let Some(platform) = platform() {
+             if let Some(win) = platform.primary_window() {
+                 let is_active = win.is_active();
+@@ -1092,5 +1093,5 @@
+         // Deferred initialisation callbacks (runs once).
+         if !INIT_WINDOW_DONE.load(Ordering::Relaxed) {
+-            if let Some(platform) = PLATFORM.get() {
++            if let Some(platform) = platform() {
+                 if platform.primary_window().is_some() {
+                     if let Some(finish_cb) = platform.take_finish_launching_callback() {
+@@ -1119,5 +1120,5 @@
+
+         // ── Render ──
+-        if let Some(platform) = PLATFORM.get() {
++        if let Some(platform) = platform() {
+             if INIT_WINDOW_DONE.load(Ordering::Relaxed) {
+                 // Apply queued IME input before a lifecycle task captures the draft.
+@@ -1265,5 +1266,5 @@
+             log::info!("MainEvent::Destroy");
+
+-            if let Some(platform) = PLATFORM.get() {
++            if let Some(platform) = platform() {
+                 platform.quit();
+             }
+@@ -1298,5 +1299,5 @@
+ /// Returns `true` if the application should exit.
+ pub fn poll_events(timeout_ms: i32) -> bool {
+-    if let Some(platform) = PLATFORM.get() {
++    if let Some(platform) = platform() {
+         if platform.should_quit() {
+             return true;
+@@ -1305,5 +1306,5 @@
+     }
+
+-    let app = match ANDROID_APP.get() {
++    let app = match android_app() {
+         Some(app) => app,
+         None => return false,
+@@ -1318,5 +1319,5 @@
+     app.poll_events(timeout, |event| match event {
+         PollEvent::Main(main_event) => {
+-            handle_main_event(app, main_event);
++            handle_main_event(&app, main_event);
+         }
+         PollEvent::Wake => {}
+@@ -1324,8 +1325,8 @@
+     });
+
+-    process_input_events(app);
++    process_input_events(&app);
+
+     // Drive the GPUI rendering pipeline (same as run_event_loop).
+-    if let Some(platform) = PLATFORM.get() {
++    if let Some(platform) = platform() {
+         platform.flush_main_thread_tasks();
+         if let Some(win) = platform.primary_window() {
+@@ -1373,17 +1374,49 @@
+ /// can register callbacks (e.g. `set_on_init_window`) before entering
+ /// the event loop.
+-pub fn init_platform(app: &AndroidApp) -> &'static Arc<AndroidPlatform> {
+-    let _ = ANDROID_APP.set(app.clone());
+-    log::info!("init_platform: stored AndroidApp");
+-
++static ACTIVITY_LIFETIME: Mutex<()> = Mutex::new(());
++static NEXT_ACTIVITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++static RUNNING_ACTIVITY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
++/// Keep the old and new NativeActivity threads from driving each other's GPUI tasks.
++pub fn run_activity(app: &AndroidApp, run: impl FnOnce(SharedPlatform)) {
++    let generation = NEXT_ACTIVITY.fetch_add(1, Ordering::AcqRel) + 1;
++    if let Some(previous) = android_app() {
++        previous.create_waker().wake();
++    }
++    let _owner = ACTIVITY_LIFETIME.lock().unwrap_or_else(|e| e.into_inner());
++    if generation != NEXT_ACTIVITY.load(Ordering::Acquire) {
++        return;
++    }
++    RUNNING_ACTIVITY.store(generation, Ordering::Release);
++    struct ActivityScope;
++    impl Drop for ActivityScope {
++        fn drop(&mut self) {
++            shutdown_activity_platform();
++        }
++    }
++    let _scope = ActivityScope;
++    init_platform(app);
++    run(shared_platform().expect("activity platform initialized"));
++}
++
++fn init_platform(app: &AndroidApp) {
++    *ANDROID_APP.lock().expect("activity lock poisoned") = Some(app.clone());
+     let platform = Arc::new(AndroidPlatform::new(false));
+-    log::info!("init_platform: AndroidPlatform created");
+-
+-    PLATFORM
+-        .set(Arc::clone(&platform))
+-        .unwrap_or_else(|_| log::warn!("PLATFORM already set — duplicate init_platform?"));
+-
+-    // SAFETY: we just set it above.
+-    PLATFORM.get().unwrap()
++    *PLATFORM.lock().expect("platform lock poisoned") = Some(platform);
++}
++
++/// Release activity-owned handles on the native thread that created them.
++fn shutdown_activity_platform() {
++    let platform = PLATFORM.lock().expect("platform lock poisoned").take();
++    drop(platform);
++    super::frame_source::detach();
++    ANDROID_APP.lock().expect("activity lock poisoned").take();
++    for flag in [&INIT_WINDOW_DONE, &NATIVE_INITIALIZED, &PAUSE_PENDING, &RESUME_PENDING,
++                 &TERM_WINDOW_PENDING, &INIT_WINDOW_PENDING, &WINDOW_RESIZED_PENDING,
++                 &CONFIG_CHANGED_PENDING] {
++        flag.store(false, Ordering::Release);
++    }
++    LAST_CHROME_STYLE.lock().expect("chrome lock poisoned").take();
++    SHOWN_KEYBOARD.lock().expect("keyboard lock poisoned").take();
+ }
+
+diff --git a/src/android/frame_source.rs b/src/android/frame_source.rs
+--- a/src/android/frame_source.rs
++++ b/src/android/frame_source.rs
+@@ -67,5 +67,5 @@
+
+ /// The loop thread's `ALooper`, for [`wake`] from other threads.
+-static MAIN_LOOPER: AtomicPtr<ndk_sys::ALooper> = AtomicPtr::new(ptr::null_mut());
++static MAIN_LOOPER: std::sync::Mutex<Option<ndk::looper::ForeignLooper>> = std::sync::Mutex::new(None);
+
+ /// The vsync thread's `ALooper`; null while it has no choreographer.
+@@ -90,7 +90,5 @@
+ /// `ALooper_prepare`). Idempotent; spawns the vsync thread on first use.
+ pub(crate) fn install() {
+-    // SAFETY: plain query of the calling thread's looper.
+-    let looper = unsafe { ndk_sys::ALooper_forThread() };
+-    MAIN_LOOPER.store(looper, Ordering::Release);
++    *MAIN_LOOPER.lock().expect("looper lock poisoned") = ndk::looper::ForeignLooper::for_thread();
+
+     let has_choreographer = *VSYNC_THREAD.get_or_init(spawn_vsync_thread);
+@@ -174,5 +172,5 @@
+ ) {
+     FRAME_DUE.store(true, Ordering::Release);
+-    wake_looper(&MAIN_LOOPER);
++    wake();
+ }
+
+@@ -250,4 +248,10 @@
+ /// from another thread). A no-op before [`install`].
+ pub(crate) fn wake() {
+-    wake_looper(&MAIN_LOOPER);
+-}
++    if let Some(looper) = MAIN_LOOPER.lock().expect("looper lock poisoned").as_ref() {
++        looper.wake();
++    }
++}
++
++pub(crate) fn detach() {
++    MAIN_LOOPER.lock().expect("looper lock poisoned").take();
++}

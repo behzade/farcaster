@@ -102,14 +102,11 @@ fn android_main(app: AndroidApp) {
     let checkpoint_path = app
         .internal_data_path()
         .map(|path| path.join("replay.json"));
-    jni::init_platform(&app);
-    let Some(platform) = jni::shared_platform() else {
-        log::error!("Could not initialize the Android GPUI platform");
-        return;
-    };
-    Application::with_platform(platform.into_rc())
-        .with_assets(MobileAssets)
-        .run(move |cx| open_window(checkpoint_path, cx));
+    jni::run_activity(&app, |platform| {
+        Application::with_platform(platform.into_rc())
+            .with_assets(MobileAssets)
+            .run(move |cx| open_window(checkpoint_path, cx));
+    });
 }
 
 fn open_window(checkpoint_path: Option<PathBuf>, cx: &mut App) {
