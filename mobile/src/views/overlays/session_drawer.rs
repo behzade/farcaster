@@ -128,6 +128,7 @@ pub(crate) fn render_session_drawer(
         .absolute()
         .inset_0()
         .when(pinned, |el| el.right_auto().w(width))
+        .occlude()
         .flex()
         .on_click(move |_, window, cx| {
             let _ = dismiss.update(cx, |this, cx| this.close_overlays(window, cx));
@@ -147,7 +148,7 @@ pub(crate) fn render_session_drawer(
                 .bg(colors.composer)
                 .border_r_1()
                 .border_color(colors.border.alpha(0.45))
-                .shadow(theme.surface_shadow())
+                .when(pinned, |panel| panel.shadow(theme.surface_shadow()))
                 .pt(insets.top)
                 .pb(insets.bottom)
                 .pl(insets.left)
