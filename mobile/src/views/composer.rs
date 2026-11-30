@@ -62,7 +62,7 @@ pub(crate) fn render_composer(
                 } else {
                     rgba(0)
                 })
-                .shadow(theme.surface_shadow())
+                .shadow(theme.subtle_shadow())
                 .p(px(10.))
                 .flex()
                 .flex_col()
