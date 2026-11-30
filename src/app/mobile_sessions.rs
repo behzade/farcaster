@@ -486,7 +486,7 @@ impl FarcasterApp {
             can_stop: row.is_some(),
             ..Default::default()
         };
-        let saved = match saved_controls(id.abs()) {
+        let saved = match saved_controls(id.abs(), row.and_then(|row| row.thinking_level.clone())) {
             Ok(v) => v,
             Err(e) => return Work::Ready(reject(&e)),
         };
@@ -495,19 +495,18 @@ impl FarcasterApp {
             .as_ref()
             .map(|m| (m.provider.clone(), m.id.clone()))
             .or_else(|| row.and_then(|r| r.model.clone()));
-        choices.effort = if saved.0.is_some() {
-            saved.1
-        } else {
-            row.and_then(|r| r.thinking_level.clone())
-        };
+        choices.effort = saved.1;
         if let Some(row) = row
             && self.snapshot.selected_session.as_ref() == Some(&row.path)
             && self.snapshot.matches_catalog_row(&self.sessions.all, row)
         {
             let identity = self.snapshot.session_identity();
             if let Some(model) = identity.model {
-                choices.selected = Some((model.provider.clone(), model.id.clone()));
-                choices.effort = identity.effort.map(str::to_owned);
+                let selected = (model.provider.clone(), model.id.clone());
+                if identity.effort.is_some() || choices.selected.as_ref() != Some(&selected) {
+                    choices.effort = identity.effort.map(str::to_owned);
+                }
+                choices.selected = Some(selected);
             }
         }
         for model in &catalog.models {
@@ -664,7 +663,7 @@ impl FarcasterApp {
             {
                 return Work::Ready(reject("This chat is already starting."));
             }
-            let (model, effort) = match saved_controls(draft.app_session_id) {
+            let (model, effort) = match saved_controls(draft.app_session_id, None) {
                 Ok(selection) => selection,
                 Err(error) => return Work::Ready(reject(&error)),
             };
@@ -958,17 +957,27 @@ impl MobileTarget {
     }
 }
 
-fn saved_controls(id: i64) -> Result<(Option<Model>, Option<String>), String> {
+fn saved_controls(
+    id: i64,
+    session_effort: Option<String>,
+) -> Result<(Option<Model>, Option<String>), String> {
+    let selections = persistence::open()?.load_app_session_controls(id)?;
+    Ok(resolve_controls(selections, session_effort))
+}
+
+fn resolve_controls(
+    selections: Vec<SessionControlSelection>,
+    mut effort: Option<String>,
+) -> (Option<Model>, Option<String>) {
     let mut model = None;
-    let mut effort = None;
-    for selection in persistence::open()?.load_app_session_controls(id)? {
+    for selection in selections {
         match selection {
             SessionControlSelection::Model(m) => model = Some(m),
             SessionControlSelection::Effort(e) => effort = e,
             _ => {}
         }
     }
-    Ok((model, effort))
+    (model, effort)
 }
 
 fn session_summary(session: &SessionSummary) -> Session {

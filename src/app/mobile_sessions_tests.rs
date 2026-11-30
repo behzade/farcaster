@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn model_selection_preserves_session_effort_and_explicit_reset_clears_it() {
+    let model: Model = serde_json::from_value(serde_json::json!({
+        "provider": "test", "id": "model", "name": "Model"
+    }))
+    .unwrap();
+    let mut selections = vec![SessionControlSelection::Model(model)];
+    let session_effort = Some("high".to_owned());
+    assert_eq!(
+        resolve_controls(selections.clone(), session_effort.clone()).1,
+        session_effort
+    );
+    selections.push(SessionControlSelection::Effort(None));
+    assert_eq!(resolve_controls(selections, session_effort).1, None);
+}
+
 #[gpui::test]
 fn mobile_project_draft_uses_chosen_registered_folder(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(

@@ -321,6 +321,8 @@ fn control_bar(
             }
             menu
         });
+    let show_effort =
+        controls.effort.is_some() || selected.is_some_and(|model| !model.efforts.is_empty());
     let model = selected.cloned();
     let effort = Button::new("mobile-effort")
         .ghost()
@@ -328,7 +330,7 @@ fn control_bar(
         .flex_none()
         .accessibility_label("Reasoning effort")
         .disabled(!enabled || model.as_ref().is_none_or(|m| m.efforts.is_empty()))
-        .label(controls.effort.clone().unwrap_or_else(|| "Effort".into()))
+        .label(controls.effort.clone().unwrap_or_else(|| "Default".into()))
         .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |mut menu, _, _| {
             if let Some(m) = &model {
                 for level in &m.efforts {
@@ -391,7 +393,7 @@ fn control_bar(
             )
         })
         .child(model_btn)
-        .child(effort)
+        .when(show_effort, |bar| bar.child(effort))
 }
 
 fn attach_button(
