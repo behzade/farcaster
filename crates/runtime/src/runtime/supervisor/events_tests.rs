@@ -1353,6 +1353,63 @@ fn composer_stop_keeps_its_actor_when_residents_share_a_path() {
 }
 
 #[test]
+fn remote_stop_only_reaches_the_matching_live_session() {
+    let project = PathBuf::from("/project");
+    let path = project.join("shared.jsonl");
+    let mut target = catalog_session(&path, &project, true);
+    target.app_session_id = 1;
+    target.harness = Backend::Codex;
+    target.profile_id = Some("first".into());
+    let mut other = target.clone();
+    other.app_session_id = 2;
+    other.profile_id = Some("second".into());
+    let mut fixture = SupervisorFixture::new("second", project.clone(), None);
+    fixture.supervisor.catalog_sessions = vec![target.clone(), other.clone()].into();
+    let first = fixture.add_recording_actor("first");
+    let second = fixture.add_recording_actor("second");
+    for (key, row) in [("first", &target), ("second", &other)] {
+        fixture.supervisor.latest.insert(
+            key.into(),
+            Arc::new(RuntimeSnapshot {
+                harness: Some(row.harness),
+                project: project.clone(),
+                profile_id: row.profile_id.clone(),
+                live_session: Some(path.clone()),
+                selected_session: Some(path.clone()),
+                ..Default::default()
+            }),
+        );
+    }
+    let stop = |fixture: &mut SupervisorFixture| {
+        let (reply, result) = async_channel::bounded(1);
+        fixture
+            .commands
+            .send(RuntimeCommand::StopSessionTurn {
+                session: Box::new(target.clone()),
+                reply,
+            })
+            .unwrap();
+        assert!(fixture.supervisor.process_next_command());
+        result
+    };
+    let _ = stop(&mut fixture);
+    let received = first
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .unwrap();
+    assert!(matches!(
+        received,
+        RuntimeCommand::StopSessionTurn { session, .. } if session.app_session_id == 1
+    ));
+    assert!(second.try_recv().is_err());
+
+    Arc::make_mut(fixture.supervisor.latest.get_mut("first").unwrap()).live_session =
+        Some(project.join("other.jsonl"));
+    assert!(matches!(stop(&mut fixture).try_recv(), Ok(Err(_))));
+    assert!(first.try_recv().is_err());
+    assert!(second.try_recv().is_err());
+}
+
+#[test]
 fn same_path_selection_routes_the_requested_backend_and_profile() -> Result<(), String> {
     let project = tempfile::tempdir().map_err(|e| e.to_string())?;
     let path = project.path().join("shared.jsonl");

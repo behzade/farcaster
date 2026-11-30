@@ -6,7 +6,7 @@ use std::{
 
 use farcaster_chat_ui::{list::TranscriptListState, resident::ResidentLayouts};
 use farcaster_conversation::{
-    ConversationState, EncodedImage, FileAttachment, TranscriptItem, TranscriptKind,
+    ConversationState, EncodedImage, FileAttachment, RunStatus, TranscriptItem, TranscriptKind,
 };
 use farcaster_pairing::{
     Error,
@@ -32,6 +32,7 @@ struct ResidentTranscript {
     expanded: HashSet<Disclosure>,
     context_percent: Option<u8>,
     running: bool,
+    status: Option<RunStatus>,
     queued: usize,
     steering: usize,
 }
@@ -151,6 +152,7 @@ pub(super) struct Remote {
     history: Option<Task<()>>,
     history_failed_at: Option<usize>,
     send: Option<Task<()>>,
+    pub(super) stop: Option<Task<()>>,
     outbox: VecDeque<PromptSubmission>,
     sending_session: Option<MachineSessionId>,
     pending: Vec<PendingPrompt>,
@@ -167,6 +169,7 @@ pub(super) struct Remote {
     pub(super) rows: Arc<Vec<Arc<TranscriptItem>>>,
     pub(super) first: usize,
     pub(super) running: bool,
+    pub(super) status: Option<RunStatus>,
     pub(super) queued: usize,
     pub(super) steering: usize,
     pub(super) connecting: bool,
@@ -206,6 +209,15 @@ impl Remote {
 
     pub(super) fn connected(&self) -> bool {
         self.client.is_some()
+    }
+
+    pub(super) fn transcript_status(&self) -> Option<RunStatus> {
+        match self.status {
+            Some(RunStatus::Done | RunStatus::Draft | RunStatus::Invalid) | None => {
+                self.running.then_some(RunStatus::Working)
+            }
+            status => status,
+        }
     }
 
     pub(super) fn sending(&self) -> bool {
@@ -351,6 +363,7 @@ impl SessionScreen {
         self.remote.info = None;
         self.remote.voice_upload = None;
         self.remote.creating = None;
+        self.remote.stop = None;
         self.remote.follow = None;
         self.remote.history = None;
     }
@@ -553,6 +566,38 @@ impl SessionScreen {
         }
     }
 
+    pub(crate) fn stop_run(&mut self, id: MachineSessionId, cx: &mut Context<Self>) {
+        if self.remote_selected_key() != Some(id)
+            || !self.remote.running
+            || !self.remote.controls.can_stop
+            || self.remote.stop.is_some()
+        {
+            return;
+        }
+        let Some(client) = self.remote.client.clone() else {
+            return;
+        };
+        self.remote.error = None;
+        self.remote.stop = Some(cx.spawn(async move |weak, cx| {
+            let result = request(client, Request::Stop { session: id }).await;
+            let _ = weak.update(cx, |screen, cx| {
+                screen.remote.stop = None;
+                if screen.remote_selected_key() != Some(id) {
+                    return;
+                }
+                match result {
+                    Ok(Response::StopRequested) => {}
+                    Ok(Response::Rejected(message)) => screen.remote.error = Some(message),
+                    _ => {
+                        screen.remote.error = Some("Could not confirm that the run stopped.".into())
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn request_info(&mut self, id: MachineSessionId, message: Request, cx: &mut Context<Self>) {
         let Some(client) = self.remote.client.clone() else {
             return;
@@ -648,6 +693,7 @@ impl SessionScreen {
         self.detach_prompt_tail();
         self.park_transcript();
         self.remote.controls = Default::default();
+        self.remote.stop = None;
         self.remote.selected = Some(session);
         self.refresh_keyboard_target();
         self.remote.error = None;
@@ -683,6 +729,7 @@ impl SessionScreen {
                 expanded: std::mem::take(&mut self.expanded),
                 context_percent: self.remote.context_percent,
                 running: self.remote.running,
+                status: self.remote.status,
                 queued: self.remote.queued,
                 steering: self.remote.steering,
             },
@@ -703,6 +750,7 @@ impl SessionScreen {
             self.remote.first = cached.first;
             self.remote.context_percent = cached.context_percent;
             self.remote.running = cached.running;
+            self.remote.status = cached.status;
             self.remote.steering = cached.steering;
             self.remote.queued = cached.queued;
             self.transcript_rows = cached.rows;
@@ -713,6 +761,7 @@ impl SessionScreen {
             self.remote.first = 0;
             self.remote.context_percent = None;
             self.remote.running = false;
+            self.remote.status = None;
             self.remote.steering = 0;
             self.remote.queued = 0;
             self.expanded.clear();
@@ -875,8 +924,11 @@ impl SessionScreen {
     }
 
     fn apply_tail(&mut self, page: Transcript) {
+        let previous_status = self.remote.transcript_status();
         self.remote.context_percent = page.context_percent;
         self.remote.running = page.running;
+        self.remote.status = page.status;
+        let status_changed = self.remote.transcript_status() != previous_status;
         self.remote.queued = page.queued.len();
         self.remote.steering = page.steering.len();
         let old_first = self.remote.first;
@@ -906,6 +958,10 @@ impl SessionScreen {
         if dirty < old_len || rows.len() != old_len {
             self.transcript_rows
                 .update_tail(rows, old_first, old_first + dirty, &self.rows);
+        }
+        if status_changed {
+            let len = self.rows.item_count();
+            self.rows.remeasure_items(len.saturating_sub(1)..len);
         }
         self.expanded
             .retain(|disclosure| disclosure.index() < old_first + rows.len());

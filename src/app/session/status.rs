@@ -35,18 +35,7 @@ pub(in crate::app) fn resolved_session_status(
 }
 
 pub(in crate::app) fn run_status_label(status: RunStatus) -> &'static str {
-    match status {
-        RunStatus::Invalid => "",
-        RunStatus::Draft => "Draft",
-        RunStatus::Done => "Done",
-        RunStatus::Working => "Working",
-        RunStatus::Compacting => "Compacting",
-        RunStatus::Retrying => "Retrying",
-        RunStatus::NeedsInput => "Needs input",
-        RunStatus::Waiting => "Waiting",
-        RunStatus::Stopped => "Stopped",
-        RunStatus::Failed => "Failed",
-    }
+    status.label()
 }
 
 impl crate::app::FarcasterApp {

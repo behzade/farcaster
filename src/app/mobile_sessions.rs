@@ -238,9 +238,11 @@ impl FarcasterApp {
                 before,
                 revision,
             } => {
-                let Some(session) = self.mobile_session(session).cloned() else {
+                let Some(session) = self.mobile_session(session) else {
                     return Work::Ready(reject("This session is no longer available."));
                 };
+                let status = self.rail_row_status(session, false);
+                let session = session.clone();
                 let (reply, snapshots) = async_channel::bounded(1);
                 let _ = self.runtime.send(RuntimeCommand::InspectSession {
                     session: Box::new(session.clone()),
@@ -250,9 +252,27 @@ impl FarcasterApp {
                     session: Box::new(session),
                     saved_display: self.mobile_sessions.saved_display.clone(),
                     snapshots,
+                    status,
                     before,
                     revision,
                 }
+            }
+            Request::Stop { session } => {
+                let Some(session) = self.mobile_session(session) else {
+                    return Work::Ready(reject(UNAVAILABLE));
+                };
+                let (reply, result) = async_channel::bounded(1);
+                if self
+                    .runtime
+                    .send(RuntimeCommand::StopSessionTurn {
+                        session: Box::new(session.clone()),
+                        reply,
+                    })
+                    .is_err()
+                {
+                    return Work::Ready(reject("Could not stop this run."));
+                }
+                Work::Stop(result)
             }
             Request::Prompt {
                 session,
@@ -413,7 +433,10 @@ impl FarcasterApp {
                 .unwrap_or_default()
         };
         let mode = self.mobile_access_mode(&target, row);
-        let mut choices = link::Controls::default();
+        let mut choices = link::Controls {
+            can_stop: row.is_some(),
+            ..Default::default()
+        };
         let saved = match saved_controls(id.abs()) {
             Ok(v) => v,
             Err(e) => return Work::Ready(reject(&e)),
@@ -968,10 +991,12 @@ enum Work {
         session: Box<SessionSummary>,
         saved_display: SavedDisplay,
         snapshots: async_channel::Receiver<Option<Arc<RuntimeSnapshot>>>,
+        status: crate::runtime::RunStatus,
         before: Option<usize>,
         revision: Option<u64>,
     },
     Controls(async_channel::Receiver<Result<(), String>>, Response),
+    Stop(async_channel::Receiver<Result<(), String>>),
     Prompt(async_channel::Receiver<Response>),
     VoicePart {
         device: DeviceId,
@@ -991,6 +1016,11 @@ impl Work {
                 Ok(Ok(())) => response,
                 Ok(Err(e)) => reject(&e),
                 Err(_) => reject("Could not change session settings."),
+            },
+            Self::Stop(result) => match result.recv().await {
+                Ok(Ok(())) => Response::StopRequested,
+                Ok(Err(error)) => reject(&error),
+                Err(_) => reject("Could not stop this run."),
             },
             Self::Prompt(receipt) => receipt.recv().await.unwrap_or_else(|_| {
                 reject("Delivery is unknown. Check the transcript before sending again.")
@@ -1029,6 +1059,7 @@ impl Work {
                 session,
                 saved_display,
                 snapshots,
+                status,
                 before,
                 revision,
             } => {
@@ -1037,6 +1068,7 @@ impl Work {
                     &session,
                     &saved_display,
                     resident.as_deref(),
+                    status,
                     before,
                     revision,
                 ) {
@@ -1052,6 +1084,7 @@ fn transcript(
     session: &SessionSummary,
     saved_display: &SavedDisplay,
     resident: Option<&RuntimeSnapshot>,
+    status: crate::runtime::RunStatus,
     before: Option<usize>,
     revision: Option<u64>,
 ) -> Result<Response, String> {
@@ -1103,6 +1136,7 @@ fn transcript(
             .cloned()
             .collect(),
         running: resident.map_or(session.is_running, |snapshot| snapshot.conversation.running),
+        status: Some(status),
         steering: queue.steering.clone(),
         queued: queue.follow_up.clone(),
     };

@@ -470,6 +470,28 @@ impl Supervisor {
                     let _ = reply.try_send(snapshot);
                     return true;
                 }
+                if let RuntimeCommand::StopSessionTurn { session, reply } = &command {
+                    let key = documents::catalog_actor_key(
+                        session,
+                        &self.catalog_sessions,
+                        &self.actor_paths,
+                        &self.latest,
+                    );
+                    let shared = self.catalog_sessions.has_shared_path(&session.path);
+                    let owns_session = self.latest.get(&key).is_some_and(|snapshot| {
+                        snapshot.harness == Some(session.harness)
+                            && snapshot.live_session.as_ref() == Some(&session.path)
+                            && (!shared || snapshot.matches_session_row(session))
+                    });
+                    if owns_session && let Some(actor) = self.actors.get(&key) {
+                        if let Err(error) = actor.try_send(command.clone()) {
+                            let _ = reply.try_send(Err(error));
+                        }
+                    } else {
+                        let _ = reply.try_send(Err("This run is no longer active.".into()));
+                    }
+                    return true;
+                }
                 if matches!(command, RuntimeCommand::SendToSession { .. }) {
                     self.send_to_session(command);
                     return true;

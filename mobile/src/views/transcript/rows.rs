@@ -3,7 +3,7 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use farcaster_chat_ui::activity::command_label;
 use farcaster_conversation::activity::activity_header;
 use farcaster_conversation::{
-    CompactionState, ToolExecutionState, ToolReviewState, TranscriptItem, TranscriptKind,
+    CompactionState, RunStatus, ToolExecutionState, ToolReviewState, TranscriptItem, TranscriptKind,
 };
 use farcaster_pairing::sessions::ATTACHED_IMAGE_LABEL;
 use gpui::component::Disableable as _;
@@ -105,7 +105,7 @@ pub(crate) fn render_transcript_row(
     index: usize,
     items: &[Arc<TranscriptItem>],
     is_last: bool,
-    streaming_tail: bool,
+    status: Option<RunStatus>,
     expanded: &HashSet<Disclosure>,
     viewport_width: f32,
     theme: &'static MobileTheme,
@@ -119,8 +119,8 @@ pub(crate) fn render_transcript_row(
     div()
         .w_full()
         .child(row)
-        .when(is_last && streaming_tail, |container| {
-            container.child(render_streaming_footer(theme))
+        .when_some(status, |container, status| {
+            container.child(render_run_footer(theme, status))
         })
         .when(is_last, |container| container.pb(px(16.)))
         .into_any_element()
@@ -314,7 +314,7 @@ pub(crate) fn render_voice_row(
     theme: &'static MobileTheme,
     screen: TranscriptTarget,
     connected: bool,
-    following: bool,
+    status: Option<RunStatus>,
 ) -> AnyElement {
     let colors = theme.colors;
     let id = voice.id;
@@ -404,8 +404,8 @@ pub(crate) fn render_voice_row(
                     )
                 }),
         )
-        .when(following, |container| {
-            container.child(render_streaming_footer(theme))
+        .when_some(status, |container, status| {
+            container.child(render_run_footer(theme, status))
         })
         .into_any_element()
 }
@@ -868,7 +868,7 @@ fn render_compaction_row(
         .into_any_element()
 }
 
-fn render_streaming_footer(theme: &'static MobileTheme) -> AnyElement {
+fn render_run_footer(theme: &'static MobileTheme, status: RunStatus) -> AnyElement {
     let colors = theme.colors;
     div()
         .w_full()
@@ -878,12 +878,16 @@ fn render_streaming_footer(theme: &'static MobileTheme) -> AnyElement {
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(div().size(px(7.)).rounded_full().bg(colors.indicator))
+        .child(div().size(px(7.)).rounded_full().bg(match status {
+            RunStatus::Failed => colors.error,
+            RunStatus::NeedsInput => colors.warning,
+            _ => colors.indicator,
+        }))
         .child(
             div()
                 .text_size(px(13.))
                 .text_color(colors.muted)
-                .child("Working…"),
+                .child(status.label()),
         )
         .into_any_element()
 }

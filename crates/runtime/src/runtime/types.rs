@@ -1,20 +1,7 @@
 use super::*;
 use crate::agents::Backend;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum RunStatus {
-    #[default]
-    Invalid,
-    Draft,
-    Done,
-    Working,
-    Compacting,
-    Retrying,
-    NeedsInput,
-    Waiting,
-    Stopped,
-    Failed,
-}
+pub use farcaster_conversation::RunStatus;
 
 #[derive(Clone, Debug)]
 pub struct TaskSettings {
@@ -147,6 +134,10 @@ pub enum RuntimeCommand {
     InspectSession {
         session: Box<crate::sessions::SessionSummary>,
         reply: async_channel::Sender<Option<Arc<RuntimeSnapshot>>>,
+    },
+    StopSessionTurn {
+        session: Box<crate::sessions::SessionSummary>,
+        reply: async_channel::Sender<Result<(), String>>,
     },
     SendToSession {
         submission_id: String,

@@ -66,6 +66,40 @@ const MAX_DIAGNOSTICS: usize = 32;
 const STREAM_CHUNK_BYTES: usize = 2 * 1024;
 const STREAM_TAIL_MAX_BYTES: usize = STREAM_CHUNK_BYTES;
 
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Draft,
+    Done,
+    Working,
+    Compacting,
+    Retrying,
+    NeedsInput,
+    Waiting,
+    Stopped,
+    Failed,
+    #[default]
+    #[serde(other)]
+    Invalid,
+}
+
+impl RunStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Invalid => "",
+            Self::Draft => "Draft",
+            Self::Done => "Done",
+            Self::Working => "Working",
+            Self::Compacting => "Compacting",
+            Self::Retrying => "Retrying",
+            Self::NeedsInput => "Needs input",
+            Self::Waiting => "Waiting",
+            Self::Stopped => "Stopped",
+            Self::Failed => "Failed",
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TranscriptKind {
     User,

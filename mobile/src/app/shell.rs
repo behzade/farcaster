@@ -68,6 +68,7 @@ impl Render for SessionScreen {
         let viewport_width = f32::from(viewport.width - sidebar - insets.left - insets.right);
         let expanded = self.expanded.clone();
         let running = self.remote.running;
+        let run_status = self.remote.transcript_status();
         let connected = self.remote.connected();
         let list_screen = session.map(|s| crate::views::transcript::TranscriptTarget {
             screen: screen.clone(),
@@ -162,6 +163,7 @@ impl Render for SessionScreen {
                                 let Some(list_screen) = &list_screen else {
                                     return div().into_any_element();
                                 };
+                                let tail_status = run_status.filter(|_| index + 1 == row_count);
                                 if index >= base_count {
                                     return match &tail_keys[index - base_count] {
                                         LocalRow::Voice(voice) => render_voice_row(
@@ -170,7 +172,7 @@ impl Render for SessionScreen {
                                             theme,
                                             list_screen.clone(),
                                             connected,
-                                            index + 1 == row_count && running,
+                                            tail_status,
                                         ),
                                         LocalRow::Prompt(prompt) => render_pending_prompt(
                                             tail_start + index - base_count,
@@ -190,14 +192,14 @@ impl Render for SessionScreen {
                                         theme,
                                         list_screen.clone(),
                                         connected,
-                                        index + 1 == row_count && running,
+                                        tail_status,
                                     );
                                 }
                                 render_transcript_row(
                                     range.start,
                                     &items[range.start - first..range.end - first],
                                     index + 1 == row_count,
-                                    running,
+                                    tail_status,
                                     &expanded,
                                     viewport_width,
                                     theme,
@@ -275,6 +277,7 @@ impl Render for SessionScreen {
                     self.remote.connected(),
                     running,
                     self.remote.starting_chat(session.id) || self.voice_starting_chat(session.id),
+                    self.remote.stop.is_some(),
                     &self.remote.controls,
                     self.remote.context_percent,
                     self.dictation_status,

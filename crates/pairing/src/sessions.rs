@@ -10,7 +10,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use farcaster_conversation::{TranscriptItem, TranscriptKind};
+use farcaster_conversation::{RunStatus, TranscriptItem, TranscriptKind};
 use iroh::{
     EndpointAddr,
     endpoint::{Connection, IncomingAddr},
@@ -96,6 +96,9 @@ pub enum SessionRequest<I> {
         session: I,
         before: Option<usize>,
         revision: Option<u64>,
+    },
+    Stop {
+        session: I,
     },
     Prompt {
         session: I,
@@ -217,6 +220,9 @@ impl RemoteRequest {
                 session: local(session)?,
                 before,
                 revision,
+            },
+            Self::Stop { session } => Request::Stop {
+                session: local(session)?,
             },
             Self::Prompt {
                 session,
@@ -429,6 +435,8 @@ pub struct Controls {
     pub models: Vec<ModelChoice>,
     pub selected: Option<(String, String)>,
     pub effort: Option<String>,
+    #[serde(default)]
+    pub can_stop: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -447,6 +455,8 @@ pub struct Transcript {
     pub total: usize,
     pub rows: Vec<Arc<TranscriptItem>>,
     pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<RunStatus>,
     pub steering: Vec<String>,
     pub queued: Vec<String>,
 }
@@ -544,6 +554,7 @@ pub enum SessionResponse<I> {
     },
     Current,
     Submitted,
+    StopRequested,
     ChatStarted {
         session: SessionRecord<I>,
     },
@@ -582,6 +593,7 @@ impl Response {
             Self::Transcript { revision, page } => RemoteResponse::Transcript { revision, page },
             Self::Current => RemoteResponse::Current,
             Self::Submitted => RemoteResponse::Submitted,
+            Self::StopRequested => RemoteResponse::StopRequested,
             Self::VoicePartSaved => RemoteResponse::VoicePartSaved,
             Self::VoicePartMissing => RemoteResponse::VoicePartMissing,
             Self::DictationReady => RemoteResponse::DictationReady,
@@ -610,7 +622,7 @@ pub fn submission_key(id: [u8; 16]) -> String {
 }
 
 pub struct Client {
-    _endpoint: iroh::Endpoint,
+    endpoint: iroh::Endpoint,
     connection: Connection,
     address: SocketAddrV4,
 }
@@ -640,7 +652,7 @@ impl Client {
             _ => return Err(Error::Connection),
         };
         Ok(Self {
-            _endpoint: endpoint,
+            endpoint,
             connection,
             address,
         })
@@ -664,15 +676,25 @@ impl Client {
             REQUEST_TIMEOUT
         };
         timeout(deadline, async {
+            // A prompt receipt can block the normal connection. Stop must be able
+            // to interrupt that submission on the same authenticated peer.
+            let control;
+            let connection = if matches!(&request, Request::Stop { .. }) {
+                let target = EndpointAddr::new(machine).with_ip_addr(self.address.into());
+                control = timeout(IO_TIMEOUT, self.endpoint.connect(target, ALPN))
+                    .await
+                    .map_err(|_| Error::Timeout)?
+                    .map_err(|_| Error::Connection)?;
+                &control
+            } else {
+                &self.connection
+            };
             let bytes = serde_json::to_vec(&request).map_err(|_| Error::Protocol)?;
             if bytes.len() > request.wire_limit() {
                 return Err(Error::Protocol);
             }
-            let (mut send, mut receive) = self
-                .connection
-                .open_bi()
-                .await
-                .map_err(|_| Error::Connection)?;
+            let (mut send, mut receive) =
+                connection.open_bi().await.map_err(|_| Error::Connection)?;
             send.write_all(&bytes)
                 .await
                 .map_err(|_| Error::Connection)?;

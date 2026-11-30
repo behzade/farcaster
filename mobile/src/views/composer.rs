@@ -28,6 +28,7 @@ pub(crate) fn render_composer(
     connected: bool,
     running: bool,
     starting_chat: bool,
+    stopping: bool,
     controls: &Controls,
     context_percent: Option<u8>,
     dictation: Option<DictationStatus>,
@@ -43,6 +44,9 @@ pub(crate) fn render_composer(
     let action = composer_primary_action(has_content, connected && !starting_chat, false, running);
     let dictating = dictation == Some(DictationStatus::Recording);
     let voice_active = dictation.is_some();
+    let voice_control =
+        cfg!(target_os = "android") && (!has_content || voice_active) && !starting_chat;
+    let show_stop = controls.can_stop && action == Some(ComposerAction::Stop) && !voice_active;
     div()
         .w_full()
         .flex_none()
@@ -146,11 +150,8 @@ pub(crate) fn render_composer(
                                     ),
                             )
                         })
-                        .child(
-                            if cfg!(target_os = "android")
-                                && (!has_content || voice_active)
-                                && !starting_chat
-                            {
+                        .when(voice_control, |row| {
+                            row.child(
                                 Button::new("composer-dictate")
                                     .ghost()
                                     .size(px(56.))
@@ -178,55 +179,75 @@ pub(crate) fn render_composer(
                                         if screen.remote_selected_key() == Some(session) {
                                             screen.toggle_dictation(window, cx);
                                         }
-                                    }))
-                                    .into_any_element()
-                            } else {
-                                let primary = if running {
-                                    ComposerAction::Steer
-                                } else {
-                                    ComposerAction::Send
-                                };
+                                    })),
+                            )
+                        })
+                        .when(show_stop, |row| {
+                            row.child(
+                                Button::new("composer-stop-run")
+                                    .ghost()
+                                    .size(px(44.))
+                                    .flex_none()
+                                    .p_0()
+                                    .disabled(stopping)
+                                    .accessibility_label(ComposerAction::Stop.label())
+                                    .child(
+                                        div()
+                                            .rounded_full()
+                                            .p(px(6.))
+                                            .bg(colors.highlight)
+                                            .text_color(colors.error)
+                                            .child(icon(MobileIcon::Stop, px(18.))),
+                                    )
+                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                        cx.stop_propagation();
+                                        screen.stop_run(session, cx);
+                                    })),
+                            )
+                        })
+                        .when(!voice_control && !show_stop, |row| {
+                            if let Some(primary @ (ComposerAction::Send | ComposerAction::Steer)) =
+                                action
+                            {
                                 let delivery = if primary == ComposerAction::Steer {
                                     Delivery::Steer
                                 } else {
                                     Delivery::Queue
                                 };
-                                let enabled = action == Some(primary);
                                 let button = Button::new("composer-primary-action")
                                     .ghost()
                                     .size(px(56.))
                                     .p_0()
                                     .accessibility_label(primary.label())
-                                    .disabled(!enabled)
                                     .child(icon(MobileIcon::ArrowUp, px(18.)))
                                     .on_click(cx.listener(move |screen, _, window, cx| {
                                         cx.stop_propagation();
                                         screen.send_from_composer(session, delivery, window, cx);
                                     }));
-                                if running && enabled {
+                                if primary == ComposerAction::Steer {
                                     let screen = cx.entity().downgrade();
-                                    button
-                                        .context_menu(move |menu, _, _| {
-                                            let screen = screen.clone();
-                                            menu.item(PopupMenuItem::new("Queue").on_click(
-                                                move |_, window, cx| {
-                                                    let _ = screen.update(cx, |screen, cx| {
-                                                        screen.send_from_composer(
-                                                            session,
-                                                            Delivery::Queue,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    });
-                                                },
-                                            ))
-                                        })
-                                        .into_any_element()
+                                    row.child(button.context_menu(move |menu, _, _| {
+                                        let screen = screen.clone();
+                                        menu.item(PopupMenuItem::new("Queue").on_click(
+                                            move |_, window, cx| {
+                                                let _ = screen.update(cx, |screen, cx| {
+                                                    screen.send_from_composer(
+                                                        session,
+                                                        Delivery::Queue,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                            },
+                                        ))
+                                    }))
                                 } else {
-                                    button.into_any_element()
+                                    row.child(button)
                                 }
-                            },
-                        ),
+                            } else {
+                                row.child(div().flex_none().w(px(56.)))
+                            }
+                        }),
                 ),
         )
         .when(queued > 0 || steering > 0, |composer| {

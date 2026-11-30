@@ -154,6 +154,23 @@ impl RuntimeOwner {
                 self.publish();
             }
             RuntimeCommand::InspectSession { .. } => {}
+            RuntimeCommand::StopSessionTurn { session, reply } => {
+                let active = self.active_snapshot();
+                let path = self
+                    .active_session
+                    .as_ref()
+                    .or(active.selected_session.as_ref());
+                let result = if path == Some(&session.path)
+                    && self.harness == Some(session.harness)
+                    && active.matches_lone_row(&session)
+                {
+                    self.apply_signal(RuntimeSignal::Abort);
+                    Ok(())
+                } else {
+                    Err("This run is no longer active.".into())
+                };
+                let _ = reply.try_send(result);
+            }
             RuntimeCommand::ApplySessionControls {
                 session,
                 model,

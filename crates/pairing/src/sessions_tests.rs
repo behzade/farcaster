@@ -42,6 +42,7 @@ fn oversized_history_pages_keep_a_contiguous_suffix() {
         total: 26,
         rows: vec![conversation.items[0].clone(), latest],
         running: false,
+        status: None,
         steering: Vec::new(),
         queued: Vec::new(),
     };
@@ -68,6 +69,7 @@ fn an_individually_oversized_row_preserves_the_history_index() {
         total: 26,
         rows: vec![conversation.items[0].clone()],
         running: false,
+        status: None,
         steering: Vec::new(),
         queued: Vec::new(),
     }
@@ -96,6 +98,10 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     let voice_release = Arc::new(tokio::sync::Notify::new());
     let entered = voice_entered.clone();
     let release = voice_release.clone();
+    let prompt_entered = Arc::new(tokio::sync::Notify::new());
+    let prompt_release = Arc::new(tokio::sync::Notify::new());
+    let waiting_prompt = prompt_entered.clone();
+    let finish_prompt = prompt_release.clone();
     let (ready, address) = tokio::sync::oneshot::channel();
     let host = tokio::spawn(serve(
         server,
@@ -107,6 +113,8 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
         move |peer, request| {
             let entered = entered.clone();
             let release = release.clone();
+            let waiting_prompt = waiting_prompt.clone();
+            let finish_prompt = finish_prompt.clone();
             async move {
                 assert_eq!(peer, phone_id);
                 match request {
@@ -138,6 +146,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                                 total: 2,
                                 rows: conversation.items.iter().cloned().collect(),
                                 running: true,
+                                status: Some(RunStatus::Compacting),
                                 steering: vec![],
                                 queued: vec!["Review this".to_owned()],
                             },
@@ -149,12 +158,18 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                         text,
                         ..
                     } => {
-                        assert!(matches!(
-                            text.as_str(),
-                            "Review this" | "Fixture transcription"
-                        ));
+                        if text == "Wait for Stop" {
+                            waiting_prompt.notify_one();
+                            finish_prompt.notified().await;
+                        } else {
+                            assert!(matches!(
+                                text.as_str(),
+                                "Review this" | "Fixture transcription"
+                            ));
+                        }
                         Response::Submitted
                     }
+                    Request::Stop { session: 9 } => Response::StopRequested,
                     Request::Dictate { pcm } if pcm.is_empty() => Response::DictationReady,
                     Request::Dictate { pcm } => {
                         let audio = decode_dictation(&pcm).unwrap();
@@ -258,6 +273,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     assert_eq!((revision, page.first, page.total), (12, 0, 2));
     assert_eq!(page.rows[0].text, "Actual transcript row");
     assert_eq!(page.queued, ["Review this"]);
+    assert_eq!(page.status, Some(RunStatus::Compacting));
     for mode in [Delivery::Steer, Delivery::Queue] {
         assert!(matches!(
             client
@@ -351,7 +367,37 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
         RemoteResponse::ChatStarted { session } if session.id == MachineSessionId::new(server_id, 12)
     ));
 
+    let stop = || RemoteRequest::Stop {
+        session: session_key,
+    };
+    let (prompt, interrupted) = tokio::join!(
+        client.request(RemoteRequest::Prompt {
+            session: session_key,
+            id: submission_id().unwrap(),
+            mode: Delivery::Queue,
+            text: "Wait for Stop".into(),
+        }),
+        async {
+            timeout(Duration::from_secs(5), prompt_entered.notified())
+                .await
+                .unwrap();
+            let result = timeout(Duration::from_secs(5), client.request(stop())).await;
+            prompt_release.notify_one();
+            result
+        }
+    );
+    assert!(matches!(prompt, Ok(RemoteResponse::Submitted)));
+    assert!(matches!(interrupted, Ok(Ok(RemoteResponse::StopRequested))));
+    assert!(matches!(
+        client
+            .request(RemoteRequest::Stop {
+                session: MachineSessionId::new(DeviceKey::generate().public(), 9),
+            })
+            .await,
+        Err(Error::Protocol)
+    ));
     approved.store(false, Ordering::Relaxed);
+    assert!(client.request(stop()).await.is_err());
     assert!(client.request(catalog()).await.is_err());
     host.abort();
 }
@@ -401,6 +447,7 @@ fn context_changes_invalidate_a_transcript_revision_and_old_pages_still_load() {
     }))
     .unwrap();
     assert_eq!(page.context_percent, None);
+    assert_eq!(page.status, None);
     page.context_percent = Some(42);
     let Response::Transcript { mut page, revision } = page.into_response(None).unwrap() else {
         unreachable!()
