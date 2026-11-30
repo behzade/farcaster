@@ -1,4 +1,4 @@
-use gpui::{AnyElement, IntoElement as _, PathBuilder, Pixels, Styled as _, canvas, point, px};
+use gpui::{AnyElement, IntoElement as _, ParentElement as _, Pixels, Styled as _, div, svg};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComposerAction {
@@ -47,59 +47,44 @@ pub struct ContextMeterColors {
     pub error: gpui::Rgba,
 }
 
+const CONTEXT_CIRCLE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><circle cx="128" cy="128" r="96" fill="none" stroke="black" stroke-width="16"/></svg>"#;
+
 pub fn context_meter(percent: Option<f64>, size: Pixels, colors: ContextMeterColors) -> AnyElement {
-    canvas(
-        |bounds, _, _| bounds,
-        move |bounds, _, window, _| {
-            let size = f32::from(bounds.size.width.min(bounds.size.height));
-            let stroke = size * 16.0 / 256.0;
-            let radius = size * 96.0 / 256.0;
-            let center = bounds.center();
-            let point_at = |progress: f32| {
-                let angle = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * progress;
-                point(
-                    center.x + px(radius * angle.cos()),
-                    center.y + px(radius * angle.sin()),
-                )
-            };
-            let mut paint_arc = |fraction: f32, color| {
-                let steps = (fraction * 64.0).ceil().max(1.0) as usize;
-                let mut path = PathBuilder::stroke(px(stroke));
-                path.move_to(point_at(0.0));
-                for step in 1..=steps {
-                    path.line_to(point_at(fraction * step as f32 / steps as f32));
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            };
-            paint_arc(1.0, colors.track);
-            if let Some(percent) = percent.filter(|percent| *percent > 0.0) {
-                let fraction = (percent.clamp(0.0, 100.0) / 100.0) as f32;
-                let color = if percent > 90.0 {
-                    colors.error
-                } else if percent > 70.0 {
-                    colors.warning
-                } else {
-                    colors.normal
-                };
-                paint_arc(fraction, color);
-                for end in [point_at(0.0), point_at(fraction)] {
-                    window.paint_quad(
-                        gpui::fill(
-                            gpui::Bounds::new(
-                                end - point(px(stroke / 2.0), px(stroke / 2.0)),
-                                gpui::size(px(stroke), px(stroke)),
-                            ),
-                            color,
-                        )
-                        .corner_radii(px(stroke / 2.0)),
-                    );
-                }
-            }
-        },
-    )
-    .size(size)
-    .flex_none()
-    .into_any_element()
+    // Rasterize into the SVG atlas so this small icon does not open a separate
+    // full-window path render pass on wgpu.
+    let mut ring = div().relative().size(size).flex_none().child(
+        svg()
+            .data(CONTEXT_CIRCLE)
+            .size_full()
+            .text_color(colors.track),
+    );
+    if let Some(percent) = percent.filter(|percent| *percent > 0.0) {
+        let color = if percent > 90.0 {
+            colors.error
+        } else if percent > 70.0 {
+            colors.warning
+        } else {
+            colors.normal
+        };
+        let arc;
+        let data = if percent >= 100.0 {
+            CONTEXT_CIRCLE
+        } else {
+            let circumference = std::f64::consts::TAU * 96.0;
+            let length = circumference * percent / 100.0;
+            arc = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><circle cx="128" cy="128" r="96" fill="none" stroke="black" stroke-width="16" stroke-linecap="round" stroke-dasharray="{length:.2} {circumference:.2}" transform="rotate(-90 128 128)"/></svg>"#
+            );
+            arc.as_bytes()
+        };
+        ring = ring.child(
+            svg()
+                .data(data)
+                .absolute()
+                .inset_0()
+                .size_full()
+                .text_color(color),
+        );
+    }
+    ring.into_any_element()
 }
