@@ -263,6 +263,43 @@ fn copy_resolves_highlight_within_a_message(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn an_overlay_press_keeps_focus_on_the_overlay(cx: &mut TestAppContext) {
+    struct Overlay {
+        transcript: TranscriptListState,
+        focus: gpui::FocusHandle,
+    }
+
+    impl Render for Overlay {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .w(px(240.))
+                .h(px(100.))
+                .child(transcript_list_grouped(
+                    self.transcript.clone(),
+                    |index| index,
+                    |_| String::new(),
+                    |_, _, _| div().h(px(24.)).into_any_element(),
+                ))
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .track_focus(&self.focus),
+                )
+        }
+    }
+
+    let (view, cx) = cx.add_window_view(|_, cx| Overlay {
+        transcript: state_with_rows(1),
+        focus: cx.focus_handle(),
+    });
+    cx.simulate_click(point(px(10.), px(10.)), Default::default());
+    cx.update(|window, cx| assert!(view.read(cx).focus.is_focused(window)));
+}
+
 #[test]
 fn confirmed_selection_drag_survives_a_virtualization_gap() {
     let state = TranscriptListState::new();

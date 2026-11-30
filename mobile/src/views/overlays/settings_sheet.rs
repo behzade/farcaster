@@ -1,7 +1,9 @@
-use gpui::component::input::{Textarea, TextareaState};
+use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui::component::{Sizable as _, Size};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Edges, Entity, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    AnyElement, Edges, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, WeakEntity, div, px,
 };
 
@@ -18,10 +20,11 @@ pub(crate) fn render_settings_sheet(
     active_theme: &'static MobileTheme,
     pairing: &PairingStatus,
     pairing_input: &Entity<TextareaState>,
-    machine_name: &Entity<TextareaState>,
-    device_name: &Entity<TextareaState>,
+    machine_name: &Entity<InputState>,
+    device_name: &Entity<InputState>,
     pairing_error: Option<&str>,
     insets: Edges<Pixels>,
+    viewport_height: Pixels,
     screen: WeakEntity<SessionScreen>,
 ) -> AnyElement {
     let colors = active_theme.colors;
@@ -32,12 +35,14 @@ pub(crate) fn render_settings_sheet(
 
     div()
         .id("settings-sheet-scrim")
+        .occlude()
         .absolute()
         .inset_0()
         .bg(colors.backdrop)
         .flex()
         .flex_col()
         .justify_end()
+        .pb(insets.bottom)
         .on_click(move |_, window, cx| {
             let _ = dismiss.update(cx, |this, cx| this.close_overlays(window, cx));
         })
@@ -45,7 +50,7 @@ pub(crate) fn render_settings_sheet(
             div()
                 .id("settings-sheet-panel")
                 .w_full()
-                .max_h(px(600.))
+                .max_h(px(600.).min((viewport_height - insets.top - insets.bottom).max(px(0.))))
                 .rounded_t(px(16.))
                 .bg(colors.panel)
                 .border_t_1()
@@ -53,10 +58,9 @@ pub(crate) fn render_settings_sheet(
                 .shadow(active_theme.surface_shadow())
                 .pl(insets.left)
                 .pr(insets.right)
-                .pb(insets.bottom + px(14.))
+                .pb(px(14.))
                 .flex()
                 .flex_col()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 // Drag handle
                 .child(
@@ -220,31 +224,39 @@ fn settings_tab_button(
 fn name_field(
     id: &'static str,
     label: &'static str,
-    input: &Entity<TextareaState>,
-    save: impl Fn(&mut gpui::App) + 'static,
+    input: &Entity<InputState>,
+    save: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(4.))
-        .child(div().text_size(px(13.)).child(label))
+        .gap(px(6.))
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label),
+        )
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(8.))
                 .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .child(Textarea::new(input).w_full()),
+                    div().min_w_0().flex_1().child(
+                        Input::new(input)
+                            .with_size(Size::Large)
+                            .aria_label(label)
+                            .w_full(),
+                    ),
                 )
                 .child(
-                    div()
-                        .id(id)
-                        .p(px(8.))
-                        .child("Save name")
-                        .on_click(move |_, _, cx| save(cx)),
+                    Button::new(id)
+                        .primary()
+                        .with_size(px(44.))
+                        .h(px(44.))
+                        .label("Save")
+                        .on_click(move |_, window, cx| save(window, cx)),
                 ),
         )
 }
@@ -253,8 +265,8 @@ fn render_connection_tab(
     theme: &'static MobileTheme,
     pairing: &PairingStatus,
     pairing_input: &Entity<TextareaState>,
-    machine_name: &Entity<TextareaState>,
-    device_name: &Entity<TextareaState>,
+    machine_name: &Entity<InputState>,
+    device_name: &Entity<InputState>,
     pairing_error: Option<&str>,
     screen: WeakEntity<SessionScreen>,
 ) -> AnyElement {
@@ -279,8 +291,11 @@ fn render_connection_tab(
         .flex()
         .flex_col()
         .gap(px(14.))
-        .child(name_field("name-phone", "This device", device_name, move |cx| {
-            let _ = name_phone.update(cx, |screen, cx| screen.rename_device(cx));
+        .child(name_field("name-phone", "This device’s name", device_name, move |window, cx| {
+            let _ = name_phone.update(cx, |screen, cx| {
+                screen.rename_device(cx);
+                screen.dismiss_keyboard(window, cx);
+            });
         }))
         // Instance status card
         .child(
@@ -339,8 +354,11 @@ fn render_connection_tab(
                         }),
                 )
                 .when(matches!(pairing, PairingStatus::Paired(_)), |card| {
-                    card.child(name_field("rename-machine", "Name on this device", machine_name, move |cx| {
-                        let _ = rename.update(cx, |screen, cx| screen.rename_machine(cx));
+                    card.child(name_field("rename-machine", "Paired machine name", machine_name, move |window, cx| {
+                        let _ = rename.update(cx, |screen, cx| {
+                            screen.rename_machine(cx);
+                            screen.dismiss_keyboard(window, cx);
+                        });
                     }))
                 })
                 .child(match pairing {

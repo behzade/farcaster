@@ -917,7 +917,7 @@ impl<Observer: ListObserver + Clone> Element for TranscriptList<Observer> {
         }
         let focus_state = self.state.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Capture || !bounds.contains(&event.position) {
+            if phase != DispatchPhase::Capture || !hitbox_id.is_hovered(window) {
                 return;
             }
             if event.button != MouseButton::Left {

@@ -329,6 +329,7 @@ impl Render for SessionScreen {
                         &self.device_name_input,
                         self.pairing_error.as_deref(),
                         insets,
+                        viewport.height,
                         screen.clone(),
                     ))
                 },

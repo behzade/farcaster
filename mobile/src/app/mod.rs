@@ -4,7 +4,7 @@ use farcaster_chat_ui::list::TranscriptListState;
 use farcaster_pairing::{Error as PairingError, Invite, PairingEndpoint};
 use farcaster_sessions::ComposerSnapshot;
 
-use gpui::component::input::{InputEvent, TextareaState};
+use gpui::component::input::{InputEvent, InputState, TextareaState};
 use gpui::{App, AppContext, Context, Entity, Subscription, Task, Window};
 
 use crate::views::theme::{MobileTheme, find_theme};
@@ -79,9 +79,9 @@ pub(crate) struct SessionScreen {
     pairing_input: Entity<TextareaState>,
     pairing: PairingStatus,
     machines: Vec<machines::Machine>,
-    machine_name: Entity<TextareaState>,
+    machine_name: Entity<InputState>,
     device_name: String,
-    device_name_input: Entity<TextareaState>,
+    device_name_input: Entity<InputState>,
     pairing_error: Option<String>,
     pairing_task: Option<Task<()>>,
     #[cfg(target_os = "android")]
@@ -168,20 +168,18 @@ impl SessionScreen {
             .and_then(ConfirmedPeer::validate)
             .map(PairingStatus::Paired)
             .unwrap_or_default();
-        let device_name = if checkpoint.device_name.is_empty() {
+        let device_name = if let Some(host) = &host {
+            (host.name)()
+        } else if checkpoint.device_name.is_empty() {
             "Android".to_owned()
         } else {
             checkpoint.device_name
         };
-        let device_name_input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 1)
-                .default_value(device_name.clone())
-        });
+        let device_name_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(device_name.clone()));
         let machines = machines::restore(checkpoint.machines, pairing.confirmed_peer());
         let machine_name = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(1, 1)
+            InputState::new(window, cx)
                 .placeholder("Machine name")
                 .default_value(
                     pairing
@@ -299,6 +297,19 @@ impl SessionScreen {
             _subscriptions: vec![draft_sub, search_sub, pairing_sub],
         };
 
+        #[cfg(target_os = "android")]
+        for input in [
+            screen.machine_name.clone(),
+            screen.device_name_input.clone(),
+        ] {
+            screen
+                ._subscriptions
+                .push(cx.subscribe(&input, |_, _, event, _| {
+                    if matches!(event, InputEvent::Change) {
+                        crate::platform::android::refresh_ime_context();
+                    }
+                }));
+        }
         screen.connect_paired(cx);
         if screen.host.is_some() {
             screen.sync_desktop_peers(window, cx);
