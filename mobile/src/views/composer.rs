@@ -168,8 +168,14 @@ pub(crate) fn render_composer(
                                     })
                                     .child(if dictating {
                                         div()
-                                            .text_color(colors.accent)
-                                            .child(icon(MobileIcon::Stop, px(20.)))
+                                            .size(px(32.))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(colors.accent)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(microphone(colors.accent))
                                             .into_any_element()
                                     } else if voice_active {
                                         progress_icon("voice-progress")
