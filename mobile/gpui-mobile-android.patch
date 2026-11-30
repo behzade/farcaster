@@ -448,10 +448,10 @@ diff --git a/src/android/text_input.rs b/src/android/text_input.rs
 +    let mut marked = false;
 +    if let Some(range) = replacement {
 +        let inserted = event.text.encode_utf16().count();
-+        if let (Some(mark), Some(text)) = (&event.marked, mark_text)
-+            && mark.start <= range.start
-+            && range.start + inserted <= mark.end
-+        {
++        if let Some((mark, text)) = event.marked.as_ref().zip(mark_text).filter(|(mark, _)| {
++            mark.start <= range.start
++                && range.start + inserted <= mark.end
++        }) {
 +            // Keep consecutive edits to the composing word in the same undo transaction.
 +            let old_end = mark.end - inserted + range.len();
 +            handler.replace_and_mark_text_in_range(Some(mark.start..old_end), text, None);
