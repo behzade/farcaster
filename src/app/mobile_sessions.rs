@@ -354,7 +354,7 @@ impl FarcasterApp {
 async fn serve(requests: async_channel::Sender<Envelope>) -> Result<(), Error> {
     let directory = directory()?;
     let identity = farcaster_pairing::load_or_create_identity(&directory.join("device.key"))?;
-    let address = lan_address(link::SESSION_PORT)?;
+    let address = SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, link::SESSION_PORT);
     link::serve(
         identity,
         address,

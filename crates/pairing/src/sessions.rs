@@ -331,21 +331,42 @@ pub fn submission_key(id: [u8; 16]) -> String {
 pub struct Client {
     _endpoint: iroh::Endpoint,
     connection: Connection,
+    address: SocketAddrV4,
 }
 
 impl Client {
     pub async fn connect(identity: DeviceKey, peer: &Peer) -> Result<Self, Error> {
         let address = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
         let endpoint = bind_endpoint(identity, address, None).await?;
-        let target = EndpointAddr::new(peer.id()).with_ip_addr(peer.address().into());
-        let connection = timeout(IO_TIMEOUT, endpoint.connect(target, ALPN))
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Connection)?;
+        let connect = |address: SocketAddrV4| {
+            let target = EndpointAddr::new(peer.id()).with_ip_addr(address.into());
+            timeout(IO_TIMEOUT, endpoint.connect(target, ALPN))
+        };
+        let mut address = peer.address();
+        let connection = match connect(address).await {
+            Ok(Ok(connection)) => connection,
+            _ if address.port() == SESSION_PORT => {
+                address = discover_address(
+                    peer.id(),
+                    SocketAddrV4::new(Ipv4Addr::BROADCAST, DISCOVERY_PORT),
+                )
+                .await?;
+                connect(address)
+                    .await
+                    .map_err(|_| Error::Timeout)?
+                    .map_err(|_| Error::Connection)?
+            }
+            _ => return Err(Error::Connection),
+        };
         Ok(Self {
             _endpoint: endpoint,
             connection,
+            address,
         })
+    }
+
+    pub fn address(&self) -> SocketAddrV4 {
+        self.address
     }
 
     pub async fn request(&self, request: Request) -> Result<Response, Error> {
@@ -380,6 +401,48 @@ impl Client {
     }
 }
 
+// A reply supplies only a route hint. QUIC still authenticates the saved public key.
+const DISCOVERY_PORT: u16 = 7435;
+const DISCOVERY_TAG: &[u8; 8] = b"FCASTv1?";
+
+async fn discover_address(id: DeviceId, destination: SocketAddrV4) -> Result<SocketAddrV4, Error> {
+    let socket = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+    socket.set_broadcast(true)?;
+    let mut query = [0u8; 48];
+    query[..8].copy_from_slice(DISCOVERY_TAG);
+    query[8..40].copy_from_slice(id.as_bytes());
+    getrandom::fill(&mut query[40..]).map_err(|_| Error::Entropy)?;
+    socket.send_to(&query, destination).await?;
+    timeout(IO_TIMEOUT, async {
+        let mut packet = [0; 49];
+        loop {
+            let (len, from) = socket.recv_from(&mut packet).await?;
+            if let SocketAddr::V4(from) = from
+                && from.port() == destination.port()
+                && is_lan((*from.ip()).into())
+                && packet[..len] == query
+            {
+                return Ok(SocketAddrV4::new(*from.ip(), SESSION_PORT));
+            }
+        }
+    })
+    .await
+    .map_err(|_| Error::Timeout)?
+}
+
+async fn answer_discovery(socket: tokio::net::UdpSocket, id: DeviceId) {
+    let mut packet = [0; 49];
+    while let Ok((len, from)) = socket.recv_from(&mut packet).await {
+        if len == 48
+            && is_lan(from.ip())
+            && packet.starts_with(DISCOVERY_TAG)
+            && &packet[8..40] == id.as_bytes()
+        {
+            let _ = socket.send_to(&packet[..len], from).await;
+        }
+    }
+}
+
 pub async fn serve<F, Reply, Authorize>(
     identity: DeviceKey,
     address: SocketAddrV4,
@@ -392,9 +455,10 @@ where
     Reply: Future<Output = Response> + Send,
     Authorize: Fn(DeviceId) -> bool + Clone + Send + 'static,
 {
-    if !is_lan((*address.ip()).into()) {
+    if !address.ip().is_unspecified() && !is_lan((*address.ip()).into()) {
         return Err(Error::InvalidAddress);
     }
+    let id = identity.public();
     let endpoint = bind_endpoint(identity, address, Some(ALPN)).await?;
     let bound = endpoint
         .bound_sockets()
@@ -404,6 +468,16 @@ where
             _ => None,
         })
         .ok_or(Error::InvalidAddress)?;
+    let _discovery = if bound.port() == SESSION_PORT {
+        tokio::net::UdpSocket::bind((*address.ip(), DISCOVERY_PORT))
+            .await
+            .ok()
+            .map(|socket| {
+                tokio_util::task::AbortOnDropHandle::new(tokio::spawn(answer_discovery(socket, id)))
+            })
+    } else {
+        None
+    };
     ready(bound);
     let limit = Arc::new(Semaphore::new(16));
     let mut connections = tokio::task::JoinSet::new();

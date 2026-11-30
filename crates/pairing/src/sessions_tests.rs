@@ -335,3 +335,28 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     assert!(client.request(catalog()).await.is_err());
     host.abort();
 }
+
+#[tokio::test]
+async fn discovery_answers_only_for_its_own_machine_identity() {
+    let id = DeviceKey::generate().public();
+    let socket = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let SocketAddr::V4(address) = socket.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let server = tokio::spawn(answer_discovery(socket, id));
+    assert_eq!(
+        discover_address(id, address).await.unwrap(),
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, SESSION_PORT)
+    );
+    assert!(
+        timeout(
+            Duration::from_millis(150),
+            discover_address(DeviceKey::generate().public(), address)
+        )
+        .await
+        .is_err()
+    );
+    server.abort();
+}
