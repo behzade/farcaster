@@ -37,21 +37,6 @@ static ACTIVITY_EVENTS: LazyLock<(
     async_channel::Receiver<ActivityEvent>,
 )> = LazyLock::new(async_channel::unbounded);
 
-static VOICE_PLAYBACK: LazyLock<(
-    async_channel::Sender<(i64, bool)>,
-    async_channel::Receiver<(i64, bool)>,
-)> = LazyLock::new(async_channel::unbounded);
-
-#[unsafe(no_mangle)]
-extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeVoicePlaybackFinished(
-    _env: *mut c_void,
-    _class: *mut c_void,
-    token: i64,
-    failed: ::jni::sys::jboolean,
-) {
-    let _ = VOICE_PLAYBACK.0.try_send((token, failed));
-}
-
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeScrollTracing(
     _env: *mut c_void,
@@ -138,26 +123,12 @@ fn open_window(checkpoint_path: Option<PathBuf>, cx: &mut App) {
         let screen = cx.new(|cx| SessionScreen::new(checkpoint_path, None, window, cx));
         let weak_screen = screen.downgrade();
         let activity_screen = weak_screen.clone();
-        let playback_screen = weak_screen.clone();
         let attachment_screen = weak_screen.clone();
         cx.spawn(async move |cx| {
             while let Ok((token, result)) = KEYBOARD_ATTACHMENTS.1.recv().await {
                 if attachment_screen
                     .update(cx, |screen, cx| {
                         screen.receive_keyboard_image(token, result, cx)
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.spawn(async move |cx| {
-            while let Ok((token, failed)) = VOICE_PLAYBACK.1.recv().await {
-                if playback_screen
-                    .update(cx, |screen, cx| {
-                        screen.voice_playback_finished(token, failed, cx)
                     })
                     .is_err()
                 {
@@ -314,46 +285,6 @@ extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nat
         Ok(())
     })
     .resolve::<::jni::errors::LogErrorAndDefault>();
-}
-
-pub(crate) fn play_voice_message(path: &std::path::Path, token: i64) -> Result<(), String> {
-    jni::with_env(|env| {
-        let activity = jni::activity(env)?;
-        let path = env
-            .new_string(path.to_string_lossy())
-            .map_err(|error| error.to_string())?;
-        env.call_method(
-            &activity,
-            ::jni::jni_str!("playVoiceMessage"),
-            ::jni::jni_sig!("(Ljava/lang/String;J)V"),
-            &[
-                ::jni::objects::JValue::Object(path.as_ref()),
-                ::jni::objects::JValue::Long(token),
-            ],
-        )
-        .map_err(|error| {
-            env.exception_clear();
-            error.to_string()
-        })?;
-        Ok(())
-    })
-}
-
-pub(crate) fn stop_voice_message() {
-    let _ = jni::with_env(|env| {
-        let activity = jni::activity(env)?;
-        env.call_method(
-            &activity,
-            ::jni::jni_str!("stopVoiceMessage"),
-            ::jni::jni_sig!("()V"),
-            &[],
-        )
-        .map_err(|error| {
-            env.exception_clear();
-            error.to_string()
-        })?;
-        Ok(())
-    });
 }
 
 type DictationResult = Result<(), String>;

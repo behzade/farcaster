@@ -1,6 +1,5 @@
 package io.github.behzade.farcaster.mobile;
 
-import java.io.File;
 
 import android.content.Intent;
 import android.database.Cursor;
@@ -8,9 +7,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Insets;
-import android.media.AudioAttributes;
 import android.media.AudioManager;
-import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -40,14 +37,9 @@ public final class FarcasterActivity extends GpuiInputActivity {
     private long composerImageTarget;
     private boolean composerImageLoading;
     private final DictationRecorder dictation = new DictationRecorder(this);
-    private MediaPlayer voicePlayer;
-    private long voiceToken;
 
     public void startDictation(long id, String directory, int partBytes) {
-        runOnUiThread(() -> {
-            releaseVoicePlayer(false);
-            dictation.start(id, directory, partBytes);
-        });
+        runOnUiThread(() -> dictation.start(id, directory, partBytes));
     }
 
     public void cancelDictation(long id) {
@@ -56,62 +48,6 @@ public final class FarcasterActivity extends GpuiInputActivity {
 
     public void finishDictation() {
         runOnUiThread(dictation::finish);
-    }
-
-    public void playVoiceMessage(String path, long token) {
-        runOnUiThread(() -> {
-            releaseVoicePlayer(false);
-            playVoicePart(new File(path), 0, token);
-        });
-    }
-
-    private void playVoicePart(File source, long index, long token) {
-        MediaPlayer player = new MediaPlayer();
-        voicePlayer = player;
-        voiceToken = token;
-        try {
-            player.setAudioAttributes(new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
-            File part = source.isDirectory() ? new File(source, index + ".wav") : source;
-            player.setDataSource(part.getPath());
-            player.setOnPreparedListener(ready -> {
-                if (voicePlayer == ready) {
-                    ready.start();
-                }
-            });
-            player.setOnCompletionListener(done -> {
-                if (voicePlayer == done) {
-                    if (source.isDirectory() && new File(source, (index + 1) + ".wav").isFile()) {
-                        done.release();
-                        playVoicePart(source, index + 1, token);
-                    } else {
-                        releaseVoicePlayer(false);
-                    }
-                }
-            });
-            player.setOnErrorListener((failed, what, extra) -> {
-                if (voicePlayer == failed) {
-                    releaseVoicePlayer(true);
-                }
-                return true;
-            });
-            player.prepareAsync();
-        } catch (java.io.IOException | RuntimeException failure) {
-            releaseVoicePlayer(true);
-        }
-    }
-
-    public void stopVoiceMessage() {
-        runOnUiThread(() -> releaseVoicePlayer(false));
-    }
-
-    private void releaseVoicePlayer(boolean failed) {
-        if (voicePlayer != null) {
-            voicePlayer.release();
-            voicePlayer = null;
-            nativeVoicePlaybackFinished(voiceToken, failed);
-        }
     }
 
     @Override
@@ -130,7 +66,6 @@ public final class FarcasterActivity extends GpuiInputActivity {
     @Override
     protected void onPause() {
         flushImeEdits();
-        releaseVoicePlayer(false);
         dictation.finish();
         nativeForeground(false);
         super.onPause();
@@ -346,5 +281,4 @@ public final class FarcasterActivity extends GpuiInputActivity {
     private static native void nativeAttachmentResult(long id, boolean fromKeyboard,
             String name, byte[] content, String error);
     static native void nativeDictationResult(long id, String error);
-    private static native void nativeVoicePlaybackFinished(long token, boolean failed);
 }

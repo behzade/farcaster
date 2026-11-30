@@ -71,14 +71,6 @@ pub(crate) fn render_composer(
                     connected && !running && !starting_chat,
                     cx,
                 ))
-                .when(dictating, |card| {
-                    card.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(colors.muted)
-                            .child("Recording"),
-                    )
-                })
                 .when_some(error, |card, error| {
                     card.child(
                         div()

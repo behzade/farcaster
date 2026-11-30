@@ -19,11 +19,10 @@ fn recording() -> VoiceMessage {
 }
 
 #[test]
-fn a_saved_recording_keeps_playback_and_the_right_action_after_restart() {
+fn a_saved_recording_keeps_its_metadata_and_the_right_action_after_restart() {
     let mut message = recording();
     let voice = VoiceMessages::default();
     let row = voice.row(&message);
-    assert_eq!(row.duration_ms, 1750);
     assert!(row.text.is_none());
     assert!(matches!(row.action, Some(VoiceAction::Transcribe)));
 
@@ -37,7 +36,7 @@ fn a_saved_recording_keeps_playback_and_the_right_action_after_restart() {
     let voice = VoiceMessages::restore(serde_json::from_slice(&data).unwrap());
     let row = voice.row(&voice.messages[0]);
     assert_eq!(row.id, [42; 16]);
-    assert_eq!(row.duration_ms, 1750);
+    assert_eq!(voice.messages[0].duration_ms, 1750);
     assert_eq!(row.text.as_deref(), Some("A short recording"));
     assert!(row.action.is_none());
     assert!(row.delivery_note.is_some());

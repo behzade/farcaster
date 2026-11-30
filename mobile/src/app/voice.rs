@@ -64,23 +64,16 @@ pub(super) struct VoiceMessages {
     queued: VecDeque<VoiceId>,
     pub(super) tail: Vec<VoiceId>,
     pub(super) linked: HashMap<VoiceId, usize>,
-    playing: Option<(VoiceId, i64)>,
-    playback_error: Option<VoiceId>,
     swipe: RowSwipe,
-    #[cfg(target_os = "android")]
-    playback_token: i64,
 }
 
 #[derive(Clone)]
 pub(crate) struct VoiceRow {
     pub(crate) id: VoiceId,
-    pub(crate) duration_ms: usize,
     pub(crate) text: Option<Arc<str>>,
-    pub(crate) playing: bool,
     pub(crate) busy: bool,
     pub(crate) action: Option<VoiceAction>,
     pub(crate) delivery_note: Option<&'static str>,
-    pub(crate) playback_error: bool,
     pub(crate) dismissible: bool,
     pub(crate) swipe_offset: Pixels,
 }
@@ -155,9 +148,7 @@ impl VoiceMessages {
         };
         VoiceRow {
             id: message.id,
-            duration_ms: message.duration_ms,
             text: message.text.clone(),
-            playing: self.playing.is_some_and(|(id, _)| id == message.id),
             busy,
             action,
             delivery_note: match message.delivery {
@@ -165,7 +156,6 @@ impl VoiceMessages {
                 DeliveryState::Failed => Some("Could not send this message."),
                 _ => None,
             },
-            playback_error: self.playback_error == Some(message.id),
             dismissible: self.can_dismiss(message),
             swipe_offset: self.swipe.offset(message.id),
         }
@@ -242,11 +232,6 @@ impl SessionScreen {
         if self.voice.save(self.checkpoint_path.as_deref()).is_err() {
             self.voice.messages.insert(index, removed);
             return;
-        }
-        if self.voice.playing.is_some_and(|(active, _)| active == id) {
-            #[cfg(target_os = "android")]
-            crate::platform::android::stop_voice_message();
-            self.voice.playing = None;
         }
         if let Some(path) = self.voice_path(&removed) {
             if removed.parted {
@@ -797,52 +782,6 @@ impl SessionScreen {
             self.rows.remeasure_items(row..row + 1);
         }
         cx.notify();
-    }
-
-    #[cfg(target_os = "android")]
-    pub(crate) fn toggle_voice_playback(&mut self, id: VoiceId, cx: &mut Context<Self>) {
-        use crate::platform::android::{play_voice_message, stop_voice_message};
-
-        if self.dictation_status.is_some() {
-            return;
-        }
-        if self.voice.playing.is_some_and(|(active, _)| active == id) {
-            stop_voice_message();
-            self.voice.playing = None;
-        } else if let Some(path) = self
-            .voice
-            .messages
-            .iter()
-            .find(|m| m.id == id)
-            .and_then(|m| self.voice_path(m))
-        {
-            self.voice.playback_token = self.voice.playback_token.wrapping_add(1);
-            self.voice.playback_error = None;
-            match play_voice_message(&path, self.voice.playback_token) {
-                Ok(()) => self.voice.playing = Some((id, self.voice.playback_token)),
-                Err(_) => self.voice.playback_error = Some(id),
-            }
-        }
-        self.notify_voice(id, cx);
-    }
-
-    #[cfg(not(target_os = "android"))]
-    pub(crate) fn toggle_voice_playback(&mut self, _id: VoiceId, _cx: &mut Context<Self>) {}
-
-    #[cfg(target_os = "android")]
-    pub(crate) fn voice_playback_finished(
-        &mut self,
-        token: i64,
-        failed: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some((id, active)) = self.voice.playing
-            && active == token
-        {
-            self.voice.playing = None;
-            self.voice.playback_error = failed.then_some(id);
-            self.notify_voice(id, cx);
-        }
     }
 }
 

@@ -319,27 +319,7 @@ pub(crate) fn render_voice_row(
     let colors = theme.colors;
     let id = voice.id;
     let key = farcaster_pairing::sessions::submission_key(id);
-    let play = screen.clone();
     let swipe = screen.clone();
-    let seconds = voice.duration_ms.div_ceil(1000);
-    let duration = format!("{}:{:02}", seconds / 60, seconds % 60);
-    let playback = Button::new("voice-playback")
-        .ghost()
-        .size(px(44.))
-        .accessibility_label(if voice.playing {
-            "Stop voice message"
-        } else {
-            "Play voice message"
-        })
-        .child(if voice.playing {
-            icon(MobileIcon::Stop, px(18.)).into_any_element()
-        } else {
-            div().text_size(px(14.)).child("▶").into_any_element()
-        })
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            let _ = play.update(cx, |screen, cx| screen.toggle_voice_playback(id, cx));
-        });
     div()
         .id(SharedString::from(key))
         .w_full()
@@ -363,39 +343,48 @@ pub(crate) fn render_voice_row(
                 .left(voice.swipe_offset)
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(playback)
-                        .child(div().text_color(colors.muted).child(duration))
-                        .when(voice.busy, |bar| {
-                            bar.child(icon(MobileIcon::SpinnerGap, px(17.)).with_animation(
-                                "voice-progress",
-                                Animation::new(Duration::from_millis(800)).repeat(),
-                                |icon, delta| {
-                                    icon.transform(Transformation::rotate(percentage(delta)))
-                                },
-                            ))
-                        })
-                        .when_some(voice.action, |bar, action| {
-                            let retry = screen.clone();
-                            bar.child(
-                                Button::new("voice-retry")
-                                    .ghost()
-                                    .disabled(!connected)
-                                    .label(match action {
-                                        VoiceAction::Transcribe => "Retry transcription",
-                                        VoiceAction::Send => "Send",
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        let _ = retry
-                                            .update(cx, |screen, cx| screen.retry_voice(id, cx));
-                                    }),
-                            )
-                        }),
+                .when(
+                    voice.text.is_none() || voice.busy || voice.action.is_some(),
+                    |body| {
+                        body.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .when(voice.text.is_none(), |bar| {
+                                    bar.child(crate::views::assets::microphone(colors.muted))
+                                })
+                                .when(voice.busy, |bar| {
+                                    bar.child(icon(MobileIcon::SpinnerGap, px(17.)).with_animation(
+                                        "voice-progress",
+                                        Animation::new(Duration::from_millis(800)).repeat(),
+                                        |icon, delta| {
+                                            icon.transform(Transformation::rotate(percentage(
+                                                delta,
+                                            )))
+                                        },
+                                    ))
+                                })
+                                .when_some(voice.action, |bar, action| {
+                                    let retry = screen.clone();
+                                    bar.child(
+                                        Button::new("voice-retry")
+                                            .ghost()
+                                            .disabled(!connected)
+                                            .label(match action {
+                                                VoiceAction::Transcribe => "Retry transcription",
+                                                VoiceAction::Send => "Send",
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                let _ = retry.update(cx, |screen, cx| {
+                                                    screen.retry_voice(id, cx)
+                                                });
+                                            }),
+                                    )
+                                }),
+                        )
+                    },
                 )
                 .when_some(voice.text.as_deref(), |body, text| {
                     body.child(render_body_text(
@@ -412,14 +401,6 @@ pub(crate) fn render_voice_row(
                             .text_size(px(12.))
                             .text_color(colors.muted)
                             .child(note),
-                    )
-                })
-                .when(voice.playback_error, |body| {
-                    body.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(colors.muted)
-                            .child("Could not play this recording."),
                     )
                 }),
         )
