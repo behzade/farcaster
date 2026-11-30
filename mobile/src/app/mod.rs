@@ -36,7 +36,7 @@ pub(crate) use transcript::Disclosure;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SettingsTab {
     Connection,
-    Theme,
+    Appearance,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -351,8 +351,8 @@ impl SessionScreen {
         window.dismiss_virtual_keyboard();
     }
 
-    pub(crate) fn toggle_session_grouping(&mut self, cx: &mut Context<Self>) {
-        self.group_sessions_by_project = !self.group_sessions_by_project;
+    pub(crate) fn set_session_grouping(&mut self, grouped: bool, cx: &mut Context<Self>) {
+        self.group_sessions_by_project = grouped;
         self.save();
         cx.notify();
     }

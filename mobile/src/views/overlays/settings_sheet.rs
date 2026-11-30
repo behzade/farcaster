@@ -1,5 +1,6 @@
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui::component::switch::Switch;
 use gpui::component::{Sizable as _, Size};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -13,11 +14,10 @@ use crate::views::theme::{MobileTheme, built_in_themes};
 
 use super::theme_swatches;
 
-/// Minimal mobile Settings sheet matching desktop Settings: only Connection (QR
-/// pairing + manual endpoint) and Theme selection.
 pub(crate) fn render_settings_sheet(
     active_tab: SettingsTab,
     active_theme: &'static MobileTheme,
+    grouped: bool,
     pairing: &PairingStatus,
     pairing_input: &Entity<TextareaState>,
     machine_name: &Entity<InputState>,
@@ -31,7 +31,7 @@ pub(crate) fn render_settings_sheet(
     let dismiss = screen.clone();
     let close_btn = screen.clone();
     let tab_connection = screen.clone();
-    let tab_theme = screen.clone();
+    let tab_appearance = screen.clone();
 
     div()
         .id("settings-sheet-scrim")
@@ -121,7 +121,6 @@ pub(crate) fn render_settings_sheet(
                                 }),
                         ),
                 )
-                // Minimal 2-tab switcher: Connection | Theme
                 .child(
                     div()
                         .px(px(16.))
@@ -142,14 +141,14 @@ pub(crate) fn render_settings_sheet(
                             },
                         ))
                         .child(settings_tab_button(
-                            "settings-tab-theme",
+                            "settings-tab-appearance",
                             MobileIcon::PaintRoller,
-                            "Theme",
-                            active_tab == SettingsTab::Theme,
+                            "Appearance",
+                            active_tab == SettingsTab::Appearance,
                             active_theme,
                             move |window, cx| {
-                                let _ = tab_theme.update(cx, |this, cx| {
-                                    this.set_settings_tab(SettingsTab::Theme, window, cx)
+                                let _ = tab_appearance.update(cx, |this, cx| {
+                                    this.set_settings_tab(SettingsTab::Appearance, window, cx)
                                 });
                             },
                         )),
@@ -172,7 +171,9 @@ pub(crate) fn render_settings_sheet(
                                 pairing_error,
                                 screen,
                             ),
-                            SettingsTab::Theme => render_theme_tab(active_theme, screen),
+                            SettingsTab::Appearance => {
+                                render_appearance_tab(active_theme, grouped, screen)
+                            }
                         }),
                 ),
         )
@@ -547,16 +548,34 @@ fn render_connection_tab(
         .into_any_element()
 }
 
-fn render_theme_tab(
+fn render_appearance_tab(
     active_theme: &'static MobileTheme,
+    grouped: bool,
     screen: WeakEntity<SessionScreen>,
 ) -> AnyElement {
     let colors = active_theme.colors;
+    let grouping = screen.clone();
     div()
         .pb(px(8.))
         .flex()
         .flex_col()
         .gap(px(8.))
+        .child(
+            Switch::new("group-sessions-by-project")
+                .min_h(px(44.))
+                .label("Group sessions by project")
+                .checked(grouped)
+                .color(colors.accent)
+                .on_change(move |checked, _, cx| {
+                    let _ = grouping.update(cx, |this, cx| this.set_session_grouping(*checked, cx));
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .child("Theme"),
+        )
         .children(built_in_themes().iter().enumerate().map(|(ix, candidate)| {
             let selected = candidate.name == active_theme.name;
             let screen = screen.clone();

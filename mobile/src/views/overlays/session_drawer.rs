@@ -2,7 +2,7 @@ use std::{cmp::Reverse, collections::HashMap};
 
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Textarea, TextareaState};
-use gpui::component::{Disableable as _, Selectable as _, Sizable as _};
+use gpui::component::{Disableable as _, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, BackGesturePhase, Edges, Entity, FontWeight,
@@ -122,7 +122,6 @@ pub(crate) fn render_session_drawer(
     } else {
         "drawer-flat"
     };
-    let toggle_grouping = screen.clone();
 
     div()
         .id("drawer-scrim")
@@ -460,23 +459,6 @@ pub(crate) fn render_session_drawer(
                                     let _ = open_settings.update(cx, |this, cx| {
                                         this.open_settings(SettingsTab::Connection, window, cx)
                                     });
-                                }),
-                        )
-                        .child(
-                            Button::new("group-drawer-sessions")
-                                .ghost()
-                                .with_size(px(36.))
-                                .p_0()
-                                .selected(grouped)
-                                .accessibility_label(if grouped {
-                                    "Show flat session list"
-                                } else {
-                                    "Group sessions by project"
-                                })
-                                .child(icon(MobileIcon::Folder, px(17.)))
-                                .on_click(move |_, _, cx| {
-                                    let _ = toggle_grouping
-                                        .update(cx, |this, cx| this.toggle_session_grouping(cx));
                                 }),
                         )
                         .child(

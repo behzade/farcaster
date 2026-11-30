@@ -353,6 +353,7 @@ impl Render for SessionScreen {
                     root.child(render_settings_sheet(
                         tab,
                         theme,
+                        self.group_sessions_by_project,
                         &self.pairing,
                         &self.pairing_input,
                         &self.machine_name,
