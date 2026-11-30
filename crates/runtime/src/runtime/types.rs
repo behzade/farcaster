@@ -133,7 +133,15 @@ pub enum RuntimeCommand {
     },
     InspectSession {
         session: Box<crate::sessions::SessionSummary>,
-        reply: async_channel::Sender<Option<Arc<RuntimeSnapshot>>>,
+        reply: async_channel::Sender<(
+            Option<Arc<RuntimeSnapshot>>,
+            Option<agents::QuestionRequest>,
+        )>,
+    },
+    AnswerSessionQuestions {
+        session: Box<crate::sessions::SessionSummary>,
+        response: agents::QuestionResponse,
+        reply: async_channel::Sender<Result<(), String>>,
     },
     StopSessionTurn {
         session: Box<crate::sessions::SessionSummary>,

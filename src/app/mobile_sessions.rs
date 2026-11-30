@@ -286,6 +286,24 @@ impl FarcasterApp {
                     revision,
                 }
             }
+            Request::AnswerQuestions { session, response } => {
+                let Some(session) = self.mobile_session(session) else {
+                    return Work::Ready(reject(UNAVAILABLE));
+                };
+                let (reply, result) = async_channel::bounded(1);
+                if self
+                    .runtime
+                    .send(RuntimeCommand::AnswerSessionQuestions {
+                        session: Box::new(session.clone()),
+                        response,
+                        reply,
+                    })
+                    .is_err()
+                {
+                    return Work::Ready(reject("Could not send the answer."));
+                }
+                Work::Answer(result)
+            }
             Request::Stop { session } => {
                 let Some(session) = self.mobile_session(session) else {
                     return Work::Ready(reject(UNAVAILABLE));
@@ -1058,12 +1076,14 @@ enum Work {
     Transcript {
         session: Box<SessionSummary>,
         saved_display: SavedDisplay,
-        snapshots: async_channel::Receiver<Option<Arc<RuntimeSnapshot>>>,
+        snapshots:
+            async_channel::Receiver<(Option<Arc<RuntimeSnapshot>>, Option<link::QuestionRequest>)>,
         status: crate::runtime::RunStatus,
         before: Option<usize>,
         revision: Option<u64>,
     },
     Controls(async_channel::Receiver<Result<(), String>>, Response),
+    Answer(async_channel::Receiver<Result<(), String>>),
     Stop(async_channel::Receiver<Result<(), String>>),
     Prompt(async_channel::Receiver<Response>),
     VoicePart {
@@ -1084,6 +1104,11 @@ impl Work {
                 Ok(Ok(())) => response,
                 Ok(Err(e)) => reject(&e),
                 Err(_) => reject("Could not change session settings."),
+            },
+            Self::Answer(result) => match result.recv().await {
+                Ok(Ok(())) => Response::Submitted,
+                Ok(Err(e)) => reject(&e),
+                Err(_) => reject("Could not send the answer."),
             },
             Self::Stop(result) => match result.recv().await {
                 Ok(Ok(())) => Response::StopRequested,
@@ -1131,11 +1156,12 @@ impl Work {
                 before,
                 revision,
             } => {
-                let resident = snapshots.recv().await.ok().flatten();
+                let (resident, question) = snapshots.recv().await.unwrap_or_default();
                 match transcript(
                     &session,
                     &saved_display,
                     resident.as_deref(),
+                    question,
                     status,
                     before,
                     revision,
@@ -1152,6 +1178,7 @@ fn transcript(
     session: &SessionSummary,
     saved_display: &SavedDisplay,
     resident: Option<&RuntimeSnapshot>,
+    question: Option<link::QuestionRequest>,
     status: crate::runtime::RunStatus,
     before: Option<usize>,
     revision: Option<u64>,
@@ -1194,6 +1221,7 @@ fn transcript(
         .map(RuntimeSnapshot::prompt_queue)
         .unwrap_or(&conversation.queue);
     let mut page = Transcript {
+        question: if before.is_none() { question } else { None },
         context_percent: resident.and_then(super::views::usage::context_percent),
         first: start,
         total,

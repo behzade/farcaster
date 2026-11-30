@@ -153,7 +153,8 @@ impl RuntimeOwner {
                 }
                 self.publish();
             }
-            RuntimeCommand::InspectSession { .. } => {}
+            RuntimeCommand::InspectSession { .. }
+            | RuntimeCommand::AnswerSessionQuestions { .. } => {}
             RuntimeCommand::StopSessionTurn { session, reply } => {
                 let active = self.active_snapshot();
                 let path = self

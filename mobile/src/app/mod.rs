@@ -18,6 +18,7 @@ pub(crate) use machines::MachineGroup;
 mod new_chat;
 pub(crate) use new_chat::NewChatPicker;
 pub(crate) mod pairing;
+mod questions;
 mod remote;
 pub(crate) use remote::PendingPrompt;
 mod row_swipe;
@@ -67,6 +68,7 @@ pub(crate) struct SessionScreen {
     rendered_following_tail: bool,
     transcript_rows: transcript::TranscriptRows,
     composer: Entity<TextareaState>,
+    question_form: Option<questions::QuestionForm>,
     drafts: drafts::Drafts,
     draft_attachment: Option<attachment::DraftAttachment>,
     #[cfg(target_os = "android")]
@@ -270,6 +272,7 @@ impl SessionScreen {
             rendered_following_tail: true,
             transcript_rows: transcript::TranscriptRows::default(),
             composer,
+            question_form: None,
             drafts,
             draft_attachment,
             #[cfg(target_os = "android")]

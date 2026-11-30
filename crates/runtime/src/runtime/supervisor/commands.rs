@@ -2,6 +2,69 @@ use super::*;
 use crate::agents::Backend;
 
 impl Supervisor {
+    fn live_session_key(&self, session: &SessionSummary) -> Option<String> {
+        let key = documents::catalog_actor_key(
+            session,
+            &self.catalog_sessions,
+            &self.actor_paths,
+            &self.latest,
+        );
+        let snapshot = self.latest.get(&key)?;
+        (snapshot.harness == Some(session.harness)
+            && snapshot.live_session.as_ref() == Some(&session.path)
+            && (!self.catalog_sessions.has_shared_path(&session.path)
+                || snapshot.matches_session_row(session)))
+        .then_some(key)
+    }
+
+    fn pending_session_question(&self, key: &str) -> Option<&agents::QuestionRequest> {
+        self.active_dialogs
+            .get(key)?
+            .iter()
+            .filter_map(|dialog| match dialog {
+                ExtensionUiRequest::Questions(request) => Some(request),
+                _ => None,
+            })
+            .min_by_key(|request| !request.blocking)
+    }
+
+    fn answer_session_questions(
+        &mut self,
+        session: &SessionSummary,
+        response: &agents::QuestionResponse,
+    ) -> Result<(), String> {
+        let stale = "This question is no longer pending.";
+        let key = self.live_session_key(session).ok_or(stale)?;
+        let request = self
+            .pending_session_question(&key)
+            .filter(|request| request.id == response.id)
+            .ok_or(stale)?;
+        if response.cancelled
+            || request.questions.is_empty()
+            || response.answers.len() != request.questions.len()
+            || !request.questions.iter().all(|q| {
+                matches!(response.answers.get(&q.id).map(Vec::as_slice), Some([value])
+                    if q.accepts_answer(value))
+            })
+        {
+            return Err("Choose or enter an answer for each question.".into());
+        }
+        self.actors
+            .get(&key)
+            .ok_or(stale)?
+            .try_send(RuntimeCommand::ExtensionResponse(
+                ExtensionUiResponse::Questions(response.clone()),
+            ))?;
+        self.handle_actor_event(
+            key,
+            RuntimeEvent::ExtensionUiDismissed {
+                generation: self.generation,
+                id: response.id.clone(),
+            },
+        );
+        Ok(())
+    }
+
     fn routed_actor_key(&self, command: &RuntimeCommand, requested: &str) -> String {
         if let RuntimeCommand::SelectSession {
             key,
@@ -467,23 +530,27 @@ impl Supervisor {
                                 && (!shared || snapshot.matches_session_row(session))
                         })
                         .cloned();
-                    let _ = reply.try_send(snapshot);
+                    let question = snapshot
+                        .as_ref()
+                        .filter(|s| s.live_session.as_ref() == Some(&session.path))
+                        .and_then(|_| self.pending_session_question(&key))
+                        .cloned();
+                    let _ = reply.try_send((snapshot, question));
+                    return true;
+                }
+                if let RuntimeCommand::AnswerSessionQuestions {
+                    session,
+                    response,
+                    reply,
+                } = &command
+                {
+                    let _ = reply.try_send(self.answer_session_questions(session, response));
                     return true;
                 }
                 if let RuntimeCommand::StopSessionTurn { session, reply } = &command {
-                    let key = documents::catalog_actor_key(
-                        session,
-                        &self.catalog_sessions,
-                        &self.actor_paths,
-                        &self.latest,
-                    );
-                    let shared = self.catalog_sessions.has_shared_path(&session.path);
-                    let owns_session = self.latest.get(&key).is_some_and(|snapshot| {
-                        snapshot.harness == Some(session.harness)
-                            && snapshot.live_session.as_ref() == Some(&session.path)
-                            && (!shared || snapshot.matches_session_row(session))
-                    });
-                    if owns_session && let Some(actor) = self.actors.get(&key) {
+                    if let Some(key) = self.live_session_key(session)
+                        && let Some(actor) = self.actors.get(&key)
+                    {
                         if let Err(error) = actor.try_send(command.clone()) {
                             let _ = reply.try_send(Err(error));
                         }
@@ -525,6 +592,18 @@ impl Supervisor {
                 }
                 if let RuntimeCommand::ExtensionResponse(response) = &command {
                     let id = response.id();
+                    if matches!(response, ExtensionUiResponse::Questions(_))
+                        && !self
+                            .active_dialogs
+                            .get(&self.selected)
+                            .is_some_and(|dialogs| {
+                                dialogs.iter().any(
+                                    |d| matches!(d, ExtensionUiRequest::Questions(q) if q.id == id),
+                                )
+                            })
+                    {
+                        return true;
+                    }
                     if let Some(dialogs) = self.active_dialogs.get_mut(&self.selected) {
                         dialogs.retain(|request| request.dialog_id() != Some(id));
                         if !dialogs.iter().any(ExtensionUiRequest::is_blocking) {

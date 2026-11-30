@@ -37,6 +37,7 @@ fn oversized_history_pages_keep_a_contiguous_suffix() {
     let mut latest = conversation.items[0].clone();
     Arc::make_mut(&mut latest).text = "Y".repeat(MAX_RESPONSE_BYTES / 2);
     let page = Transcript {
+        question: None,
         context_percent: None,
         first: 18,
         total: 26,
@@ -64,6 +65,7 @@ fn an_individually_oversized_row_preserves_the_history_index() {
     let mut conversation = farcaster_conversation::ConversationState::default();
     conversation.push_extension_notice("X".repeat(MAX_RESPONSE_BYTES));
     let response = Transcript {
+        question: None,
         context_percent: None,
         first: 18,
         total: 26,
@@ -141,6 +143,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                         Response::Transcript {
                             revision: 12,
                             page: Transcript {
+                                question: None,
                                 context_percent: None,
                                 first: 0,
                                 total: 2,
@@ -167,6 +170,14 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                                 "Review this" | "Fixture transcription"
                             ));
                         }
+                        Response::Submitted
+                    }
+                    Request::AnswerQuestions {
+                        session: 9,
+                        response,
+                    } => {
+                        assert_eq!(response.id, "batch");
+                        assert_eq!(response.answers["choice"], ["Yes"]);
                         Response::Submitted
                     }
                     Request::Stop { session: 9 } => Response::StopRequested,
@@ -274,6 +285,24 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     assert_eq!(page.rows[0].text, "Actual transcript row");
     assert_eq!(page.queued, ["Review this"]);
     assert_eq!(page.status, Some(RunStatus::Compacting));
+    let answer = |session| RemoteRequest::AnswerQuestions {
+        session,
+        response: QuestionResponse {
+            id: "batch".into(),
+            answers: [("choice".into(), vec!["Yes".into()])].into(),
+            cancelled: false,
+        },
+    };
+    assert!(matches!(
+        client
+            .request(answer(MachineSessionId::new(phone_id, 9)))
+            .await,
+        Err(Error::Protocol)
+    ));
+    assert!(matches!(
+        client.request(answer(session_key)).await.unwrap(),
+        RemoteResponse::Submitted
+    ));
     for mode in [Delivery::Steer, Delivery::Queue] {
         assert!(matches!(
             client
@@ -662,4 +691,33 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
     for host in hosts {
         host.abort();
     }
+}
+
+#[test]
+fn pending_question_arrival_and_dismissal_change_an_unchanged_transcripts_revision() {
+    let page: Transcript = serde_json::from_value(serde_json::json!({
+        "first":0,"total":0,"running":true,"rows":[],"steering":[],"queued":[]
+    }))
+    .unwrap();
+    assert!(page.question.is_none());
+    let Response::Transcript {
+        mut page,
+        revision: old,
+    } = page.into_response(None).unwrap()
+    else {
+        panic!()
+    };
+    page.question = Some(QuestionRequest {
+        id: "request".into(),
+        blocking: false,
+        questions: vec![],
+    });
+    let Response::Transcript { mut page, revision } = page.into_response(Some(old)).unwrap() else {
+        panic!()
+    };
+    page.question = None;
+    assert!(matches!(
+        page.into_response(Some(revision)).unwrap(),
+        Response::Transcript { .. }
+    ));
 }

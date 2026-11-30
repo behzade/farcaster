@@ -30,6 +30,8 @@ struct ResidentTranscript {
     rows: TranscriptRows,
     list: TranscriptListState,
     expanded: HashSet<Disclosure>,
+    question: Option<sessions::QuestionRequest>,
+    question_form: Option<super::questions::QuestionForm>,
     context_percent: Option<u8>,
     running: bool,
     status: Option<RunStatus>,
@@ -146,6 +148,7 @@ pub(super) struct Remote {
     info: Option<Task<()>>,
     pub(super) voice_upload: Option<Task<()>>,
     pub(super) controls: sessions::Controls,
+    pub(super) question: Option<sessions::QuestionRequest>,
     pub(super) context_percent: Option<u8>,
     follow: Option<Task<()>>,
     history: Option<Task<()>>,
@@ -695,6 +698,8 @@ impl SessionScreen {
                 rows: std::mem::take(&mut self.transcript_rows),
                 list,
                 expanded: std::mem::take(&mut self.expanded),
+                question: self.remote.question.take(),
+                question_form: self.question_form.take().filter(|form| !form.sending),
                 context_percent: self.remote.context_percent,
                 running: self.remote.running,
                 status: self.remote.status,
@@ -716,6 +721,8 @@ impl SessionScreen {
             self.remote.revision = Some(cached.revision);
             self.remote.rows = cached.items;
             self.remote.first = cached.first;
+            self.question_form = cached.question_form;
+            self.remote.question = cached.question;
             self.remote.context_percent = cached.context_percent;
             self.remote.running = cached.running;
             self.remote.status = cached.status;
@@ -727,6 +734,8 @@ impl SessionScreen {
             self.remote.revision = None;
             self.remote.rows = Arc::default();
             self.remote.first = 0;
+            self.question_form = None;
+            self.remote.question = None;
             self.remote.context_percent = None;
             self.remote.running = false;
             self.remote.status = None;
@@ -893,6 +902,7 @@ impl SessionScreen {
 
     fn apply_tail(&mut self, page: Transcript) {
         let previous_status = self.remote.transcript_status();
+        self.remote.question = page.question;
         self.remote.context_percent = page.context_percent;
         self.remote.running = page.running;
         self.remote.status = page.status;

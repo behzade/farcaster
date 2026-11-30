@@ -42,6 +42,7 @@ impl Render for SessionScreen {
             None => crate::platform::android::with_content_insets(insets),
         };
 
+        let question = self.question_panel(window, cx);
         let session = self.remote.selected.as_ref();
         let machine = self
             .pairing
@@ -275,6 +276,9 @@ impl Render for SessionScreen {
                         )
                     }),
             )
+            .when_some(question, |root, panel| {
+                root.child(div().pl(insets.left).pr(insets.right).child(panel))
+            })
             .when_some(session, |root, session| {
                 root.child(render_composer(
                     &self.composer,

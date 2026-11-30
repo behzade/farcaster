@@ -222,10 +222,7 @@ impl ExtensionUiState {
             return Err(());
         }
         let question = self.current_question().ok_or(())?;
-        if question.id != question_id
-            || value.trim().is_empty()
-            || (!question.allow_free_text && !question.options.iter().any(|o| o.label == value))
-        {
+        if question.id != question_id || !question.accepts_answer(&value) {
             return Err(());
         }
         let question_id = question.id.clone();

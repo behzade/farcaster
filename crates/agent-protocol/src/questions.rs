@@ -20,6 +20,13 @@ pub struct Question {
     pub secret: bool,
 }
 
+impl Question {
+    pub fn accepts_answer(&self, value: &str) -> bool {
+        !value.trim().is_empty()
+            && (self.allow_free_text || self.options.iter().any(|option| option.label == value))
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct QuestionOption {
     pub label: String,

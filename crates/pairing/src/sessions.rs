@@ -10,6 +10,7 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+pub use farcaster_agent_protocol::{QuestionRequest, QuestionResponse};
 use farcaster_conversation::{RunStatus, TranscriptItem, TranscriptKind};
 use iroh::{
     EndpointAddr,
@@ -119,6 +120,10 @@ pub enum SessionRequest<I, P> {
         session: I,
         before: Option<usize>,
         revision: Option<u64>,
+    },
+    AnswerQuestions {
+        session: I,
+        response: QuestionResponse,
     },
     Stop {
         session: I,
@@ -250,6 +255,10 @@ impl RemoteRequest {
                 session: local(session)?,
                 before,
                 revision,
+            },
+            Self::AnswerQuestions { session, response } => Request::AnswerQuestions {
+                session: local(session)?,
+                response,
             },
             Self::Stop { session } => Request::Stop {
                 session: local(session)?,
@@ -479,6 +488,8 @@ pub struct ModelChoice {
 
 #[derive(Serialize, Deserialize)]
 pub struct Transcript {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<QuestionRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_percent: Option<u8>,
     pub first: usize,

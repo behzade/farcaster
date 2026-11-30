@@ -1941,6 +1941,7 @@ name = "farcaster-pairing"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "farcaster-agent-protocol",
  "farcaster-conversation",
  "getrandom 0.4.3",
  "iroh",

@@ -1664,3 +1664,114 @@ fn archive_acknowledgment_resolves_the_requested_legacy_locator_and_adopts_its_i
         ));
     }
 }
+
+#[test]
+fn paired_question_round_trip_targets_its_session_and_rejects_stale_answers() {
+    let project = PathBuf::from("/project");
+    let path = project.join("shared");
+    let mut first = catalog_session(&path, &project, true);
+    first.app_session_id = 1;
+    first.profile_id = Some("first".into());
+    let mut second = first.clone();
+    second.app_session_id = 2;
+    second.profile_id = Some("second".into());
+    let mut fixture = SupervisorFixture::new("second", project.clone(), None);
+    fixture.supervisor.catalog_sessions = vec![first.clone(), second.clone()].into();
+    let first_actor = fixture.add_recording_actor("first");
+    let second_actor = fixture.add_recording_actor("second");
+    let batch = agents::QuestionRequest {
+        id: "same-request-id".into(),
+        blocking: false,
+        questions: vec![agents::Question {
+            id: "approval".into(),
+            header: "Choice".into(),
+            prompt: "Which?".into(),
+            options: vec![agents::QuestionOption {
+                label: "One".into(),
+                description: String::new(),
+            }],
+            allow_free_text: false,
+            secret: false,
+        }],
+    };
+    for (key, row) in [("first", &first), ("second", &second)] {
+        fixture.supervisor.latest.insert(
+            key.into(),
+            Arc::new(RuntimeSnapshot {
+                harness: Some(row.harness),
+                project: project.clone(),
+                profile_id: row.profile_id.clone(),
+                live_session: Some(path.clone()),
+                selected_session: Some(path.clone()),
+                ..Default::default()
+            }),
+        );
+        fixture.supervisor.active_dialogs.insert(
+            key.into(),
+            vec![ExtensionUiRequest::Questions(batch.clone())],
+        );
+    }
+    let inspect = |fixture: &mut SupervisorFixture, row: &SessionSummary| {
+        let (reply, result) = async_channel::bounded(1);
+        fixture
+            .commands
+            .send(RuntimeCommand::InspectSession {
+                session: Box::new(row.clone()),
+                reply,
+            })
+            .unwrap();
+        assert!(fixture.supervisor.process_next_command());
+        result.try_recv().unwrap().1
+    };
+    let answer = |fixture: &mut SupervisorFixture, row: &SessionSummary, value: &str| {
+        let (reply, result) = async_channel::bounded(1);
+        fixture
+            .commands
+            .send(RuntimeCommand::AnswerSessionQuestions {
+                session: Box::new(row.clone()),
+                response: agents::QuestionResponse {
+                    id: batch.id.clone(),
+                    cancelled: false,
+                    answers: [("approval".into(), vec![value.into()])].into(),
+                },
+                reply,
+            })
+            .unwrap();
+        assert!(fixture.supervisor.process_next_command());
+        result.try_recv().unwrap()
+    };
+    assert_eq!(inspect(&mut fixture, &first).as_ref(), Some(&batch));
+    assert!(answer(&mut fixture, &first, "invalid").is_err());
+    assert!(answer(&mut fixture, &first, "One").is_ok());
+    assert!(matches!(
+        first_actor.recv_timeout(Duration::from_secs(1)),
+        Ok(RuntimeCommand::ExtensionResponse(
+            ExtensionUiResponse::Questions(_)
+        ))
+    ));
+    assert!(answer(&mut fixture, &first, "One").is_err());
+    assert_eq!(inspect(&mut fixture, &first), None);
+    assert_eq!(inspect(&mut fixture, &second).as_ref(), Some(&batch));
+    assert!(second_actor.try_recv().is_err());
+    assert!(answer(&mut fixture, &second, "One").is_ok());
+    assert!(fixture.drain().iter().any(
+        |event| matches!(event,RuntimeEvent::ExtensionUiDismissed {id,..} if id == &batch.id)
+    ));
+    assert!(matches!(
+        second_actor.recv_timeout(Duration::from_secs(1)),
+        Ok(RuntimeCommand::ExtensionResponse(_))
+    ));
+    // A desktop click already in flight cannot deliver a second answer.
+    fixture
+        .commands
+        .send(RuntimeCommand::ExtensionResponse(
+            ExtensionUiResponse::Questions(agents::QuestionResponse {
+                id: batch.id,
+                answers: Default::default(),
+                cancelled: true,
+            }),
+        ))
+        .unwrap();
+    assert!(fixture.supervisor.process_next_command());
+    assert!(second_actor.try_recv().is_err());
+}
