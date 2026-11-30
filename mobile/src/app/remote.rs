@@ -332,7 +332,7 @@ impl SessionScreen {
             let result = request(client, Request::Catalog { query, offset }).await;
             let _ = weak.update(cx, |screen, cx| {
                 match result {
-                    Ok(Response::Catalog { sessions, more }) => {
+                    Ok(Response::Catalog { sessions, more, .. }) => {
                         if append {
                             Arc::make_mut(&mut screen.remote.sessions).extend(sessions);
                         } else {

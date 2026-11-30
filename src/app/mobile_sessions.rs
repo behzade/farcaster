@@ -97,6 +97,12 @@ impl FarcasterApp {
         cx: &mut Context<Self>,
     ) -> Work {
         match request {
+            Request::Identify { name } => {
+                Work::Ready(match save_device_name(&format!("name-{device}"), &name) {
+                    Ok(()) => Response::Identified,
+                    Err(e) => reject(&e.to_string()),
+                })
+            }
             Request::NewDraft { from } => {
                 let source = from.and_then(|id| self.mobile_target(id));
                 let (project, harness, profile) = match source {
@@ -172,6 +178,7 @@ impl FarcasterApp {
                 let more = matches.len() > CATALOG_PAGE_SIZE;
                 matches.truncate(CATALOG_PAGE_SIZE);
                 Work::Ready(Response::Catalog {
+                    machine_name: machine_name(),
                     sessions: matches,
                     more,
                 })
@@ -686,6 +693,42 @@ pub(in crate::app) fn lan_address(port: u16) -> Result<SocketAddrV4, Error> {
         .min_by_key(|(preferred, ip)| (!*preferred, ip.is_link_local()))
         .map(|(_, ip)| SocketAddrV4::new(ip, port))
         .ok_or(Error::InvalidAddress)
+}
+
+pub(in crate::app) fn machine_name() -> String {
+    directory()
+        .ok()
+        .and_then(|p| fs::read_to_string(p.join("machine-name")).ok())
+        .unwrap_or_else(|| {
+            gethostname::gethostname()
+                .to_string_lossy()
+                .chars()
+                .take(80)
+                .collect()
+        })
+}
+
+pub(in crate::app) fn peer_name(device: DeviceId) -> Option<String> {
+    fs::read_to_string(directory().ok()?.join(format!("name-{device}"))).ok()
+}
+
+pub(in crate::app) fn save_device_name(key: &str, name: &str) -> io::Result<()> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Use a machine name of 1–80 characters.",
+        ));
+    }
+    let dir = directory()?;
+    let path = dir.join(key);
+    if fs::read_to_string(&path).is_ok_and(|old| old == name) {
+        return Ok(());
+    }
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(name.as_bytes())?;
+    file.persist(path)?;
+    Ok(())
 }
 
 pub(in crate::app) fn save_peer(directory: &Path, peer: &Peer) -> io::Result<()> {

@@ -67,6 +67,7 @@ gpui-libghostty = "0.4.1"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
 markdown = "1.0.0"
+gethostname = "1.1"
 netdev = { version = "0.47.0", default-features = false }
 nucleo-matcher = "0.3.1"
 path-clean = "1.0.1"

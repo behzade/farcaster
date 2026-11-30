@@ -16,7 +16,10 @@ use gpui_component::{
 use super::setting_row;
 use crate::app::{
     FarcasterApp,
-    mobile_sessions::{directory, forget_peer, lan_address, save_peer, saved_peers},
+    mobile_sessions::{
+        directory, forget_peer, lan_address, machine_name, peer_name, save_device_name, save_peer,
+        saved_peers,
+    },
     ui::{
         primitives::ButtonPressExt as _,
         theme::{MONO_FONT_FAMILY, theme},
@@ -178,6 +181,11 @@ impl RenderOnce for MobilePairingSection {
             peers: saved_peers(),
             ..Default::default()
         });
+        let name_input = window.use_keyed_state("pairing-machine-name", cx, |window, cx| {
+            gpui_component::input::InputState::new(window, cx).default_value(machine_name())
+        });
+        let edit_name = name_input.clone();
+        let name_state = state.clone();
         let model = state.read(cx);
         let expanded = !matches!(model.phase, Phase::Closed);
         let toggle_state = state.clone();
@@ -209,6 +217,18 @@ impl RenderOnce for MobilePairingSection {
                     }),
                 ),
             )
+            .child(
+                setting_row("Machine name", "Shown to paired devices in their session list.")
+                    .child(div().flex().items_center().gap(theme().space.sm)
+                        .child(gpui_component::input::Input::new(&name_input))
+                        .child(pairing_button("save-machine-name", "Save").on_press(true, move |_, cx| {
+                            let result = save_device_name("machine-name", &edit_name.read(cx).value());
+                            name_state.update(cx, |state, cx| {
+                                state.forget_error = result.err().map(|e| e.to_string());
+                                cx.notify();
+                            });
+                        })))
+            )
             .when(expanded, |section| {
                 section.child(
                     div()
@@ -226,7 +246,7 @@ impl RenderOnce for MobilePairingSection {
                 let entity = state.clone();
                 let id = device.to_string();
                 setting_row(
-                    format!("{} · {}", &id[..8], peer.address()),
+                    format!("{} · {}", peer_name(device).unwrap_or_else(|| format!("Device {}", &id[..8])),peer.address()),
                     "Paired device",
                 )
                 .id(id)

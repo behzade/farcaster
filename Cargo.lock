@@ -2108,6 +2108,7 @@ dependencies = [
  "farcaster-storage",
  "farcaster-utility",
  "futures",
+ "gethostname",
  "gpui-base",
  "gpui-component",
  "gpui-kit",

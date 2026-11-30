@@ -113,6 +113,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                     Request::Catalog { query, offset } => {
                         assert_eq!((query.as_str(), offset), ("farcaster", 0));
                         Response::Catalog {
+                            machine_name: String::new(),
                             sessions: vec![],
                             more: false,
                         }

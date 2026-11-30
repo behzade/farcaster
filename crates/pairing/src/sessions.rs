@@ -64,6 +64,9 @@ impl MachineSessionId {
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    Identify {
+        name: String,
+    },
     NewDraft {
         from: Option<i64>,
     },
@@ -387,6 +390,7 @@ impl Transcript {
 
 #[derive(Serialize, Deserialize)]
 pub enum Response {
+    Identified,
     SessionInfo {
         session: Session,
         controls: Controls,
@@ -394,6 +398,8 @@ pub enum Response {
     Catalog {
         sessions: Vec<Session>,
         more: bool,
+        #[serde(default)]
+        machine_name: String,
     },
     Transcript {
         revision: u64,
