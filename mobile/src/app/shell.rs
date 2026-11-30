@@ -91,7 +91,14 @@ impl Render for SessionScreen {
             .font(ui_font())
             .bg(colors.canvas)
             .text_color(colors.text)
-            .child(render_header(session, machine, theme, insets, cx))
+            .child(render_header(
+                session,
+                machine,
+                self.checkout_label(),
+                theme,
+                insets,
+                cx,
+            ))
             // Transcript region + desktop-style raised top-edge shadow + Jump-to-latest pill
             .child(
                 div()
@@ -343,6 +350,10 @@ impl Render for SessionScreen {
                         cx,
                     ))
                 },
+            )
+            .when(
+                matches!(self.overlay, Overlay::Checkout | Overlay::CheckoutDiff),
+                |root| root.child(self.render_checkout(insets, cx)),
             )
             .when_some(
                 match self.overlay {

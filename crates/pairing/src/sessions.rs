@@ -91,6 +91,30 @@ pub struct ProjectRecord<P> {
 pub type Project = ProjectRecord<ProjectId>;
 pub type RemoteProject = ProjectRecord<MachineProjectId>;
 
+pub const CHECKOUT_PAGE_SIZE: usize = 80;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum CheckoutQuery {
+    Files { offset: usize },
+    Diff { key: [u8; 32] },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CheckoutFile {
+    pub key: [u8; 32],
+    pub path: String,
+    pub status: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct CheckoutPage {
+    pub branch: String,
+    pub file_count: usize,
+    pub files: Vec<CheckoutFile>,
+    pub offset: usize,
+    pub more: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum SessionRequest<I, P> {
     Identify {
@@ -102,6 +126,10 @@ pub enum SessionRequest<I, P> {
     Projects,
     NewProjectDraft {
         project: P,
+    },
+    Checkout {
+        session: I,
+        query: CheckoutQuery,
     },
     SessionInfo {
         session: I,
@@ -233,6 +261,10 @@ impl RemoteRequest {
                 }
             }
             Self::NewProjectDraft { .. } => return Err(Error::Protocol),
+            Self::Checkout { session, query } => Request::Checkout {
+                session: local(session)?,
+                query,
+            },
             Self::SessionInfo { session } => Request::SessionInfo {
                 session: local(session)?,
             },
@@ -577,6 +609,11 @@ impl Transcript {
 
 #[derive(Serialize, Deserialize)]
 pub enum SessionResponse<I, P> {
+    CheckoutFiles(CheckoutPage),
+    CheckoutDiff {
+        patch: String,
+        truncated: bool,
+    },
     Identified,
     SessionInfo {
         session: SessionRecord<I>,
@@ -645,6 +682,10 @@ impl Response {
             Self::ChatStarted { session } => RemoteResponse::ChatStarted {
                 session: session.on_machine(machine),
             },
+            Self::CheckoutFiles(page) => RemoteResponse::CheckoutFiles(page),
+            Self::CheckoutDiff { patch, truncated } => {
+                RemoteResponse::CheckoutDiff { patch, truncated }
+            }
             Self::Identified => RemoteResponse::Identified,
             Self::Transcript { revision, page } => RemoteResponse::Transcript { revision, page },
             Self::Current => RemoteResponse::Current,

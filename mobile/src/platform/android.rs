@@ -28,6 +28,7 @@ static WINDOW_INSETS: LazyLock<(
 )> = LazyLock::new(async_channel::unbounded);
 
 enum ActivityEvent {
+    CheckoutBack,
     Foreground(bool),
     FlushDrafts(mpsc::SyncSender<()>),
 }
@@ -36,6 +37,33 @@ static ACTIVITY_EVENTS: LazyLock<(
     async_channel::Sender<ActivityEvent>,
     async_channel::Receiver<ActivityEvent>,
 )> = LazyLock::new(async_channel::unbounded);
+
+pub(crate) fn set_checkout_back(enabled: bool) {
+    if let Err(error) = jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        env.call_method(
+            &activity,
+            ::jni::jni_str!("setCheckoutBack"),
+            ::jni::jni_sig!("(Z)V"),
+            &[::jni::objects::JValue::Bool(enabled)],
+        )
+        .map_err(|error| {
+            env.exception_clear();
+            error.to_string()
+        })?;
+        Ok(())
+    }) {
+        log::warn!("Could not update Android Back handling: {error}");
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeCheckoutBack(
+    _env: *mut c_void,
+    _class: *mut c_void,
+) {
+    let _ = ACTIVITY_EVENTS.0.try_send(ActivityEvent::CheckoutBack);
+}
 
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeScrollTracing(
@@ -138,6 +166,7 @@ fn open_window(checkpoint_path: Option<PathBuf>, cx: &mut App) {
             while let Ok(event) = ACTIVITY_EVENTS.1.recv().await {
                 if activity_screen
                     .update(cx, |screen, cx| match event {
+                        ActivityEvent::CheckoutBack => screen.checkout_back(cx),
                         ActivityEvent::Foreground(foreground) => {
                             screen.set_foreground(foreground, cx)
                         }

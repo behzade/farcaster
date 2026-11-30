@@ -38,6 +38,35 @@ public final class FarcasterActivity extends GpuiInputActivity {
     private boolean composerImageLoading;
     private final DictationRecorder dictation = new DictationRecorder(this);
 
+    private boolean checkoutBackEnabled;
+    private Runnable unregisterCheckoutBack;
+
+    public void setCheckoutBack(boolean enabled) {
+        runOnUiThread(() -> {
+            if (checkoutBackEnabled == enabled || isDestroyed()) return;
+            checkoutBackEnabled = enabled;
+            if (Build.VERSION.SDK_INT >= 33 && enabled) {
+                android.window.OnBackInvokedCallback callback = FarcasterActivity::nativeCheckoutBack;
+                android.window.OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+                dispatcher.registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+                unregisterCheckoutBack = () -> dispatcher.unregisterOnBackInvokedCallback(callback);
+            } else if (unregisterCheckoutBack != null) {
+                unregisterCheckoutBack.run();
+                unregisterCheckoutBack = null;
+            }
+        });
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (checkoutBackEnabled) nativeCheckoutBack();
+        else super.onBackPressed();
+    }
+
+    private static native void nativeCheckoutBack();
+
     public void startDictation(long id, String directory, int partBytes) {
         runOnUiThread(() -> dictation.start(id, directory, partBytes));
     }

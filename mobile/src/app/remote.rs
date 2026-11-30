@@ -141,6 +141,7 @@ impl PendingPrompt {
 
 #[derive(Default)]
 pub(super) struct Remote {
+    pub(super) checkout: super::checkout::Checkout,
     pub(super) client: Option<Arc<Client>>,
     connect: Option<Task<()>>,
     retry: Option<Task<()>>,
@@ -294,6 +295,7 @@ impl SessionScreen {
                         screen.refresh_catalog(false, cx);
                         if let Some(session) = screen.remote.selected.as_ref() {
                             let id = session.id;
+                            screen.refresh_checkout(0, cx);
                             screen.start_follow(id, cx);
                             screen.request_info(id, Request::SessionInfo { session: id }, cx);
                         } else if let Some(id) = screen.remote.restore_id {
@@ -357,6 +359,10 @@ impl SessionScreen {
     }
 
     fn disconnect_remote(&mut self) {
+        self.remote.checkout = Default::default();
+        if self.overlay == super::Overlay::CheckoutDiff {
+            self.overlay = super::Overlay::Checkout;
+        }
         self.remote.connect = None;
         self.remote.connecting = false;
         self.remote.retry = None;
@@ -666,6 +672,8 @@ impl SessionScreen {
         self.remote.controls = Default::default();
         self.remote.stop = None;
         self.remote.selected = Some(session);
+        self.remote.checkout = Default::default();
+        self.refresh_checkout(0, cx);
         self.refresh_keyboard_target();
         self.remote.error = None;
         self.restore_transcript(Some(id));

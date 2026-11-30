@@ -1,3 +1,4 @@
+mod checkout;
 use std::{
     collections::{HashMap, VecDeque},
     fs,
@@ -204,6 +205,16 @@ impl FarcasterApp {
                     (self.active_harness(), self.active_profile_id())
                 };
                 self.new_mobile_draft(path, harness, profile, cx)
+            }
+            Request::Checkout { session, query } => {
+                let Some(target) = self.mobile_target(session) else {
+                    return Work::Ready(reject(UNAVAILABLE));
+                };
+                Work::Checkout {
+                    preference: self.project.repository.project_preference(&target.project),
+                    project: target.project,
+                    query,
+                }
             }
             Request::SessionInfo { session } => self.mobile_controls(session, None),
             Request::SetControls {
@@ -1072,6 +1083,11 @@ fn voice_part(dir: &Path, index: u64, pcm: Option<String>) -> io::Result<Respons
 }
 
 enum Work {
+    Checkout {
+        project: PathBuf,
+        preference: crate::repository::BackendPreference,
+        query: link::CheckoutQuery,
+    },
     Ready(Response),
     Transcript {
         session: Box<SessionSummary>,
@@ -1099,6 +1115,17 @@ enum Work {
 impl Work {
     async fn finish(self) -> Response {
         match self {
+            Self::Checkout {
+                project,
+                preference,
+                query,
+            } => match trust::repository_execution_allowed(&project) {
+                Ok(true) => {
+                    checkout::read(&project, preference, query).unwrap_or_else(Response::Rejected)
+                }
+                Ok(false) => reject("Trust this project on the desktop to view changes."),
+                Err(error) => reject(&error),
+            },
             Self::Ready(response) => response,
             Self::Controls(result, response) => match result.recv().await {
                 Ok(Ok(())) => response,

@@ -239,6 +239,13 @@ impl RepositoryState {
         }
     }
 
+    pub(in crate::app) fn project_preference(
+        &self,
+        project: &std::path::Path,
+    ) -> BackendPreference {
+        preference_for(&self.preferences, project)
+    }
+
     fn select_preference(&mut self, preference: BackendPreference) -> bool {
         if self.preference == preference {
             return false;

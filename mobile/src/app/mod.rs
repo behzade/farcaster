@@ -11,6 +11,7 @@ use crate::views::theme::{MobileTheme, find_theme};
 
 mod attachment;
 pub(crate) use attachment::DraftAttachment;
+mod checkout;
 mod checkpoint;
 mod drafts;
 mod machines;
@@ -46,6 +47,8 @@ enum Overlay {
     DrawerClosing(Option<SettingsTab>),
     Settings(SettingsTab),
     NewChat,
+    Checkout,
+    CheckoutDiff,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -360,6 +363,7 @@ impl SessionScreen {
     pub(crate) fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.overlay {
             Overlay::Drawer => self.close_drawer(None, window, cx),
+            Overlay::Checkout | Overlay::CheckoutDiff => self.checkout_back(cx),
             Overlay::Settings(_) => {
                 self.dismiss_keyboard(window, cx);
                 self.overlay = Overlay::None;
