@@ -10,7 +10,7 @@ use gpui::component::popover::Popover;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, Context, Div, Edges, Entity, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
+    IntoElement, ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _,
     Transformation, div, img, percentage, px, rgba,
 };
 
@@ -67,14 +67,6 @@ pub(crate) fn render_composer(
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(control_bar(
-                    session,
-                    controls,
-                    context_percent,
-                    connected && !running && !starting_chat,
-                    theme,
-                    cx,
-                ))
                 .when_some(error, |card, error| {
                     card.child(
                         div()
@@ -132,24 +124,19 @@ pub(crate) fn render_composer(
                         .when(cfg!(target_os = "android"), |bar| {
                             bar.child(attach_button(session, cx))
                         })
-                        .when(queued > 0 || steering > 0, |bar| {
-                            let status = match (steering, queued) {
-                                (0, n) => format!("{n} queued"),
-                                (n, 0) => format!("{n} steering"),
-                                (s, q) => format!("{s} steering · {q} queued"),
-                            };
-                            bar.child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(colors.muted)
-                                    .child(status),
-                            )
-                        })
-                        .child(div().flex_1())
+                        .child(control_bar(
+                            session,
+                            controls,
+                            context_percent,
+                            connected && !running && !starting_chat,
+                            theme,
+                            cx,
+                        ))
                         .when(!connected, |row| {
                             row.child(
                                 div()
                                     .id("reconnect-device")
+                                    .flex_none()
                                     .px(px(12.))
                                     .py(px(8.))
                                     .text_color(colors.accent)
@@ -242,6 +229,20 @@ pub(crate) fn render_composer(
                         ),
                 ),
         )
+        .when(queued > 0 || steering > 0, |composer| {
+            let status = match (steering, queued) {
+                (0, n) => format!("{n} queued"),
+                (n, 0) => format!("{n} steering"),
+                (s, q) => format!("{s} steering · {q} queued"),
+            };
+            composer.child(
+                div()
+                    .pt(px(4.))
+                    .text_size(px(12.))
+                    .text_color(colors.muted)
+                    .child(status),
+            )
+        })
 }
 
 fn control_bar(
@@ -251,7 +252,7 @@ fn control_bar(
     enabled: bool,
     theme: &MobileTheme,
     cx: &Context<SessionScreen>,
-) -> Div {
+) -> impl IntoElement {
     let selected = controls.models.iter().find(|m| {
         controls
             .selected
@@ -263,6 +264,8 @@ fn control_bar(
     let model_screen = screen.clone();
     let model_btn = Button::new("mobile-model")
         .ghost()
+        .px(px(5.))
+        .flex_none()
         .accessibility_label("Model")
         .disabled(!enabled || models.is_empty())
         .label(
@@ -271,7 +274,7 @@ fn control_bar(
                 .or_else(|| controls.selected.as_ref().map(|(_, id)| id.clone()))
                 .unwrap_or_else(|| "Model".into()),
         )
-        .dropdown_menu(move |mut menu, _, _| {
+        .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |mut menu, _, _| {
             for m in &models {
                 let s = model_screen.clone();
                 let model = m.clone();
@@ -297,10 +300,12 @@ fn control_bar(
     let model = selected.cloned();
     let effort = Button::new("mobile-effort")
         .ghost()
+        .px(px(5.))
+        .flex_none()
         .accessibility_label("Reasoning effort")
         .disabled(!enabled || model.as_ref().is_none_or(|m| m.efforts.is_empty()))
         .label(controls.effort.clone().unwrap_or_else(|| "Effort".into()))
-        .dropdown_menu(move |mut menu, _, _| {
+        .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |mut menu, _, _| {
             if let Some(m) = &model {
                 for level in &m.efforts {
                     let s = screen.clone();
@@ -326,12 +331,13 @@ fn control_bar(
             menu
         });
     div()
+        .id("mobile-composer-controls")
+        .flex_1()
+        .min_w_0()
         .flex()
-        .flex_wrap()
         .items_center()
-        .gap(px(4.))
-        .child(model_btn)
-        .child(effort)
+        .overflow_x_scroll()
+        .child(div().min_w_0().flex_1())
         .when_some(percent, |bar, percent| {
             let label = format!("Context · {percent}%");
             let colors = theme.colors;
@@ -341,7 +347,10 @@ fn control_bar(
                     .trigger(
                         Button::new("mobile-context")
                             .ghost()
+                            .flex_none()
                             .size(px(38.))
+                            .w(px(30.))
+                            .p_0()
                             .accessibility_label(label.clone())
                             .child(context_meter(
                                 Some(f64::from(percent)),
@@ -357,6 +366,8 @@ fn control_bar(
                     .content(move |_, _, _| div().text_size(px(13.)).child(label.clone())),
             )
         })
+        .child(model_btn)
+        .child(effort)
 }
 
 fn attach_button(
