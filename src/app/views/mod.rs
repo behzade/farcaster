@@ -12,7 +12,7 @@ mod root;
 pub(in crate::app) mod run_panel;
 mod session_rail;
 pub(crate) mod transcript;
-mod usage;
+pub(super) mod usage;
 pub(super) mod workgraph;
 mod workspace;
 

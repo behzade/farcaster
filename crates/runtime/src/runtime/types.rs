@@ -131,11 +131,18 @@ pub enum RuntimeCommand {
         project: PathBuf,
     },
     StartTask {
+        reuse_idle_draft: bool,
         submission_id: String,
         id: String,
         settings: TaskSettings,
         message: String,
         images: Vec<PromptImage>,
+    },
+    ApplySessionControls {
+        session: Box<crate::sessions::SessionSummary>,
+        model: Model,
+        effort: Option<String>,
+        reply: async_channel::Sender<Result<(), String>>,
     },
     InspectSession {
         session: Box<crate::sessions::SessionSummary>,

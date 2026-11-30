@@ -519,6 +519,7 @@ impl HarnessConfigurationStore {
             .status = ConfigurationStatus::Failed(error);
     }
 
+    #[cfg(test)]
     pub fn catalog_command(
         &self,
         harness: impl Into<Option<Backend>>,

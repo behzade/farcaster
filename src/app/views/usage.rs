@@ -126,6 +126,17 @@ struct ContextSummary {
     total: Option<u64>,
 }
 
+pub(in crate::app) fn context_percent(snapshot: &crate::runtime::RuntimeSnapshot) -> Option<u8> {
+    let context = context_summary(&snapshot.stats);
+    context
+        .percent
+        .or_else(|| {
+            let window = snapshot.session_identity().model?.context_window;
+            (window > 0).then_some(context.used? as f64 * 100.0 / window as f64)
+        })
+        .map(|value| value.clamp(0.0, 100.0).round() as u8)
+}
+
 fn context_summary(stats: &serde_json::Value) -> ContextSummary {
     let context = stats.get("contextUsage");
     let used = context

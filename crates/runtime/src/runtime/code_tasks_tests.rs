@@ -17,6 +17,7 @@ fn ready_original() -> Harness {
 
 fn task(harness: &Harness, id: &str, model: Option<Model>) -> RuntimeCommand {
     RuntimeCommand::StartTask {
+        reuse_idle_draft: false,
         submission_id: format!("draft:{id}:submission"),
         id: id.into(),
         settings: TaskSettings {

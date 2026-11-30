@@ -37,6 +37,7 @@ fn oversized_history_pages_keep_a_contiguous_suffix() {
     let mut latest = conversation.items[0].clone();
     Arc::make_mut(&mut latest).text = "Y".repeat(MAX_RESPONSE_BYTES / 2);
     let page = Transcript {
+        context_percent: None,
         first: 18,
         total: 26,
         rows: vec![conversation.items[0].clone(), latest],
@@ -62,6 +63,7 @@ fn an_individually_oversized_row_preserves_the_history_index() {
     let mut conversation = farcaster_conversation::ConversationState::default();
     conversation.push_extension_notice("X".repeat(MAX_RESPONSE_BYTES));
     let response = Transcript {
+        context_percent: None,
         first: 18,
         total: 26,
         rows: vec![conversation.items[0].clone()],
@@ -130,6 +132,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                         Response::Transcript {
                             revision: 12,
                             page: Transcript {
+                                context_percent: None,
                                 first: 0,
                                 total: 2,
                                 rows: conversation.items.iter().cloned().collect(),
@@ -166,6 +169,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                         assert_eq!((from, text.as_str()), (9, "Start a chat"));
                         Response::ChatStarted {
                             session: Session {
+                                draft: false,
                                 id: 12,
                                 title: text,
                                 project: "farcaster".to_owned(),
@@ -372,4 +376,22 @@ async fn discovery_answers_only_for_its_own_machine_identity() {
         .is_err()
     );
     server.abort();
+}
+
+#[test]
+fn context_changes_invalidate_a_transcript_revision_and_old_pages_still_load() {
+    let mut page: Transcript = serde_json::from_value(serde_json::json!({
+        "first":0,"total":0,"running":false,"rows":[],"steering":[],"queued":[]
+    }))
+    .unwrap();
+    assert_eq!(page.context_percent, None);
+    page.context_percent = Some(42);
+    let Response::Transcript { mut page, revision } = page.into_response(None).unwrap() else {
+        unreachable!()
+    };
+    page.context_percent = Some(43);
+    assert!(matches!(
+        page.into_response(Some(revision)).unwrap(),
+        Response::Transcript { .. }
+    ));
 }

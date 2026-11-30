@@ -5,9 +5,11 @@ use std::{
     net::SocketAddrV4,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
+use crate::{
+    agents::Backend, protocol::Model, sessions::DraftSession, storage::SessionControlSelection,
+};
 use farcaster_conversation::{ConversationState, TranscriptKind};
 use farcaster_pairing::{
     DeviceId, Error, Peer,
@@ -64,9 +66,9 @@ impl FarcasterApp {
                     let _ = reply.try_send(reject("This device is no longer paired."));
                     continue;
                 }
-                let Ok(work) =
-                    weak.update(cx, |app, _| app.prepare_mobile_request(device, request))
-                else {
+                let Ok(work) = weak.update(cx, |app, cx| {
+                    app.prepare_mobile_request(device, request, cx)
+                }) else {
                     break;
                 };
                 cx.background_executor()
@@ -88,14 +90,64 @@ impl FarcasterApp {
         }));
     }
 
-    fn prepare_mobile_request(&mut self, device: DeviceId, request: Request) -> Work {
+    fn prepare_mobile_request(
+        &mut self,
+        device: DeviceId,
+        request: Request,
+        cx: &mut Context<Self>,
+    ) -> Work {
         match request {
+            Request::NewDraft { from } => {
+                let source = from.and_then(|id| self.mobile_target(id));
+                let (project, harness, profile) = match source {
+                    Some(target) => (target.project, Some(target.harness), target.profile),
+                    None if from.is_none() => (
+                        self.workspace_project(),
+                        self.active_harness().or(self.sessions.preferred_harness),
+                        self.active_profile_id(),
+                    ),
+                    None => return Work::Ready(reject(UNAVAILABLE)),
+                };
+                let Some(harness) = harness else {
+                    return Work::Ready(reject("Select a backend on the desktop."));
+                };
+                let draft = super::session::draft_store::new(project, Some(harness), profile);
+                match self.save_mobile_draft(draft) {
+                    Ok(draft) => {
+                        self.invalidate_active_rail_rows(cx);
+                        self.mobile_controls(-draft.app_session_id, None)
+                    }
+                    Err(error) => Work::Ready(reject(&error)),
+                }
+            }
+            Request::SessionInfo { session } => self.mobile_controls(session, None),
+            Request::SetControls {
+                session,
+                provider,
+                model,
+                effort,
+            } => self.mobile_controls(session, Some((provider, model, effort))),
             Request::Catalog { query, offset } => {
                 if query.len() > 1024 {
                     return Work::Ready(reject("Search is too long."));
                 }
                 let query = query.to_lowercase();
-                let mut matches = self
+                let drafts = self
+                    .sessions
+                    .drafts
+                    .iter()
+                    .filter(|draft| {
+                        draft.app_session_id > 0 && !draft.archived && draft.can_change_project()
+                    })
+                    .filter_map(MobileTarget::draft)
+                    .map(|target| target.info)
+                    .filter(|session| {
+                        query.split_whitespace().all(|word| {
+                            session.project.to_lowercase().contains(word)
+                                || session.title.to_lowercase().contains(word)
+                        })
+                    });
+                let sessions = self
                     .sessions
                     .all
                     .roots()
@@ -111,9 +163,11 @@ impl FarcasterApp {
                                     .contains(word)
                         })
                     })
+                    .map(session_summary);
+                let mut matches = drafts
+                    .chain(sessions)
                     .skip(offset)
                     .take(CATALOG_PAGE_SIZE + 1)
-                    .map(session_summary)
                     .collect::<Vec<_>>();
                 let more = matches.len() > CATALOG_PAGE_SIZE;
                 matches.truncate(CATALOG_PAGE_SIZE);
@@ -217,6 +271,190 @@ impl FarcasterApp {
         }
     }
 
+    fn mobile_draft(&self, id: i64) -> Option<&DraftSession> {
+        self.sessions
+            .drafts
+            .iter()
+            .find(|d| id > 0 && d.app_session_id == id && !d.archived && d.can_change_project())
+    }
+
+    fn save_mobile_draft(&mut self, mut draft: DraftSession) -> Result<DraftSession, String> {
+        let id = self
+            .sessions
+            .writer
+            .save_draft_before_handoff(draft.clone())?;
+        self.sessions.drafts.insert(0, draft.clone());
+        self.adopt_draft_identity(draft.id.clone(), id);
+        draft.app_session_id = id.get();
+        Ok(draft)
+    }
+
+    fn mobile_target(&self, id: i64) -> Option<MobileTarget> {
+        if id < 0 {
+            MobileTarget::draft(self.mobile_draft(id.checked_neg()?)?)
+        } else {
+            self.mobile_session(id).map(MobileTarget::session)
+        }
+    }
+
+    fn mobile_access_mode(
+        &self,
+        target: &MobileTarget,
+        row: Option<&SessionSummary>,
+    ) -> HarnessAccessMode {
+        if let Some(row) = row
+            && self.snapshot.selected_session.as_ref() == Some(&row.path)
+            && self.snapshot.matches_catalog_row(&self.sessions.all, row)
+        {
+            return self.snapshot.access_mode;
+        }
+        if let Some(mode) = row.and_then(|row| {
+            persistence::open()
+                .ok()?
+                .session_access_mode_for_backend(&row.path, Some(row.harness))
+                .ok()
+                .flatten()
+        }) {
+            return mode;
+        }
+        persistence::open()
+            .and_then(|s| s.load_session_control_defaults())
+            .ok()
+            .and_then(|v| {
+                v.into_iter()
+                    .find(|e| e.harness == target.harness && e.profile_id == target.profile)
+            })
+            .and_then(|e| e.access_mode)
+            .unwrap_or_default()
+    }
+
+    fn mobile_controls(&self, id: i64, change: Option<(String, String, Option<String>)>) -> Work {
+        let Some(target) = self.mobile_target(id) else {
+            return Work::Ready(reject(UNAVAILABLE));
+        };
+        let row = self.mobile_session(id);
+        let matching = self.snapshot.harness == Some(target.harness)
+            && self.snapshot.project == target.project
+            && self.snapshot.profile_id == target.profile;
+        let catalog = if matching && !self.snapshot.models.is_empty() {
+            crate::agents::ConfigurationCatalog {
+                models: self.snapshot.models.clone(),
+                efforts: self.snapshot.thinking_levels.clone(),
+                sandbox_adapter: self.snapshot.sandbox_adapter.clone(),
+            }
+        } else {
+            persistence::open()
+                .and_then(|s| s.load_configuration_catalogs())
+                .unwrap_or_default()
+                .into_iter()
+                .find(|c| {
+                    c.harness == target.harness
+                        && c.project == target.project
+                        && c.profile_id == target.profile
+                })
+                .map(|c| c.catalog)
+                .unwrap_or_default()
+        };
+        let mode = self.mobile_access_mode(&target, row);
+        let mut choices = link::Controls::default();
+        let saved = match saved_controls(id.abs()) {
+            Ok(v) => v,
+            Err(e) => return Work::Ready(reject(&e)),
+        };
+        choices.selected = saved
+            .0
+            .as_ref()
+            .map(|m| (m.provider.clone(), m.id.clone()))
+            .or_else(|| row.and_then(|r| r.model.clone()));
+        choices.effort = if saved.0.is_some() {
+            saved.1
+        } else {
+            row.and_then(|r| r.thinking_level.clone())
+        };
+        if let Some(row) = row
+            && self.snapshot.selected_session.as_ref() == Some(&row.path)
+            && self.snapshot.matches_catalog_row(&self.sessions.all, row)
+        {
+            let identity = self.snapshot.session_identity();
+            if let Some(model) = identity.model {
+                choices.selected = Some((model.provider.clone(), model.id.clone()));
+                choices.effort = identity.effort.map(str::to_owned);
+            }
+        }
+        for model in &catalog.models {
+            let modes = crate::agents::available_access_modes(
+                target.harness,
+                Some(model),
+                catalog.sandbox_adapter.as_deref(),
+            );
+            if !modes.contains(&mode)
+                && !(id < 0
+                    && mode == HarnessAccessMode::Auto
+                    && modes.contains(&HarnessAccessMode::Sandboxed))
+            {
+                continue;
+            }
+            let mut efforts: Vec<_> = crate::agents::model_efforts(model, &catalog.efforts)
+                .into_iter()
+                .map(Some)
+                .collect();
+            if !efforts.is_empty() && crate::agents::supports_reasoning_reset(target.harness) {
+                efforts.insert(0, None);
+            }
+            choices.models.push(link::ModelChoice {
+                provider: model.provider.clone(),
+                id: model.id.clone(),
+                name: model.name.clone(),
+                efforts,
+            });
+        }
+        if let Some((provider, model, effort)) = change {
+            if !target.trusted() {
+                return Work::Ready(reject("Approve project access on the desktop first."));
+            }
+            if !choices.models.iter().any(|m| {
+                m.provider == provider
+                    && m.id == model
+                    && (m.efforts.contains(&effort) || (m.efforts.is_empty() && effort.is_none()))
+            }) {
+                return Work::Ready(reject("This choice is no longer available."));
+            }
+            let model = catalog
+                .models
+                .into_iter()
+                .find(|m| m.provider == provider && m.id == model)
+                .unwrap();
+            choices.selected = Some((model.provider.clone(), model.id.clone()));
+            choices.effort = effort.clone();
+            if let Some(row) = row {
+                let (reply, result) = async_channel::bounded(1);
+                let _ = self.runtime.send(RuntimeCommand::ApplySessionControls {
+                    session: Box::new(row.clone()),
+                    model,
+                    effort,
+                    reply,
+                });
+                return Work::Controls(
+                    result,
+                    Response::SessionInfo {
+                        session: target.info,
+                        controls: choices,
+                    },
+                );
+            }
+            let app_id = crate::sessions::AppSessionId::new(id.abs()).unwrap();
+            if let Err(error) = persistence::open()
+                .and_then(|mut s| s.save_app_session_controls(app_id, &model, effort))
+            {
+                return Work::Ready(reject(&error));
+            }
+        }
+        Work::Ready(Response::SessionInfo {
+            session: target.info,
+            controls: choices,
+        })
+    }
+
     fn mobile_session(&self, id: i64) -> Option<&SessionSummary> {
         self.sessions
             .all
@@ -236,16 +474,18 @@ impl FarcasterApp {
         if (text.trim().is_empty() && attachment.is_none()) || text.len() > MAX_PROMPT_BYTES {
             return Work::Ready(reject("Enter a message of up to 32 KB."));
         }
-        let Some(session) = self.mobile_session(id).cloned() else {
+        let draft = new_chat
+            .then(|| self.mobile_draft(id.saturating_abs()).cloned())
+            .flatten();
+        let source = self.mobile_session(id).cloned();
+        let Some(target) = draft
+            .as_ref()
+            .and_then(MobileTarget::draft)
+            .or_else(|| source.as_ref().map(MobileTarget::session))
+        else {
             return Work::Ready(reject("This session is no longer available."));
         };
-        if !matches!(
-            trust::startup_trust(&session.project),
-            Ok(StartupTrust::Ready)
-        ) || !matches!(
-            crate::agents::project_trust(session.harness, &session.project),
-            Ok(StartupTrust::Ready)
-        ) {
+        if !target.trusted() {
             return Work::Ready(reject(
                 "Approve this project's access on the desktop before sending.",
             ));
@@ -276,36 +516,48 @@ impl FarcasterApp {
         };
         let (reply, receipt) = async_channel::bounded(1);
         let (command, started) = if new_chat {
-            let draft = super::session::draft_store::new(
-                session.project.clone(),
-                Some(session.harness),
-                None,
-            );
-            let Ok(app_id) = self
-                .sessions
-                .writer
-                .save_draft_before_handoff(draft.clone())
-            else {
-                return Work::Ready(reject("The paired device could not save the new chat."));
+            let draft = match draft {
+                Some(draft) => draft,
+                None => match self.save_mobile_draft(super::session::draft_store::new(
+                    target.project.clone(),
+                    Some(target.harness),
+                    target.profile.clone(),
+                )) {
+                    Ok(draft) => draft,
+                    Err(error) => return Work::Ready(reject(&error)),
+                },
             };
-            let mut started = session_summary(&session);
-            started.id = app_id.get();
+            if self
+                .mobile_sessions
+                .pending
+                .values()
+                .any(|(_, chat)| chat.as_ref().is_some_and(|s| s.id == draft.app_session_id))
+            {
+                return Work::Ready(reject("This chat is already starting."));
+            }
+            let (model, effort) = match saved_controls(draft.app_session_id) {
+                Ok(selection) => selection,
+                Err(error) => return Work::Ready(reject(&error)),
+            };
+            let access_mode = self.mobile_access_mode(&target, None);
+            let mut started = target.info;
+            started.id = draft.app_session_id;
+            started.draft = false;
             started.title = crate::sessions::provisional_session_title(&text)
                 .unwrap_or_else(|| "New chat".into());
             started.preview = text.chars().take(160).collect();
             started.running = true;
-            self.sessions.drafts.insert(0, draft.clone());
-            self.adopt_draft_identity(draft.id.clone(), app_id);
             (
                 RuntimeCommand::StartTask {
+                    reuse_idle_draft: true,
                     submission_id: submission_id.clone(),
                     id: draft.id,
                     settings: TaskSettings {
-                        project: session.project,
-                        harness: Some(session.harness),
-                        model: None,
-                        effort: None,
-                        access_mode: HarnessAccessMode::Auto,
+                        project: target.project,
+                        harness: Some(target.harness),
+                        model,
+                        effort,
+                        access_mode,
                     },
                     message: text,
                     images,
@@ -313,6 +565,9 @@ impl FarcasterApp {
                 Some(started),
             )
         } else {
+            let Some(session) = source else {
+                return Work::Ready(reject(UNAVAILABLE));
+            };
             let mode = match mode {
                 Delivery::Steer => PromptMode::Steer,
                 Delivery::Queue => PromptMode::FollowUp,
@@ -476,8 +731,73 @@ pub(in crate::app) fn forget_peer(device: DeviceId) -> io::Result<()> {
     }
 }
 
+const UNAVAILABLE: &str = "This session is no longer available.";
+
+struct MobileTarget {
+    info: Session,
+    project: PathBuf,
+    harness: Backend,
+    profile: Option<String>,
+}
+
+impl MobileTarget {
+    fn draft(draft: &DraftSession) -> Option<Self> {
+        let harness = draft.harness?;
+        Some(Self {
+            info: Session {
+                draft: true,
+                id: -draft.app_session_id,
+                title: "New chat".into(),
+                project: draft
+                    .project
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                backend: harness.to_string(),
+                preview: String::new(),
+                running: false,
+            },
+            project: draft.project.clone(),
+            harness,
+            profile: draft.profile_id.clone(),
+        })
+    }
+
+    fn session(row: &SessionSummary) -> Self {
+        Self {
+            info: session_summary(row),
+            project: row.project.clone(),
+            harness: row.harness,
+            profile: row.profile_id.clone(),
+        }
+    }
+
+    fn trusted(&self) -> bool {
+        matches!(trust::startup_trust(&self.project), Ok(StartupTrust::Ready))
+            && matches!(
+                crate::agents::project_trust(self.harness, &self.project),
+                Ok(StartupTrust::Ready)
+            )
+    }
+}
+
+fn saved_controls(id: i64) -> Result<(Option<Model>, Option<String>), String> {
+    let mut model = None;
+    let mut effort = None;
+    for selection in persistence::open()?.load_app_session_controls(id)? {
+        match selection {
+            SessionControlSelection::Model(m) => model = Some(m),
+            SessionControlSelection::Effort(e) => effort = e,
+            _ => {}
+        }
+    }
+    Ok((model, effort))
+}
+
 fn session_summary(session: &SessionSummary) -> Session {
     Session {
+        draft: false,
         id: session.app_session_id,
         title: session.title.chars().take(240).collect(),
         project: session
@@ -492,6 +812,8 @@ fn session_summary(session: &SessionSummary) -> Session {
     }
 }
 
+// Device and message IDs are typed protocol values. A retry can publish the same
+// part twice, including concurrently after an acknowledgement is lost.
 fn voice_part(dir: &Path, index: u64, pcm: Option<String>) -> io::Result<Response> {
     let path = dir.join(format!("{index}.wav"));
     if let Some(encoded) = pcm {
@@ -550,6 +872,7 @@ enum Work {
         before: Option<usize>,
         revision: Option<u64>,
     },
+    Controls(async_channel::Receiver<Result<(), String>>, Response),
     Prompt(async_channel::Receiver<Response>),
     VoicePart {
         device: DeviceId,
@@ -565,6 +888,11 @@ impl Work {
     async fn finish(self) -> Response {
         match self {
             Self::Ready(response) => response,
+            Self::Controls(result, response) => match result.recv().await {
+                Ok(Ok(())) => response,
+                Ok(Err(e)) => reject(&e),
+                Err(_) => reject("Could not change session settings."),
+            },
             Self::Prompt(receipt) => receipt.recv().await.unwrap_or_else(|_| {
                 reject("Delivery is unknown. Check the transcript before sending again.")
             }),
@@ -666,6 +994,7 @@ fn transcript(
         .map(RuntimeSnapshot::prompt_queue)
         .unwrap_or(&conversation.queue);
     let mut page = Transcript {
+        context_percent: resident.and_then(super::views::usage::context_percent),
         first: start,
         total,
         rows: prefix

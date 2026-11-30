@@ -64,6 +64,18 @@ impl MachineSessionId {
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
+    NewDraft {
+        from: Option<i64>,
+    },
+    SessionInfo {
+        session: i64,
+    },
+    SetControls {
+        session: i64,
+        provider: String,
+        model: String,
+        effort: Option<String>,
+    },
     Catalog {
         query: String,
         offset: usize,
@@ -253,6 +265,8 @@ pub enum Delivery {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default)]
+    pub draft: bool,
     pub id: i64,
     pub title: String,
     pub project: String,
@@ -261,8 +275,35 @@ pub struct Session {
     pub running: bool,
 }
 
+impl Session {
+    pub fn submission_target(&self) -> i64 {
+        if self.draft {
+            self.id
+        } else {
+            self.id.saturating_abs()
+        }
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Controls {
+    pub models: Vec<ModelChoice>,
+    pub selected: Option<(String, String)>,
+    pub effort: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ModelChoice {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    pub efforts: Vec<Option<String>>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Transcript {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_percent: Option<u8>,
     pub first: usize,
     pub total: usize,
     pub rows: Vec<Arc<TranscriptItem>>,
@@ -346,15 +387,29 @@ impl Transcript {
 
 #[derive(Serialize, Deserialize)]
 pub enum Response {
-    Catalog { sessions: Vec<Session>, more: bool },
-    Transcript { revision: u64, page: Transcript },
+    SessionInfo {
+        session: Session,
+        controls: Controls,
+    },
+    Catalog {
+        sessions: Vec<Session>,
+        more: bool,
+    },
+    Transcript {
+        revision: u64,
+        page: Transcript,
+    },
     Current,
     Submitted,
-    ChatStarted { session: Session },
+    ChatStarted {
+        session: Session,
+    },
     VoicePartSaved,
     VoicePartMissing,
     DictationReady,
-    Dictated { text: String },
+    Dictated {
+        text: String,
+    },
     Rejected(String),
 }
 

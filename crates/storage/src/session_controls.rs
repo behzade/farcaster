@@ -17,9 +17,6 @@ impl StateStore {
         selection: &SessionControlSelection,
     ) -> Result<(), String> {
         let locator = sessions::normalize_session_path(session);
-        let mut body = serde_json::to_value(selection)
-            .map_err(|error| format!("encode session selection: {error}"))?;
-        body["type"] = "session_control_selection".into();
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -33,14 +30,30 @@ impl StateStore {
             project_id,
             project,
         )?;
-        tx.execute(
-            "INSERT INTO session_events(session_id,seq,t,schema_version,body)
-             SELECT ?1,COALESCE(MAX(seq),0)+1,?2,1,?3 FROM session_events WHERE session_id=?1",
-            params![id, now, body.to_string()],
-        )
-        .map_err(|error| format!("save session selection: {error}"))?;
+        append_selection(&tx, id, now, selection)?;
         tx.commit()
             .map_err(|error| format!("commit session selection: {error}"))
+    }
+
+    pub fn save_app_session_controls(
+        &mut self,
+        id: sessions::AppSessionId,
+        model: &crate::protocol::Model,
+        effort: Option<String>,
+    ) -> Result<(), String> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let now = u64_to_i64(now_ms());
+        append_selection(
+            &tx,
+            id.get(),
+            now,
+            &SessionControlSelection::Model(model.clone()),
+        )?;
+        append_selection(&tx, id.get(), now, &SessionControlSelection::Effort(effort))?;
+        tx.commit().map_err(|e| e.to_string())
     }
 
     pub fn load_session_control_selections(
@@ -49,6 +62,25 @@ impl StateStore {
         session: &Path,
     ) -> Result<Vec<SessionControlSelection>, String> {
         let locator = sessions::normalize_session_path(session);
+        let id = self
+            .connection
+            .query_row(
+                "SELECT id FROM sessions WHERE harness=?1 AND locator=?2",
+                params![harness.as_str(), locator.to_string_lossy()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match id {
+            Some(id) => self.load_app_session_controls(id),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub fn load_app_session_controls(
+        &self,
+        id: i64,
+    ) -> Result<Vec<SessionControlSelection>, String> {
         let mut statement = self
             .connection
             .prepare(
@@ -56,7 +88,7 @@ impl StateStore {
                SELECT body, ROW_NUMBER() OVER (
                  PARTITION BY json_extract(body,'$.control') ORDER BY t DESC,seq DESC
                ) AS rank FROM session_events
-               WHERE session_id=(SELECT id FROM sessions WHERE harness=?1 AND locator=?2)
+               WHERE session_id=?1
                  AND json_extract(body,'$.type')='session_control_selection'
              ) WHERE rank=1
              ORDER BY CASE json_extract(body,'$.control')
@@ -64,10 +96,7 @@ impl StateStore {
             )
             .map_err(|error| format!("prepare session selections: {error}"))?;
         let rows = statement
-            .query_map(
-                params![harness.as_str(), locator.to_string_lossy()],
-                |row| row.get::<_, String>(0),
-            )
+            .query_map([id], |row| row.get::<_, String>(0))
             .map_err(|error| format!("read session selections: {error}"))?;
         rows.map(|row| {
             let body = row.map_err(|error| format!("read session selection: {error}"))?;
@@ -76,6 +105,24 @@ impl StateStore {
         })
         .collect()
     }
+}
+
+fn append_selection(
+    tx: &Transaction<'_>,
+    id: i64,
+    now: i64,
+    selection: &SessionControlSelection,
+) -> Result<(), String> {
+    let mut body = serde_json::to_value(selection)
+        .map_err(|error| format!("encode session selection: {error}"))?;
+    body["type"] = "session_control_selection".into();
+    tx.execute(
+        "INSERT INTO session_events(session_id,seq,t,schema_version,body)
+             SELECT ?1,COALESCE(MAX(seq),0)+1,?2,1,?3 FROM session_events WHERE session_id=?1",
+        params![id, now, body.to_string()],
+    )
+    .map_err(|error| format!("save session selection: {error}"))?;
+    Ok(())
 }
 
 #[cfg(test)]

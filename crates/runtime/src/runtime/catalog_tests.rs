@@ -589,3 +589,27 @@ fn archive_failure_and_retry_publish_only_the_requested_row() -> Result<(), Stri
     assert_eq!(saved.iter().filter(|row| row.archived).count(), 1);
     Ok(())
 }
+
+#[test]
+fn queued_remote_controls_do_not_change_a_different_selected_session() {
+    let (mut owner, _events) = crate::runtime::tests::owner_without_process("/project".into());
+    let requested = summary(Path::new("/live"));
+    owner.harness = Some(requested.harness);
+    owner.snapshot.live_session = Some(requested.path.clone());
+    owner.snapshot.selected_session = Some("/preview".into());
+    owner.snapshot.history_preview = true;
+    let model = serde_json::from_value(
+        serde_json::json!({"id":"test","provider":"test","name":"Test","reasoning":true}),
+    )
+    .unwrap();
+    let (reply, result) = async_channel::bounded(1);
+    owner.apply_command(RuntimeCommand::ApplySessionControls {
+        session: Box::new(requested),
+        model,
+        effort: Some("high".into()),
+        reply,
+    });
+    assert!(result.try_recv().unwrap().is_err());
+    assert!(owner.snapshot.prefill_model.is_none());
+    assert!(owner.snapshot.prefill_thinking_level.is_none());
+}

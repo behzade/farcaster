@@ -154,6 +154,39 @@ impl RuntimeOwner {
                 self.publish();
             }
             RuntimeCommand::InspectSession { .. } => {}
+            RuntimeCommand::ApplySessionControls {
+                session,
+                model,
+                effort,
+                reply,
+            } => {
+                // A history preview can change after the supervisor enqueues this command.
+                let result = if self.snapshot.selected_session.as_ref() != Some(&session.path)
+                    || self.harness != Some(session.harness)
+                    || !self.snapshot.matches_lone_row(&session)
+                {
+                    Err("Session selection changed.".into())
+                } else if self.snapshot.conversation.running {
+                    Err("Wait for this response to finish.".into())
+                } else if !agents::available_access_modes(
+                    session.harness,
+                    Some(&model),
+                    self.snapshot.sandbox_adapter.as_deref(),
+                )
+                .contains(&self.snapshot.access_mode)
+                {
+                    Err("This model needs a different desktop access mode.".into())
+                } else {
+                    self.set_model_with_access_mode(model, self.snapshot.access_mode);
+                    if let Some(level) = effort {
+                        self.set_thinking(level);
+                    } else if agents::supports_reasoning_reset(Some(session.harness)) {
+                        self.reset_thinking();
+                    }
+                    Ok(())
+                };
+                let _ = reply.try_send(result);
+            }
             RuntimeCommand::SendToSession {
                 submission_id,
                 target,

@@ -174,6 +174,7 @@ impl FarcasterApp {
             new_task: true,
         };
         match self.runtime.send(RuntimeCommand::StartTask {
+            reuse_idle_draft: false,
             submission_id: chat.submission_id.clone(),
             id: draft.id.clone(),
             settings,

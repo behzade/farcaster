@@ -140,8 +140,50 @@ impl Supervisor {
         }
     }
 
+    fn apply_session_controls(
+        &self,
+        session: &SessionSummary,
+        model: &Model,
+        effort: Option<String>,
+        reply: &async_channel::Sender<Result<(), String>>,
+    ) -> Result<(), String> {
+        let id = crate::sessions::AppSessionId::new(session.app_session_id)
+            .ok_or("Missing session identity")?;
+        let key = documents::catalog_actor_key(
+            session,
+            &self.catalog_sessions,
+            &self.actor_paths,
+            &self.latest,
+        );
+        let state = self
+            .catalog_state
+            .as_ref()
+            .ok_or("Session storage unavailable")?;
+        if let Some(actor) = self.actors.get(&key) {
+            self.latest
+                .get(&key)
+                .filter(|s| {
+                    s.selected_session.as_ref() == Some(&session.path)
+                        && s.matches_catalog_row(&self.catalog_sessions, session)
+                })
+                .ok_or("Session is still loading")?;
+            actor.send(RuntimeCommand::ApplySessionControls {
+                session: Box::new(session.clone()),
+                model: model.clone(),
+                effort,
+                reply: reply.clone(),
+            });
+            Ok(())
+        } else {
+            state.with(|store| store.save_app_session_controls(id, model, effort))?;
+            let _ = reply.try_send(Ok(()));
+            Ok(())
+        }
+    }
+
     fn start_background_task(
         &mut self,
+        reuse_idle_draft: bool,
         submission_id: String,
         id: String,
         settings: TaskSettings,
@@ -149,23 +191,62 @@ impl Supervisor {
         images: Vec<crate::protocol::PromptImage>,
     ) {
         let key = format!("draft:{id}");
-        if self.actors.contains_key(&key) {
+        if self.actors.contains_key(&key) && !reuse_idle_draft {
             return;
         }
-        let mut process_command = self.process_command.clone();
+        let mut process_command = match configuration_for_target(
+            &self.process_command,
+            self.catalog_state.as_ref(),
+            LaunchTarget::Draft(&id),
+        ) {
+            Ok(config) => config,
+            Err(error) => {
+                self.report_configuration_error(error);
+                let _ = self.event_tx.send(RuntimeEvent::PromptResult {
+                    submission_id: Some(submission_id),
+                    target: key,
+                    outcome: crate::agents::PromptOutcome::RejectedBeforeAcceptance,
+                    session: None,
+                });
+                return;
+            }
+        };
+        let profile = process_command.profile_id.clone();
         process_command.access_mode = settings.access_mode;
-        let actor = SessionRuntimeHandle::spawn(
-            settings.project.clone(),
-            process_command,
-            false,
-            settings.harness,
-            self.supervisor_thread.clone(),
-            self.host.clone(),
-        );
-        if let Some(catalog) = self
-            .configurations
-            .catalog_command(settings.harness, &settings.project)
+        if self.actors.contains_key(&key)
+            && !self.latest.get(&key).is_some_and(|snapshot| {
+                snapshot.harness == settings.harness
+                    && snapshot.profile_id == profile
+                    && snapshot.project == settings.project
+                    && snapshot.selected_session.is_none()
+                    && snapshot.live_session.is_none()
+                    && !snapshot.conversation.running
+                    && snapshot.conversation.items.is_empty()
+            })
         {
+            let _ = self.event_tx.send(RuntimeEvent::PromptResult {
+                submission_id: Some(submission_id),
+                target: key,
+                outcome: crate::agents::PromptOutcome::RejectedBeforeAcceptance,
+                session: None,
+            });
+            return;
+        }
+        let actor = self.actors.entry(key.clone()).or_insert_with(|| {
+            SessionRuntimeHandle::spawn(
+                settings.project.clone(),
+                process_command,
+                false,
+                settings.harness,
+                self.supervisor_thread.clone(),
+                self.host.clone(),
+            )
+        });
+        if let Some(catalog) = self.configurations.catalog_command_for_profile(
+            settings.harness,
+            profile.as_deref(),
+            &settings.project,
+        ) {
             actor.send(catalog);
         }
         if let Some(model) = settings.model {
@@ -188,15 +269,14 @@ impl Supervisor {
         self.clock = self.clock.saturating_add(1);
         self.last_touch.insert(key.clone(), self.clock);
         self.interacted.insert(key.clone());
-        self.latest.insert(
-            key.clone(),
+        self.latest.entry(key).or_insert_with(|| {
             Arc::new(RuntimeSnapshot {
                 harness: settings.harness,
                 project: settings.project,
+                profile_id: profile,
                 ..RuntimeSnapshot::default()
-            }),
-        );
-        self.actors.insert(key, actor);
+            })
+        });
     }
 
     fn request_configuration(
@@ -355,6 +435,20 @@ impl Supervisor {
                     }
                     return true;
                 }
+                if let RuntimeCommand::ApplySessionControls {
+                    session,
+                    model,
+                    effort,
+                    reply,
+                } = &command
+                {
+                    if let Err(e) =
+                        self.apply_session_controls(session, model, effort.clone(), reply)
+                    {
+                        let _ = reply.try_send(Err(e));
+                    }
+                    return true;
+                }
                 if let RuntimeCommand::InspectSession { session, reply } = &command {
                     let key = documents::catalog_actor_key(
                         session,
@@ -381,6 +475,7 @@ impl Supervisor {
                     return true;
                 }
                 if let RuntimeCommand::StartTask {
+                    reuse_idle_draft,
                     submission_id,
                     id,
                     settings,
@@ -388,7 +483,14 @@ impl Supervisor {
                     images,
                 } = command
                 {
-                    self.start_background_task(submission_id, id, settings, message, images);
+                    self.start_background_task(
+                        reuse_idle_draft,
+                        submission_id,
+                        id,
+                        settings,
+                        message,
+                        images,
+                    );
                     return true;
                 }
                 if let RuntimeCommand::LoadConfiguration { harness, project } = &command {
