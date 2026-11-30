@@ -47,6 +47,7 @@ pub(crate) fn render_composer(
     let voice_control =
         cfg!(target_os = "android") && (!has_content || voice_active) && !starting_chat;
     let show_stop = controls.can_stop && action == Some(ComposerAction::Stop) && !voice_active;
+    let action_size = px(48.);
     div()
         .w_full()
         .flex_none()
@@ -124,7 +125,7 @@ pub(crate) fn render_composer(
                         .flex()
                         .items_center()
                         .justify_end()
-                        .gap(px(8.))
+                        .gap(px(2.))
                         .when(cfg!(target_os = "android"), |bar| {
                             bar.child(attach_button(session, cx))
                         })
@@ -154,7 +155,8 @@ pub(crate) fn render_composer(
                             row.child(
                                 Button::new("composer-dictate")
                                     .ghost()
-                                    .size(px(56.))
+                                    .size(action_size)
+                                    .flex_none()
                                     .p_0()
                                     .disabled(!dictating && voice_active)
                                     .accessibility_label(if dictating {
@@ -186,7 +188,7 @@ pub(crate) fn render_composer(
                             row.child(
                                 Button::new("composer-stop-run")
                                     .ghost()
-                                    .size(px(44.))
+                                    .size(action_size)
                                     .flex_none()
                                     .p_0()
                                     .disabled(stopping)
@@ -216,7 +218,8 @@ pub(crate) fn render_composer(
                                 };
                                 let button = Button::new("composer-primary-action")
                                     .ghost()
-                                    .size(px(56.))
+                                    .size(action_size)
+                                    .flex_none()
                                     .p_0()
                                     .accessibility_label(primary.label())
                                     .child(icon(MobileIcon::ArrowUp, px(18.)))
@@ -245,7 +248,7 @@ pub(crate) fn render_composer(
                                     row.child(button)
                                 }
                             } else {
-                                row.child(div().flex_none().w(px(56.)))
+                                row.child(div().flex_none().w(action_size))
                             }
                         }),
                 ),
