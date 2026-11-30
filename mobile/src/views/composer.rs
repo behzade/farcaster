@@ -1,9 +1,9 @@
 use farcaster_chat_ui::composer::{ComposerAction, composer_primary_action};
-use farcaster_pairing::sessions::Delivery;
+use farcaster_pairing::sessions::{Controls, Delivery};
 use gpui::component::Disableable as _;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Textarea, TextareaState};
-use gpui::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, Context, Div, Edges, Entity, InteractiveElement as _,
@@ -25,6 +25,8 @@ pub(crate) fn render_composer(
     connected: bool,
     running: bool,
     starting_chat: bool,
+    controls: &Controls,
+    context_percent: Option<u8>,
     dictation: Option<DictationStatus>,
     queued: usize,
     steering: usize,
@@ -62,6 +64,13 @@ pub(crate) fn render_composer(
                 .flex()
                 .flex_col()
                 .gap(px(8.))
+                .child(control_bar(
+                    session,
+                    controls,
+                    context_percent,
+                    connected && !running && !starting_chat,
+                    cx,
+                ))
                 .when(dictating, |card| {
                     card.child(
                         div()
@@ -236,6 +245,100 @@ pub(crate) fn render_composer(
                             },
                         ),
                 ),
+        )
+}
+
+fn control_bar(
+    session: farcaster_pairing::sessions::MachineSessionId,
+    controls: &Controls,
+    percent: Option<u8>,
+    enabled: bool,
+    cx: &Context<SessionScreen>,
+) -> Div {
+    let selected = controls.models.iter().find(|m| {
+        controls
+            .selected
+            .as_ref()
+            .is_some_and(|(p, id)| p == &m.provider && id == &m.id)
+    });
+    let screen = cx.entity().downgrade();
+    let models = controls.models.clone();
+    let model_screen = screen.clone();
+    let model_btn = Button::new("mobile-model")
+        .ghost()
+        .accessibility_label("Model")
+        .disabled(!enabled || models.is_empty())
+        .label(
+            selected
+                .map(|m| m.name.clone())
+                .or_else(|| controls.selected.as_ref().map(|(_, id)| id.clone()))
+                .unwrap_or_else(|| "Model".into()),
+        )
+        .dropdown_menu(move |mut menu, _, _| {
+            for m in &models {
+                let s = model_screen.clone();
+                let model = m.clone();
+                let effort = m.efforts.first().cloned().flatten();
+                menu = menu.item(
+                    PopupMenuItem::new(format!("{} / {}", m.provider, m.name)).on_click(
+                        move |_, _, cx| {
+                            let _ = s.update(cx, |screen, cx| {
+                                screen.set_controls(
+                                    session,
+                                    model.provider.clone(),
+                                    model.id.clone(),
+                                    effort.clone(),
+                                    cx,
+                                )
+                            });
+                        },
+                    ),
+                );
+            }
+            menu
+        });
+    let model = selected.cloned();
+    let effort = Button::new("mobile-effort")
+        .ghost()
+        .accessibility_label("Reasoning effort")
+        .disabled(!enabled || model.as_ref().is_none_or(|m| m.efforts.is_empty()))
+        .label(controls.effort.clone().unwrap_or_else(|| "Effort".into()))
+        .dropdown_menu(move |mut menu, _, _| {
+            if let Some(m) = &model {
+                for level in &m.efforts {
+                    let s = screen.clone();
+                    let p = m.provider.clone();
+                    let id = m.id.clone();
+                    let level = level.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(level.clone().unwrap_or_else(|| "Default".into()))
+                            .on_click(move |_, _, cx| {
+                                let _ = s.update(cx, |screen, cx| {
+                                    screen.set_controls(
+                                        session,
+                                        p.clone(),
+                                        id.clone(),
+                                        level.clone(),
+                                        cx,
+                                    )
+                                });
+                            }),
+                    );
+                }
+            }
+            menu
+        });
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.))
+        .child(model_btn)
+        .child(effort)
+        .child(
+            div()
+                .text_size(px(12.))
+                .child(percent.map_or_else(|| "Context —".into(), |p| format!("Context {p}%"))),
         )
 }
 

@@ -275,6 +275,8 @@ impl Render for SessionScreen {
                     self.remote.connected(),
                     running,
                     self.remote.starting_chat(session.id) || self.voice_starting_chat(session.id),
+                    &self.remote.controls,
+                    self.remote.context_percent,
                     self.dictation_status,
                     self.remote.queued,
                     self.remote.steering,
