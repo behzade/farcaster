@@ -6,9 +6,8 @@ mod usage;
 mod tests;
 
 use gpui::{
-    AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, PathBuilder,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, canvas, div, point,
-    prelude::FluentBuilder as _, px,
+    AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, div, prelude::FluentBuilder as _,
 };
 
 use super::super::usage::{ComposerUsage, composer_usage};
@@ -164,62 +163,15 @@ fn context_value(usage: &ComposerUsage) -> Option<String> {
 }
 
 fn context_meter(percent: Option<f64>) -> AnyElement {
-    canvas(
-        |bounds, _, _| bounds,
-        move |bounds, _, window, _| {
-            let size = f32::from(bounds.size.width.min(bounds.size.height));
-            let stroke = size * 16.0 / 256.0;
-            let radius = size * 96.0 / 256.0;
-            let center = bounds.center();
-            let point_at = |progress: f32| {
-                let angle = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * progress;
-                point(
-                    center.x + px(radius * angle.cos()),
-                    center.y + px(radius * angle.sin()),
-                )
-            };
-            let mut paint_arc = |fraction: f32, color| {
-                let steps = (fraction * 64.0).ceil().max(1.0) as usize;
-                let mut path = PathBuilder::stroke(px(stroke));
-                path.move_to(point_at(0.0));
-                for step in 1..=steps {
-                    path.line_to(point_at(fraction * step as f32 / steps as f32));
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color);
-                }
-            };
-            paint_arc(1.0, theme().colors.border);
-            if let Some(percent) = percent.filter(|percent| *percent > 0.0) {
-                let fraction = (percent.clamp(0.0, 100.0) / 100.0) as f32;
-                let color = context_color(percent);
-                paint_arc(fraction, color);
-                for end in [point_at(0.0), point_at(fraction)] {
-                    window.paint_quad(
-                        gpui::fill(
-                            gpui::Bounds::new(
-                                end - point(px(stroke / 2.0), px(stroke / 2.0)),
-                                gpui::size(px(stroke), px(stroke)),
-                            ),
-                            color,
-                        )
-                        .corner_radii(px(stroke / 2.0)),
-                    );
-                }
-            }
+    let theme = theme();
+    farcaster_chat_ui::composer::context_meter(
+        percent,
+        theme.icons.control,
+        farcaster_chat_ui::composer::ContextMeterColors {
+            track: theme.colors.border,
+            normal: theme.colors.text,
+            warning: theme.colors.warning,
+            error: theme.colors.error,
         },
     )
-    .size(theme().icons.control)
-    .flex_none()
-    .into_any_element()
-}
-
-fn context_color(percent: f64) -> gpui::Rgba {
-    if percent > 90.0 {
-        theme().colors.error
-    } else if percent > 70.0 {
-        theme().colors.warning
-    } else {
-        theme().colors.text
-    }
 }

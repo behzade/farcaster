@@ -1,9 +1,12 @@
-use farcaster_chat_ui::composer::{ComposerAction, composer_primary_action};
+use farcaster_chat_ui::composer::{
+    ComposerAction, ContextMeterColors, composer_primary_action, context_meter,
+};
 use farcaster_pairing::sessions::{Controls, Delivery};
 use gpui::component::Disableable as _;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui::component::popover::Popover;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, Context, Div, Edges, Entity, InteractiveElement as _,
@@ -69,6 +72,7 @@ pub(crate) fn render_composer(
                     controls,
                     context_percent,
                     connected && !running && !starting_chat,
+                    theme,
                     cx,
                 ))
                 .when_some(error, |card, error| {
@@ -245,6 +249,7 @@ fn control_bar(
     controls: &Controls,
     percent: Option<u8>,
     enabled: bool,
+    theme: &MobileTheme,
     cx: &Context<SessionScreen>,
 ) -> Div {
     let selected = controls.models.iter().find(|m| {
@@ -327,11 +332,31 @@ fn control_bar(
         .gap(px(4.))
         .child(model_btn)
         .child(effort)
-        .child(
-            div()
-                .text_size(px(12.))
-                .child(percent.map_or_else(|| "Context —".into(), |p| format!("Context {p}%"))),
-        )
+        .when_some(percent, |bar, percent| {
+            let label = format!("Context · {percent}%");
+            let colors = theme.colors;
+            bar.child(
+                Popover::new("mobile-context-details")
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .trigger(
+                        Button::new("mobile-context")
+                            .ghost()
+                            .size(px(38.))
+                            .accessibility_label(label.clone())
+                            .child(context_meter(
+                                Some(f64::from(percent)),
+                                px(18.),
+                                ContextMeterColors {
+                                    track: colors.border,
+                                    normal: colors.text,
+                                    warning: colors.warning,
+                                    error: colors.error,
+                                },
+                            )),
+                    )
+                    .content(move |_, _, _| div().text_size(px(13.)).child(label.clone())),
+            )
+        })
 }
 
 fn attach_button(
