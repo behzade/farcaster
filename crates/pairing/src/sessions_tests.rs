@@ -177,6 +177,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                                 backend: "test".to_owned(),
                                 preview: String::new(),
                                 running: true,
+                                updated_ms: None,
                             },
                         }
                     }
@@ -423,6 +424,7 @@ fn session_numbers_get_the_authenticated_host_in_catalogs_details_and_promotions
         backend: String::new(),
         preview: String::new(),
         running: false,
+        updated_ms: Some(100),
     };
     for host in [a, b] {
         let key = MachineSessionId::new(host, -7);
@@ -435,6 +437,7 @@ fn session_numbers_get_the_authenticated_host_in_catalogs_details_and_promotions
             unreachable!()
         };
         assert_eq!(sessions[0].id, key);
+        assert_eq!(sessions[0].updated_ms, Some(100));
         let RemoteResponse::SessionInfo { session, .. } = (Response::SessionInfo {
             session: entry.clone(),
             controls: Default::default(),
@@ -501,6 +504,7 @@ async fn two_paired_hosts_with_session_seven_receive_only_their_own_prompts() {
                                 backend: String::new(),
                                 preview: String::new(),
                                 running: false,
+                                updated_ms: None,
                             },
                             controls: Default::default(),
                         },

@@ -376,6 +376,8 @@ pub struct SessionRecord<I> {
     pub backend: String,
     pub preview: String,
     pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_ms: Option<u64>,
 }
 
 impl Session {
@@ -396,6 +398,7 @@ impl Session {
             backend,
             preview,
             running,
+            updated_ms,
         } = self;
         RemoteSession {
             id: MachineSessionId::new(machine, id),
@@ -405,6 +408,7 @@ impl Session {
             backend,
             preview,
             running,
+            updated_ms,
         }
     }
 }

@@ -1,11 +1,14 @@
+use std::{cmp::Reverse, collections::HashMap};
+
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Textarea, TextareaState};
-use gpui::component::{Disableable as _, Sizable as _};
+use gpui::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, BackGesturePhase, Edges, Entity, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, div, ease_in_out, px, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, div, ease_in_out, px, relative,
+    uniform_list,
 };
 
 use crate::app::MachineGroup;
@@ -13,18 +16,77 @@ use crate::app::{DRAWER_ANIMATION, PairingStatus, SessionScreen, SettingsTab};
 use crate::views::assets::{FARSI_FONT_FAMILY, MobileIcon, icon, ui_font};
 use crate::views::theme::MobileTheme;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
     Machine(usize),
+    Project(usize, usize),
     Session(usize, usize),
     More,
     Empty,
 }
 
-/// Desktop-aligned left session rail (`colors.composer` surface, top search field
-/// with new-session icon button, project-grouped session rows, and bottom settings
-/// gear footer).
+fn drawer_entries(groups: &[MachineGroup], grouped: bool) -> Vec<Entry> {
+    if !grouped {
+        let mut sessions = groups
+            .iter()
+            .enumerate()
+            .flat_map(|(g, group)| {
+                group
+                    .sessions
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, session)| (Reverse(session.updated_ms), i, g))
+            })
+            .collect::<Vec<_>>();
+        sessions.sort_unstable();
+        let mut entries = sessions
+            .into_iter()
+            .map(|(_, i, g)| Entry::Session(g, i))
+            .collect::<Vec<_>>();
+        if entries.is_empty() && !groups.is_empty() {
+            entries.push(Entry::Empty);
+        }
+        if groups.iter().any(|group| group.more) {
+            entries.push(Entry::More);
+        }
+        return entries;
+    }
+
+    let mut entries = Vec::new();
+    for (g, group) in groups.iter().enumerate() {
+        entries.push(Entry::Machine(g));
+        let mut by_project = HashMap::new();
+        let mut projects: Vec<Vec<usize>> = Vec::new();
+        for (i, session) in group.sessions.iter().enumerate() {
+            let index = *by_project
+                .entry(session.project.as_str())
+                .or_insert_with(|| {
+                    projects.push(Vec::new());
+                    projects.len() - 1
+                });
+            projects[index].push(i);
+        }
+        for project in projects {
+            entries.push(Entry::Project(g, project[0]));
+            entries.extend(project.into_iter().map(|i| Entry::Session(g, i)));
+        }
+        if group.sessions.is_empty() {
+            entries.push(Entry::Empty);
+        }
+        if group.active && group.more {
+            entries.push(Entry::More);
+        }
+    }
+    entries
+}
+
+#[cfg(test)]
+#[path = "session_drawer_tests.rs"]
+mod tests;
+
 pub(crate) fn render_session_drawer(
     groups: Vec<MachineGroup>,
+    grouped: bool,
     selected: Option<farcaster_pairing::sessions::MachineSessionId>,
     can_create: bool,
     closing: bool,
@@ -53,17 +115,13 @@ pub(crate) fn render_session_drawer(
         PairingStatus::Unpaired => ("Unpaired".to_owned(), colors.subtle),
     };
 
-    let mut entries = Vec::new();
-    for (g, group) in groups.iter().enumerate() {
-        entries.push(Entry::Machine(g));
-        entries.extend((0..group.sessions.len()).map(|i| Entry::Session(g, i)));
-        if group.sessions.is_empty() {
-            entries.push(Entry::Empty);
-        }
-        if group.active && group.more {
-            entries.push(Entry::More);
-        }
-    }
+    let entries = drawer_entries(&groups, grouped);
+    let list_id = if grouped {
+        "drawer-grouped"
+    } else {
+        "drawer-flat"
+    };
+    let toggle_grouping = screen.clone();
 
     div()
         .id("drawer-scrim")
@@ -176,7 +234,7 @@ pub(crate) fn render_session_drawer(
                         }),
                 )
                 .child({
-                    uniform_list("drawer-session-list", entries.len(), move |range, _, _| {
+                    uniform_list(list_id, entries.len(), move |range, _, _| {
                         range
                             .map(|index| {
                                 let (group, session) = match entries[index] {
@@ -212,6 +270,19 @@ pub(crate) fn render_session_drawer(
                                             })
                                             .into_any_element();
                                     }
+                                    Entry::Project(g, i) => {
+                                        let project = &groups[g].sessions[i].project;
+                                        return div()
+                                            .h(px(53.))
+                                            .px(px(12.))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .text_color(colors.muted)
+                                            .child(icon(MobileIcon::Folder, px(15.)))
+                                            .child(div().truncate().child(project.clone()))
+                                            .into_any_element();
+                                    }
                                     Entry::Empty => {
                                         return div()
                                             .h(px(53.))
@@ -234,7 +305,9 @@ pub(crate) fn render_session_drawer(
                                                     .on_click(move |_, _, cx| {
                                                         let _ = load_more.update(cx, |this, cx| {
                                                             if this.machine_id() == owner {
-                                                                this.refresh_catalog(true, cx);
+                                                                this.load_more_sessions(
+                                                                    grouped, cx,
+                                                                );
                                                             }
                                                         });
                                                     }),
@@ -250,12 +323,42 @@ pub(crate) fn render_session_drawer(
                                 } else {
                                     colors.subtle
                                 };
-                                let preview = if session.preview.is_empty() {
-                                    session.project.clone()
+                                let subtitle = if grouped {
+                                    let preview = if session.preview.is_empty() {
+                                        session.project.clone()
+                                    } else {
+                                        format!("{} · {}", session.project, session.preview)
+                                    };
+                                    let rtl = crate::rtl::is_rtl_paragraph(&preview);
+                                    div()
+                                        .truncate()
+                                        .when(rtl, |el| {
+                                            el.font_family(FARSI_FONT_FAMILY).text_right()
+                                        })
+                                        .child(if rtl {
+                                            crate::rtl::anchor_rtl_line(&preview)
+                                        } else {
+                                            preview
+                                        })
                                 } else {
-                                    format!("{} · {}", session.project, session.preview)
+                                    div()
+                                        .flex()
+                                        .min_w_0()
+                                        .gap(px(4.))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .max_w(relative(0.5))
+                                                .child(group.name.clone()),
+                                        )
+                                        .child(div().flex_none().child("·"))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .min_w_0()
+                                                .child(session.project.clone()),
+                                        )
                                 };
-                                let rtl_preview = crate::rtl::is_rtl_paragraph(&preview);
 
                                 let row = div()
                                     .id(format!("drawer-session-{}-{}", id.machine, id.local))
@@ -274,6 +377,7 @@ pub(crate) fn render_session_drawer(
                                     .items_center()
                                     .justify_between()
                                     .gap(px(10.))
+                                    .when(grouped, |row| row.ml(px(8.)).w_auto())
                                     .child(
                                         div()
                                             .flex_1()
@@ -295,20 +399,9 @@ pub(crate) fn render_session_drawer(
                                                     .child(session.title.clone()),
                                             )
                                             .child(
-                                                div()
-                                                    .w_full()
-                                                    .truncate()
+                                                subtitle
                                                     .text_size(px(12.))
-                                                    .text_color(colors.subtle)
-                                                    .when(rtl_preview, |el| {
-                                                        el.font_family(FARSI_FONT_FAMILY)
-                                                            .text_right()
-                                                    })
-                                                    .child(if rtl_preview {
-                                                        crate::rtl::anchor_rtl_line(&preview)
-                                                    } else {
-                                                        preview
-                                                    }),
+                                                    .text_color(colors.subtle),
                                             ),
                                     )
                                     .child(
@@ -365,8 +458,26 @@ pub(crate) fn render_session_drawer(
                                 }),
                         )
                         .child(
+                            Button::new("group-drawer-sessions")
+                                .ghost()
+                                .with_size(px(36.))
+                                .p_0()
+                                .selected(grouped)
+                                .accessibility_label(if grouped {
+                                    "Show flat session list"
+                                } else {
+                                    "Group sessions by project"
+                                })
+                                .child(icon(MobileIcon::Folder, px(17.)))
+                                .on_click(move |_, _, cx| {
+                                    let _ = toggle_grouping
+                                        .update(cx, |this, cx| this.toggle_session_grouping(cx));
+                                }),
+                        )
+                        .child(
                             div()
                                 .id("sidebar-connection-status")
+                                .min_w_0()
                                 .h(px(32.))
                                 .px(px(8.))
                                 .rounded(px(6.))

@@ -110,7 +110,7 @@ impl SessionScreen {
         {
             self.switch_machine(&key, window, cx);
         }
-        self.refresh_machines(cx);
+        self.refresh_machines(false, cx);
         cx.notify();
     }
 
@@ -298,12 +298,30 @@ impl SessionScreen {
         groups
     }
 
-    pub(super) fn refresh_machines(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_more_sessions(&mut self, grouped: bool, cx: &mut Context<Self>) {
+        if self.remote.more {
+            self.refresh_catalog(true, cx);
+        }
+        if !grouped {
+            self.refresh_machines(true, cx);
+        }
+    }
+
+    pub(super) fn refresh_machines(&mut self, append: bool, cx: &mut Context<Self>) {
         let Some(path) = self.pairing_key_path() else {
             return;
         };
         let query = self.sidebar_search.read(cx).value().to_string();
         for machine in &mut self.machines {
+            if append && !machine.more {
+                continue;
+            }
+            let offset = if append {
+                machine.sessions.len()
+            } else {
+                machine.more = false;
+                0
+            };
             let Some(peer) = machine.saved.peer.route() else {
                 continue;
             };
@@ -311,15 +329,15 @@ impl SessionScreen {
             let path = path.clone();
             let query = query.clone();
             machine.lookup = Some(cx.spawn(async move |weak, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(180))
-                    .await;
+                if !append {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(180))
+                        .await;
+                }
                 let result = farcaster_pairing::run(async move {
                     let key = farcaster_pairing::load_or_create_identity(&path)?;
                     let client = Client::connect(key, &peer).await?;
-                    let response = client
-                        .request(Request::Catalog { query, offset: 0 })
-                        .await?;
+                    let response = client.request(Request::Catalog { query, offset }).await?;
                     Ok((client.address(), response))
                 })
                 .await;
@@ -342,7 +360,11 @@ impl SessionScreen {
                     {
                         machine.saved.peer.host = addr.to_string();
                         machine.saved.peer.name = machine_name;
-                        machine.sessions = Arc::new(sessions);
+                        if append {
+                            Arc::make_mut(&mut machine.sessions).extend(sessions);
+                        } else {
+                            machine.sessions = Arc::new(sessions);
+                        }
                         machine.more = more;
                         machine.online = Some(true);
                         this.save();

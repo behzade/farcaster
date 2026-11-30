@@ -296,6 +296,7 @@ impl Render for SessionScreen {
                 |root| {
                     root.child(render_session_drawer(
                         self.machine_groups(),
+                        self.group_sessions_by_project,
                         session.map(|session| session.id),
                         connected && self.remote.creating.is_none(),
                         !pinned && matches!(self.overlay, Overlay::DrawerClosing(_)),

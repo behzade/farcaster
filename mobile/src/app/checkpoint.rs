@@ -50,6 +50,8 @@ pub(super) struct Checkpoint {
     #[serde(default)]
     pub(super) theme: String,
     #[serde(default)]
+    pub(super) group_sessions_by_project: bool,
+    #[serde(default)]
     pub(super) remote_session_id: Option<SavedSession>,
     #[serde(default)]
     pub(super) desktop_draft: bool,

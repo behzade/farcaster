@@ -841,6 +841,7 @@ impl MobileTarget {
                 draft: true,
                 id: -draft.app_session_id,
                 title: "New chat".into(),
+                updated_ms: None,
                 project: draft
                     .project
                     .file_name()
@@ -902,6 +903,11 @@ fn session_summary(session: &SessionSummary) -> Session {
         backend: session.harness.to_string(),
         preview: session.first_user_message.chars().take(160).collect(),
         running: session.is_running,
+        updated_ms: session
+            .modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|time| time.as_millis().try_into().ok()),
     }
 }
 

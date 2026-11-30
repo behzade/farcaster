@@ -79,6 +79,7 @@ pub(crate) struct SessionScreen {
     pairing_input: Entity<TextareaState>,
     pairing: PairingStatus,
     machines: Vec<machines::Machine>,
+    group_sessions_by_project: bool,
     machine_name: Entity<InputState>,
     device_name: String,
     device_name_input: Entity<InputState>,
@@ -237,7 +238,7 @@ impl SessionScreen {
                 #[cfg(target_os = "android")]
                 crate::platform::android::refresh_ime_context();
                 screen.refresh_catalog(false, cx);
-                screen.refresh_machines(cx);
+                screen.refresh_machines(false, cx);
                 cx.notify();
             }
         });
@@ -279,6 +280,7 @@ impl SessionScreen {
             pairing_input,
             pairing,
             machines,
+            group_sessions_by_project: checkpoint.group_sessions_by_project,
             machine_name,
             device_name,
             device_name_input,
@@ -339,6 +341,12 @@ impl SessionScreen {
         window.dismiss_virtual_keyboard();
     }
 
+    pub(crate) fn toggle_session_grouping(&mut self, cx: &mut Context<Self>) {
+        self.group_sessions_by_project = !self.group_sessions_by_project;
+        self.save();
+        cx.notify();
+    }
+
     pub(crate) fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.overlay {
             Overlay::Drawer => self.close_drawer(None, window, cx),
@@ -356,7 +364,7 @@ impl SessionScreen {
         self.drawer_close = None;
         self.overlay = Overlay::Drawer;
         self.refresh_catalog(false, cx);
-        self.refresh_machines(cx);
+        self.refresh_machines(false, cx);
         cx.notify();
     }
 
@@ -662,6 +670,7 @@ impl SessionScreen {
             draft_attachment: None,
             legacy_draft: self.legacy_draft.clone(),
             theme: self.theme.name.clone(),
+            group_sessions_by_project: self.group_sessions_by_project,
             desktop_draft: self.remote.desktop_draft(),
             remote_session_id: self
                 .remote
