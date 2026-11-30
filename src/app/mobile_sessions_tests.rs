@@ -117,3 +117,24 @@ fn voice_upload_retries_preserve_audio_and_resume_cached_transcription() {
         matches!(voice_part(dir, 2, None).unwrap(), Response::Dictated {text} if text == "already transcribed")
     );
 }
+
+#[gpui::test]
+fn desktop_opens_one_shared_session_browser(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(module_path!(), "::desktop_opens_one_shared_session_browser"),
+        cx,
+        |cx, app, _, _| {
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.open_remote_sessions(cx);
+                    let first = app.mobile_sessions.browser.unwrap();
+                    app.open_remote_sessions(cx);
+                    assert_eq!(
+                        first.window_id(),
+                        app.mobile_sessions.browser.unwrap().window_id()
+                    );
+                })
+            });
+        },
+    );
+}

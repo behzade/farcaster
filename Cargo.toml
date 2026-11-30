@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/*", "workgraph"]
+exclude = ["mobile"]
 resolver = "3"
 
 [package]
@@ -40,6 +41,7 @@ before-packaging-command = "cargo build --release --locked --bin farcaster"
 minimum-system-version = "14.0"
 
 [dependencies]
+farcaster-mobile = { path = "mobile" }
 async-channel = "2.5.0"
 base64 = "0.23.1"
 dirs = "7.0.0"
