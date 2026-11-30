@@ -45,11 +45,14 @@ manifest="$mobile_dir/Cargo.toml"
 gpui_sources=$(cargo metadata --locked --format-version 1 --manifest-path "$manifest" --filter-platform "$target" | python3 -c '
 import json, pathlib, sys
 packages = {package["name"]: package for package in json.load(sys.stdin)["packages"]}
-for name in ("gpui-pre-mobile", "gpui-base"):
+for name in ("gpui-pre-mobile", "gpui-base", "gpui-pre-wgpu"):
     print(pathlib.Path(packages[name]["manifest_path"]).parent)
 ')
-gpui_source=${gpui_sources%%$'\n'*}
-base_source=${gpui_sources#*$'\n'}
+{
+    IFS= read -r gpui_source
+    IFS= read -r base_source
+    IFS= read -r wgpu_source
+} <<< "$gpui_sources"
 
 # Patch build-local copies of the pinned packages. Cargo keeps the locked graph.
 patched_package() (
@@ -82,7 +85,8 @@ gpui_java_dir=example/android/gradle/app/src/main/java
 patched_gpui=$(patched_package "$gpui_source" "$mobile_dir/gpui-mobile-android.patch" Cargo.toml src "$gpui_java_dir")
 gpui_java="$patched_gpui/$gpui_java_dir"
 patched_base=$(patched_package "$base_source" "$mobile_dir/gpui-base-android.patch" .)
-gpui_override=$(python3 -c 'import json, sys; print("paths=" + json.dumps(sys.argv[1:]))' "$patched_gpui" "$patched_base")
+patched_wgpu=$(patched_package "$wgpu_source" "$mobile_dir/gpui-wgpu-android.patch" .)
+gpui_override=$(python3 -c 'import json, sys; print("paths=" + json.dumps(sys.argv[1:]))' "$patched_gpui" "$patched_base" "$patched_wgpu")
 cargo --config "$gpui_override" build --release --locked --manifest-path "$manifest" --target "$target"
 native_libs="$CARGO_TARGET_DIR/farcaster-mobile/jniLibs"
 mkdir -p "$native_libs/arm64-v8a"

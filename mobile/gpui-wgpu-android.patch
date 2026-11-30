@@ -1,0 +1,56 @@
+--- a/src/wgpu_renderer.rs
++++ b/src/wgpu_renderer.rs
+@@ -110,6 +110,8 @@
+     st_position: Point<f32>,
+     color: Background,
+     bounds: Bounds<ScaledPixels>,
++    // Android GLES storage buffer bindings require a multiple of 16 bytes.
++    pad: [u32; 2],
+ }
+
+ pub struct WgpuSurfaceConfig {
+@@ -1842,6 +1844,7 @@
+                 st_position: v.st_position,
+                 color: path.color,
+                 bounds,
++                pad: [0; 2],
+             }));
+         }
+
+@@ -2796,7 +2799,7 @@
+     fn webgl_record_sizes_match_shader_word_strides() {
+         assert_eq!(std::mem::size_of::<Quad>(), 40 * 4);
+         assert_eq!(std::mem::size_of::<Shadow>(), 28 * 4);
+-        assert_eq!(std::mem::size_of::<PathRasterizationVertex>(), 26 * 4);
++        assert_eq!(std::mem::size_of::<PathRasterizationVertex>(), 28 * 4);
+         assert_eq!(std::mem::size_of::<PathSprite>(), 4 * 4);
+         assert_eq!(std::mem::size_of::<Underline>(), 16 * 4);
+         assert_eq!(std::mem::size_of::<MonochromeSprite>(), 28 * 4);
+--- a/src/shaders.wgsl
++++ b/src/shaders.wgsl
+@@ -1052,6 +1052,7 @@
+     st_position: vec2<f32>,
+     color: Background,
+     bounds: Bounds,
++    pad: vec2<u32>,
+ }
+
+
+--- a/src/shaders_webgl.wgsl
++++ b/src/shaders_webgl.wgsl
+@@ -207,13 +207,14 @@
+ }
+
+ fn load_path_vertex(vertex_id: u32) -> PathRasterizationVertex {
+-    var cursor = instance_cursor(vertex_id * 26u);
++    var cursor = instance_cursor(vertex_id * 28u);
+     return PathRasterizationVertex(
+         read_vec2_f32(&cursor),
+         read_vec2_f32(&cursor),
+         read_background(&cursor),
+         read_bounds(&cursor),
++        vec2<u32>(0u),
+     );
+ }
+
+ fn load_path_sprite(instance_id: u32) -> PathSprite {
