@@ -32,6 +32,7 @@ pub const ATTACHED_IMAGE_LABEL: &str = "Attached image";
 const MAX_IMAGE_DATA_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 const MAX_FILE_DATA_BYTES: usize = MAX_FILE_BYTES.div_ceil(3) * 4;
 pub const MAX_AUDIO_BYTES: usize = 32 * 16_000 * 2;
+pub const VOICE_PART_BYTES: usize = 30 * 16_000 * 2;
 pub const PCM_WAV_HEADER_BYTES: usize = 44;
 pub const PCM_BYTES_PER_MILLISECOND: usize = 32;
 const MAX_AUDIO_DATA_BYTES: usize = MAX_AUDIO_BYTES.div_ceil(3) * 4;
@@ -80,6 +81,15 @@ pub enum Request {
         new_chat: bool,
         file: FileUpload,
     },
+    SaveVoicePart {
+        id: [u8; 16],
+        index: u64,
+        pcm: String,
+    },
+    TranscribeVoicePart {
+        id: [u8; 16],
+        index: u64,
+    },
     Dictate {
         pcm: String,
     },
@@ -90,9 +100,26 @@ impl Request {
         match self {
             Self::ImagePrompt { .. } => MAX_IMAGE_DATA_BYTES + MAX_REQUEST_BYTES,
             Self::FilePrompt { .. } => MAX_WIRE_REQUEST_BYTES,
+            Self::SaveVoicePart { .. } => VOICE_PART_BYTES.div_ceil(3) * 4 + 256,
             Self::Dictate { .. } => MAX_AUDIO_DATA_BYTES + 128,
             _ => MAX_REQUEST_BYTES,
         }
+    }
+
+    pub fn voice_part(id: [u8; 16], index: u64, audio: &[u8]) -> Result<Self, Error> {
+        if audio.is_empty() || audio.len() > VOICE_PART_BYTES || !audio.len().is_multiple_of(2) {
+            return Err(Error::Protocol);
+        }
+        Ok(Self::SaveVoicePart {
+            id,
+            index,
+            pcm: STANDARD.encode(audio),
+        })
+    }
+
+    fn transcribes(&self) -> bool {
+        matches!(self, Self::TranscribeVoicePart { .. })
+            || matches!(self, Self::Dictate { pcm } if !pcm.is_empty())
     }
 
     /// Probe the paired host with the same request tag without sending any audio.
@@ -305,6 +332,8 @@ pub enum Response {
     Current,
     Submitted,
     ChatStarted { session: Session },
+    VoicePartSaved,
+    VoicePartMissing,
     DictationReady,
     Dictated { text: String },
     Rejected(String),
@@ -370,7 +399,7 @@ impl Client {
     }
 
     pub async fn request(&self, request: Request) -> Result<Response, Error> {
-        let dictation = matches!(&request, Request::Dictate { pcm } if !pcm.is_empty());
+        let dictation = request.transcribes();
         let deadline = if dictation {
             DICTATION_TIMEOUT + IO_TIMEOUT
         } else {
@@ -560,7 +589,7 @@ async fn serve_connection<F, Reply, Authorize>(
         };
         // A voice response can take much longer than a transcript page. Keep
         // following the chat while one clip transcribes on this connection.
-        if matches!(&request, Request::Dictate { pcm } if !pcm.is_empty()) {
+        if request.transcribes() {
             if voice.is_empty() {
                 let authorize = authorize.clone();
                 let handle = handle.clone();

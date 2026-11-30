@@ -64,7 +64,9 @@ impl FarcasterApp {
                     let _ = reply.try_send(reject("This device is no longer paired."));
                     continue;
                 }
-                let Ok(work) = weak.update(cx, |app, _| app.prepare_mobile_request(request)) else {
+                let Ok(work) =
+                    weak.update(cx, |app, _| app.prepare_mobile_request(device, request))
+                else {
                     break;
                 };
                 cx.background_executor()
@@ -86,7 +88,7 @@ impl FarcasterApp {
         }));
     }
 
-    fn prepare_mobile_request(&mut self, request: Request) -> Work {
+    fn prepare_mobile_request(&mut self, device: DeviceId, request: Request) -> Work {
         match request {
             Request::Catalog { query, offset } => {
                 if query.len() > 1024 {
@@ -195,6 +197,18 @@ impl FarcasterApp {
                 new_chat,
                 Some(Attachment::File(file)),
             ),
+            Request::SaveVoicePart { id, index, pcm } => Work::VoicePart {
+                device,
+                id,
+                index,
+                pcm: Some(pcm),
+            },
+            Request::TranscribeVoicePart { id, index } => Work::VoicePart {
+                device,
+                id,
+                index,
+                pcm: None,
+            },
             Request::Dictate { pcm } if pcm.is_empty() => Work::CheckDictation,
             Request::Dictate { pcm } => link::decode_dictation(&pcm).map_or_else(
                 || Work::Ready(reject("The phone sent an invalid recording.")),
@@ -478,6 +492,55 @@ fn session_summary(session: &SessionSummary) -> Session {
     }
 }
 
+fn voice_part(dir: &Path, index: u64, pcm: Option<String>) -> io::Result<Response> {
+    let path = dir.join(format!("{index}.wav"));
+    if let Some(encoded) = pcm {
+        let Some(audio) =
+            link::decode_dictation(&encoded).filter(|a| a.len() <= link::VOICE_PART_BYTES)
+        else {
+            return Ok(reject("Invalid voice part."));
+        };
+        fs::create_dir_all(dir)?;
+        let wav = link::pcm_wav(&audio);
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        tmp.write_all(&wav)?;
+        tmp.as_file().sync_all()?;
+        match tmp.persist_noclobber(&path) {
+            Ok(_) => {}
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+                if fs::read(&path)? != wav {
+                    return Ok(reject("A different voice part already exists."));
+                }
+            }
+            Err(e) => return Err(e.error),
+        }
+        return Ok(Response::VoicePartSaved);
+    }
+    let text_path = path.with_extension("txt");
+    match fs::read_to_string(&text_path) {
+        Ok(text) => return Ok(Response::Dictated { text }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let wav = match fs::read(path) {
+        Ok(wav) => wav,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Response::VoicePartMissing),
+        Err(e) => return Err(e),
+    };
+    Ok(match wav.get(link::PCM_WAV_HEADER_BYTES..) {
+        Some(audio) => match super::workspace::voice::transcribe_pcm(audio) {
+            Ok(text) => {
+                let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+                tmp.write_all(text.as_bytes())?;
+                tmp.persist(text_path)?;
+                Response::Dictated { text }
+            }
+            Err(e) => reject(&e),
+        },
+        None => reject("Incomplete voice part on the desktop."),
+    })
+}
+
 enum Work {
     Ready(Response),
     Transcript {
@@ -488,6 +551,12 @@ enum Work {
         revision: Option<u64>,
     },
     Prompt(async_channel::Receiver<Response>),
+    VoicePart {
+        device: DeviceId,
+        id: [u8; 16],
+        index: u64,
+        pcm: Option<String>,
+    },
     CheckDictation,
     Dictation(Vec<u8>),
 }
@@ -499,6 +568,28 @@ impl Work {
             Self::Prompt(receipt) => receipt.recv().await.unwrap_or_else(|_| {
                 reject("Delivery is unknown. Check the transcript before sending again.")
             }),
+            Self::VoicePart {
+                device,
+                id,
+                index,
+                pcm,
+            } => {
+                match directory().and_then(|base| {
+                    voice_part(
+                        &base
+                            .join("voice")
+                            .join(device.to_string())
+                            .join(link::submission_key(id)),
+                        index,
+                        pcm,
+                    )
+                }) {
+                    Ok(response) => response,
+                    Err(e) => reject(&format!(
+                        "Could not access this voice message on the desktop: {e}"
+                    )),
+                }
+            }
             Self::CheckDictation => match super::workspace::voice::check_hex_streams() {
                 Ok(()) => Response::DictationReady,
                 Err(error) => Response::Rejected(error),
@@ -655,3 +746,7 @@ fn saved_prefix(saved: &ConversationState, live: &ConversationState) -> Option<u
 fn reject(message: &str) -> Response {
     Response::Rejected(message.to_owned())
 }
+
+#[cfg(test)]
+#[path = "mobile_sessions_tests.rs"]
+mod tests;

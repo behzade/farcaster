@@ -336,6 +336,19 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     host.abort();
 }
 
+#[test]
+fn full_voice_part_fits_the_wire_and_round_trips() {
+    let audio = vec![42; VOICE_PART_BYTES];
+    let request = Request::voice_part([7; 16], 17, &audio).unwrap();
+    let length = serde_json::to_vec(&request).unwrap().len();
+    assert!(length <= request.wire_limit() && length <= MAX_WIRE_REQUEST_BYTES);
+    let Request::SaveVoicePart { pcm, index: 17, .. } = request else {
+        panic!("expected dictation")
+    };
+    assert_eq!(decode_dictation(&pcm).unwrap(), audio);
+    assert!(Request::voice_part([7; 16], 18, &vec![0; VOICE_PART_BYTES + 2]).is_err());
+}
+
 #[tokio::test]
 async fn discovery_answers_only_for_its_own_machine_identity() {
     let id = DeviceKey::generate().public();
