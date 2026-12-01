@@ -15,6 +15,7 @@ mod checkout;
 mod checkpoint;
 mod drafts;
 mod machines;
+mod state_writer;
 pub(crate) use machines::MachineGroup;
 mod new_chat;
 pub(crate) use new_chat::NewChatPicker;
@@ -102,6 +103,7 @@ pub(crate) struct SessionScreen {
     drawer_swipe: Option<gpui::Pixels>,
     host: Option<crate::DesktopHost>,
     checkpoint_path: Option<PathBuf>,
+    checkpoint_writer: Option<state_writer::StateWriter<Checkpoint>>,
     legacy_draft: Option<LegacyDraft>,
     #[cfg(target_os = "android")]
     android_insets: Option<gpui::Edges<i32>>,
@@ -305,6 +307,9 @@ impl SessionScreen {
             drawer_close: None,
             drawer_swipe: None,
             host,
+            checkpoint_writer: checkpoint_path.clone().map(|path| {
+                state_writer::StateWriter::new(move |snapshot: &Checkpoint| snapshot.save(&path))
+            }),
             checkpoint_path,
             legacy_draft,
             #[cfg(target_os = "android")]
@@ -722,7 +727,7 @@ impl SessionScreen {
     }
 
     fn save(&self) {
-        let Some(path) = &self.checkpoint_path else {
+        let Some(writer) = &self.checkpoint_writer else {
             return;
         };
         let checkpoint = Checkpoint {
@@ -744,7 +749,7 @@ impl SessionScreen {
             machines: self.machines.iter().map(|m| m.saved.clone()).collect(),
             pending_prompts: self.remote.saved_prompts(),
         };
-        checkpoint.save(path);
+        writer.save(checkpoint);
     }
 }
 

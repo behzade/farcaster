@@ -99,7 +99,8 @@ fn failed_migration_survives_a_checkpoint_save_and_retries_the_original_chat() {
         authenticated_peer: Some(peer.clone()),
         ..Default::default()
     }
-    .save(&path);
+    .save(&path)
+    .unwrap();
 
     let mut legacy = Checkpoint::load(Some(&path)).take_legacy_draft();
     let drafts = open(
@@ -117,7 +118,8 @@ fn failed_migration_survives_a_checkpoint_save_and_retries_the_original_chat() {
         authenticated_peer: Some(peer.clone()),
         ..Default::default()
     }
-    .save(&path);
+    .save(&path)
+    .unwrap();
 
     // The upload made it to disk, but the draft text failed to publish.
     assert!(draft_path.with_extension("uploads").is_file());

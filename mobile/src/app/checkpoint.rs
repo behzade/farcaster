@@ -92,14 +92,7 @@ impl Checkpoint {
         })
     }
 
-    pub(super) fn save(&self, path: &Path) {
-        let temporary = path.with_extension("tmp");
-        let result = serde_json::to_vec(self)
-            .map_err(std::io::Error::other)
-            .and_then(|data| fs::write(&temporary, data))
-            .and_then(|()| fs::rename(temporary, path));
-        if let Err(error) = result {
-            log::warn!("Could not save mobile checkpoint: {error}");
-        }
+    pub(super) fn save(&self, path: &Path) -> std::io::Result<()> {
+        super::drafts::write(path, self)
     }
 }

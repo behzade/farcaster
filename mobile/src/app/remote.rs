@@ -349,9 +349,15 @@ impl SessionScreen {
     ) {
         self.capture_draft(cx);
         let flush = self.drafts.flush();
+        let state = self.checkpoint_writer.as_ref().map(|w| w.flush());
         cx.spawn(async move |_, _| {
             if let Err(error) = flush.await {
                 log::warn!("Could not flush mobile drafts: {error}");
+            }
+            if let Some(receipt) = state
+                && let Err(error) = receipt.wait().await
+            {
+                log::warn!("Could not flush mobile state: {error}");
             }
             let _ = done.try_send(());
         })
@@ -1111,6 +1117,8 @@ impl SessionScreen {
             return;
         };
         self.remote.sending_session = Some(session);
+        // Keep the pending submission recoverable if the app stops during delivery.
+        let saved = self.checkpoint_writer.as_ref().map(|writer| writer.flush());
         self.remote.send = Some(cx.spawn_in(window, async move |weak, cx| {
             let has_attachment = attachment.is_some();
             let message = match attachment {
@@ -1142,7 +1150,15 @@ impl SessionScreen {
                     text,
                 },
             };
-            let result = request(client, message).await;
+            let result = if let Some(saved) = saved
+                && saved.wait().await.is_err()
+            {
+                Ok(Response::Rejected(
+                    "Could not save this message on the phone.".into(),
+                ))
+            } else {
+                request(client, message).await
+            };
             let _ = weak.update_in(cx, |screen, window, cx| {
                 if screen.machine_id() != Some(session.machine) {
                     return;
