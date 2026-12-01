@@ -1,5 +1,19 @@
+use std::rc::Rc;
+
 use crate::{
-    app::{FarcasterApp, ui::theme::theme, views::transcript::tool_changes},
+    app::{
+        FarcasterApp,
+        ui::{
+            assets::AppIcon,
+            grid,
+            primitives::{
+                AppIconSize, AppTooltip as _, activates_button, app_icon, icon_control,
+                on_press_control,
+            },
+            theme::theme,
+        },
+        views::transcript::tool_changes,
+    },
     reviews::Review,
 };
 use gpui::{
@@ -8,7 +22,6 @@ use gpui::{
 };
 
 use super::review_artifact::Artifact;
-use crate::app::ui::primitives::AppTooltip as _;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render(
@@ -30,7 +43,7 @@ pub(super) fn render(
     let open_entity = entity.clone();
     div()
         .w_full()
-        .px(crate::app::ui::grid::transcript_inset())
+        .px(grid::transcript_inset())
         .py(theme().space.xs)
         .font_family(UI_FONT_FAMILY)
         .text_size(theme().type_scale.body_small * font_scale)
@@ -129,7 +142,7 @@ fn review_header(
     expanded: bool,
     toggle: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     open: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
+) -> gpui::Div {
     let modifier = if cfg!(target_os = "macos") {
         "Option"
     } else {
@@ -137,38 +150,69 @@ fn review_header(
     };
     let action = if expanded { "hide" } else { "show" };
     let label = format!("Open review: {title} · {modifier}-click to {action} locations");
-    tool_changes::activation_row(
-        format!("review-header-{key}"),
-        label.clone(),
-        move |alt, window, cx| {
-            if alt {
-                toggle(window, cx);
-            } else {
-                open(window, cx);
-            }
-        },
-    )
-    .app_tooltip(label)
-    .aria_expanded(expanded)
-    .debug_selector(move || format!("review-header-{key}"))
-    .gap(theme().space.sm)
-    .child(
-        div()
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .text_color(theme().colors.code)
-            .underline()
-            .child(title),
-    )
-    .child(
-        div()
-            .flex_none()
-            .text_color(theme().colors.muted)
-            .child(format!(
-                "{count} {}",
-                if count == 1 { "location" } else { "locations" }
-            )),
+    let (caret, disclosure_label) = if expanded {
+        (AppIcon::CaretDown, format!("Hide locations for {title}"))
+    } else {
+        (AppIcon::CaretRight, format!("Show locations for {title}"))
+    };
+    let toggle = Rc::new(toggle);
+    let click_disclosure = Rc::clone(&toggle);
+    let key_disclosure = Rc::clone(&toggle);
+    let disclosure = icon_control(("review-disclosure", key), disclosure_label)
+        .aria_expanded(expanded)
+        .text_color(theme().colors.muted)
+        .hover(|button| {
+            button
+                .bg(theme().colors.highlight)
+                .text_color(theme().colors.text)
+        })
+        .debug_selector(move || format!("review-disclosure-{key}"))
+        .child(app_icon(caret, AppIconSize::Inline));
+    let disclosure = on_press_control(disclosure, move |window, cx| {
+        cx.stop_propagation();
+        click_disclosure(window, cx);
+    })
+    .on_key_down(move |event, window, cx| {
+        if activates_button(event) {
+            cx.stop_propagation();
+            key_disclosure(window, cx);
+        }
+    });
+
+    grid::row().child(disclosure).child(
+        tool_changes::activation_row(
+            format!("review-header-{key}"),
+            label.clone(),
+            move |alt, window, cx| {
+                if alt {
+                    toggle(window, cx);
+                } else {
+                    open(window, cx);
+                }
+            },
+        )
+        .app_tooltip(label)
+        .debug_selector(move || format!("review-header-{key}"))
+        .flex_1()
+        .gap(theme().space.sm)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(theme().colors.code)
+                .underline()
+                .child(title),
+        )
+        .child(
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_color(theme().colors.muted)
+                .child(format!(
+                    "{count} {}",
+                    if count == 1 { "location" } else { "locations" }
+                )),
+        ),
     )
 }
 

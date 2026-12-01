@@ -1,7 +1,7 @@
 use super::*;
 
 #[gpui::test]
-fn header_opens_by_default_and_alt_click_only_toggles_locations(cx: &mut gpui::TestAppContext) {
+fn disclosure_toggles_locations_and_title_opens_review(cx: &mut gpui::TestAppContext) {
     use gpui::{FocusHandle, InteractiveElement as _, Modifiers, Render, point, px};
     use std::{cell::Cell, rc::Rc};
 
@@ -50,24 +50,43 @@ fn header_opens_by_default_and_alt_click_only_toggles_locations(cx: &mut gpui::T
         }
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
+    let disclosure = cx
+        .debug_bounds("review-disclosure-7")
+        .expect("review disclosure bounds")
+        .center();
     let header = cx
         .debug_bounds("review-header-7")
         .expect("review header bounds");
-    let target = point(header.right() - px(5.0), header.center().y);
-    cx.simulate_click(target, Default::default());
+    let title = point(header.origin.x + px(5.0), header.center().y);
+
+    cx.simulate_click(disclosure, Default::default());
+    assert!(expanded.get());
+    assert_eq!(opened.get(), 0);
+    cx.simulate_click(disclosure, Default::default());
+    assert!(!expanded.get());
+    assert_eq!(opened.get(), 0);
+
+    cx.simulate_click(title, Default::default());
     assert!(!expanded.get());
     assert_eq!(opened.get(), 1);
     let alt = Modifiers {
         alt: true,
         ..Default::default()
     };
-    cx.simulate_click(target, alt);
+    cx.simulate_click(title, alt);
     assert!(expanded.get());
     assert_eq!(opened.get(), 1);
-    cx.simulate_click(target, Default::default());
+    cx.simulate_click(title, Default::default());
     assert!(expanded.get());
     assert_eq!(opened.get(), 2);
-    cx.simulate_click(target, alt);
+    cx.simulate_click(title, alt);
+    assert!(!expanded.get());
+    assert_eq!(opened.get(), 2);
+
+    cx.simulate_keystrokes("tab enter");
+    assert!(expanded.get());
+    assert_eq!(opened.get(), 2);
+    cx.simulate_keystrokes("space");
     assert!(!expanded.get());
     assert_eq!(opened.get(), 2);
     cx.simulate_keystrokes("tab enter");
