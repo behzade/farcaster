@@ -238,6 +238,7 @@ impl RuntimeOwner {
                 self.settle_deferred_prompt();
                 self.send(SessionCommand::LoadState);
             }
+            self.maybe_send_pending_session_controls();
         }
         if operation == SessionOperation::SelectServiceTier {
             self.pending_session_controls.tier_response(&response);

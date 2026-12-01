@@ -244,6 +244,82 @@ fn pending_controls_coalesce_and_apply_model_before_effort() {
 }
 
 #[test]
+fn live_model_switch_reapplies_the_supported_effort_after_acknowledgement() {
+    let mut owner = stopped_session_owner(Backend::Pi, false);
+    owner.process_command.access_mode = HarnessAccessMode::Auto;
+    owner.snapshot.session.as_mut().unwrap().thinking_level = Some("high".into());
+    owner.process = Some(Box::new(AckTransport));
+    owner.startup_state_loaded = true;
+    owner.startup_history_loaded = true;
+    let model = owner.snapshot.models[1].clone();
+    owner.set_model(model.clone());
+    assert_eq!(
+        owner.pending_session_controls.sent_model,
+        Some((model.provider.clone(), model.id.clone())),
+        "{}",
+        owner.snapshot.status
+    );
+    assert_eq!(
+        owner.pending_session_controls.thinking,
+        Some(Some("high".into()))
+    );
+    assert!(owner.pending_session_controls.sent_thinking.is_none());
+    owner.apply_response(crate::agents::SessionResponse::success(
+        Some("refresh".into()),
+        crate::agents::SessionResponsePayload::SelectModel(model),
+    ));
+    assert_eq!(
+        owner.pending_session_controls.sent_thinking,
+        Some(Some("high".into()))
+    );
+}
+
+#[test]
+fn resumed_pi_effort_waits_for_model_acknowledgement() {
+    for accepted in [true, false] {
+        let mut owner = stopped_session_owner(Backend::Pi, false);
+        let model = owner.snapshot.models[0].clone();
+        owner
+            .pending_session_controls
+            .restore_selection(Some(&model), Some("high"));
+        owner.process = Some(Box::new(AckTransport));
+        owner.startup_state_loaded = true;
+        owner.startup_history_loaded = true;
+        owner.maybe_send_pending_session_controls();
+
+        // Other startup responses can arrive while Pi is still selecting the model.
+        owner.maybe_send_pending_session_controls();
+        assert_eq!(
+            owner.pending_session_controls.thinking,
+            Some(Some("high".into()))
+        );
+        assert!(owner.pending_session_controls.sent_thinking.is_none());
+        owner.set_thinking("low".into());
+        assert!(owner.pending_session_controls.sent_thinking.is_none());
+
+        let id = Some("refresh".into());
+        let reply = if accepted {
+            crate::agents::SessionResponse::success(
+                id,
+                crate::agents::SessionResponsePayload::SelectModel(model),
+            )
+        } else {
+            crate::agents::SessionResponse::failure(
+                id,
+                SessionOperation::SelectModel,
+                "unavailable".into(),
+            )
+        };
+        owner.apply_response(reply);
+        assert!(owner.pending_session_controls.thinking.is_none());
+        assert_eq!(
+            owner.pending_session_controls.sent_thinking,
+            accepted.then(|| Some("low".into()))
+        );
+    }
+}
+
+#[test]
 fn launch_only_tier_does_not_queue_a_second_live_change() {
     let mut pending = PendingSessionControls::default();
     pending.set(SessionControl::Model("openai".into(), "gpt-6-sol".into()));

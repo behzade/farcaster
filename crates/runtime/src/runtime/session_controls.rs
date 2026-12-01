@@ -156,6 +156,10 @@ impl PendingSessionControls {
         if let Some(id) = &response.id {
             self.model_requests.remove(id);
         }
+        // An effort queued for a rejected model must not be sent to the old model.
+        if response.result.is_err() && !self.model_pending() {
+            self.thinking = None;
+        }
         self.model_error = response
             .result
             .as_ref()
@@ -307,6 +311,17 @@ impl RuntimeOwner {
             );
             return;
         }
+        let controls = &self.pending_session_controls;
+        let effort = if controls.thinking_pending() {
+            controls
+                .thinking
+                .as_ref()
+                .or(controls.sent_thinking.as_ref())
+                .and_then(Option::as_deref)
+        } else {
+            self.snapshot.session_identity().effort
+        };
+        let replacement_effort = super::session_identity::effort_for_model(&model, effort);
         if self.process.is_some() {
             let mode_change = selected_mode.filter(|mode| *mode != current).or_else(|| {
                 if available.contains(&current) {
@@ -319,10 +334,6 @@ impl RuntimeOwner {
                 }
             });
             if let Some(mode) = mode_change {
-                let replacement_effort = super::session_identity::replacement_effort(
-                    &model,
-                    self.snapshot.session_identity().effort,
-                );
                 if !self.remember_requested_model(&model, replacement_effort.as_deref()) {
                     return;
                 }
@@ -364,10 +375,6 @@ impl RuntimeOwner {
             };
             self.process_command.access_mode = mode;
         }
-        let replacement_effort = super::session_identity::replacement_effort(
-            &model,
-            self.snapshot.session_identity().effort,
-        );
         let control = SessionControl::Model(model.provider.clone(), model.id.clone());
         if !self.remember_requested_model(&model, replacement_effort.as_deref()) {
             return;
@@ -619,7 +626,7 @@ impl RuntimeOwner {
         }
         if !self.snapshot.history_preview && self.process.is_some() {
             if let Some(control) = self.pending_session_controls.replace_if_pending(control) {
-                self.send(control.into_request());
+                self.dispatch_session_control(control);
             }
             return;
         }
@@ -662,8 +669,21 @@ impl RuntimeOwner {
                 break;
             }
             if control.supported_by(self.harness) {
-                self.send(control.into_request());
+                self.dispatch_session_control(control);
             }
+        }
+    }
+
+    fn dispatch_session_control(&mut self, control: SessionControl) {
+        // Selecting a model can reset its reasoning level before the backend acknowledges it.
+        if matches!(
+            control,
+            SessionControl::Model(..) | SessionControl::Thinking(_)
+        ) && !self.pending_session_controls.model_requests.is_empty()
+        {
+            self.pending_session_controls.set(control);
+        } else {
+            self.send(control.into_request());
         }
     }
 

@@ -13,11 +13,14 @@ pub struct SessionIdentity<'a> {
     pub effort: Option<&'a str>,
 }
 
-pub(super) fn replacement_effort(model: &Model, current: Option<&str>) -> Option<String> {
+pub(super) fn effort_for_model(model: &Model, current: Option<&str>) -> Option<String> {
     let current = current?;
     let efforts = model.efforts.as_deref()?;
-    if efforts.iter().any(|effort| effort == current) {
+    if !model.reasoning {
         return None;
+    }
+    if efforts.iter().any(|effort| effort == current) {
+        return Some(current.to_owned());
     }
     let current_rank = effort_rank(current);
     efforts
@@ -377,8 +380,11 @@ impl HarnessConfigurationStore {
             .identities
             .entry((harness, profile_id.map(str::to_owned)))
             .or_default();
-        let replacement = replacement_effort(&model, identity.effort.as_deref());
-        let changed = identity.model.as_ref() != Some(&model) || replacement.is_some();
+        let replacement = effort_for_model(&model, identity.effort.as_deref());
+        let changed = identity.model.as_ref() != Some(&model)
+            || replacement
+                .as_ref()
+                .is_some_and(|level| Some(level) != identity.effort.as_ref());
         identity.model = Some(model);
         if let Some(effort) = replacement {
             identity.effort = Some(effort);

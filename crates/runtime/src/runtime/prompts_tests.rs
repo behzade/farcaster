@@ -903,9 +903,6 @@ fn resumed_followup_waits_for_saved_selection_acknowledgements() -> Result<(), S
                 provider: model.provider.clone(),
                 model_id: model.id.clone()
             },
-            SessionCommand::SelectReasoning {
-                level: "high".into()
-            },
             SessionCommand::SelectServiceTier {
                 tier: "fast".into()
             },
@@ -913,10 +910,18 @@ fn resumed_followup_waits_for_saved_selection_acknowledgements() -> Result<(), S
     );
     for (id, payload) in [
         ("held-1", SessionResponsePayload::SelectModel(model)),
-        ("held-2", SessionResponsePayload::SelectReasoning),
-        ("held-3", SessionResponsePayload::SelectServiceTier),
+        ("held-2", SessionResponsePayload::SelectServiceTier),
+        ("held-3", SessionResponsePayload::SelectReasoning),
     ] {
         owner.apply_response(SessionResponse::success(Some(id.into()), payload));
+        if id == "held-1" {
+            assert_eq!(
+                commands.borrow()[2],
+                SessionCommand::SelectReasoning {
+                    level: "high".into()
+                }
+            );
+        }
         owner.maybe_send_deferred_prompt();
         assert_eq!(
             commands
