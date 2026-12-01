@@ -720,7 +720,8 @@ pub fn submission_key(id: [u8; 16]) -> String {
 
 pub struct Client {
     endpoint: iroh::Endpoint,
-    connection: Connection,
+    machine: DeviceId,
+    connection: tokio::sync::Mutex<Connection>,
     address: SocketAddrV4,
 }
 
@@ -750,7 +751,8 @@ impl Client {
         };
         Ok(Self {
             endpoint,
-            connection,
+            machine: connection.remote_id(),
+            connection: tokio::sync::Mutex::new(connection),
             address,
         })
     }
@@ -760,7 +762,43 @@ impl Client {
     }
 
     pub fn machine(&self) -> DeviceId {
-        self.connection.remote_id()
+        self.machine
+    }
+
+    async fn reconnect(&self) -> Result<Connection, Error> {
+        let target = EndpointAddr::new(self.machine).with_ip_addr(self.address.into());
+        timeout(IO_TIMEOUT, self.endpoint.connect(target, ALPN))
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Connection)
+    }
+
+    async fn request_stream(
+        &self,
+        stop: bool,
+    ) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), Error> {
+        // Stop must be able to interrupt a prompt awaiting its receipt.
+        if stop {
+            return self
+                .reconnect()
+                .await?
+                .open_bi()
+                .await
+                .map_err(|_| Error::Connection);
+        }
+        let previous = self.connection.lock().await.clone();
+        if let Ok(stream) = previous.open_bi().await {
+            return Ok(stream);
+        }
+        // The peer releases idle connections. Replace the closed connection
+        // before writing any request bytes, sharing one reconnect across callers.
+        let mut current = self.connection.lock().await;
+        if current.stable_id() == previous.stable_id() {
+            *current = self.reconnect().await?;
+        }
+        let connection = current.clone();
+        drop(current);
+        connection.open_bi().await.map_err(|_| Error::Connection)
     }
 
     pub async fn request(&self, request: RemoteRequest) -> Result<RemoteResponse, Error> {
@@ -773,25 +811,13 @@ impl Client {
             REQUEST_TIMEOUT
         };
         timeout(deadline, async {
-            // A prompt receipt can block the normal connection. Stop must be able
-            // to interrupt that submission on the same authenticated peer.
-            let control;
-            let connection = if matches!(&request, Request::Stop { .. }) {
-                let target = EndpointAddr::new(machine).with_ip_addr(self.address.into());
-                control = timeout(IO_TIMEOUT, self.endpoint.connect(target, ALPN))
-                    .await
-                    .map_err(|_| Error::Timeout)?
-                    .map_err(|_| Error::Connection)?;
-                &control
-            } else {
-                &self.connection
-            };
             let bytes = serde_json::to_vec(&request).map_err(|_| Error::Protocol)?;
             if bytes.len() > request.wire_limit() {
                 return Err(Error::Protocol);
             }
-            let (mut send, mut receive) =
-                connection.open_bi().await.map_err(|_| Error::Connection)?;
+            let (mut send, mut receive) = self
+                .request_stream(matches!(&request, Request::Stop { .. }))
+                .await?;
             send.write_all(&bytes)
                 .await
                 .map_err(|_| Error::Connection)?;

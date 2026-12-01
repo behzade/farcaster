@@ -721,3 +721,54 @@ fn pending_question_arrival_and_dismissal_change_an_unchanged_transcripts_revisi
         Response::Transcript { .. }
     ));
 }
+
+#[tokio::test]
+async fn first_submission_after_an_idle_close_reconnects_once_for_concurrent_requests() {
+    let identity = DeviceKey::generate();
+    let host = identity.public();
+    let phone = DeviceKey::generate();
+    let allowed = phone.public();
+    let (ready, address) = tokio::sync::oneshot::channel();
+    let (receipts, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(serve(
+        identity,
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+        move |addr| {
+            ready.send(addr).unwrap();
+        },
+        move |id| id == allowed,
+        move |_, message| {
+            let receipts = receipts.clone();
+            async move {
+                match message {
+                    Request::StartChat { id, .. } => {
+                        receipts.send(id).unwrap();
+                        Response::Submitted
+                    }
+                    _ => panic!("unexpected request"),
+                }
+            }
+        },
+    ));
+    let peer = Peer::new(host, address.await.unwrap()).unwrap();
+    let client = Client::connect(phone, &peer).await.unwrap();
+    let send = |id| {
+        client.request(RemoteRequest::StartChat {
+            from: MachineSessionId::new(host, -1),
+            id: [id; 16],
+            text: "once".into(),
+        })
+    };
+    let _ = send(1).await.unwrap();
+    client.connection.lock().await.close(0u32.into(), b"idle");
+    let (second, third) = tokio::join!(send(2), send(3));
+    assert!(matches!(second, Ok(RemoteResponse::Submitted)));
+    assert!(matches!(third, Ok(RemoteResponse::Submitted)));
+    let mut ids = Vec::new();
+    while let Ok(id) = received.try_recv() {
+        ids.push(id[0]);
+    }
+    ids.sort();
+    assert_eq!(ids, [1, 2, 3]);
+    server.abort();
+}
