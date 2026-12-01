@@ -1,22 +1,29 @@
 use std::{sync::Arc, time::Duration};
 
 use super::{Overlay, SessionScreen, remote::request};
-use crate::views::checkout_diff::CheckoutDiff;
+use crate::views::{
+    assets::{MONO_FONT_FAMILY, MobileIcon, icon},
+    checkout_diff::CheckoutDiff,
+    header::git_branch_icon,
+    theme::Colors,
+};
 use farcaster_pairing::sessions::{
     CHECKOUT_PAGE_SIZE, CheckoutFile, CheckoutPage, CheckoutQuery, RemoteRequest as Request,
     RemoteResponse as Response,
 };
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, BackGesturePhase, Context, Edges, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    px,
+    Animation, AnimationExt as _, AnyElement, BackGesturePhase, Context, Div, Edges, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rgba, Role, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Task, Transformation, Window, div, percentage,
+    px, svg,
 };
 
 #[derive(Default)]
 pub(super) struct Checkout {
     task: Option<Task<()>>,
     page: Option<CheckoutPage>,
+    offset: usize,
     file: Option<CheckoutFile>,
     patch: Option<Arc<CheckoutDiff>>,
     error: Option<String>,
@@ -68,13 +75,7 @@ impl SessionScreen {
         match self.overlay {
             Overlay::CheckoutDiff => {
                 self.overlay = Overlay::Checkout;
-                let offset = self
-                    .remote
-                    .checkout
-                    .page
-                    .as_ref()
-                    .map_or(0, |page| page.offset);
-                self.refresh_checkout(offset, cx);
+                self.refresh_checkout(self.remote.checkout.offset, cx);
             }
             Overlay::Checkout => {
                 self.overlay = Overlay::None;
@@ -87,9 +88,11 @@ impl SessionScreen {
     }
 
     pub(super) fn refresh_checkout(&mut self, offset: usize, cx: &mut Context<Self>) {
-        self.remote.checkout.file = None;
-        self.remote.checkout.patch = None;
-        self.remote.checkout.error = None;
+        let state = &mut self.remote.checkout;
+        state.offset = offset;
+        state.file = None;
+        state.patch = None;
+        state.error = None;
         let (Some(client), Some(session)) =
             (self.remote.client.clone(), self.remote.selected.as_ref())
         else {
@@ -98,6 +101,7 @@ impl SessionScreen {
         let selected = session.id;
         let session = session.submission_target();
         self.remote.checkout.task = Some(cx.spawn(async move |weak, cx| {
+            let mut offset = offset;
             loop {
                 let result = request(
                     client.clone(),
@@ -107,14 +111,15 @@ impl SessionScreen {
                     },
                 )
                 .await;
-                let again = weak
+                let next_offset = weak
                     .update(cx, |this, cx| {
                         if this.remote_selected_key() != Some(selected) {
-                            return false;
+                            return None;
                         }
                         let state = &mut this.remote.checkout;
                         match result {
                             Ok(Response::CheckoutFiles(page)) => {
+                                state.offset = page.offset;
                                 state.page = Some(page);
                                 state.error = None;
                             }
@@ -124,12 +129,14 @@ impl SessionScreen {
                             }
                         }
                         cx.notify();
-                        state.error.is_none()
+                        state.page.as_ref().map(|page| page.offset)
                     })
-                    .unwrap_or(false);
-                if !again {
+                    .ok()
+                    .flatten();
+                let Some(next_offset) = next_offset else {
                     break;
-                }
+                };
+                offset = next_offset;
                 cx.background_executor()
                     .timer(Duration::from_secs(30))
                     .await;
@@ -175,9 +182,6 @@ impl SessionScreen {
                         if truncated {
                             patch.push_str("\n… Diff preview truncated.");
                         }
-                        if patch.is_empty() {
-                            patch = "No text diff for this change.".into();
-                        }
                         this.remote.checkout.patch = Some(Arc::new(CheckoutDiff::new(&patch)));
                     }
                     other => this.remote.checkout.error = Some(unavailable(other)),
@@ -188,95 +192,19 @@ impl SessionScreen {
         cx.notify();
     }
 
+    fn retry_checkout(&mut self, cx: &mut Context<Self>) {
+        if !self.remote.connected() {
+            self.connect_paired(cx);
+        } else if let Some(file) = self.remote.checkout.file.clone() {
+            self.open_checkout_diff(file, cx);
+        } else {
+            self.refresh_checkout(self.remote.checkout.offset, cx);
+        }
+    }
+
     pub(super) fn render_checkout(&self, insets: Edges<Pixels>, cx: &Context<Self>) -> AnyElement {
         let colors = self.theme.colors;
-        let state = &self.remote.checkout;
         let diff = self.overlay == Overlay::CheckoutDiff;
-        let label = state
-            .file
-            .as_ref()
-            .map_or_else(|| self.checkout_label(), |file| file.path.clone());
-        let mut body = div()
-            .id(if diff {
-                "checkout-diff-body"
-            } else {
-                "checkout-files-body"
-            })
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(14.))
-            .py(px(8.))
-            .text_size(px(14.));
-        if !self.remote.connected() {
-            body = body.child("Desktop is offline.");
-        } else if let Some(error) = &state.error {
-            body = body.child(error.clone());
-        } else if diff {
-            if let Some(patch) = &state.patch {
-                body = body
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .child(patch.render(colors));
-            } else {
-                body = body.child("Loading diff…");
-            }
-        } else if let Some(page) = &state.page {
-            if page.files.is_empty() {
-                body = body.child("Working copy is clean.");
-            }
-            for (i, file) in page.files.iter().enumerate() {
-                let file = file.clone();
-                body = body.child(
-                    div()
-                        .id(("checkout-file", i))
-                        .min_h(px(48.))
-                        .py(px(6.))
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                        .border_b_1()
-                        .border_color(colors.border)
-                        .child(file.path.clone())
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(colors.muted)
-                                .child(file.status.clone()),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_checkout_diff(file.clone(), cx)
-                        })),
-                );
-            }
-            for (show, text, offset) in [
-                (
-                    page.offset > 0,
-                    "Previous files",
-                    page.offset.saturating_sub(CHECKOUT_PAGE_SIZE),
-                ),
-                (page.more, "More files", page.offset + page.files.len()),
-            ] {
-                if show {
-                    body =
-                        body.child(
-                            div()
-                                .id(text)
-                                .h(px(44.))
-                                .flex()
-                                .items_center()
-                                .text_color(colors.link)
-                                .child(text)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.refresh_checkout(offset, cx)
-                                })),
-                        );
-                }
-            }
-        } else {
-            body = body.child("Loading changes…");
-        }
         div()
             .id("checkout-screen")
             .absolute()
@@ -298,19 +226,41 @@ impl SessionScreen {
             )
             .child(
                 div()
-                    .px(px(14.))
+                    .flex_none()
+                    .min_h(px(52.))
+                    .px(px(8.))
                     .bg(colors.composer)
+                    .border_b_1()
+                    .border_color(colors.border.alpha(0.35))
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
                             .id("checkout-back")
-                            .h(px(44.))
+                            .min_h(px(44.))
+                            .px(px(10.))
+                            .rounded(px(8.))
                             .flex()
                             .items_center()
-                            .text_color(colors.link)
-                            .child(if diff { "‹ Changes" } else { "‹ Chat" })
+                            .gap(px(7.))
+                            .text_color(colors.text)
+                            .role(Role::Button)
+                            .aria_label(if diff {
+                                "Back to changes"
+                            } else {
+                                "Back to chat"
+                            })
+                            .active(|button| button.bg(colors.highlight))
+                            .child(
+                                svg()
+                                    .data(include_bytes!(
+                                        "../../../assets/phosphor-icons/arrow-left.svg"
+                                    ))
+                                    .size(px(17.))
+                                    .text_color(colors.text),
+                            )
+                            .child(if diff { "Changes" } else { "Chat" })
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.close_overlays(window, cx)),
                             ),
@@ -319,25 +269,364 @@ impl SessionScreen {
                         bar.child(
                             div()
                                 .id("checkout-refresh")
-                                .h(px(44.))
+                                .size(px(44.))
+                                .rounded(px(8.))
                                 .flex()
                                 .items_center()
-                                .text_color(colors.link)
-                                .child("Refresh")
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.refresh_checkout(0, cx)),
-                                ),
+                                .justify_center()
+                                .role(Role::Button)
+                                .aria_label("Refresh changes")
+                                .active(|button| button.bg(colors.highlight))
+                                .child(
+                                    svg()
+                                        .data(include_bytes!(
+                                            "../../../assets/phosphor-icons/arrow-clockwise.svg"
+                                        ))
+                                        .size(px(17.))
+                                        .text_color(colors.text),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.retry_checkout(cx))),
                         )
                     }),
             )
-            .child(
-                div()
-                    .px(px(14.))
-                    .py(px(8.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label),
-            )
-            .child(body)
+            .children(self.render_checkout_subheader(diff))
+            .child(self.render_checkout_body(diff, cx))
             .into_any_element()
     }
+
+    fn render_checkout_subheader(&self, diff: bool) -> Option<Div> {
+        let colors = self.theme.colors;
+        let state = &self.remote.checkout;
+        let bar = div()
+            .flex_none()
+            .px(px(14.))
+            .py(px(10.))
+            .border_b_1()
+            .border_color(colors.border.alpha(0.25))
+            .flex()
+            .items_center()
+            .gap(px(8.));
+        if diff {
+            let file = state.file.as_ref()?;
+            Some(
+                bar.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_ellipsis_start()
+                        .font_family(MONO_FONT_FAMILY)
+                        .text_size(px(13.))
+                        .child(file.path.clone()),
+                )
+                .child(status_badge(&file.status, colors)),
+            )
+        } else {
+            let page = state.page.as_ref()?;
+            let unit = if page.file_count == 1 {
+                "file"
+            } else {
+                "files"
+            };
+            Some(
+                bar.child(git_branch_icon(px(16.), colors.muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(page.branch.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded_full()
+                            .bg(colors.surface)
+                            .text_size(px(12.))
+                            .text_color(colors.muted)
+                            .child(format!("{} {unit}", page.file_count)),
+                    ),
+            )
+        }
+    }
+
+    fn render_checkout_body(&self, diff: bool, cx: &Context<Self>) -> AnyElement {
+        let colors = self.theme.colors;
+        let state = &self.remote.checkout;
+        let (symbol, message, retry) = if self.remote.connecting {
+            (MobileIcon::SpinnerGap, "Connecting to desktop…", false)
+        } else if !self.remote.connected() {
+            (MobileIcon::WarningCircle, "Desktop is offline.", true)
+        } else if let Some(error) = &state.error {
+            (MobileIcon::WarningCircle, error.as_str(), true)
+        } else if diff {
+            match &state.patch {
+                Some(patch) if !patch.is_empty() => {
+                    return div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(patch.render(colors))
+                        .into_any_element();
+                }
+                Some(_) => (MobileIcon::Info, "No text diff for this change.", false),
+                None => (MobileIcon::SpinnerGap, "Loading diff…", false),
+            }
+        } else {
+            match state
+                .page
+                .as_ref()
+                .filter(|page| page.offset == state.offset)
+            {
+                Some(page) if !page.files.is_empty() => {
+                    return self.render_checkout_files(page, cx);
+                }
+                Some(_) => (MobileIcon::CheckCircle, "Working copy is clean.", false),
+                None => (MobileIcon::SpinnerGap, "Loading changes…", false),
+            }
+        };
+        let icon_color = match symbol {
+            MobileIcon::CheckCircle => colors.success,
+            MobileIcon::WarningCircle => colors.warning,
+            _ => colors.muted,
+        };
+        let glyph = icon(symbol, px(26.));
+        let glyph = if symbol == MobileIcon::SpinnerGap {
+            glyph
+                .with_animation(
+                    "checkout-loading",
+                    Animation::new(Duration::from_millis(800)).repeat(),
+                    |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
+                )
+                .into_any_element()
+        } else {
+            glyph.into_any_element()
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .px(px(20.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .child(div().text_color(icon_color).child(glyph))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(colors.text)
+                    .text_center()
+                    .child(message.to_owned()),
+            )
+            .when(retry, |state| {
+                state.child(
+                    checkout_surface_button("checkout-retry", "Retry", colors)
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_checkout(cx))),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_checkout_files(&self, page: &CheckoutPage, cx: &Context<Self>) -> AnyElement {
+        let colors = self.theme.colors;
+        let rows = page.files.iter().enumerate().map(|(i, file)| {
+            let (directory, filename) = file.path.rsplit_once('/').unzip();
+            let name = filename.unwrap_or(&file.path).to_owned();
+            let (kind, layer) = file.status.split_once(" · ").unzip();
+            let kind = kind.unwrap_or(&file.status);
+            let file = file.clone();
+            div()
+                .id(("checkout-file", i))
+                .min_h(px(52.))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(8.))
+                .bg(colors.panel)
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .role(Role::Button)
+                .aria_label(format!("{} · {}", file.path, file.status))
+                .active(|row| row.bg(colors.highlight))
+                .child(status_glyph_badge(kind, colors))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .when(directory.is_some() || layer.is_some(), |path| {
+                            path.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .text_size(px(12.))
+                                    .text_color(colors.muted)
+                                    .when_some(directory, |caption, directory| {
+                                        caption.child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_ellipsis_start()
+                                                .child(format!("{directory}/")),
+                                        )
+                                    })
+                                    .when_some(layer, |caption, layer| {
+                                        let label = if directory.is_some() {
+                                            format!("· {layer}")
+                                        } else {
+                                            layer.to_owned()
+                                        };
+                                        caption.child(
+                                            div()
+                                                .flex_none()
+                                                .max_w(px(96.))
+                                                .truncate()
+                                                .child(label),
+                                        )
+                                    }),
+                            )
+                        })
+                        .child(
+                            div()
+                                .truncate()
+                                .text_ellipsis_middle()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.text)
+                                .child(name),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(colors.subtle)
+                        .child(icon(MobileIcon::CaretRight, px(14.))),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_checkout_diff(file.clone(), cx);
+                }))
+        });
+        let pages = [
+            (
+                page.offset > 0,
+                "checkout-previous",
+                "Previous files",
+                page.offset.saturating_sub(CHECKOUT_PAGE_SIZE),
+            ),
+            (
+                page.more,
+                "checkout-more",
+                "More files",
+                page.offset + page.files.len(),
+            ),
+        ];
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("checkout-files-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .children(rows),
+            )
+            .when(page.offset > 0 || page.more, |body| {
+                body.child(
+                    div()
+                        .flex_none()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .border_t_1()
+                        .border_color(colors.border.alpha(0.25))
+                        .flex()
+                        .gap(px(8.))
+                        .children(pages.into_iter().filter(|(show, ..)| *show).map(
+                            |(_, id, label, offset)| {
+                                checkout_surface_button(id, label, colors)
+                                    .flex_1()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.refresh_checkout(offset, cx);
+                                    }))
+                            },
+                        )),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+fn status_color(kind: &str, colors: Colors) -> Rgba {
+    match kind {
+        "A" | "?" => colors.success,
+        "D" => colors.error,
+        "M" | "R" => colors.warning,
+        _ => colors.muted,
+    }
+}
+
+fn status_glyph_badge(kind: &str, colors: Colors) -> Div {
+    let color = status_color(kind, colors);
+    div()
+        .size(px(26.))
+        .flex_none()
+        .rounded(px(7.))
+        .bg(color.alpha(0.12))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(MONO_FONT_FAMILY)
+        .text_size(px(12.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(color)
+        .child(div().min_w_0().truncate().child(kind.to_owned()))
+}
+
+fn status_badge(status: &str, colors: Colors) -> Div {
+    let kind = status.split_once(" · ").map_or(status, |(kind, _)| kind);
+    let color = status_color(kind, colors);
+    div()
+        .max_w(px(112.))
+        .px(px(7.))
+        .py(px(3.))
+        .rounded_full()
+        .bg(color.alpha(0.12))
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color)
+        .truncate()
+        .child(status.to_owned())
+}
+
+fn checkout_surface_button(id: &'static str, label: &'static str, colors: Colors) -> Stateful<Div> {
+    div()
+        .id(id)
+        .min_h(px(44.))
+        .px(px(12.))
+        .rounded(px(8.))
+        .bg(colors.surface)
+        .border_1()
+        .border_color(colors.border.alpha(0.5))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(14.))
+        .text_color(colors.text)
+        .role(Role::Button)
+        .aria_label(label)
+        .active(|button| button.bg(colors.highlight))
+        .child(label)
 }
