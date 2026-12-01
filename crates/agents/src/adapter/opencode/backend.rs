@@ -85,7 +85,7 @@ impl BackendAdapter for OpenCodeAdapter {
         project: &Path,
     ) -> Result<ConfigurationCatalog, String> {
         let command = super::super::configuration_launch(config, Backend::OpenCode)?;
-        super::load_configuration(&command, project).and_then(super::super::configuration_catalog)
+        super::load_configuration(&command, project)
     }
     fn steering_boundary(&self, _config: &crate::AgentLaunchConfig) -> SteeringBoundary {
         SteeringBoundary::Held

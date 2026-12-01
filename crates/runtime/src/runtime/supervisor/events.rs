@@ -206,6 +206,7 @@ impl Supervisor {
                         snapshot.profile_id.clone(),
                         snapshot.project.clone(),
                         crate::agents::ConfigurationCatalog {
+                            default_model: None,
                             models: snapshot.models.clone(),
                             efforts: snapshot.thinking_levels.clone(),
                             sandbox_adapter: snapshot.sandbox_adapter.clone(),

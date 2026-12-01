@@ -1003,6 +1003,7 @@ fn worker_model_selection_uses_installed_harnesses_and_project_catalogs() {
         profile_id: None,
         project: project.into(),
         catalog: crate::agents::ConfigurationCatalog {
+            default_model: None,
             models: vec![crate::protocol::Model {
                 id: "gpt-5.6-luna".into(),
                 name: "Luna".into(),
@@ -1125,6 +1126,7 @@ fn auto_parent_can_route_to_pi_when_its_sandbox_adapter_is_configured() {
         profile_id: None,
         project: project.into(),
         catalog: crate::agents::ConfigurationCatalog {
+            default_model: None,
             models: vec![crate::protocol::Model {
                 id: "model".into(),
                 name: "Model".into(),

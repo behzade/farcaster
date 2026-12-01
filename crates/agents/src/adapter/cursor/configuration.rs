@@ -222,7 +222,16 @@ pub(super) fn catalog(raw: &[Value]) -> Result<crate::ConfigurationCatalog, Stri
     let selected = models
         .first()
         .ok_or("Cursor SDK returned no usable models")?;
-    super::super::configuration_catalog(metadata(&models, selected))
+    let mut catalog = super::super::configuration_catalog(metadata(&models, selected))?;
+    catalog.default_model = Some(crate::CatalogDefault {
+        provider: crate::Backend::Cursor.as_str().into(),
+        model: selected.id.clone(),
+        effort: selected
+            .effort_parameter
+            .as_deref()
+            .and_then(|key| selected.parameter(key)),
+    });
+    Ok(catalog)
 }
 
 #[cfg(test)]

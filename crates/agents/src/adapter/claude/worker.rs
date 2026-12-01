@@ -214,6 +214,15 @@ fn initialize(
         modes.insert(0, json!({"id":permission_mode(access),"name":name}));
     }
     Ok(MainSessionMetadata {
+        default_model: response
+            .models
+            .iter()
+            .find(|m| m.value == "default")
+            .map(|m| crate::CatalogDefault {
+                provider: BACKEND.into(),
+                model: m.value.clone(),
+                effort: None,
+            }),
         account: super::accounts::identity(
             &serde_json::to_value(response.account).expect("SDK account serializes"),
             "anthropic",

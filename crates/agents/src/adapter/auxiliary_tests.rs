@@ -53,6 +53,7 @@ fn pi_title_command_is_isolated_from_session_transport() {
 #[test]
 fn pi_prefers_a_cheap_model_from_the_active_provider() {
     let catalog = ConfigurationCatalog {
+        default_model: None,
         models: vec![
             model_from("google", "gemini-flash-lite", false),
             model_from("anthropic", "claude-opus", true),
@@ -73,6 +74,7 @@ fn pi_ignores_image_models_with_cheap_display_names() {
     let mut image = model_from("google", "gemini-3.1-flash-lite-image", true);
     image.name = "Nano Banana 2 Lite".into();
     let catalog = ConfigurationCatalog {
+        default_model: None,
         models: vec![image, model_from("google", "gemini-2.5-flash-lite", true)],
         efforts: Vec::new(),
         sandbox_adapter: None,
@@ -89,6 +91,7 @@ fn pi_ignores_image_models_with_cheap_display_names() {
 #[test]
 fn pi_without_an_active_model_uses_backend_default() {
     let catalog = ConfigurationCatalog {
+        default_model: None,
         models: vec![model_from("google", "gemini-flash-lite", false)],
         efforts: Vec::new(),
         sandbox_adapter: None,
@@ -108,6 +111,7 @@ fn pi_falls_back_to_the_active_model() {
 #[test]
 fn codex_prefers_luna() {
     let catalog = ConfigurationCatalog {
+        default_model: None,
         models: vec![
             model_from("openai", "gpt-5.4-mini", true),
             model_from("openai", "gpt-5.6-luna", true),
@@ -126,6 +130,7 @@ fn codex_prefers_luna() {
 #[test]
 fn no_known_cheap_model_uses_backend_default() {
     let catalog = ConfigurationCatalog {
+        default_model: None,
         models: vec![model("custom", false)],
         efforts: Vec::new(),
         sandbox_adapter: None,

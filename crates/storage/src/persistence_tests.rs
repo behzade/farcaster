@@ -259,6 +259,7 @@ fn configuration_catalogs_survive_reopen() -> Result<(), Box<dyn std::error::Err
         profile_id: None,
         project: temp.path().to_path_buf(),
         catalog: ConfigurationCatalog {
+            default_model: None,
             models: vec![Model {
                 adapter_data: None,
                 id: "model".into(),
@@ -310,6 +311,7 @@ fn legacy_configuration_catalog_aliases_share_one_project_key()
     symlink(&project, &alias)?;
     StateStore::open_at(&database)?;
     let catalog = |id: &str| ConfigurationCatalog {
+        default_model: None,
         models: vec![Model {
             adapter_data: None,
             id: id.into(),

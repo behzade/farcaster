@@ -444,6 +444,7 @@ impl FarcasterApp {
         let catalog = if matching && !self.snapshot.models.is_empty() {
             crate::agents::ConfigurationCatalog {
                 models: self.snapshot.models.clone(),
+                default_model: None,
                 efforts: self.snapshot.thinking_levels.clone(),
                 sandbox_adapter: self.snapshot.sandbox_adapter.clone(),
             }

@@ -153,7 +153,7 @@ impl WorkerSessionFactory for OpenCodeWorkerFactory {
 pub fn load_configuration(
     command: &AgentLaunchConfig,
     project: &std::path::Path,
-) -> Result<crate::adapter::main_session::MainSessionMetadata, String> {
+) -> Result<crate::ConfigurationCatalog, String> {
     let mut prepared = command.command(project)?;
     let password = worker_password()?;
     configure_opencode_server(&mut prepared, command.access_mode)?;
@@ -166,12 +166,25 @@ pub fn load_configuration(
         .map_err(|error| format!("start OpenCode catalog server: {error}"))?;
     child_stderr::capture(&mut child, "opencode-catalog")?;
     let mut server = OpenCodeServerProcess::attach(child, "opencode", password)?;
-    let result = load_main_metadata(&mut server.client(), &project.to_string_lossy()).and_then(
-        |mut metadata| {
+    let mut client = server.client();
+    let result =
+        load_main_metadata(&mut client, &project.to_string_lossy()).and_then(|mut metadata| {
             complete_model_catalog(command, project, &mut metadata)?;
-            Ok(metadata)
-        },
-    );
+            let mut catalog = super::super::configuration_catalog(metadata)?;
+            catalog.default_model = super::model_override()
+                .or_else(|| {
+                    client
+                        .default_model(&project.to_string_lossy())
+                        .ok()
+                        .flatten()
+                })
+                .map(|m| crate::CatalogDefault {
+                    provider: m.provider_id,
+                    model: m.id,
+                    effort: m.variant,
+                });
+            Ok(catalog)
+        });
     let _ = server.terminate();
     result
 }

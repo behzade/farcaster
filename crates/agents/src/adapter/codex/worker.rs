@@ -550,6 +550,7 @@ fn load_main_metadata(
     let id = connection.send_request("model/list", json!({"limit": 100}))?;
     let response: Value = connection.wait_response(&id)?;
     let mut efforts = Vec::new();
+    let mut catalog_default = None;
     let models: Vec<Value> = response
         .get("data")
         .and_then(Value::as_array)
@@ -557,6 +558,13 @@ fn load_main_metadata(
         .flatten()
         .filter_map(|model| {
             let id = model.get("id")?.as_str()?;
+            if model["isDefault"].as_bool() == Some(true) {
+                catalog_default = Some(crate::CatalogDefault {
+                    provider: model["modelProvider"].as_str().unwrap_or("openai").into(),
+                    model: id.into(),
+                    effort: model["defaultReasoningEffort"].as_str().map(str::to_owned),
+                });
+            }
             let model_efforts = supported_model_efforts(model);
             let efforts_known = model.get("supportedReasoningEfforts").is_some();
             for effort in &model_efforts {
@@ -628,6 +636,7 @@ fn load_main_metadata(
     let skills = Skills::load(connection, project);
     Ok((
         crate::adapter::main_session::MainSessionMetadata {
+            default_model: catalog_default,
             models,
             efforts,
             commands: commands::catalog(&skills),

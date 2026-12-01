@@ -703,6 +703,7 @@ fn capability_only_catalog_reaches_draft_once_without_snapshot_loop() {
         Backend::Pi,
         project.clone(),
         crate::agents::ConfigurationCatalog {
+            default_model: None,
             models: vec![],
             efforts: vec!["off".into()],
             sandbox_adapter: Some("pi-nono".into()),

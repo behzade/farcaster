@@ -9,7 +9,9 @@ mod antigravity;
 mod auxiliary;
 mod backend;
 mod catalog_cache;
-pub use catalog_cache::{refresh_configuration_catalog, seed_configuration_catalog};
+pub use catalog_cache::{
+    cached_configuration_catalog, refresh_configuration_catalog, seed_configuration_catalog,
+};
 mod child_stderr;
 mod claude;
 #[allow(dead_code)]
@@ -278,6 +280,7 @@ fn configuration_catalog(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| format!("decode model catalog: {error}"))?;
     Ok(crate::ConfigurationCatalog {
+        default_model: metadata.default_model,
         models,
         efforts: metadata.efforts,
         sandbox_adapter: None,

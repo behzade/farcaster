@@ -547,6 +547,7 @@ impl HarnessConfigurationStore {
             harness: harness.to_owned(),
             project: project.to_owned(),
             catalog: crate::agents::ConfigurationCatalog {
+                default_model: None,
                 models: catalog.models.clone(),
                 efforts: catalog.efforts.clone(),
                 sandbox_adapter: catalog.sandbox_adapter.clone(),

@@ -247,6 +247,7 @@ fn load_configuration(
     use crate::SessionTransport as _;
 
     let mut process = super::PiRpcProcess::spawn_catalog(config, project)?;
+    process.send(crate::SessionCommand::LoadState)?;
     process.send(crate::SessionCommand::ListModels)?;
     process.send(crate::SessionCommand::ListReasoningLevels)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -256,7 +257,19 @@ fn load_configuration(
     while std::time::Instant::now() < deadline && !(models_loaded && efforts_loaded) {
         match process.poll() {
             Some(crate::SessionEvent::Response(response)) => {
+                if matches!(&response.result, Err(e) if e.operation == crate::SessionOperation::LoadState)
+                {
+                    continue;
+                }
                 match response.result.map_err(|error| error.to_string())? {
+                    crate::SessionResponsePayload::LoadState(state) => {
+                        let effort = state.thinking_level;
+                        catalog.default_model = state.model.map(|m| crate::CatalogDefault {
+                            provider: m.provider,
+                            model: m.id,
+                            effort,
+                        });
+                    }
                     crate::SessionResponsePayload::ListModels(models) => {
                         catalog.models = models;
                         models_loaded = true;

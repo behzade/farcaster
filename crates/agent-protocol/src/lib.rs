@@ -91,8 +91,18 @@ pub struct DiscoveredHistory {
     pub prompt_deliveries: Option<farcaster_sessions::PromptDeliveryReconciliation>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CatalogDefault {
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfigurationCatalog {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<CatalogDefault>,
     pub models: Vec<extensions::Model>,
     pub efforts: Vec<String>,
     #[serde(default)]

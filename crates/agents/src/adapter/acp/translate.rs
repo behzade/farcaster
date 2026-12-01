@@ -113,6 +113,18 @@ pub(super) fn metadata_from_session(
             metadata.efforts.swap(0, index);
         }
     }
+    metadata.default_model = ids
+        .selected_model
+        .as_ref()
+        .map(|model| crate::CatalogDefault {
+            provider: profile.backend.as_str().into(),
+            model: model.clone(),
+            effort: ids
+                .effort
+                .as_ref()
+                .and_then(|id| ids.current.get(id))
+                .cloned(),
+        });
     (metadata, ids)
 }
 

@@ -174,6 +174,7 @@ fn cached_catalog_replaces_a_resident_loading_or_stale_snapshot() {
         snapshot.harness.expect("snapshot backend"),
         snapshot.project.clone(),
         crate::agents::ConfigurationCatalog {
+            default_model: None,
             models: vec![loaded.clone()],
             efforts: vec![],
             sandbox_adapter: None,
@@ -201,6 +202,7 @@ fn pi_catalog_capability_reaches_a_model_less_draft() {
         Backend::Pi,
         project.clone(),
         crate::agents::ConfigurationCatalog {
+            default_model: None,
             models: vec![],
             efforts: vec!["off".into()],
             sandbox_adapter: Some("pi-nono".into()),

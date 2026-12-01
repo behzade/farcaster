@@ -105,6 +105,21 @@ pub(super) fn load(
     cache().load(Key::new(config, harness, project)?, fetch)
 }
 
+pub fn cached_configuration_catalog(
+    config: &AgentLaunchConfig,
+    harness: Backend,
+    project: &Path,
+) -> Option<ConfigurationCatalog> {
+    let key = Key::new(config, harness, project).ok()?;
+    cache()
+        .state
+        .lock()
+        .expect("catalog cache")
+        .catalogs
+        .get(&key)
+        .cloned()
+}
+
 pub fn seed_configuration_catalog(
     config: &AgentLaunchConfig,
     harness: Backend,

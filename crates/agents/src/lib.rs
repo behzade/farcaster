@@ -23,13 +23,13 @@ pub use adapter::{
 pub use adapter::{account_capabilities, logout_account, read_accounts};
 pub use adapter::{
     annotate_history_message, app_shell_environment, apply_project_trust, available_access_modes,
-    backend_display_name, backend_statuses, default_login_shell, delete_session_family,
-    delete_session_family_with_config, discover_sessions_for, discover_sessions_for_profile,
-    effort_label, external_session_identity, generate_session_title, historical_worker_status,
-    load_configuration_catalog, load_session_history, load_session_history_for_import,
-    load_session_history_for_profile, load_session_history_with_page,
-    load_session_history_with_preview, local_history_revision, move_session_family,
-    move_session_family_with_config, project_trust, project_trust_description,
+    backend_display_name, backend_statuses, cached_configuration_catalog, default_login_shell,
+    delete_session_family, delete_session_family_with_config, discover_sessions_for,
+    discover_sessions_for_profile, effort_label, external_session_identity, generate_session_title,
+    historical_worker_status, load_configuration_catalog, load_session_history,
+    load_session_history_for_import, load_session_history_for_profile,
+    load_session_history_with_page, load_session_history_with_preview, local_history_revision,
+    move_session_family, move_session_family_with_config, project_trust, project_trust_description,
     refresh_configuration_catalog, rename_session, saved_project_trust, seed_configuration_catalog,
     service_tier_policy, session_fork_source, spawn_session, supports_auto_title_generation,
     supports_individual_queue_cancellation, supports_reasoning_effort, supports_reasoning_reset,
@@ -42,10 +42,10 @@ pub use adapter::{delegated_worker_access_mode, worker_access_modes};
 pub use contract::WorkerStatus;
 pub use contract::extensions;
 pub use contract::{
-    Backend, ConfigurationCatalog, DeliveredMessage, DeliveryStatus, DiscoveredHistory,
-    DiscoveredSession, DiscoveredUsage, HarnessAccessMode, PeerMessage, PromptOutcome,
-    PromptPresentation, PromptRejection, QueuedPrompt, RejectionReason, SandboxState,
-    ServiceTierApplication, ServiceTierPolicy, SessionActivityKind, SessionCommand,
+    Backend, CatalogDefault, ConfigurationCatalog, DeliveredMessage, DeliveryStatus,
+    DiscoveredHistory, DiscoveredSession, DiscoveredUsage, HarnessAccessMode, PeerMessage,
+    PromptOutcome, PromptPresentation, PromptRejection, QueuedPrompt, RejectionReason,
+    SandboxState, ServiceTierApplication, ServiceTierPolicy, SessionActivityKind, SessionCommand,
     SessionContextUsage, SessionEvent, SessionGoal, SessionHistory, SessionInbox, SessionLaunch,
     SessionMetadata, SessionOperation, SessionResponse, SessionResponseErrorKind,
     SessionResponsePayload, SessionStart, SessionTransport, SessionUsage, SessionUsageTokens,
