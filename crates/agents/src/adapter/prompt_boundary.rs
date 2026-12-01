@@ -1,5 +1,5 @@
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
         Arc,
@@ -7,7 +7,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub(super) struct Boundary {
@@ -116,12 +116,32 @@ impl Drop for PromptBoundary {
     }
 }
 
-fn read_boundary(mut stream: TcpStream, path: &str) -> Option<Boundary> {
-    stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+struct RequestReader<'a> {
+    stream: &'a TcpStream,
+    deadline: Instant,
+}
+
+impl Read for RequestReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(remaining))?;
+        self.stream.read(buf)
+    }
+}
+
+fn read_boundary(stream: TcpStream, path: &str) -> Option<Boundary> {
+    // On macOS, accepted sockets inherit the listener's nonblocking mode.
+    stream.set_nonblocking(false).ok()?;
     stream
         .set_write_timeout(Some(Duration::from_secs(1)))
         .ok()?;
-    let mut reader = BufReader::new(&mut stream);
+    let mut reader = BufReader::new(RequestReader {
+        stream: &stream,
+        deadline: Instant::now() + Duration::from_secs(1),
+    });
     let mut line = String::new();
     reader.by_ref().take(4096).read_line(&mut line).ok()?;
     if line.trim_end() != format!("POST {path} HTTP/1.1") {
