@@ -674,10 +674,16 @@ fn render_row(
             first,
             last,
         } => {
-            let text = items[index]
-                .stream_chunks
-                .get(chunk)
-                .map_or(items[index].text.as_str(), |chunk| chunk.as_ref());
+            let item = &items[index];
+            let state = match item.stream_chunks.get(chunk) {
+                Some(text) => markdown_cache.state(
+                    MarkdownStateKey::stream_chunk(index, chunk, revision),
+                    text,
+                    false,
+                    cx,
+                ),
+                None => markdown_cache.live_stream_state(index, chunk, revision, &item.text, cx),
+            };
             render_message_chunk(
                 font_scale,
                 key,
@@ -686,12 +692,7 @@ fn render_row(
                 first,
                 last,
                 follows_tool,
-                markdown_cache.state(
-                    MarkdownStateKey::stream_chunk(index, chunk, revision),
-                    text,
-                    items[index].kind == TranscriptKind::User,
-                    cx,
-                ),
+                state,
                 entity.clone(),
                 cx,
             )

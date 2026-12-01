@@ -66,16 +66,51 @@ fn recently_used_markdown_state_survives_virtualization() {
         parses += 1;
         "parsed state"
     });
+    let first = *first;
     let _other = cache.get_or_insert_with("other-row", || "other state");
     let (restored, restored_hit) = cache.get_or_insert_with("final-row", || {
         parses += 1;
         "replacement state"
     });
 
-    assert_eq!(first, restored);
+    assert_eq!(first, *restored);
     assert!(!first_hit);
     assert!(restored_hit);
     assert_eq!(parses, 1);
+}
+
+#[gpui::test]
+fn live_stream_keeps_the_last_parsed_reply_visible(cx: &mut gpui::TestAppContext) {
+    use super::TranscriptMarkdownCache;
+
+    cx.update(gpui_component::init);
+    let cache = TranscriptMarkdownCache::default();
+    let initial = format!(
+        "[Report](https://example.com)\n\n{}",
+        "paragraph\n\n".repeat(500)
+    );
+    let updated = format!("{initial}New streamed text.");
+    let state = cx.update(|cx| cache.live_stream_state(7, 0, 1, &initial, cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let before = state.read(cx).rendered_text();
+        assert!(before.as_str().contains("paragraph"));
+        let next = cache.live_stream_state(7, 0, 2, &updated, cx);
+        assert_eq!(next.read(cx).rendered_text().as_str(), before.as_str());
+        assert_eq!(next, state);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let rendered = state.read(cx).rendered_text();
+        assert_eq!(rendered.source(), updated);
+        assert!(rendered.as_str().trim_end().ends_with("New streamed text."));
+        let replacement = cache.live_stream_state(7, 0, 3, "Different reply", cx);
+        assert_ne!(replacement, state);
+        assert_eq!(
+            replacement.read(cx).rendered_text().as_str().trim_end(),
+            "Different reply"
+        );
+    });
 }
 
 #[test]

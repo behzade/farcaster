@@ -60,7 +60,7 @@ struct RecentCache<K, V> {
     capacity: usize,
 }
 
-impl<K: Copy + Eq + Hash, V: Clone> RecentCache<K, V> {
+impl<K: Copy + Eq + Hash, V> RecentCache<K, V> {
     fn new(capacity: usize) -> Self {
         Self {
             entries: HashMap::new(),
@@ -69,15 +69,11 @@ impl<K: Copy + Eq + Hash, V: Clone> RecentCache<K, V> {
         }
     }
 
-    fn get_or_insert_with(&mut self, key: K, create: impl FnOnce() -> V) -> (V, bool) {
+    fn get_or_insert_with(&mut self, key: K, create: impl FnOnce() -> V) -> (&mut V, bool) {
         self.clock = self.clock.wrapping_add(1);
-        if let Some((value, last_used)) = self.entries.get_mut(&key) {
-            *last_used = self.clock;
-            return (value.clone(), true);
-        }
-
-        let value = create();
-        if self.entries.len() >= self.capacity
+        let hit = self.entries.contains_key(&key);
+        if !hit
+            && self.entries.len() >= self.capacity
             && let Some(oldest) = self
                 .entries
                 .iter()
@@ -86,8 +82,9 @@ impl<K: Copy + Eq + Hash, V: Clone> RecentCache<K, V> {
         {
             self.entries.remove(&oldest);
         }
-        self.entries.insert(key, (value.clone(), self.clock));
-        (value, false)
+        let (value, last_used) = self.entries.entry(key).or_insert_with(|| (create(), 0));
+        *last_used = self.clock;
+        (value, hit)
     }
 }
 
@@ -99,6 +96,24 @@ pub(crate) struct TranscriptMarkdownCache {
 struct DocumentMarkdown {
     index: std::sync::Arc<MarkdownIndex>,
     states: RefCell<RecentCache<(MarkdownStateKey, bool), Entity<TextViewState>>>,
+    live_states: RefCell<RecentCache<(usize, usize), LiveMarkdown>>,
+}
+
+struct LiveMarkdown {
+    revision: usize,
+    source: String,
+    state: Entity<TextViewState>,
+}
+
+impl LiveMarkdown {
+    fn new(revision: usize, source: &str, cx: &mut gpui::App) -> Self {
+        let rendered = clickable_images(source);
+        Self {
+            revision,
+            source: source.to_owned(),
+            state: cx.new(|cx| TextViewState::markdown(&rendered, cx)),
+        }
+    }
 }
 
 impl Default for TranscriptMarkdownCache {
@@ -113,6 +128,7 @@ impl TranscriptMarkdownCache {
             document: Rc::new(DocumentMarkdown {
                 index,
                 states: RefCell::new(RecentCache::new(MAX_CACHED_MARKDOWN_ROWS)),
+                live_states: RefCell::new(RecentCache::new(MAX_CACHED_MARKDOWN_ROWS)),
             }),
         }
     }
@@ -136,6 +152,39 @@ impl TranscriptMarkdownCache {
         self.state_with(key, || Cow::Borrowed(text), user_message, cx)
     }
 
+    pub(super) fn live_stream_state(
+        &self,
+        item: usize,
+        chunk: usize,
+        revision: usize,
+        source: &str,
+        cx: &mut gpui::App,
+    ) -> Entity<TextViewState> {
+        let mut states = self.document.live_states.borrow_mut();
+        let (live, hit) =
+            states.get_or_insert_with((item, chunk), || LiveMarkdown::new(revision, source, cx));
+        if hit && live.revision != revision {
+            let _timing = crate::app::infrastructure::performance::OperationTiming::new(
+                crate::app::infrastructure::performance::OperationKind::MarkdownParse,
+                source.len(),
+            );
+            if source.starts_with(live.source.as_str()) {
+                // Keep the parsed document visible until the background parse commits.
+                let rendered = clickable_images(source);
+                live.state
+                    .update(cx, |state, cx| state.set_text(&rendered, cx));
+                live.source.push_str(&source[live.source.len()..]);
+                live.revision = revision;
+            } else {
+                // A different reply may reuse this position after history changes.
+                *live = LiveMarkdown::new(revision, source, cx);
+            }
+        } else if hit {
+            crate::app::infrastructure::performance::count_markdown_cache_hit();
+        }
+        live.state.clone()
+    }
+
     pub(crate) fn state_with<'a>(
         &self,
         key: MarkdownStateKey,
@@ -143,28 +192,25 @@ impl TranscriptMarkdownCache {
         user_message: bool,
         cx: &mut gpui::App,
     ) -> Entity<TextViewState> {
-        let (state, hit) =
-            self.document
-                .states
-                .borrow_mut()
-                .get_or_insert_with((key, user_message), || {
-                    let text = text();
-                    let _timing = crate::app::infrastructure::performance::OperationTiming::new(
-                        crate::app::infrastructure::performance::OperationKind::MarkdownParse,
-                        text.len(),
-                    );
-                    let rendered = if user_message {
-                        user_message::markdown(&text)
-                    } else {
-                        Cow::Borrowed(text.as_ref())
-                    };
-                    let rendered = clickable_images(&rendered);
-                    cx.new(|cx| TextViewState::markdown(&rendered, cx))
-                });
+        let mut states = self.document.states.borrow_mut();
+        let (state, hit) = states.get_or_insert_with((key, user_message), || {
+            let text = text();
+            let _timing = crate::app::infrastructure::performance::OperationTiming::new(
+                crate::app::infrastructure::performance::OperationKind::MarkdownParse,
+                text.len(),
+            );
+            let rendered = if user_message {
+                user_message::markdown(&text)
+            } else {
+                Cow::Borrowed(text.as_ref())
+            };
+            let rendered = clickable_images(&rendered);
+            cx.new(|cx| TextViewState::markdown(&rendered, cx))
+        });
         if hit {
             crate::app::infrastructure::performance::count_markdown_cache_hit();
         }
-        state
+        state.clone()
     }
 }
 
