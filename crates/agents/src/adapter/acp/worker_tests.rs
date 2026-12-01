@@ -2049,6 +2049,64 @@ fn acp_prompt_result_settles_after_queued_chunks_and_still_applies_late_text() {
     ));
 }
 
+#[cfg(unix)]
+#[test]
+fn acp_worker_message_is_recorded_once_when_acknowledged() {
+    use std::{io::BufRead as _, os::unix::net::UnixStream};
+
+    let mut session = inert_session();
+    session.current_prompt = None;
+    let (client, server) = UnixStream::pair().expect("create ACP fixture socket");
+    server
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("bound ACP fixture read");
+    session.connection = AcpConnection::new(PendingReader, blocking::Unblock::new(client), None)
+        .expect("create fixture connection");
+    let message = PeerMessage {
+        from: "reviewer".into(),
+        message: "Ready for review".into(),
+    };
+    session.peer_messages.push_back(message.clone());
+
+    assert_eq!(session.poll(), Some(WorkerEvent::Started));
+    assert!(session.poll().is_none());
+    let mut request = String::new();
+    std::io::BufReader::new(server)
+        .read_line(&mut request)
+        .expect("read outgoing ACP request");
+    let request: Value = serde_json::from_str(&request).expect("decode ACP request");
+    assert_eq!(request["method"], "session/prompt");
+    assert_eq!(
+        request["params"]["prompt"],
+        json!([{"type":"text","text":message.prompt()}])
+    );
+
+    let mut updates: VecDeque<_> = ["Ready", " for review"]
+        .into_iter()
+        .map(|text| AcpInbound::Notification {
+            method: "session/update".into(),
+            params: json!({"sessionId":"one","update":{
+                "sessionUpdate":"user_message_chunk",
+                "content":{"type":"text","text":text}
+            }}),
+        })
+        .collect();
+    updates.push_back(agent_message_chunk("Thanks"));
+    session.connection.restore_queued(updates);
+
+    assert_eq!(
+        session.poll(),
+        Some(WorkerEvent::Activity(WorkerActivity::PeerInputDelivered {
+            message,
+        }))
+    );
+    assert!(matches!(
+        session.poll(),
+        Some(WorkerEvent::Activity(WorkerActivity::TextDelta { delta, .. })) if delta == "Thanks"
+    ));
+    assert!(session.poll().is_none());
+}
+
 #[test]
 fn acp_user_message_chunk_delivers_current_inputs_before_the_model_reply() {
     let mut session = inert_session();

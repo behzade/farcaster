@@ -711,16 +711,6 @@ struct AbortCleanup {
 
 const ABORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-fn codex_delivery_activity(delivery: NativeInputDelivery) -> WorkerActivity {
-    if delivery.submission_id.is_none()
-        && delivery.images.is_empty()
-        && let Some(message) = PeerMessage::from_prompt(&delivery.message)
-    {
-        return WorkerActivity::PeerInputDelivered { message };
-    }
-    delivery.into_activity()
-}
-
 enum SteerReceipt {
     Pending,
     Accepted,
@@ -2568,7 +2558,7 @@ impl CodexWorkerSession {
                 );
                 let mut activities = deliveries
                     .into_iter()
-                    .map(|entry| codex_delivery_activity(entry.delivery));
+                    .map(|entry| entry.delivery.into_peer_aware_activity());
                 let first = activities.next();
                 self.events.extend(activities.map(WorkerEvent::Activity));
                 if self
@@ -2591,7 +2581,7 @@ impl CodexWorkerSession {
                 {
                     self.events.push_back(WorkerEvent::Failed(error));
                 }
-                let activity = codex_delivery_activity(input.delivery);
+                let activity = input.delivery.into_peer_aware_activity();
                 self.finish_cancelled_handoff();
                 if let Err(error) = self.maybe_submit_handoff() {
                     self.events.push_back(WorkerEvent::Failed(error));
@@ -2604,7 +2594,7 @@ impl CodexWorkerSession {
             .get("clientId")
             .and_then(Value::as_str)
             .and_then(|client_id| self.client_submissions.remove(client_id));
-        Some(codex_delivery_activity(delivery))
+        Some(delivery.into_peer_aware_activity())
     }
 
     fn send_prompt_input(

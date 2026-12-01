@@ -1862,11 +1862,9 @@ impl WorkerSession for AcpWorkerSession {
                 .is_none_or(|identity| identity.try_activate())
             && let Some(message) = self.peer_messages.pop_front()
         {
-            let mode = WorkerSendMode::Prompt;
-            return Some(match self.send_peer_message(&message, mode) {
-                Ok(()) => WorkerEvent::Activity(WorkerActivity::PeerInputDelivered { message }),
-                Err(error) => WorkerEvent::Failed(error),
-            });
+            if let Err(error) = self.send_peer_message(&message, WorkerSendMode::Prompt) {
+                return Some(WorkerEvent::Failed(error));
+            }
         }
         loop {
             if let Some(event) = self.events.pop_front() {

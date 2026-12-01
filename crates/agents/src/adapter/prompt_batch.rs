@@ -30,7 +30,7 @@ impl From<Vec<PromptInput>> for PromptBatch {
     fn from(inputs: Vec<PromptInput>) -> Self {
         inputs
             .into_iter()
-            .map(PromptInput::into_activity)
+            .map(PromptInput::into_peer_aware_activity)
             .collect::<Vec<_>>()
             .into()
     }

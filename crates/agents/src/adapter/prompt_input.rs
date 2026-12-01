@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use crate::{
-    DeliveredMessage, DeliveryStatus, WorkerActivity, WorkerSendMode,
+    DeliveredMessage, DeliveryStatus, PeerMessage, WorkerActivity, WorkerSendMode,
     contract::PromptDelivery,
     extensions::{PromptImage, PromptMode},
 };
@@ -41,6 +41,16 @@ impl PromptInput {
             message: self.message,
             images: self.images,
         }
+    }
+
+    pub(super) fn into_peer_aware_activity(self) -> WorkerActivity {
+        if self.submission_id.is_none()
+            && self.images.is_empty()
+            && let Some(message) = PeerMessage::from_prompt(&self.message)
+        {
+            return WorkerActivity::PeerInputDelivered { message };
+        }
+        self.into_activity()
     }
 }
 
