@@ -293,7 +293,9 @@ impl Render for SessionScreen {
                     self.remote.connected(),
                     self.remote.connecting,
                     running,
-                    self.remote.starting_chat(session.id) || self.voice_starting_chat(session.id),
+                    self.remote.saving_controls == Some(session.id)
+                        || self.remote.starting_chat(session.id)
+                        || self.voice_starting_chat(session.id),
                     self.remote.stop.is_some(),
                     &self.remote.controls,
                     self.remote.context_percent,

@@ -337,7 +337,8 @@ fn control_bar(
                 .or_else(|| controls.selected.as_ref().map(|(_, id)| id.clone()))
                 .unwrap_or_else(|| "Model".into()),
         )
-        .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |mut menu, _, _| {
+        .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, _| {
+            let mut menu = menu.scrollable(true);
             for m in &models {
                 let s = model_screen.clone();
                 let model = m.clone();
@@ -371,7 +372,8 @@ fn control_bar(
         .accessibility_label("Reasoning effort")
         .disabled(!enabled || model.as_ref().is_none_or(|m| m.efforts.is_empty()))
         .label(controls.effort.clone().unwrap_or_else(|| "Default".into()))
-        .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |mut menu, _, _| {
+        .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, _| {
+            let mut menu = menu.scrollable(true);
             if let Some(m) = &model {
                 for level in &m.efforts {
                     let s = screen.clone();

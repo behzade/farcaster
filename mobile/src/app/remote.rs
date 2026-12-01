@@ -146,6 +146,7 @@ pub(super) struct Remote {
     connect: Option<Task<()>>,
     catalog: Option<Task<()>>,
     info: Option<Task<()>>,
+    pub(super) saving_controls: Option<MachineSessionId>,
     pub(super) voice_upload: Option<Task<()>>,
     pub(super) controls: sessions::Controls,
     pub(super) question: Option<sessions::QuestionRequest>,
@@ -400,6 +401,7 @@ impl SessionScreen {
         self.remote.client = None;
         self.remote.catalog = None;
         self.remote.info = None;
+        self.remote.saving_controls = None;
         self.remote.voice_upload = None;
         self.remote.stop = None;
         self.remote.follow = None;
@@ -609,6 +611,12 @@ impl SessionScreen {
         let Some(client) = self.remote.client.clone() else {
             return;
         };
+        if self.remote.saving_controls == Some(id) {
+            return;
+        }
+        let changing = matches!(&message, Request::SetControls { .. });
+        self.remote.saving_controls = changing.then_some(id);
+        cx.notify();
         let restoring = self.remote.selected.is_none() && self.remote.restore_id == Some(id);
         self.remote.info = Some(cx.spawn(async move |weak, cx| {
             let mut result = request(client.clone(), message).await;
@@ -626,12 +634,16 @@ impl SessionScreen {
                 {
                     return;
                 }
+                screen.remote.saving_controls = None;
                 match result {
                     Ok(Response::SessionInfo { session, controls }) if session.id == id || (restoring && id.local < 0 && session.id == id.with_local(id.local.saturating_abs())) => {
                         if screen.remote.restore_id.is_some() {
                             screen.restore_selection(id, session, cx);
                         }
                         screen.remote.controls = controls;
+                    }
+                    Ok(Response::Rejected(e)) if changing => {
+                        screen.remote.error = Some(e);
                     }
                     Ok(Response::Rejected(e))
                         if e == "Invalid request."
@@ -1071,7 +1083,8 @@ impl SessionScreen {
             .draft_attachment
             .as_ref()
             .map(|attachment| attachment.upload.clone());
-        if self.remote.starting_chat(session)
+        if self.remote.saving_controls == Some(session)
+            || self.remote.starting_chat(session)
             || self.voice_starting_chat(session)
             || (text.trim().is_empty() && attachment.is_none())
         {

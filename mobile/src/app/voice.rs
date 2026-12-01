@@ -395,7 +395,10 @@ impl SessionScreen {
         let Some(session) = self.remote_selected_key() else {
             return;
         };
-        if self.remote.starting_chat(session) || self.voice_starting_chat(session) {
+        if self.remote.saving_controls == Some(session)
+            || self.remote.starting_chat(session)
+            || self.voice_starting_chat(session)
+        {
             return;
         }
         let desktop_draft = self.remote.selected.as_ref().is_some_and(|s| s.draft);
@@ -608,6 +611,7 @@ impl SessionScreen {
         if message.capturing
             || self.voice.busy(id)
             || message.delivery != DeliveryState::Unsent
+            || self.remote.saving_controls == Some(message.session)
             || self.voice_starting_chat(message.session)
         {
             return;
