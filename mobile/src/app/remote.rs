@@ -144,7 +144,6 @@ pub(super) struct Remote {
     pub(super) checkout: super::checkout::Checkout,
     pub(super) client: Option<Arc<Client>>,
     connect: Option<Task<()>>,
-    retry: Option<Task<()>>,
     catalog: Option<Task<()>>,
     info: Option<Task<()>>,
     pub(super) voice_upload: Option<Task<()>>,
@@ -269,7 +268,6 @@ impl SessionScreen {
         let Some(peer) = saved.route() else { return };
         let owner = peer.id();
         self.remote.connecting = true;
-        self.remote.retry = None;
         self.remote.error = None;
         self.remote.history_failed_at = None;
         self.remote.connect = Some(cx.spawn(async move |weak, cx| {
@@ -304,26 +302,12 @@ impl SessionScreen {
                     }
                     Err(error) => {
                         screen.remote.error = Some(connection_error(error));
-                        screen.retry_connection(cx);
                     }
                 }
                 cx.notify();
             });
         }));
         cx.notify();
-    }
-
-    fn retry_connection(&mut self, cx: &mut Context<Self>) {
-        if !self.foreground || self.remote.retry.is_some() {
-            return;
-        }
-        self.remote.retry = Some(cx.spawn(async move |screen, cx| {
-            cx.background_executor().timer(Duration::from_secs(4)).await;
-            let _ = screen.update(cx, |screen, cx| {
-                screen.remote.retry = None;
-                screen.connect_paired(cx);
-            });
-        }));
     }
 
     #[cfg(target_os = "android")]
@@ -372,7 +356,6 @@ impl SessionScreen {
         }
         self.remote.connect = None;
         self.remote.connecting = false;
-        self.remote.retry = None;
         self.remote.client = None;
         self.remote.catalog = None;
         self.remote.info = None;
@@ -439,7 +422,7 @@ impl SessionScreen {
                             screen.restore_selection(restore, session, cx);
                         }
                     }
-                    other => screen.handle_remote_error(other, cx),
+                    other => screen.handle_remote_error(other),
                 }
                 cx.notify();
             });
@@ -512,7 +495,6 @@ impl SessionScreen {
         if !self.remote.connected() {
             self.remote.connect = None;
             self.remote.connecting = false;
-            self.remote.retry = None;
             if let PairingStatus::Paired(peer) = &mut self.pairing {
                 peer.host = client.address().to_string();
             }
@@ -626,8 +608,8 @@ impl SessionScreen {
                     }
                     Err(e) => {
                         log::debug!("Desktop session request failed: {e}");
+                        screen.remote.error = Some(connection_error(e));
                         screen.disconnect_remote();
-                        screen.retry_connection(cx);
                     }
                     _ => log::debug!("Unexpected session response"),
                 }
@@ -832,7 +814,7 @@ impl SessionScreen {
                             false
                         }
                         other => {
-                            screen.handle_remote_error(other, cx);
+                            screen.handle_remote_error(other);
                             screen.remote.follow = None;
                             cx.notify();
                             false
@@ -907,7 +889,7 @@ impl SessionScreen {
                     }
                     other => {
                         screen.remote.history_failed_at = Some(before);
-                        screen.handle_remote_error(other, cx);
+                        screen.handle_remote_error(other);
                     }
                 }
                 cx.notify();
@@ -1220,7 +1202,7 @@ impl SessionScreen {
         }));
     }
 
-    fn handle_remote_error(&mut self, result: Result<Response, Error>, cx: &mut Context<Self>) {
+    fn handle_remote_error(&mut self, result: Result<Response, Error>) {
         match result {
             Ok(Response::Rejected(message)) => {
                 self.remote.error = Some(if message == "This transcript page is too large." {
@@ -1232,7 +1214,6 @@ impl SessionScreen {
             Err(error) => {
                 self.remote.error = Some(connection_error(error));
                 self.disconnect_remote();
-                self.retry_connection(cx);
             }
             _ => {
                 self.remote.error =

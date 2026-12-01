@@ -290,6 +290,7 @@ impl Render for SessionScreen {
                     session.id,
                     composer_focused,
                     self.remote.connected(),
+                    self.remote.connecting,
                     running,
                     self.remote.starting_chat(session.id) || self.voice_starting_chat(session.id),
                     self.remote.stop.is_some(),

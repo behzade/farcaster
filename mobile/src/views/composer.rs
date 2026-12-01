@@ -26,6 +26,7 @@ pub(crate) fn render_composer(
     session: farcaster_pairing::sessions::MachineSessionId,
     focused: bool,
     connected: bool,
+    connecting: bool,
     running: bool,
     starting_chat: bool,
     stopping: bool,
@@ -137,7 +138,7 @@ pub(crate) fn render_composer(
                             theme,
                             cx,
                         ))
-                        .when(!connected, |row| {
+                        .when(!connected && !connecting, |row| {
                             row.child(
                                 div()
                                     .id("reconnect-device")
