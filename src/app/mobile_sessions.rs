@@ -47,6 +47,7 @@ pub(super) struct MobileSessions {
     listener: Option<Task<()>>,
     dispatcher: Option<Task<()>>,
     saved_display: SavedDisplay,
+    pub(in crate::app) archives: HashMap<u64, async_channel::Sender<Result<(), String>>>,
     pending: HashMap<String, (Reply, Option<Session>)>,
     recent: VecDeque<String>,
 }
@@ -171,6 +172,7 @@ impl FarcasterApp {
                 }
             }
             Request::SessionInfo { session } => self.mobile_controls(session, None),
+            Request::Archive { session } => self.archive_mobile_session(session, cx),
             Request::SetControls {
                 session,
                 provider,
@@ -197,6 +199,10 @@ impl FarcasterApp {
                                 || session.title.to_lowercase().contains(word)
                         })
                     });
+                let waiting = super::session::status::roots_waiting_for_active_descendants(
+                    &self.sessions.all,
+                    &self.activity.agents,
+                );
                 let sessions = self
                     .sessions
                     .all
@@ -213,7 +219,12 @@ impl FarcasterApp {
                                     .contains(word)
                         })
                     })
-                    .map(session_summary);
+                    .map(|row| Session {
+                        status: Some(
+                            self.rail_row_status(row, waiting.contains(&row.catalog_key())),
+                        ),
+                        ..session_summary(row)
+                    });
                 let mut matches = drafts
                     .chain(sessions)
                     .skip(offset)
@@ -521,6 +532,42 @@ impl FarcasterApp {
             session: target.info,
             controls: choices,
         })
+    }
+
+    fn archive_mobile_session(&mut self, id: i64, cx: &mut Context<Self>) -> Work {
+        let Some(row) = self.mobile_session(id) else {
+            return Work::Ready(reject(UNAVAILABLE));
+        };
+        if super::session::activity::session_row_family_has_active_work(
+            &self.sessions.all,
+            Some(row),
+            &row.path,
+            &self.activity.run_statuses,
+            &self.activity.agents,
+            &self.snapshot,
+            &self.composer.pending_submissions,
+        ) {
+            return Work::Ready(reject(
+                "This chat has active work. Stop it before archiving.",
+            ));
+        }
+        let Some(id) = crate::sessions::AppSessionId::new(id) else {
+            return Work::Ready(reject(UNAVAILABLE));
+        };
+        match self.queue_archive_write(
+            crate::runtime::ArchiveTarget::App(id),
+            false,
+            true,
+            None,
+            cx,
+        ) {
+            Ok(sequence) => {
+                let (reply, result) = async_channel::bounded(1);
+                self.mobile_sessions.archives.insert(sequence, reply);
+                Work::Controls(result, Response::Archived)
+            }
+            Err(error) => Work::Ready(reject(&error)),
+        }
     }
 
     fn mobile_session(&self, id: i64) -> Option<&SessionSummary> {
@@ -862,6 +909,7 @@ impl MobileTarget {
                 draft: true,
                 id: -draft.app_session_id,
                 title: "New chat".into(),
+                status: None,
                 updated_ms: None,
                 project: draft
                     .project
@@ -930,6 +978,7 @@ fn session_summary(session: &SessionSummary) -> Session {
         backend: session.harness.to_string(),
         preview: session.first_user_message.chars().take(160).collect(),
         running: session.is_running,
+        status: None,
         updated_ms: session
             .modified
             .duration_since(std::time::UNIX_EPOCH)

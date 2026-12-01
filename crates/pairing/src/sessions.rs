@@ -162,6 +162,9 @@ pub enum SessionRequest<I, P> {
     SessionInfo {
         session: I,
     },
+    Archive {
+        session: I,
+    },
     SetControls {
         session: I,
         provider: String,
@@ -300,6 +303,9 @@ impl RemoteRequest {
                 query,
             },
             Self::SessionInfo { session } => Request::SessionInfo {
+                session: local(session)?,
+            },
+            Self::Archive { session } => Request::Archive {
                 session: local(session)?,
             },
             Self::SetControls {
@@ -486,6 +492,8 @@ pub struct SessionRecord<I> {
     pub project: String,
     pub backend: String,
     pub preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<RunStatus>,
     pub running: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_ms: Option<u64>,
@@ -508,6 +516,7 @@ impl Session {
             project,
             backend,
             preview,
+            status,
             running,
             updated_ms,
         } = self;
@@ -518,6 +527,7 @@ impl Session {
             project,
             backend,
             preview,
+            status,
             running,
             updated_ms,
         }
@@ -684,6 +694,7 @@ pub enum SessionResponse<I, P> {
     },
     Current,
     Submitted,
+    Archived,
     StopRequested,
     ChatStarted {
         session: SessionRecord<I>,
@@ -743,6 +754,7 @@ impl Response {
             Self::Transcript { revision, page } => RemoteResponse::Transcript { revision, page },
             Self::Current => RemoteResponse::Current,
             Self::Submitted => RemoteResponse::Submitted,
+            Self::Archived => RemoteResponse::Archived,
             Self::StopRequested => RemoteResponse::StopRequested,
             Self::VoicePartSaved => RemoteResponse::VoicePartSaved,
             Self::VoicePartMissing => RemoteResponse::VoicePartMissing,

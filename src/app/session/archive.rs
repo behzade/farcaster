@@ -189,6 +189,17 @@ impl FarcasterApp {
         draft_saved: Option<async_channel::Receiver<Result<AppSessionId, String>>>,
         cx: &mut Context<Self>,
     ) {
+        let _ = self.queue_archive_write(target, previous, archived, draft_saved, cx);
+    }
+
+    pub(in crate::app) fn queue_archive_write(
+        &mut self,
+        target: ArchiveTarget,
+        previous: bool,
+        archived: bool,
+        draft_saved: Option<async_channel::Receiver<Result<AppSessionId, String>>>,
+        cx: &mut Context<Self>,
+    ) -> Result<u64, String> {
         if let ArchiveTarget::Native(native) = &target {
             self.sessions.all.remember_archive_path(&native.path);
             self.sessions.visible.remember_archive_path(&native.path);
@@ -201,10 +212,13 @@ impl FarcasterApp {
             request: request.clone(),
             draft_saved,
         }) {
-            self.finish_archive(request, Err(message), cx);
-        } else {
-            self.show_archive_state(&request.target, archived, cx);
+            self.finish_archive(request, Err(message.clone()), cx);
+            return Err(message);
         }
+        self.show_archive_state(&request.target, archived, cx);
+        Ok(request
+            .sequence
+            .expect("local archive write has a sequence"))
     }
 
     fn adopt_archived_catalog_row(
@@ -265,6 +279,12 @@ impl FarcasterApp {
         rows: Result<Vec<SessionSummary>, String>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(reply) = request
+            .sequence
+            .and_then(|seq| self.mobile_sessions.archives.remove(&seq))
+        {
+            let _ = reply.try_send(rows.as_ref().map(|_| ()).map_err(Clone::clone));
+        }
         let mut request = request;
         if let Ok(rows) = &rows {
             let requested_path = match &request.target {

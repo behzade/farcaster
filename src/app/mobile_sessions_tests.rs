@@ -1,5 +1,56 @@
 use super::*;
 
+#[gpui::test]
+fn drawer_archive_acknowledges_the_saved_session(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::drawer_archive_acknowledges_the_saved_session"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    let rows = [41, 42].map(|id| {
+                        let name = format!("chat-{id}");
+                        let mut row = SessionSummary::from_cached(
+                            name.clone(), project.join(&name), project.into(), name,
+                            String::new(), String::new(), None, std::time::SystemTime::now(),
+                            1, Default::default(), false, id == 42, String::new(),
+                        );
+                        row.app_session_id = id;
+                        row
+                    });
+                    app.sessions.all = rows.to_vec().into();
+                    let device = farcaster_pairing::DeviceKey::generate().public();
+                    let Work::Ready(Response::Catalog { sessions, .. }) = app.prepare_mobile_request(
+                        device, Request::Catalog { query: String::new(), offset: 0 }, cx,
+                    ) else { panic!("expected catalog") };
+                    assert_eq!(sessions.iter().find(|row| row.id == 42).unwrap().status,
+                        Some(farcaster_conversation::RunStatus::Working));
+                    assert!(matches!(app.prepare_mobile_request(device, Request::Archive { session: 42 }, cx),
+                        Work::Ready(Response::Rejected(_))));
+                    while runtime.try_recv_command().is_some() {}
+                    for persisted in [Err("disk full".to_owned()), Ok(())] {
+                        let Work::Controls(receipt, Response::Archived) = app.prepare_mobile_request(
+                            device, Request::Archive { session: 41 }, cx,
+                        ) else { panic!("expected a pending archive") };
+                        let Some(RuntimeCommand::SetSessionArchived { request, .. }) = runtime.try_recv_command() else {
+                            panic!("expected a write");
+                        };
+                        assert!(matches!(request.target, crate::runtime::ArchiveTarget::App(id) if id.get() == 41));
+                        assert!(request.archived && receipt.is_empty());
+                        app.finish_archive(request, persisted.clone().map(|_| Vec::new()), cx);
+                        assert_eq!(receipt.try_recv().unwrap(), persisted);
+                        assert_eq!(app.sessions.all.by_app_id(41).unwrap().archived, persisted.is_ok());
+                        assert!(!app.sessions.all.by_app_id(42).unwrap().archived);
+                    }
+                });
+            });
+        },
+    );
+}
+
 #[test]
 fn model_selection_preserves_session_effort_and_explicit_reset_clears_it() {
     let model: Model = serde_json::from_value(serde_json::json!({

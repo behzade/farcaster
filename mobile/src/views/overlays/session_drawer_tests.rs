@@ -21,10 +21,11 @@ fn flat_drawer_interleaves_machines_while_grouped_drawer_keeps_projects_together
                     id: MachineSessionId::new(machine, i as i64),
                     title: format!("Chat {i}"),
                     project: project.to_string(),
-                    backend: "codex".into(),
+                    backend: "codex-cli".into(),
                     preview: String::new(),
                     draft: false,
                     running: false,
+                    status: None,
                     updated_ms: *updated_ms,
                 })
                 .collect::<Vec<_>>()

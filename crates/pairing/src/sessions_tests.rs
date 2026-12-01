@@ -203,6 +203,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                                 backend: "test".to_owned(),
                                 preview: String::new(),
                                 running: true,
+                                status: None,
                                 updated_ms: None,
                             },
                         }
@@ -506,6 +507,7 @@ fn session_numbers_get_the_authenticated_host_in_catalogs_details_and_promotions
         backend: String::new(),
         preview: String::new(),
         running: false,
+        status: None,
         updated_ms: Some(100),
     };
     for host in [a, b] {
@@ -539,6 +541,18 @@ fn session_numbers_get_the_authenticated_host_in_catalogs_details_and_promotions
             unreachable!()
         };
         assert_eq!(session.id, key.with_local(7));
+        let archive = || RemoteRequest::Archive {
+            session: session.id,
+        };
+        assert!(matches!(
+            archive().for_machine(host),
+            Ok(Request::Archive { session: 7 })
+        ));
+        assert!(
+            archive()
+                .for_machine(if host == a { b } else { a })
+                .is_err()
+        );
         assert!(matches!(
             RemoteRequest::SessionInfo { session: key }.for_machine(host),
             Ok(Request::SessionInfo { session: -7 })
@@ -604,6 +618,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                                 backend: String::new(),
                                 preview: String::new(),
                                 running: false,
+                                status: None,
                                 updated_ms: None,
                             },
                             controls: Default::default(),
@@ -621,6 +636,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                                 backend: String::new(),
                                 preview: String::new(),
                                 running: false,
+                                status: None,
                                 updated_ms: None,
                             },
                             controls: Default::default(),
