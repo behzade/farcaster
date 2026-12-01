@@ -1,4 +1,5 @@
 mod checkout;
+mod setup;
 use std::{
     collections::{HashMap, VecDeque},
     fs,
@@ -135,6 +136,9 @@ impl FarcasterApp {
                     .collect();
                 Work::Ready(Response::Projects { projects })
             }
+            Request::SetupChat { project, setup } => self
+                .setup_mobile_chat(project, setup, cx)
+                .unwrap_or_else(|e| Work::Ready(Response::Rejected(e))),
             Request::NewProjectDraft { project } => {
                 let Some(path) = self
                     .project
@@ -438,29 +442,15 @@ impl FarcasterApp {
             return Work::Ready(reject(UNAVAILABLE));
         };
         let row = self.mobile_session(id);
-        let matching = self.snapshot.harness == Some(target.harness)
-            && self.snapshot.project == target.project
-            && self.snapshot.profile_id == target.profile;
-        let catalog = if matching && !self.snapshot.models.is_empty() {
-            crate::agents::ConfigurationCatalog {
-                models: self.snapshot.models.clone(),
-                default_model: None,
-                efforts: self.snapshot.thinking_levels.clone(),
-                sandbox_adapter: self.snapshot.sandbox_adapter.clone(),
-            }
-        } else {
-            persistence::open()
-                .and_then(|s| s.load_configuration_catalogs())
-                .unwrap_or_default()
-                .into_iter()
-                .find(|c| {
-                    c.harness == target.harness
-                        && c.project == target.project
-                        && c.profile_id == target.profile
-                })
-                .map(|c| c.catalog)
-                .unwrap_or_default()
-        };
+        let catalog = self.known_mobile_catalog(
+            &target.project,
+            target.harness,
+            target.profile.as_deref(),
+            (id < 0)
+                .then(|| self.mobile_launch_config(target.profile.clone()).ok())
+                .flatten()
+                .as_ref(),
+        );
         let mode = self.mobile_access_mode(&target, row);
         let mut choices = link::Controls {
             can_stop: row.is_some(),
@@ -489,42 +479,12 @@ impl FarcasterApp {
                 choices.selected = Some(selected);
             }
         }
-        for model in &catalog.models {
-            let modes = crate::agents::available_access_modes(
-                target.harness,
-                Some(model),
-                catalog.sandbox_adapter.as_deref(),
-            );
-            if !modes.contains(&mode)
-                && !(id < 0
-                    && mode == HarnessAccessMode::Auto
-                    && modes.contains(&HarnessAccessMode::Sandboxed))
-            {
-                continue;
-            }
-            let mut efforts: Vec<_> = crate::agents::model_efforts(model, &catalog.efforts)
-                .into_iter()
-                .map(Some)
-                .collect();
-            if !efforts.is_empty() && crate::agents::supports_reasoning_reset(target.harness) {
-                efforts.insert(0, None);
-            }
-            choices.models.push(link::ModelChoice {
-                provider: model.provider.clone(),
-                id: model.id.clone(),
-                name: model.name.clone(),
-                efforts,
-            });
-        }
+        choices.models = setup::model_choices(&catalog, target.harness, mode, id < 0);
         if let Some((provider, model, effort)) = change {
             if !target.trusted() {
                 return Work::Ready(reject("Approve project access on the desktop first."));
             }
-            if !choices.models.iter().any(|m| {
-                m.provider == provider
-                    && m.id == model
-                    && (m.efforts.contains(&effort) || (m.efforts.is_empty() && effort.is_none()))
-            }) {
+            if !choices.allows(&provider, &model, &effort) {
                 return Work::Ready(reject("This choice is no longer available."));
             }
             let model = catalog
@@ -929,11 +889,7 @@ impl MobileTarget {
     }
 
     fn trusted(&self) -> bool {
-        matches!(trust::startup_trust(&self.project), Ok(StartupTrust::Ready))
-            && matches!(
-                crate::agents::project_trust(self.harness, &self.project),
-                Ok(StartupTrust::Ready)
-            )
+        setup::trusted(&self.project, self.harness)
     }
 }
 
@@ -1034,6 +990,7 @@ fn voice_part(dir: &Path, index: u64, pcm: Option<String>) -> io::Result<Respons
 }
 
 enum Work {
+    ChatModels(Box<setup::ModelRequest>),
     Checkout {
         project: PathBuf,
         preference: crate::repository::BackendPreference,
@@ -1078,6 +1035,7 @@ impl Work {
                 Err(error) => reject(&error),
             },
             Self::Ready(response) => response,
+            Self::ChatModels(request) => request.load().unwrap_or_else(Response::Rejected),
             Self::Controls(result, response) => match result.recv().await {
                 Ok(Ok(())) => response,
                 Ok(Err(e)) => reject(&e),

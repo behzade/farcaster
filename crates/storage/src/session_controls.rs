@@ -45,15 +45,25 @@ impl StateStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
-        let now = u64_to_i64(now_ms());
-        append_selection(
-            &tx,
-            id.get(),
-            now,
-            &SessionControlSelection::Model(model.clone()),
-        )?;
-        append_selection(&tx, id.get(), now, &SessionControlSelection::Effort(effort))?;
+        append_controls(&tx, id.get(), model, effort)?;
         tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn create_draft_with_controls(
+        &mut self,
+        draft: &DraftSession,
+        model: &crate::protocol::Model,
+        effort: Option<String>,
+    ) -> Result<sessions::AppSessionId, String> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let id = save_draft(&tx, draft)?;
+        append_controls(&tx, id, model, effort)?;
+        let id = sessions::AppSessionId::new(id).ok_or("Invalid draft identity")?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(id)
     }
 
     pub fn load_session_control_selections(
@@ -105,6 +115,17 @@ impl StateStore {
         })
         .collect()
     }
+}
+
+fn append_controls(
+    tx: &Transaction<'_>,
+    id: i64,
+    model: &crate::protocol::Model,
+    effort: Option<String>,
+) -> Result<(), String> {
+    let now = u64_to_i64(now_ms());
+    append_selection(tx, id, now, &SessionControlSelection::Model(model.clone()))?;
+    append_selection(tx, id, now, &SessionControlSelection::Effort(effort))
 }
 
 fn append_selection(

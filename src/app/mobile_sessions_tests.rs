@@ -216,3 +216,178 @@ fn voice_upload_retries_preserve_audio_and_resume_cached_transcription() {
         matches!(voice_part(dir, 2, None).unwrap(), Response::Dictated {text} if text == "already transcribed")
     );
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn phone_opencode_profile_loads_a_cold_catalog_and_starts_with_the_displayed_model(
+    cx: &mut gpui::TestAppContext,
+) {
+    use link::ChatSetup;
+    use std::os::unix::fs::PermissionsExt;
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::phone_opencode_profile_loads_a_cold_catalog_and_starts_with_the_displayed_model"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            let executable = project.join("catalog-fixture");
+            fs::write(&executable, r#"#!/usr/bin/env python3
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+class Catalog(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/api/model":
+            result = [dict(providerID="opencode-go", id=id, variants=["low", "max"]) for id in ["step-5", "kimi-k3"]]
+        elif path == "/api/model/default":
+            result = dict(providerID="opencode-go", id="step-5")
+        else:
+            result = []
+        data = json.dumps({"data": result}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+server = HTTPServer(("127.0.0.1", 0), Catalog)
+print(json.dumps({"url": "http://127.0.0.1:%s" % server.server_port}), flush=True)
+server.serve_forever()
+"#).unwrap();
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    let profile = "88c06323-e80e-42ed-801d-4c362c738530".to_owned();
+                    app.settings
+                        .harness_profiles
+                        .replace(vec![crate::agents::HarnessProfile {
+                            id: profile.clone(),
+                            name: "Test OpenCode".into(),
+                            backend: Backend::OpenCode,
+                            executable,
+                            data_directory: None,
+                        }])
+                        .unwrap();
+                    app.project.registered = vec![project.to_owned()];
+                    app.sessions.preferred_harness = Some(Backend::OpenCode);
+                    app.sessions.preferred_profile_id = Some(profile.clone());
+                    let project_id = mobile_project_id(project);
+                    let setup = |setup| Request::SetupChat {
+                        project: project_id,
+                        setup,
+                    };
+                    let device = farcaster_pairing::DeviceKey::generate().public();
+                    let Work::Ready(Response::Harnesses { choices, preferred }) =
+                        app.prepare_mobile_request(device, setup(ChatSetup::Harnesses), cx)
+                    else {
+                        panic!("missing harnesses")
+                    };
+                    assert_eq!(choices[preferred.unwrap()].profile.as_ref(), Some(&profile));
+                    let models = || {
+                        setup(ChatSetup::Models {
+                            backend: "opencode".into(),
+                            profile: Some(profile.clone()),
+                            refresh: false,
+                        })
+                    };
+                    crate::projects::apply(
+                        &crate::app::paths::data_dir()
+                            .unwrap()
+                            .join("project-trust.json"),
+                        project,
+                        crate::projects::TrustChoice::TrustProject,
+                    )
+                    .unwrap();
+                    let model: Model = serde_json::from_value(
+                    serde_json::json!({"provider":"opencode-go", "id":"kimi-k3", "name":"Kimi K3"}),
+                )
+                .unwrap();
+                    let store = persistence::open().unwrap();
+                    store
+                        .save_session_control_defaults(&[
+                            crate::storage::CachedSessionControlDefaults {
+                                harness: Backend::OpenCode,
+                                profile_id: Some(profile.clone()),
+                                model: Some(model.clone()),
+                                effort: Some("max".into()),
+                                access_mode: None,
+                            },
+                        ])
+                        .unwrap();
+                    let Work::ChatModels(load) = app.prepare_mobile_request(device, models(), cx)
+                    else {
+                        panic!("missing model request")
+                    };
+                    let Response::ChatModels(controls) = load.load().unwrap() else {
+                        panic!("missing catalog")
+                    };
+                    assert_eq!(
+                        controls.selected,
+                        Some((model.provider.clone(), model.id.clone()))
+                    );
+                    assert_eq!(controls.effort.as_deref(), Some("max"));
+                    store.save_session_control_defaults(&[]).unwrap();
+                    let Work::ChatModels(load) = app.prepare_mobile_request(device, models(), cx)
+                    else {
+                        panic!("missing model request")
+                    };
+                    let Response::ChatModels(native) = load.load().unwrap() else {
+                        panic!("missing catalog")
+                    };
+                    assert_eq!(
+                        native.selected,
+                        Some(("opencode-go".into(), "step-5".into()))
+                    );
+                    let create = |effort| {
+                        setup(ChatSetup::Create {
+                            backend: "opencode".into(),
+                            profile: Some(profile.clone()),
+                            provider: model.provider.clone(),
+                            model: model.id.clone(),
+                            effort,
+                        })
+                    };
+                    let before = app.sessions.drafts.len();
+                    assert!(matches!(
+                        app.prepare_mobile_request(device, create(Some("unknown".into())), cx),
+                        Work::Ready(Response::Rejected(_))
+                    ));
+                    assert_eq!(app.sessions.drafts.len(), before);
+                    let Work::Ready(Response::SessionInfo {
+                        session,
+                        controls: created,
+                    }) = app.prepare_mobile_request(device, create(controls.effort.clone()), cx)
+                    else {
+                        panic!("missing draft")
+                    };
+                    assert_eq!(created.selected, controls.selected);
+                    assert_eq!(
+                        app.mobile_draft(-session.id).unwrap().profile_id.as_ref(),
+                        Some(&profile)
+                    );
+                    while runtime.try_recv_command().is_some() {}
+                    assert!(matches!(
+                        app.prepare_mobile_request(
+                            device,
+                            Request::StartChat {
+                                from: session.submission_target(),
+                                id: [4; 16],
+                                text: "First prompt".into()
+                            },
+                            cx
+                        ),
+                        Work::Prompt(_)
+                    ));
+                    let Some(RuntimeCommand::StartTask { settings, .. }) =
+                        runtime.try_recv_command()
+                    else {
+                        panic!("missing first prompt")
+                    };
+                    assert_eq!(settings.harness, Some(Backend::OpenCode));
+                    let started = settings.model.unwrap();
+                    assert_eq!(Some((started.provider, started.id)), created.selected);
+                    assert_eq!(settings.effort, created.effort);
+                })
+            });
+        },
+    );
+}

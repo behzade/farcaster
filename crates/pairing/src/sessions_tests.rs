@@ -584,6 +584,17 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                                 label: "Shared project".into(),
                             }],
                         },
+                        Request::SetupChat {
+                            project: PROJECT,
+                            setup: ChatSetup::Harnesses,
+                        } => Response::Harnesses {
+                            choices: vec![HarnessChoice {
+                                backend: "opencode".into(),
+                                profile: None,
+                                label: title.into(),
+                            }],
+                            preferred: Some(0),
+                        },
                         Request::NewProjectDraft { project: PROJECT } => Response::SessionInfo {
                             session: Session {
                                 id: -7,
@@ -672,6 +683,20 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                 .await,
             Err(Error::Protocol)
         ));
+        let harnesses = |project| RemoteRequest::SetupChat {
+            project,
+            setup: ChatSetup::Harnesses,
+        };
+        assert!(matches!(
+            client.request(harnesses(project_keys[1 - i])).await,
+            Err(Error::Protocol)
+        ));
+        let RemoteResponse::Harnesses { choices, preferred } =
+            client.request(harnesses(*project)).await.unwrap()
+        else {
+            panic!("missing harnesses")
+        };
+        assert_eq!(choices[preferred.unwrap()].label, ["Laptop", "Desktop"][i]);
         let RemoteResponse::SessionInfo { session: draft, .. } = client
             .request(RemoteRequest::NewProjectDraft { project: *project })
             .await

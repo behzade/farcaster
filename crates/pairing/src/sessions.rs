@@ -115,6 +115,30 @@ pub struct CheckoutPage {
     pub more: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessChoice {
+    pub backend: String,
+    pub profile: Option<String>,
+    pub label: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum ChatSetup {
+    Harnesses,
+    Models {
+        backend: String,
+        profile: Option<String>,
+        refresh: bool,
+    },
+    Create {
+        backend: String,
+        profile: Option<String>,
+        provider: String,
+        model: String,
+        effort: Option<String>,
+    },
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum SessionRequest<I, P> {
     Identify {
@@ -124,6 +148,10 @@ pub enum SessionRequest<I, P> {
         from: Option<I>,
     },
     Projects,
+    SetupChat {
+        project: P,
+        setup: ChatSetup,
+    },
     NewProjectDraft {
         project: P,
     },
@@ -260,7 +288,13 @@ impl RemoteRequest {
                     project: project.local,
                 }
             }
-            Self::NewProjectDraft { .. } => return Err(Error::Protocol),
+            Self::SetupChat { project, setup } if project.machine == machine => {
+                Request::SetupChat {
+                    project: project.local,
+                    setup,
+                }
+            }
+            Self::SetupChat { .. } | Self::NewProjectDraft { .. } => return Err(Error::Protocol),
             Self::Checkout { session, query } => Request::Checkout {
                 session: local(session)?,
                 query,
@@ -518,6 +552,16 @@ pub struct ModelChoice {
     pub efforts: Vec<Option<String>>,
 }
 
+impl Controls {
+    pub fn allows(&self, provider: &str, model: &str, effort: &Option<String>) -> bool {
+        self.models.iter().any(|m| {
+            m.provider == provider
+                && m.id == model
+                && (m.efforts.contains(effort) || (m.efforts.is_empty() && effort.is_none()))
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct Transcript {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -609,6 +653,11 @@ impl Transcript {
 
 #[derive(Serialize, Deserialize)]
 pub enum SessionResponse<I, P> {
+    Harnesses {
+        choices: Vec<HarnessChoice>,
+        preferred: Option<usize>,
+    },
+    ChatModels(Controls),
     CheckoutFiles(CheckoutPage),
     CheckoutDiff {
         patch: String,
@@ -651,6 +700,10 @@ pub enum SessionResponse<I, P> {
 impl Response {
     fn on_machine(self, machine: DeviceId) -> RemoteResponse {
         match self {
+            Self::Harnesses { choices, preferred } => {
+                RemoteResponse::Harnesses { choices, preferred }
+            }
+            Self::ChatModels(controls) => RemoteResponse::ChatModels(controls),
             Self::SessionInfo { session, controls } => RemoteResponse::SessionInfo {
                 session: session.on_machine(machine),
                 controls,
