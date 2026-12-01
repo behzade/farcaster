@@ -33,6 +33,14 @@ fn unavailable(result: Result<Response, farcaster_pairing::Error>) -> String {
 }
 
 impl SessionScreen {
+    pub(super) fn checkout_file_count(&self) -> Option<usize> {
+        self.remote
+            .checkout
+            .page
+            .as_ref()
+            .map(|page| page.file_count)
+    }
+
     pub(super) fn checkout_label(&self) -> String {
         let state = &self.remote.checkout;
         if let Some(page) = &state.page {

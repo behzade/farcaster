@@ -92,6 +92,7 @@ impl Render for SessionScreen {
                 session,
                 machine,
                 self.checkout_label(),
+                self.checkout_file_count(),
                 theme,
                 insets,
                 cx,

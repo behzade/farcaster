@@ -15,6 +15,7 @@ pub(crate) fn render_header(
     session: Option<&RemoteSession>,
     machine: Option<String>,
     checkout_label: String,
+    file_count: Option<usize>,
     theme: &MobileTheme,
     insets: Edges<Pixels>,
     cx: &Context<SessionScreen>,
@@ -69,6 +70,12 @@ pub(crate) fn render_header(
                 .on_click(cx.listener(|this, _, window, cx| this.open_drawer(window, cx))),
         )
         .when(session.is_some(), |header| {
+            let (label, color) = match file_count {
+                None => ("Diff".into(), colors.muted),
+                Some(0) => ("Clean".into(), colors.muted),
+                Some(1) => ("1 file".into(), colors.accent),
+                Some(count) => (format!("{count} files"), colors.accent),
+            };
             header.child(
                 div()
                     .id("header-checkout")
@@ -76,8 +83,10 @@ pub(crate) fn render_header(
                     .flex()
                     .items_center()
                     .text_size(px(13.))
-                    .text_color(colors.muted)
-                    .child(div().min_w_0().truncate().child(checkout_label))
+                    .text_color(color)
+                    .role(gpui::Role::Button)
+                    .aria_label(checkout_label)
+                    .child(label)
                     .on_click(cx.listener(|this, _, window, cx| this.open_checkout(window, cx))),
             )
         })
