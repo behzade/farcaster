@@ -5,7 +5,7 @@ use farcaster_pairing::sessions::{Controls, Delivery};
 use gpui::component::Disableable as _;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Textarea, TextareaState};
-use gpui::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::popover::Popover;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -45,8 +45,9 @@ pub(crate) fn render_composer(
     let action = composer_primary_action(has_content, connected && !starting_chat, false, running);
     let dictating = dictation == Some(DictationStatus::Recording);
     let voice_active = dictation.is_some();
-    let voice_control =
-        cfg!(target_os = "android") && (!has_content || voice_active) && !starting_chat;
+    let voice_control = cfg!(target_os = "android") && (!starting_chat || voice_active);
+    // Let an active recording finish before a text submission starts the same chat.
+    let text_disabled = session.local < 0 && voice_active;
     let show_stop = controls.can_stop && action == Some(ComposerAction::Stop) && !voice_active;
     let action_size = px(48.);
     div()
@@ -166,7 +167,7 @@ pub(crate) fn render_composer(
                             row.child(
                                 Button::new("composer-dictate")
                                     .ghost()
-                                    .size(action_size)
+                                    .size(px(44.))
                                     .flex_none()
                                     .p_0()
                                     .disabled(!dictating && voice_active)
@@ -189,7 +190,7 @@ pub(crate) fn render_composer(
                                             .child(microphone(colors.accent))
                                             .into_any_element()
                                     } else if voice_active {
-                                        progress_icon("voice-progress")
+                                        progress_icon("voice-progress", colors.accent)
                                     } else {
                                         microphone(colors.text).into_any_element()
                                     })
@@ -224,49 +225,69 @@ pub(crate) fn render_composer(
                                     })),
                             )
                         })
-                        .when(!voice_control && !show_stop, |row| {
-                            if let Some(primary @ (ComposerAction::Send | ComposerAction::Steer)) =
-                                action
-                            {
-                                let delivery = if primary == ComposerAction::Steer {
+                        .when(!show_stop, |row| match action {
+                            Some(primary @ (ComposerAction::Send | ComposerAction::Steer)) => {
+                                let steer = primary == ComposerAction::Steer;
+                                let delivery = if steer {
                                     Delivery::Steer
                                 } else {
                                     Delivery::Queue
                                 };
                                 let button = Button::new("composer-primary-action")
-                                    .ghost()
-                                    .size(action_size)
+                                    .min_h(px(44.))
                                     .flex_none()
-                                    .p_0()
+                                    .disabled(text_disabled)
                                     .accessibility_label(primary.label())
-                                    .child(icon(MobileIcon::ArrowUp, px(18.)))
+                                    .when(steer, |button| {
+                                        button
+                                            .primary()
+                                            .px(px(10.))
+                                            .rounded(px(8.))
+                                            .child(div().text_size(px(12.)).child(primary.label()))
+                                    })
+                                    .when(!steer, |button| {
+                                        button
+                                            .ghost()
+                                            .size(action_size)
+                                            .p_0()
+                                            .child(icon(MobileIcon::ArrowUp, px(18.)))
+                                    })
                                     .on_click(cx.listener(move |screen, _, window, cx| {
                                         cx.stop_propagation();
                                         screen.send_from_composer(session, delivery, window, cx);
                                     }));
-                                if primary == ComposerAction::Steer {
-                                    let screen = cx.entity().downgrade();
-                                    row.child(button.context_menu(move |menu, _, _| {
-                                        let screen = screen.clone();
-                                        menu.item(PopupMenuItem::new("Queue").on_click(
-                                            move |_, window, cx| {
-                                                let _ = screen.update(cx, |screen, cx| {
-                                                    screen.send_from_composer(
-                                                        session,
-                                                        Delivery::Queue,
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                            },
-                                        ))
-                                    }))
-                                } else {
-                                    row.child(button)
-                                }
-                            } else {
-                                row.child(div().flex_none().w(action_size))
+                                let actions =
+                                    div().flex_none().flex().items_center().gap(px(6.)).when(
+                                        steer,
+                                        |actions| {
+                                            actions.child(
+                                                Button::new("composer-queue")
+                                                    .secondary()
+                                                    .min_h(px(44.))
+                                                    .px(px(10.))
+                                                    .rounded(px(8.))
+                                                    .flex_none()
+                                                    .disabled(text_disabled)
+                                                    .accessibility_label("Queue message")
+                                                    .child(div().text_size(px(12.)).child("Queue"))
+                                                    .on_click(cx.listener(
+                                                        move |screen, _, window, cx| {
+                                                            cx.stop_propagation();
+                                                            screen.send_from_composer(
+                                                                session,
+                                                                Delivery::Queue,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                        },
+                                    );
+                                row.child(actions.child(button))
                             }
+                            _ if !voice_control => row.child(div().flex_none().w(action_size)),
+                            _ => row,
                         }),
                 ),
         )
@@ -305,7 +326,8 @@ fn control_bar(
     let model_screen = screen.clone();
     let model_btn = Button::new("mobile-model")
         .ghost()
-        .px(px(5.))
+        .min_h(px(44.))
+        .px(px(8.))
         .flex_none()
         .accessibility_label("Model")
         .disabled(!enabled || models.is_empty())
@@ -343,7 +365,8 @@ fn control_bar(
     let model = selected.cloned();
     let effort = Button::new("mobile-effort")
         .ghost()
-        .px(px(5.))
+        .min_h(px(44.))
+        .px(px(8.))
         .flex_none()
         .accessibility_label("Reasoning effort")
         .disabled(!enabled || model.as_ref().is_none_or(|m| m.efforts.is_empty()))
@@ -391,8 +414,8 @@ fn control_bar(
                         Button::new("mobile-context")
                             .ghost()
                             .flex_none()
-                            .size(px(38.))
-                            .w(px(30.))
+                            .min_w(px(40.))
+                            .h(px(44.))
                             .p_0()
                             .accessibility_label(label.clone())
                             .child(context_meter(
@@ -426,8 +449,9 @@ fn attach_button(
         .on_click(cx.listener(move |screen, _, _, cx| screen.choose_attachment(session, cx)))
 }
 
-fn progress_icon(id: &'static str) -> gpui::AnyElement {
+fn progress_icon(id: &'static str, color: gpui::Rgba) -> gpui::AnyElement {
     icon(MobileIcon::SpinnerGap, px(20.))
+        .text_color(color)
         .with_animation(
             id,
             Animation::new(std::time::Duration::from_millis(800)).repeat(),

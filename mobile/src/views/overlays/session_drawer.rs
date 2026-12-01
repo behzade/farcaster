@@ -1,7 +1,7 @@
 use std::{cmp::Reverse, collections::HashMap};
 
 use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::input::{Textarea, TextareaState};
+use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::component::{Disableable as _, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -80,6 +80,19 @@ fn drawer_entries(groups: &[MachineGroup], grouped: bool) -> Vec<Entry> {
     entries
 }
 
+fn grouped_session_preview(preview: &str) -> Option<(String, bool)> {
+    if preview.is_empty() {
+        return None;
+    }
+    let rtl = crate::rtl::is_rtl_paragraph(preview);
+    let text = if rtl {
+        crate::rtl::anchor_rtl_line(preview)
+    } else {
+        preview.to_owned()
+    };
+    Some((text, rtl))
+}
+
 #[cfg(test)]
 #[path = "session_drawer_tests.rs"]
 mod tests;
@@ -96,7 +109,7 @@ pub(crate) fn render_session_drawer(
     theme: &'static MobileTheme,
     insets: Edges<Pixels>,
     screen: WeakEntity<SessionScreen>,
-    _cx: &App,
+    cx: &App,
 ) -> AnyElement {
     let colors = theme.colors;
     let dismiss = screen.clone();
@@ -172,7 +185,7 @@ pub(crate) fn render_session_drawer(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .h(px(38.))
+                                .h(px(44.))
                                 .rounded(px(6.))
                                 .bg(colors.panel)
                                 .border_1()
@@ -192,18 +205,47 @@ pub(crate) fn render_session_drawer(
                                         Textarea::new(search)
                                             .appearance(false)
                                             .bordered(false)
+                                            .aria_label("Search sessions")
                                             .w_full()
                                             .font(ui_font())
                                             .text_size(px(13.))
                                             .line_height(px(18.))
                                             .text_color(colors.text),
                                     ),
-                                ),
+                                )
+                                .when(!search.read(cx).value().is_empty(), |field| {
+                                    let search = search.clone();
+                                    field.child(
+                                        div()
+                                            .id("clear-drawer-search")
+                                            .role(gpui::Role::Button)
+                                            .aria_label("Clear search")
+                                            .size(px(36.))
+                                            .flex_none()
+                                            .rounded(px(6.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_color(colors.muted)
+                                            .active(|btn| {
+                                                btn.bg(colors.highlight).text_color(colors.text)
+                                            })
+                                            .child(icon(MobileIcon::X, px(14.)))
+                                            .on_click(move |_, window, cx| {
+                                                search.update(cx, |s, cx| {
+                                                    s.set_value("", window, cx);
+                                                    // GPUI's set_value does not emit a change event.
+                                                    cx.emit(InputEvent::Change);
+                                                });
+                                            }),
+                                    )
+                                }),
                         )
                         .child(
                             Button::new("new-chat")
                                 .ghost()
-                                .with_size(px(38.))
+                                .with_size(px(44.))
+                                .size(px(44.))
                                 .disabled(!can_create)
                                 .accessibility_label("New chat")
                                 .child(icon(MobileIcon::Plus, px(17.)))
@@ -216,7 +258,9 @@ pub(crate) fn render_session_drawer(
                         .child(
                             div()
                                 .id("close-drawer")
-                                .size(px(38.))
+                                .role(gpui::Role::Button)
+                                .aria_label("Close sessions")
+                                .size(px(44.))
                                 .flex_none()
                                 .rounded(px(6.))
                                 .flex()
@@ -244,6 +288,8 @@ pub(crate) fn render_session_drawer(
                                         let key = group.key.clone();
                                         return div()
                                             .id(("drawer-machine", index))
+                                            .role(gpui::Role::Button)
+                                            .aria_label(format!("{}, {}", group.name, group.status))
                                             .h(px(53.))
                                             .px(px(12.))
                                             .flex()
@@ -298,7 +344,12 @@ pub(crate) fn render_session_drawer(
                                             .child(
                                                 div()
                                                     .id("more-sessions")
-                                                    .p(px(12.))
+                                                    .role(gpui::Role::Button)
+                                                    .aria_label("More sessions")
+                                                    .h(px(44.))
+                                                    .px(px(12.))
+                                                    .flex()
+                                                    .items_center()
                                                     .text_color(colors.accent)
                                                     .child("More sessions")
                                                     .on_click(move |_, _, cx| {
@@ -323,44 +374,43 @@ pub(crate) fn render_session_drawer(
                                     colors.subtle
                                 };
                                 let subtitle = if grouped {
-                                    let preview = if session.preview.is_empty() {
-                                        session.project.clone()
-                                    } else {
-                                        format!("{} · {}", session.project, session.preview)
-                                    };
-                                    let rtl = crate::rtl::is_rtl_paragraph(&preview);
-                                    div()
-                                        .truncate()
-                                        .when(rtl, |el| {
-                                            el.font_family(FARSI_FONT_FAMILY).text_right()
-                                        })
-                                        .child(if rtl {
-                                            crate::rtl::anchor_rtl_line(&preview)
-                                        } else {
-                                            preview
-                                        })
+                                    grouped_session_preview(&session.preview).map(
+                                        |(preview, rtl)| {
+                                            div()
+                                                .truncate()
+                                                .when(rtl, |el| {
+                                                    el.font_family(FARSI_FONT_FAMILY).text_right()
+                                                })
+                                                .child(preview)
+                                        },
+                                    )
                                 } else {
-                                    div()
-                                        .flex()
-                                        .min_w_0()
-                                        .gap(px(4.))
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .max_w(relative(0.5))
-                                                .child(group.name.clone()),
-                                        )
-                                        .child(div().flex_none().child("·"))
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .min_w_0()
-                                                .child(session.project.clone()),
-                                        )
+                                    Some(
+                                        div()
+                                            .flex()
+                                            .min_w_0()
+                                            .gap(px(4.))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .max_w(relative(0.5))
+                                                    .child(group.name.clone()),
+                                            )
+                                            .child(div().flex_none().child("·"))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .min_w_0()
+                                                    .child(session.project.clone()),
+                                            ),
+                                    )
                                 };
 
                                 let row = div()
                                     .id(format!("drawer-session-{}-{}", id.machine, id.local))
+                                    .role(gpui::Role::Button)
+                                    .aria_label(session.title.clone())
+                                    .aria_selected(active)
                                     .w_full()
                                     .h(px(50.))
                                     .rounded(px(6.))
@@ -397,11 +447,13 @@ pub(crate) fn render_session_drawer(
                                                     .text_color(colors.text)
                                                     .child(session.title.clone()),
                                             )
-                                            .child(
-                                                subtitle
-                                                    .text_size(px(12.))
-                                                    .text_color(colors.subtle),
-                                            ),
+                                            .when_some(subtitle, |body, subtitle| {
+                                                body.child(
+                                                    subtitle
+                                                        .text_size(px(12.))
+                                                        .text_color(colors.subtle),
+                                                )
+                                            }),
                                     )
                                     .child(
                                         div()
@@ -427,7 +479,7 @@ pub(crate) fn render_session_drawer(
                 .child(
                     div()
                         .flex_none()
-                        .h(px(52.))
+                        .h(px(56.))
                         .px(px(10.))
                         .border_t_1()
                         .border_color(colors.border.alpha(0.35))
@@ -438,7 +490,9 @@ pub(crate) fn render_session_drawer(
                         .child(
                             div()
                                 .id("sidebar-settings-btn")
-                                .h(px(38.))
+                                .role(gpui::Role::Button)
+                                .aria_label("Open settings")
+                                .h(px(44.))
                                 .px(px(10.))
                                 .rounded(px(6.))
                                 .flex()
@@ -459,8 +513,10 @@ pub(crate) fn render_session_drawer(
                         .child(
                             div()
                                 .id("sidebar-connection-status")
+                                .role(gpui::Role::Button)
+                                .aria_label(format!("Connection: {connection_label}"))
                                 .min_w_0()
-                                .h(px(32.))
+                                .h(px(44.))
                                 .px(px(8.))
                                 .rounded(px(6.))
                                 .flex()

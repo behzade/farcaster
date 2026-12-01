@@ -135,7 +135,7 @@ impl MobileTheme {
         code_block.padding.top = Some(px(12.0).into());
         code_block.padding.bottom = Some(px(12.0).into());
         code_block.padding.left = Some(px(12.0).into());
-        code_block.padding.right = Some(px(46.0).into());
+        code_block.padding.right = Some(px(56.0).into());
         code_block.overflow.x = Some(Overflow::Scroll);
         code_block.restrict_scroll_to_axis = Some(true);
         code_block.text.font_family = Some(MONO_FONT_FAMILY.into());

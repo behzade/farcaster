@@ -43,7 +43,11 @@ impl RenderOnce for CopyCodeButton {
         let colors = self.theme.colors;
         div()
             .id("copy-code-btn")
-            .size(px(34.))
+            .role(gpui::Role::Button)
+            .aria_label(if copied { "Copied code" } else { "Copy code" })
+            .size(px(44.))
+            .min_h(px(44.))
+            .min_w(px(44.))
             .rounded(px(8.))
             .bg(colors.surface.alpha(0.92))
             .border_1()
@@ -370,6 +374,7 @@ pub(crate) fn render_voice_row(
                                     bar.child(
                                         Button::new("voice-retry")
                                             .ghost()
+                                            .min_h(px(44.))
                                             .disabled(!connected)
                                             .label(match action {
                                                 VoiceAction::Transcribe => "Retry transcription",
@@ -517,7 +522,7 @@ fn render_thinking_row(
             div()
                 .id(("thinking-toggle", index))
                 .w_full()
-                .min_h(px(36.))
+                .min_h(px(44.))
                 .rounded(px(8.))
                 .px(px(8.))
                 .py(px(6.))
@@ -545,12 +550,18 @@ fn render_thinking_row(
                         .child(preview),
                 )
                 .when(has_details, |row| {
-                    row.on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        let _ = screen.update(cx, |this, cx| {
-                            this.toggle_disclosure(Disclosure::Item(index), cx)
-                        });
-                    })
+                    row.role(gpui::Role::Button)
+                        .aria_expanded(is_expanded)
+                        .aria_label(format!(
+                            "{} thinking details",
+                            if is_expanded { "Collapse" } else { "Expand" }
+                        ))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let _ = screen.update(cx, |this, cx| {
+                                this.toggle_disclosure(Disclosure::Item(index), cx)
+                            });
+                        })
                 }),
         )
         .when(is_expanded && has_details, |container| {
