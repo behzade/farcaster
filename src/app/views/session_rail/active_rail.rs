@@ -64,7 +64,6 @@ impl FarcasterApp {
         );
         let filter_entity = entity.clone();
         let project_entity = entity.clone();
-        let machines = entity.clone();
         let filter = ContextMenuTrigger::new(
             "project-filter-menu",
             icon_control("project-filter-button", filter_label)
@@ -117,15 +116,6 @@ impl FarcasterApp {
             .items_center()
             .gap(theme().space.xs)
             .child(filter)
-            .child(icon_button(
-                "paired-machines",
-                AppIcon::Chats,
-                "Browse paired machines",
-                ButtonTone::Quiet,
-                move |_, cx| {
-                    let _ = machines.update(cx, |app, cx| app.open_remote_sessions(cx));
-                },
-            ))
             .child(icon_button(
                 "add-project",
                 AppIcon::FolderPlus,

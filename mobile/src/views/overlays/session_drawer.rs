@@ -90,7 +90,6 @@ pub(crate) fn render_session_drawer(
     selected: Option<farcaster_pairing::sessions::MachineSessionId>,
     can_create: bool,
     closing: bool,
-    pinned: bool,
     width: Pixels,
     search: &Entity<TextareaState>,
     pairing: &PairingStatus,
@@ -127,13 +126,12 @@ pub(crate) fn render_session_drawer(
         .id("drawer-scrim")
         .absolute()
         .inset_0()
-        .when(pinned, |el| el.right_auto().w(width))
         .occlude()
         .flex()
         .on_click(move |_, window, cx| {
             let _ = dismiss.update(cx, |this, cx| this.close_overlays(window, cx));
         })
-        .when(!pinned && !closing, |drawer| {
+        .when(!closing, |drawer| {
             drawer.on_scroll(move |event, window, cx| {
                 let _ = swipe.update(cx, |this, cx| this.swipe_drawer(event, window, cx));
             })
@@ -153,7 +151,6 @@ pub(crate) fn render_session_drawer(
                 .bg(colors.composer)
                 .border_r_1()
                 .border_color(colors.border.alpha(0.45))
-                .when(pinned, |panel| panel.shadow(theme.surface_shadow()))
                 .pt(insets.top)
                 .pb(insets.bottom)
                 .pl(insets.left)
@@ -216,26 +213,24 @@ pub(crate) fn render_session_drawer(
                                     });
                                 }),
                         )
-                        .when(!pinned, |row| {
-                            row.child(
-                                div()
-                                    .id("close-drawer")
-                                    .size(px(38.))
-                                    .flex_none()
-                                    .rounded(px(6.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(colors.muted)
-                                    .active(|btn| btn.bg(colors.highlight).text_color(colors.text))
-                                    .child(icon(MobileIcon::X, px(17.)))
-                                    .on_click(move |_, window, cx| {
-                                        let _ = close_btn.update(cx, |this, cx| {
-                                            this.close_overlays(window, cx);
-                                        });
-                                    }),
-                            )
-                        }),
+                        .child(
+                            div()
+                                .id("close-drawer")
+                                .size(px(38.))
+                                .flex_none()
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(colors.muted)
+                                .active(|btn| btn.bg(colors.highlight).text_color(colors.text))
+                                .child(icon(MobileIcon::X, px(17.)))
+                                .on_click(move |_, window, cx| {
+                                    let _ = close_btn.update(cx, |this, cx| {
+                                        this.close_overlays(window, cx);
+                                    });
+                                }),
+                        ),
                 )
                 .child({
                     uniform_list(list_id, entries.len(), move |range, _, _| {
@@ -494,11 +489,7 @@ pub(crate) fn render_session_drawer(
                     Animation::new(DRAWER_ANIMATION).with_easing(ease_in_out),
                     move |panel, progress| {
                         let visible = if closing { 1.0 - progress } else { progress };
-                        panel.left(if pinned {
-                            px(0.)
-                        } else {
-                            -width * (1.0 - visible)
-                        })
+                        panel.left(-width * (1.0 - visible))
                     },
                 ),
         )
@@ -507,11 +498,7 @@ pub(crate) fn render_session_drawer(
             Animation::new(DRAWER_ANIMATION).with_easing(ease_in_out),
             move |scrim, progress| {
                 let visible = if closing { 1.0 - progress } else { progress };
-                scrim.bg(colors.backdrop.alpha(if pinned {
-                    0.
-                } else {
-                    colors.backdrop.a * visible
-                }))
+                scrim.bg(colors.backdrop.alpha(colors.backdrop.a * visible))
             },
         )
         .into_any_element()

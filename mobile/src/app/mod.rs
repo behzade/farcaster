@@ -101,7 +101,6 @@ pub(crate) struct SessionScreen {
     new_chat: Option<NewChatPicker>,
     drawer_close: Option<Task<()>>,
     drawer_swipe: Option<gpui::Pixels>,
-    host: Option<crate::DesktopHost>,
     checkpoint_path: Option<PathBuf>,
     checkpoint_writer: Option<state_writer::StateWriter<Checkpoint>>,
     legacy_draft: Option<LegacyDraft>,
@@ -123,30 +122,15 @@ impl SessionScreen {
 
     pub(crate) fn new(
         checkpoint_path: Option<PathBuf>,
-        host: Option<crate::DesktopHost>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut checkpoint = Checkpoint::load(checkpoint_path.as_deref());
-        if let Some(host) = &host {
-            if checkpoint.authenticated_peer.as_ref().is_some_and(|p| {
-                !(host.peers)()
-                    .iter()
-                    .any(|(peer, _)| peer.id().to_string() == p.peer_id)
-            }) {
-                checkpoint.authenticated_peer = None;
-                checkpoint.remote_session_id = None;
-                checkpoint.pending_prompts.clear();
-            }
-            checkpoint.device_name = (host.name)();
-        }
         let mut legacy_draft = checkpoint.take_legacy_draft();
         let voice = voice::VoiceMessages::load(checkpoint_path.as_deref());
 
         let theme = find_theme(&checkpoint.theme);
-        if host.is_none() {
-            theme.install(cx);
-        }
+        theme.install(cx);
 
         let rows = TranscriptListState::new();
         rows.set_bottom_alignment();
@@ -181,9 +165,7 @@ impl SessionScreen {
             .and_then(ConfirmedPeer::validate)
             .map(PairingStatus::Paired)
             .unwrap_or_default();
-        let device_name = if let Some(host) = &host {
-            (host.name)()
-        } else if checkpoint.device_name.is_empty() {
+        let device_name = if checkpoint.device_name.is_empty() {
             "Android".to_owned()
         } else {
             checkpoint.device_name
@@ -306,7 +288,6 @@ impl SessionScreen {
             new_chat: None,
             drawer_close: None,
             drawer_swipe: None,
-            host,
             checkpoint_writer: checkpoint_path.clone().map(|path| {
                 state_writer::StateWriter::new(move |snapshot: &Checkpoint| snapshot.save(&path))
             }),
@@ -331,16 +312,6 @@ impl SessionScreen {
                 }));
         }
         screen.connect_paired(cx);
-        if screen.host.is_some() {
-            screen.sync_desktop_peers(window, cx);
-            let focus = cx.observe_window_activation(window, |screen, window, cx| {
-                if window.is_window_active() {
-                    screen.sync_desktop_peers(window, cx);
-                }
-            });
-            screen._subscriptions.push(focus);
-        }
-
         screen
     }
 
@@ -584,14 +555,6 @@ impl SessionScreen {
             let _ = weak.update_in(cx, |screen, window, cx| {
                 match result {
                     Ok(Some(peer)) => {
-                        if let Some(host) = &screen.host
-                            && let Err(e) = (host.paired)(&peer)
-                        {
-                            screen.pairing = PairingStatus::Unpaired;
-                            screen.pairing_error = Some(e.to_string());
-                            cx.notify();
-                            return;
-                        }
                         let confirmed = ConfirmedPeer::from_peer(&peer);
                         let key = confirmed.peer_id.clone();
                         if let Some(saved) = screen
@@ -629,14 +592,6 @@ impl SessionScreen {
         if self.machine_busy() {
             return;
         }
-        if let Some(host) = &self.host
-            && let Some(peer) = self.pairing.confirmed_peer().and_then(|p| p.route())
-            && let Err(e) = (host.forget)(peer.id())
-        {
-            self.pairing_error = Some(e.to_string());
-            cx.notify();
-            return;
-        }
         self.pairing_task = None;
         self.capture_draft(cx);
         self.clear_remote();
@@ -656,9 +611,7 @@ impl SessionScreen {
 
     pub(crate) fn select_theme(&mut self, theme: &'static MobileTheme, cx: &mut Context<Self>) {
         self.theme = theme;
-        if self.host.is_none() {
-            theme.install(cx);
-        }
+        theme.install(cx);
         self.rows.remeasure_items(0..self.rows.item_count());
         self.save();
         cx.notify();
@@ -718,9 +671,6 @@ impl SessionScreen {
     }
 
     fn pairing_key_path(&self) -> Option<PathBuf> {
-        if let Some(host) = &self.host {
-            return Some(host.key.clone());
-        }
         self.checkpoint_path
             .as_ref()
             .map(|path| path.with_file_name("pairing.key"))

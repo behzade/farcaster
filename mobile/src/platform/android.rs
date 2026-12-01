@@ -145,7 +145,7 @@ fn open_window(checkpoint_path: Option<PathBuf>, cx: &mut App) {
     default_theme().install(cx);
 
     let result = cx.open_window(WindowOptions::default(), move |window, cx| {
-        let screen = cx.new(|cx| SessionScreen::new(checkpoint_path, None, window, cx));
+        let screen = cx.new(|cx| SessionScreen::new(checkpoint_path, window, cx));
         let weak_screen = screen.downgrade();
         let activity_screen = weak_screen.clone();
         let attachment_screen = weak_screen.clone();

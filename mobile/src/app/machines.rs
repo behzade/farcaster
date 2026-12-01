@@ -78,42 +78,6 @@ pub(super) fn restore(saved: Vec<SavedMachine>, active: Option<&ConfirmedPeer>) 
 }
 
 impl SessionScreen {
-    pub(super) fn sync_desktop_peers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(host) = &self.host else { return };
-        let peers = (host.peers)();
-        let approved = |id: &str| peers.iter().any(|(peer, _)| peer.id().to_string() == id);
-        self.machines.retain(|m| approved(&m.saved.peer.peer_id));
-        let active = self.pairing.confirmed_peer().map(|p| p.peer_id.clone());
-        for (peer, name) in &peers {
-            let mut saved = ConfirmedPeer::from_peer(peer);
-            if active.as_ref() == Some(&saved.peer_id)
-                || self
-                    .machines
-                    .iter()
-                    .any(|m| m.saved.peer.peer_id == saved.peer_id)
-            {
-                continue;
-            }
-            saved.name = name.clone();
-            self.machines.push(Machine::new(saved));
-        }
-        if active.is_some_and(|id| !approved(&id)) {
-            self.capture_draft(cx);
-            self.clear_remote();
-            self.pairing = PairingStatus::Unpaired;
-            self.drafts = drafts::open(None, None, None, &mut None);
-            self.clear_composer(window, cx);
-            self.save();
-        }
-        if matches!(self.pairing, PairingStatus::Unpaired)
-            && let Some(key) = self.machines.first().map(|m| m.saved.peer.peer_id.clone())
-        {
-            self.switch_machine(&key, window, cx);
-        }
-        self.refresh_machines(false, cx);
-        cx.notify();
-    }
-
     pub(super) fn machine_busy(&self) -> bool {
         self.remote.sending() || self.dictation_status.is_some() || self.voice.delivering()
     }
@@ -241,13 +205,6 @@ impl SessionScreen {
         if name.is_empty() {
             return;
         }
-        if let Some(host) = &self.host
-            && let Err(e) = (host.rename)(&name)
-        {
-            self.pairing_error = Some(e.to_string());
-            cx.notify();
-            return;
-        }
         self.device_name = name;
         self.save();
         self.identify(cx);
@@ -256,10 +213,7 @@ impl SessionScreen {
 
     pub(super) fn identify(&self, cx: &mut Context<Self>) {
         if let Some(client) = self.remote.client.clone() {
-            let name = self
-                .host
-                .as_ref()
-                .map_or_else(|| self.device_name.clone(), |h| (h.name)());
+            let name = self.device_name.clone();
             cx.spawn(async move |_, _| {
                 let _ = super::remote::request(client, Request::Identify { name }).await;
             })

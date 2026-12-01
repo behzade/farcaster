@@ -68,9 +68,7 @@ impl Render for SessionScreen {
         self.rendered_following_tail = self.rows.is_following_tail();
         let scrolled_away = row_count > 0 && !self.rendered_following_tail;
 
-        let pinned = self.host.is_some() && viewport.width >= px(680.);
-        let sidebar = if pinned { px(280.) } else { px(0.) };
-        let viewport_width = f32::from(viewport.width - sidebar - insets.left - insets.right);
+        let viewport_width = f32::from(viewport.width - insets.left - insets.right);
         let expanded = self.expanded.clone();
         let running = self.remote.running;
         let run_status = self.remote.transcript_status();
@@ -87,7 +85,6 @@ impl Render for SessionScreen {
             .size_full()
             .flex()
             .flex_col()
-            .pl(sidebar)
             .font(ui_font())
             .bg(colors.canvas)
             .text_color(colors.text)
@@ -103,7 +100,7 @@ impl Render for SessionScreen {
             .child(
                 div()
                     .id("transcript-region")
-                    .when(!pinned && self.overlay == Overlay::None, |region| {
+                    .when(self.overlay == Overlay::None, |region| {
                         region.on_scroll(cx.listener(Self::swipe_drawer))
                     })
                     .relative()
@@ -313,20 +310,15 @@ impl Render for SessionScreen {
             })
             // Modal overlays
             .when(
-                pinned || matches!(self.overlay, Overlay::Drawer | Overlay::DrawerClosing(_)),
+                matches!(self.overlay, Overlay::Drawer | Overlay::DrawerClosing(_)),
                 |root| {
                     root.child(render_session_drawer(
                         self.machine_groups(),
                         self.group_sessions_by_project,
                         session.map(|session| session.id),
                         self.pairing.is_paired(),
-                        !pinned && matches!(self.overlay, Overlay::DrawerClosing(_)),
-                        pinned,
-                        if pinned {
-                            sidebar
-                        } else {
-                            (viewport.width * 0.86).min(px(304.))
-                        },
+                        matches!(self.overlay, Overlay::DrawerClosing(_)),
+                        (viewport.width * 0.86).min(px(304.)),
                         &self.sidebar_search,
                         &self.pairing,
                         theme,

@@ -13,18 +13,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "accesskit_android"
-version = "0.7.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e27dedd5e1932e1f52fedcde681bc2ae4213df53bad5b295103aa36b1d0ffb6"
-dependencies = [
- "accesskit",
- "accesskit_consumer",
- "jni 0.21.1",
- "log",
-]
-
-[[package]]
 name = "accesskit_atspi_common"
 version = "0.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -234,48 +222,6 @@ name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
-
-[[package]]
-name = "android-activity"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f2a1bb052857d5dd49572219344a7332b31b76405648eabac5bc68978251bcd"
-dependencies = [
- "android-properties",
- "bitflags 2.13.1",
- "cc",
- "jni 0.22.4",
- "libc",
- "log",
- "ndk",
- "ndk-context",
- "ndk-sys",
- "num_enum",
- "thiserror 2.0.19",
-]
-
-[[package]]
-name = "android-properties"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc7eb209b1518d6bb87b283c20095f5228ecda460da70b44f0802523dea6da04"
-
-[[package]]
-name = "android_log-sys"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84521a3cf562bc62942e294181d9eef17eb38ceb8c68677bc49f144e4c3d4f8d"
-
-[[package]]
-name = "android_logger"
-version = "0.15.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbb4e440d04be07da1f1bf44fb4495ebd58669372fe0cffa6e48595ac5bd88a3"
-dependencies = [
- "android_log-sys",
- "env_filter",
- "log",
-]
 
 [[package]]
 name = "android_system_properties"
@@ -2022,16 +1968,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "env_filter"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bf3c259d255ca70051b30e2e95b5446cdb8949ac4cd22c0d7fd634d89f568e2"
-dependencies = [
- "log",
- "regex",
-]
-
-[[package]]
 name = "equator"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2163,7 +2099,6 @@ dependencies = [
  "farcaster-conversation",
  "farcaster-editors",
  "farcaster-mcp-server",
- "farcaster-mobile",
  "farcaster-pairing",
  "farcaster-projects",
  "farcaster-repository",
@@ -2319,28 +2254,6 @@ dependencies = [
  "tokio",
  "uuid",
  "workgraph",
-]
-
-[[package]]
-name = "farcaster-mobile"
-version = "0.1.0"
-dependencies = [
- "android-activity",
- "android_logger",
- "async-channel",
- "farcaster-chat-ui",
- "farcaster-conversation",
- "farcaster-pairing",
- "farcaster-reviews",
- "farcaster-sessions",
- "gpui-kit",
- "gpui-pre-mobile",
- "jni 0.22.4",
- "log",
- "quircs",
- "serde",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -3753,40 +3666,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "gpui-pre-mobile"
-version = "0.1.0"
-source = "git+https://github.com/longbridge/gpui-mobile?rev=7548ebc4b24f00494af9976af8852c7163ded9ce#7548ebc4b24f00494af9976af8852c7163ded9ce"
-dependencies = [
- "accesskit_android",
- "android-activity",
- "android_logger",
- "anyhow",
- "block2 0.6.2",
- "core-foundation 0.10.1",
- "core-foundation-sys",
- "core-graphics 0.24.0",
- "core-text",
- "futures",
- "gpui-pre",
- "gpui-pre-wgpu",
- "jni 0.22.4",
- "libc",
- "log",
- "ndk",
- "ndk-context",
- "ndk-sys",
- "objc2 0.6.5",
- "parking_lot",
- "pathfinder_geometry",
- "raw-window-handle",
- "rustc-hash 2.1.3",
- "smallvec",
- "uuid",
- "wgpu",
- "zed-font-kit",
 ]
 
 [[package]]
@@ -5614,21 +5493,6 @@ dependencies = [
  "indexmap 2.14.0",
  "rustc-hash 1.1.0",
  "thiserror 2.0.19",
-]
-
-[[package]]
-name = "ndk"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3f42e7bbe13d351b6bead8286a43aac9534b82bd3cc43e47037f012ebfd62d4"
-dependencies = [
- "bitflags 2.13.1",
- "jni-sys 0.3.1",
- "log",
- "ndk-sys",
- "num_enum",
- "raw-window-handle",
- "thiserror 1.0.69",
 ]
 
 [[package]]

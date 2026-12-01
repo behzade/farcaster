@@ -19,7 +19,7 @@ use farcaster_pairing::{
         TRANSCRIPT_PAGE_SIZE, Transcript,
     },
 };
-use gpui::{AppContext as _, Context, Task};
+use gpui::{Context, Task};
 use netdev::interface::types::InterfaceType;
 use sha2::{Digest as _, Sha256};
 
@@ -43,7 +43,6 @@ enum Attachment {
 
 #[derive(Default)]
 pub(super) struct MobileSessions {
-    browser: Option<gpui::AnyWindowHandle>,
     listener: Option<Task<()>>,
     dispatcher: Option<Task<()>>,
     saved_display: SavedDisplay,
@@ -52,55 +51,6 @@ pub(super) struct MobileSessions {
 }
 
 impl FarcasterApp {
-    pub(in crate::app) fn open_remote_sessions(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.mobile_sessions.browser
-            && cx
-                .update_window(handle, |_, window, _| window.activate_window())
-                .is_ok()
-        {
-            return;
-        }
-        let directory = match directory() {
-            Ok(dir) => dir,
-            Err(e) => {
-                self.notify_workspace_error("Paired machines", e.to_string(), cx);
-                return;
-            }
-        };
-        self.start_mobile_sessions(cx);
-        let host = farcaster_mobile::DesktopHost {
-            key: directory.join("device.key"),
-            name: machine_name,
-            peers: || {
-                saved_peers()
-                    .into_iter()
-                    .map(|p| {
-                        let name = peer_name(p.id()).unwrap_or_default();
-                        (p, name)
-                    })
-                    .collect()
-            },
-            paired: |peer| save_peer(&self::directory()?, peer),
-            forget: forget_peer,
-            rename: |name| save_device_name("machine-name", name),
-        };
-        let options = gpui::WindowOptions {
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some("Paired machines".into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        match cx.open_window(options, move |window, cx| {
-            let screen =
-                farcaster_mobile::session_browser(directory.join("browser.json"), host, window, cx);
-            cx.new(|cx| gpui_component::Root::new(screen, window, cx))
-        }) {
-            Ok(handle) => self.mobile_sessions.browser = Some(handle.into()),
-            Err(e) => self.notify_workspace_error("Paired machines", e.to_string(), cx),
-        }
-    }
-
     pub(super) fn restore_mobile_sessions(&mut self, cx: &mut Context<Self>) {
         if !saved_peers().is_empty() {
             self.start_mobile_sessions(cx);
