@@ -13,6 +13,7 @@ use gpui::{Context, Pixels, ScrollEvent, Task, Window, px};
 use serde::{Deserialize, Serialize};
 
 use super::DictationStatus;
+use super::state_writer::{Receipt, StateWriter};
 use super::{SessionScreen, remote, row_swipe::RowSwipe};
 
 pub(crate) type VoiceId = [u8; 16];
@@ -59,6 +60,7 @@ impl VoiceMessage {
 
 #[derive(Default)]
 pub(super) struct VoiceMessages {
+    pub(super) writer: Option<StateWriter<Vec<VoiceMessage>>>,
     messages: Vec<VoiceMessage>,
     tasks: HashMap<VoiceId, Task<()>>,
     queued: VecDeque<VoiceId>,
@@ -91,38 +93,45 @@ impl VoiceMessages {
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
         let mut voice = Self::restore(messages);
-        if let Some(checkpoint) = checkpoint
-            && voice.messages.iter().any(|m| m.capturing)
-        {
-            voice.messages.retain_mut(|m| {
-                if !m.capturing {
-                    return true;
-                }
-                let directory = recording_path(checkpoint, m.id, true);
-                match finish_parts(&directory) {
-                    Ok(bytes) => {
-                        m.capturing = false;
-                        m.set_length(bytes);
-                        bytes > 0
-                    }
-                    Err(e) => {
-                        log::warn!("Could not recover recording: {e}");
-                        true
-                    }
-                }
+        if let Some(checkpoint) = checkpoint {
+            let path = checkpoint.to_owned();
+            let mut audio: HashMap<_, _> =
+                voice.messages.iter().map(|m| (m.id, m.parted)).collect();
+            let writer = StateWriter::new(move |messages: &Vec<VoiceMessage>| {
+                persist_voice_messages(&path, messages, &mut audio)
             });
-            let _ = voice.save(Some(checkpoint));
+            let needs_recovery = voice
+                .messages
+                .iter()
+                .any(|m| m.capturing || m.delivery == DeliveryState::Sent);
+            if needs_recovery {
+                voice.messages.retain_mut(|m| {
+                    if !m.capturing {
+                        return true;
+                    }
+                    match finish_parts(&recording_path(checkpoint, m.id, true)) {
+                        Ok(bytes) => {
+                            m.capturing = false;
+                            m.set_length(bytes);
+                            bytes > 0
+                        }
+                        Err(e) => {
+                            log::warn!("Could not recover recording: {e}");
+                            true
+                        }
+                    }
+                });
+                writer.save(voice.messages.clone());
+            }
+            voice.writer = Some(writer);
         }
         voice
     }
 
-    fn save(&self, checkpoint: Option<&Path>) -> std::io::Result<()> {
-        let checkpoint =
-            checkpoint.ok_or_else(|| std::io::Error::other("No private app storage"))?;
-        let path = checkpoint.with_file_name("voice-messages.json");
-        let temporary = path.with_extension("tmp");
-        std::fs::write(&temporary, serde_json::to_vec(&self.messages)?)?;
-        std::fs::rename(temporary, path)
+    fn save(&self) -> Option<Receipt> {
+        self.writer
+            .as_ref()
+            .map(|writer| writer.save(self.messages.clone()))
     }
 
     fn restore(mut messages: Vec<VoiceMessage>) -> Self {
@@ -228,18 +237,8 @@ impl SessionScreen {
         else {
             return;
         };
-        let removed = self.voice.messages.remove(index);
-        if self.voice.save(self.checkpoint_path.as_deref()).is_err() {
-            self.voice.messages.insert(index, removed);
-            return;
-        }
-        if let Some(path) = self.voice_path(&removed) {
-            if removed.parted {
-                let _ = std::fs::remove_dir_all(path);
-            } else {
-                let _ = std::fs::remove_file(path);
-            }
-        }
+        self.voice.messages.remove(index);
+        self.save_voice_messages();
         self.sync_voice_rows();
         cx.notify();
     }
@@ -349,9 +348,7 @@ impl SessionScreen {
     }
 
     pub(super) fn save_voice_messages(&self) {
-        if let Err(error) = self.voice.save(self.checkpoint_path.as_deref()) {
-            log::warn!("Could not save voice messages: {error}");
-        }
+        self.voice.save();
     }
 
     pub(super) fn detach_voice_tail(&mut self) {
@@ -393,7 +390,7 @@ impl SessionScreen {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-        start_capture: impl FnOnce(&Path) -> Result<F, String>,
+        start_capture: impl FnOnce(&Path) -> Result<F, String> + 'static,
     ) {
         let Some(session) = self.remote_selected_key() else {
             return;
@@ -424,34 +421,49 @@ impl SessionScreen {
                 linked_row: None,
             };
             let dir = self.voice_path(&message).ok_or("No private app storage.")?;
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             self.voice.messages.push(message);
-            if let Err(e) = self.voice.save(self.checkpoint_path.as_deref()) {
-                self.voice.messages.pop();
-                return Err(e.to_string());
-            }
-            Ok((id, dir))
+            let saved = self
+                .voice
+                .save()
+                .expect("recording path has a state writer");
+            Ok((id, dir, saved))
         })();
-        let (id, dir) = match start {
+        let (id, dir, saved) = match start {
             Ok(recording) => recording,
             Err(e) => {
                 log::warn!("Could not start recording: {e}");
                 return;
             }
         };
-        let capture = match start_capture(&dir) {
-            Ok(capture) => capture,
-            Err(e) => {
-                self.voice.messages.retain(|m| m.id != id);
-                self.save_voice_messages();
-                log::warn!("Could not open microphone: {e}");
-                cx.notify();
-                return;
-            }
-        };
-        self.upload_voice_parts(cx);
         self.dictation_status = Some(DictationStatus::Recording);
         self.dictation = Some(cx.spawn_in(window, async move |weak, cx| {
+            let prepared = saved.wait().await;
+            let capture = weak.update(cx, |screen, cx| {
+                let capture = prepared.and_then(|()| {
+                    if !screen.foreground
+                        || screen.dictation_status != Some(DictationStatus::Recording)
+                    {
+                        return Err("Recording cancelled before the microphone opened.".into());
+                    }
+                    start_capture(&dir)
+                });
+                match capture {
+                    Ok(capture) => {
+                        screen.upload_voice_parts(cx);
+                        Some(capture)
+                    }
+                    Err(error) => {
+                        screen.voice.messages.retain(|m| m.id != id);
+                        screen.save_voice_messages();
+                        screen.dictation = None;
+                        screen.dictation_status = None;
+                        log::warn!("Could not start recording: {error}");
+                        cx.notify();
+                        None
+                    }
+                }
+            });
+            let Ok(Some(capture)) = capture else { return };
             let result = capture.await;
             let saved = cx
                 .background_executor()
@@ -507,6 +519,7 @@ impl SessionScreen {
                 let Ok(Some((id, index, capturing, path))) = weak.update(cx, |screen, _| {
                     screen.voice.messages.iter().find_map(|m| {
                         if m.session.machine != peer
+                            || m.delivery == DeliveryState::Sent
                             || !m.parted
                             || skipped.contains(&m.id)
                             || (!m.capturing
@@ -660,28 +673,24 @@ impl SessionScreen {
                         return None;
                     };
                     entry.delivery = DeliveryState::Sending;
-                    if screen
-                        .voice
-                        .save(screen.checkpoint_path.as_deref())
-                        .is_err()
-                    {
-                        if let Some(entry) = screen
-                            .voice
-                            .messages
-                            .iter_mut()
-                            .find(|entry| entry.id == id)
-                        {
+                    let saved = screen.voice.save()?;
+                    screen.notify_voice(id, cx);
+                    Some((client, saved))
+                });
+                let Ok(Some((client, saved))) = begin else {
+                    return;
+                };
+                if saved.wait().await.is_err() {
+                    let _ = weak.update(cx, |screen, cx| {
+                        if let Some(entry) = screen.voice.messages.iter_mut().find(|entry| {
+                            entry.id == id && entry.delivery == DeliveryState::Sending
+                        }) {
                             entry.delivery = DeliveryState::Unsent;
                         }
                         screen.finish_voice_task(id, cx);
-                        return None;
-                    }
-                    screen.notify_voice(id, cx);
-                    Some(client)
-                });
-                let Ok(Some(client)) = begin else {
+                    });
                     return;
-                };
+                }
                 let target = if message.session.local < 0 && !message.desktop_draft {
                     message
                         .session
@@ -783,6 +792,48 @@ impl SessionScreen {
         }
         cx.notify();
     }
+}
+
+// Keep audio until delivery or explicit dismissal has been saved. The index
+// keeps the transcript and duration after the recording itself is removed.
+fn persist_voice_messages(
+    checkpoint: &Path,
+    messages: &[VoiceMessage],
+    audio: &mut HashMap<VoiceId, bool>,
+) -> io::Result<()> {
+    for message in messages {
+        if message.delivery != DeliveryState::Sent {
+            if message.capturing && !audio.contains_key(&message.id) {
+                std::fs::create_dir_all(recording_path(checkpoint, message.id, true))?;
+            }
+            audio.insert(message.id, message.parted);
+        }
+    }
+    super::drafts::write(&checkpoint.with_file_name("voice-messages.json"), &messages)?;
+    let needed: HashSet<_> = messages
+        .iter()
+        .filter(|m| m.delivery != DeliveryState::Sent)
+        .map(|m| m.id)
+        .collect();
+    audio.retain(|id, parted| {
+        if needed.contains(id) {
+            return true;
+        }
+        let path = recording_path(checkpoint, *id, *parted);
+        let result = if *parted {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+        match result {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                log::warn!("Could not remove local voice audio: {e}");
+                true
+            }
+            _ => false,
+        }
+    });
+    Ok(())
 }
 
 fn recording_path(checkpoint: &Path, id: VoiceId, parted: bool) -> PathBuf {

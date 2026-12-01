@@ -350,14 +350,15 @@ impl SessionScreen {
         self.capture_draft(cx);
         let flush = self.drafts.flush();
         let state = self.checkpoint_writer.as_ref().map(|w| w.flush());
+        let voice = self.voice.writer.as_ref().map(|w| w.flush());
         cx.spawn(async move |_, _| {
             if let Err(error) = flush.await {
                 log::warn!("Could not flush mobile drafts: {error}");
             }
-            if let Some(receipt) = state
-                && let Err(error) = receipt.wait().await
-            {
-                log::warn!("Could not flush mobile state: {error}");
+            for receipt in [state, voice].into_iter().flatten() {
+                if let Err(error) = receipt.wait().await {
+                    log::warn!("Could not flush mobile state: {error}");
+                }
             }
             let _ = done.try_send(());
         })

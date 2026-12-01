@@ -181,3 +181,64 @@ fn old_voice_metadata_restores_the_original_machine_and_session() {
     assert_eq!(restored.session, MachineSessionId::new(a, 7));
     assert_ne!(restored.session, MachineSessionId::new(b, 7));
 }
+
+#[test]
+fn sent_audio_is_removed_on_upgrade_and_delivery_only_after_the_index_is_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let checkpoint = dir.path().join("replay.json");
+    let index = dir.path().join("voice-messages.json");
+    let mut messages = Vec::new();
+    for (i, state) in [
+        DeliveryState::Sent,
+        DeliveryState::Sent,
+        DeliveryState::Unsent,
+        DeliveryState::Unknown,
+        DeliveryState::Failed,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut m = recording();
+        m.id = [i as u8; 16];
+        m.delivery = state;
+        m.parted = i % 2 == 1;
+        m.text = Some("saved transcript".into());
+        let path = recording_path(&checkpoint, m.id, m.parted);
+        let wav = if m.parted { path.join("0.wav") } else { path };
+        std::fs::create_dir_all(wav.parent().unwrap()).unwrap();
+        std::fs::write(&wav, sessions::pcm_wav(&[10, 0])).unwrap();
+        messages.push(m);
+    }
+    super::super::drafts::write(&index, &messages).unwrap();
+    let mut voice = VoiceMessages::load(Some(&checkpoint));
+    let runtime = farcaster_pairing::runtime().unwrap();
+    runtime
+        .block_on(voice.writer.as_ref().unwrap().flush().wait())
+        .unwrap();
+    for m in &messages {
+        assert_eq!(
+            recording_path(&checkpoint, m.id, m.parted).exists(),
+            m.delivery != DeliveryState::Sent
+        );
+    }
+    assert_eq!(voice.messages[0].text.as_deref(), Some("saved transcript"));
+    // Simulate an atomic replace failure just as the receipt arrives.
+    let original = index.with_extension("before");
+    std::fs::rename(&index, &original).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    voice.messages[2].delivery = DeliveryState::Sent;
+    assert!(runtime.block_on(voice.save().unwrap().wait()).is_err());
+    let wav = recording_path(&checkpoint, messages[2].id, false);
+    assert!(wav.is_file());
+    std::fs::remove_dir(&index).unwrap();
+    std::fs::rename(original, &index).unwrap();
+    runtime
+        .block_on(voice.writer.as_ref().unwrap().flush().wait())
+        .unwrap();
+    assert!(!wav.exists());
+    let restored = VoiceMessages::load(Some(&checkpoint));
+    assert!(restored.messages[2].delivery == DeliveryState::Sent);
+    runtime
+        .block_on(restored.writer.as_ref().unwrap().flush().wait())
+        .unwrap();
+}
