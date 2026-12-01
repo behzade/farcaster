@@ -1,9 +1,12 @@
+use std::cell::Cell;
+
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::{Disableable as _, Selectable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    BackGesturePhase, Context, Edges, FontWeight, InteractiveElement as _, MouseButton,
-    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, div, px,
+    App, BackGesturePhase, Context, Edges, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, RenderOnce, Rgba, ScrollSource,
+    StatefulInteractiveElement as _, Styled as _, TouchPhase, WeakEntity, Window, div, px,
     uniform_list,
 };
 
@@ -61,26 +64,11 @@ pub(crate) fn render_new_chat(
                 .gap(px(6.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .h(px(48.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("New chat"))
-                        .child(
-                            Button::new("close-new-chat")
-                                .ghost()
-                                .size(px(42.))
-                                .disabled(creating)
-                                .accessibility_label("Close new chat")
-                                .child(icon(MobileIcon::X, px(18.)))
-                                .on_click(cx.listener(|screen, _, window, cx| {
-                                    screen.close_overlays(window, cx);
-                                })),
-                        ),
-                )
+                .child(NewChatHeader {
+                    border: colors.border,
+                    creating,
+                    screen: screen.clone(),
+                })
                 .child(
                     div()
                         .text_size(px(12.))
@@ -104,6 +92,8 @@ pub(crate) fn render_new_chat(
                                 .selected(key == machine)
                                 .disabled(creating)
                                 .flex_none()
+                                .min_h(px(44.))
+                                .min_w(px(44.))
                                 .label(group.name)
                                 .on_click(cx.listener(
                                     move |screen, _, _, cx| {
@@ -207,4 +197,89 @@ pub(crate) fn render_new_chat(
                     )
                 }),
         )
+}
+
+#[derive(IntoElement)]
+struct NewChatHeader {
+    border: Rgba,
+    creating: bool,
+    screen: WeakEntity<SessionScreen>,
+}
+
+impl RenderOnce for NewChatHeader {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let close = self.screen.clone();
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .when(!self.creating, |header| {
+                let swipe =
+                    window.use_keyed_state("new-chat-swipe", cx, |_, _| Cell::new(None::<Pixels>));
+                header.on_scroll(move |event, window, cx| {
+                    if event.source != ScrollSource::Touch {
+                        return;
+                    }
+                    let delta = event.delta.pixel_delta(px(1.));
+                    let swipe = swipe.read(cx);
+                    match event.touch_phase {
+                        TouchPhase::Started => {
+                            swipe.set((delta.y > delta.x.abs()).then_some(delta.y));
+                        }
+                        TouchPhase::Moved => {
+                            swipe.set(swipe.get().map(|distance| distance + delta.y));
+                        }
+                        TouchPhase::Ended => {
+                            if swipe
+                                .take()
+                                .is_some_and(|distance| distance + delta.y >= px(48.))
+                            {
+                                cx.stop_propagation();
+                                let _ = self.screen.update(cx, |screen, cx| {
+                                    screen.close_overlays(window, cx);
+                                });
+                            }
+                        }
+                        TouchPhase::Cancelled => swipe.set(None),
+                    }
+                })
+            })
+            .child(
+                div()
+                    .w_full()
+                    .pt(px(10.))
+                    .pb(px(4.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .h(px(4.))
+                            .rounded_full()
+                            .bg(self.border.alpha(0.75)),
+                    ),
+            )
+            .child(
+                div()
+                    .h(px(48.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("New chat"))
+                    .child(
+                        Button::new("close-new-chat")
+                            .ghost()
+                            .size(px(44.))
+                            .disabled(self.creating)
+                            .accessibility_label("Close new chat")
+                            .child(icon(MobileIcon::X, px(18.)))
+                            .on_click(move |_, window, cx| {
+                                let _ = close.update(cx, |screen, cx| {
+                                    screen.close_overlays(window, cx);
+                                });
+                            }),
+                    ),
+            )
+    }
 }

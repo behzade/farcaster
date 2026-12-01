@@ -4,8 +4,9 @@ use gpui::component::switch::Switch;
 use gpui::component::{Disableable as _, Sizable as _, Size};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Edges, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, WeakEntity, div, px,
+    AnyElement, App, BackGesturePhase, Div, Edges, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, RenderOnce, Rgba, Role, Stateful,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div, px,
 };
 
 use crate::app::{ConfirmedPeer, PairingStatus, SessionScreen, SettingsTab};
@@ -30,7 +31,7 @@ pub(crate) fn render_settings_sheet(
 ) -> AnyElement {
     let colors = active_theme.colors;
     let dismiss = screen.clone();
-    let close_btn = screen.clone();
+    let dismiss_back = screen.clone();
     let tab_connection = screen.clone();
     let tab_appearance = screen.clone();
 
@@ -46,6 +47,11 @@ pub(crate) fn render_settings_sheet(
         .pb(insets.bottom)
         .on_click(move |_, window, cx| {
             let _ = dismiss.update(cx, |this, cx| this.close_overlays(window, cx));
+        })
+        .on_back_gesture(move |event, window, cx| {
+            if event.phase == BackGesturePhase::Committed {
+                let _ = dismiss_back.update(cx, |this, cx| this.close_overlays(window, cx));
+            }
         })
         .child(
             div()
@@ -63,65 +69,7 @@ pub(crate) fn render_settings_sheet(
                 .flex()
                 .flex_col()
                 .on_click(|_, _, cx| cx.stop_propagation())
-                // Drag handle
-                .child(
-                    div()
-                        .w_full()
-                        .pt(px(10.))
-                        .pb(px(4.))
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .w(px(36.))
-                                .h(px(4.))
-                                .rounded_full()
-                                .bg(colors.border.alpha(0.75)),
-                        ),
-                )
-                // Header row: Settings + Close
-                .child(
-                    div()
-                        .px(px(16.))
-                        .py(px(6.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .text_color(colors.muted)
-                                        .child(icon(MobileIcon::GearSix, px(18.))),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(16.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(colors.text)
-                                        .child("Settings"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("close-settings-sheet")
-                                .size(px(38.))
-                                .rounded(px(8.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(colors.muted)
-                                .active(|btn| btn.bg(colors.highlight).text_color(colors.text))
-                                .child(icon(MobileIcon::X, px(18.)))
-                                .on_click(move |_, window, cx| {
-                                    let _ = close_btn
-                                        .update(cx, |this, cx| this.close_overlays(window, cx));
-                                }),
-                        ),
-                )
+                .child(settings_header(colors, screen.clone()))
                 .child(
                     div()
                         .px(px(16.))
@@ -182,6 +130,76 @@ pub(crate) fn render_settings_sheet(
         .into_any_element()
 }
 
+fn settings_header(colors: Colors, screen: WeakEntity<SessionScreen>) -> impl IntoElement {
+    let swipe = screen.clone();
+    div()
+        .id("settings-sheet-header")
+        .flex()
+        .flex_col()
+        .flex_none()
+        .on_scroll(move |event, window, cx| {
+            let _ = swipe.update(cx, |this, cx| this.swipe_settings(event, window, cx));
+        })
+        .child(
+            div()
+                .w_full()
+                .pt(px(10.))
+                .pb(px(4.))
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(36.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(colors.border.alpha(0.75)),
+                ),
+        )
+        .child(
+            div()
+                .px(px(16.))
+                .py(px(6.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_color(colors.muted)
+                                .child(icon(MobileIcon::GearSix, px(18.))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.text)
+                                .child("Settings"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("close-settings-sheet")
+                        .role(Role::Button)
+                        .aria_label("Close settings")
+                        .size(px(44.))
+                        .rounded(px(8.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(colors.muted)
+                        .active(|btn| btn.bg(colors.highlight).text_color(colors.text))
+                        .child(icon(MobileIcon::X, px(18.)))
+                        .on_click(move |_, window, cx| {
+                            let _ = screen.update(cx, |this, cx| this.close_overlays(window, cx));
+                        }),
+                ),
+        )
+}
+
 fn settings_tab_button(
     id: &'static str,
     tab_icon: MobileIcon,
@@ -193,7 +211,10 @@ fn settings_tab_button(
     let colors = theme.colors;
     div()
         .id(id)
-        .h(px(36.))
+        .role(Role::Tab)
+        .aria_label(label)
+        .aria_selected(selected)
+        .min_h(px(44.))
         .px(px(12.))
         .rounded(px(8.))
         .bg(if selected {
@@ -265,6 +286,196 @@ fn settings_field(
                         .on_click(move |_, window, cx| save(window, cx)),
                 ),
         )
+}
+
+enum PairingAction {
+    Cancel,
+    Forget,
+}
+
+#[derive(IntoElement)]
+struct PairingStatusHeader {
+    colors: Colors,
+    dot: Rgba,
+    title: &'static str,
+    action: Option<PairingAction>,
+    screen: WeakEntity<SessionScreen>,
+}
+
+impl RenderOnce for PairingStatusHeader {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self {
+            colors,
+            dot,
+            title,
+            action,
+            screen,
+        } = self;
+        let confirmation = window.use_keyed_state("settings-forget-confirm", cx, |_, _| {
+            None::<(usize, ConfirmedPeer)>
+        });
+        let target = screen
+            .read_with(cx, |this, _| {
+                this.settings_forget_target()
+                    .map(|(id, peer)| (id, peer.clone()))
+            })
+            .ok()
+            .flatten();
+        if let Some(confirmed) = confirmation.read(cx)
+            && Some(confirmed) != target.as_ref()
+        {
+            confirmation.update(cx, |confirmed, _| *confirmed = None);
+        }
+        let show_confirmation = confirmation.read(cx).is_some();
+        let button = action.map(|action| match action {
+            PairingAction::Cancel => {
+                let screen = screen.clone();
+                pairing_action_button("disconnect-instance-btn", "Cancel", colors, false)
+                    .aria_label("Cancel pairing")
+                    .on_click(move |_, window, cx| {
+                        let _ = screen.update(cx, |this, cx| this.cancel_pairing(window, cx));
+                    })
+            }
+            PairingAction::Forget => {
+                let confirmation = confirmation.clone();
+                let target = target.clone();
+                pairing_action_button("disconnect-instance-btn", "Forget", colors, true)
+                    .aria_label("Forget paired machine")
+                    .on_click(move |_, _, cx| {
+                        confirmation.update(cx, |confirmed, cx| {
+                            *confirmed = if confirmed.is_some() {
+                                None
+                            } else {
+                                target.clone()
+                            };
+                            cx.notify();
+                        });
+                    })
+            }
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().size(px(8.)).rounded_full().bg(dot))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors.text)
+                                    .child(title),
+                            ),
+                    )
+                    .children(button),
+            )
+            .when_some(target.filter(|_| show_confirmation), |header, target| {
+                header.child(forget_confirmation(colors, screen, confirmation, target))
+            })
+    }
+}
+
+fn forget_confirmation(
+    colors: Colors,
+    screen: WeakEntity<SessionScreen>,
+    confirmation: Entity<Option<(usize, ConfirmedPeer)>>,
+    target: (usize, ConfirmedPeer),
+) -> impl IntoElement {
+    let cancel = confirmation.clone();
+    div()
+        .rounded(px(8.))
+        .bg(colors.panel)
+        .px(px(10.))
+        .py(px(8.))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .text_size(px(13.))
+                .text_color(colors.muted)
+                .child("Forget this paired machine?"),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(8.))
+                .child(
+                    pairing_action_button("cancel-forget-machine", "Cancel", colors, false)
+                        .aria_label("Cancel forgetting paired machine")
+                        .on_click(move |_, _, cx| {
+                            cancel.update(cx, |confirmed, cx| {
+                                *confirmed = None;
+                                cx.notify();
+                            });
+                        }),
+                )
+                .child(
+                    pairing_action_button("confirm-forget-machine", "Forget", colors, true)
+                        .aria_label("Confirm forgetting paired machine")
+                        .on_click(move |_, window, cx| {
+                            let approved = confirmation.update(cx, |confirmed, cx| {
+                                if confirmed.as_ref() != Some(&target) {
+                                    return false;
+                                }
+                                *confirmed = None;
+                                cx.notify();
+                                true
+                            });
+                            if approved {
+                                let _ = screen.update(cx, |this, cx| {
+                                    if this.settings_forget_target() == Some((target.0, &target.1))
+                                    {
+                                        this.disconnect_paired(window, cx);
+                                    }
+                                });
+                            }
+                        }),
+                ),
+        )
+}
+
+fn pairing_action_button(
+    id: &'static str,
+    label: &'static str,
+    colors: Colors,
+    destructive: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .min_h(px(44.))
+        .px(px(14.))
+        .rounded(px(6.))
+        .bg(if destructive {
+            colors.error.alpha(0.10)
+        } else {
+            colors.panel
+        })
+        .border_1()
+        .border_color(colors.border.alpha(0.55))
+        .flex()
+        .items_center()
+        .text_size(px(12.))
+        .text_color(if destructive {
+            colors.error
+        } else {
+            colors.text
+        })
+        .active(|btn| btn.bg(colors.highlight))
+        .child(label)
 }
 
 fn address_recovery(
@@ -341,15 +552,15 @@ fn render_connection_tab(
     let submit_manual = screen.clone();
     let rename = screen.clone();
     let name_phone = screen.clone();
-    let disconnect = screen.clone();
-
-    let (status_dot, status_title, action_label) = match pairing {
+    let (status_dot, status_title, action) = match pairing {
         PairingStatus::Unpaired => (colors.subtle, "Not connected", None),
-        PairingStatus::Connecting => (colors.indicator, "Connecting…", Some("Cancel")),
-        PairingStatus::PendingApproval { .. } => {
-            (colors.indicator, "Awaiting approval", Some("Cancel"))
-        }
-        PairingStatus::Paired(_) => (colors.success, "Device paired", Some("Forget")),
+        PairingStatus::Connecting => (colors.indicator, "Connecting…", Some(PairingAction::Cancel)),
+        PairingStatus::PendingApproval { .. } => (
+            colors.indicator,
+            "Awaiting approval",
+            Some(PairingAction::Cancel),
+        ),
+        PairingStatus::Paired(_) => (colors.success, "Device paired", Some(PairingAction::Forget)),
     };
 
     div()
@@ -378,50 +589,7 @@ fn render_connection_tab(
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(div().size(px(8.)).rounded_full().bg(status_dot))
-                                .child(
-                                    div()
-                                        .text_size(px(14.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(colors.text)
-                                        .child(status_title),
-                                ),
-                        )
-                        .when_some(action_label, |row, label| {
-                            row.child(
-                                div()
-                                    .id("disconnect-instance-btn")
-                                    .h(px(30.))
-                                    .px(px(10.))
-                                    .rounded(px(6.))
-                                    .bg(colors.panel)
-                                    .border_1()
-                                    .border_color(colors.border.alpha(0.55))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.))
-                                    .text_color(colors.error)
-                                    .active(|btn| btn.bg(colors.highlight))
-                                    .child(label)
-                                    .on_click(move |_, window, cx| {
-                                        let _ = disconnect.update(cx, |this, cx| {
-                                            this.disconnect_paired(window, cx)
-                                        });
-                                    }),
-                            )
-                        }),
-                )
+                .child(PairingStatusHeader { colors, dot: status_dot, title: status_title, action, screen })
                 .when(matches!(pairing, PairingStatus::Paired(_)), |card| {
                     card.child(settings_field("rename-machine", "Paired machine name".into(), "Save", false, machine_name, move |window, cx| {
                         let _ = rename.update(cx, |screen, cx| {
@@ -526,6 +694,8 @@ fn render_connection_tab(
         .when(matches!(pairing, PairingStatus::Unpaired | PairingStatus::Paired(_)), |section| section.when(cfg!(target_os="android"), |section| section.child(
             div()
                 .id("open-qr-scanner-btn")
+                .role(Role::Button)
+                .aria_label("Scan QR code")
                 .w_full()
                 .h(px(46.))
                 .rounded(px(10.))
@@ -593,8 +763,10 @@ fn render_connection_tab(
                 .child(
                     div()
                         .id("submit-manual-pairing-btn")
+                        .role(Role::Button)
+                        .aria_label("Pair device")
                         .w_full()
-                        .h(px(40.))
+                        .h(px(46.))
                         .rounded(px(8.))
                         .bg(colors.surface)
                         .border_1()
@@ -649,6 +821,9 @@ fn render_appearance_tab(
             let screen = screen.clone();
             div()
                 .id(("theme-option", ix))
+                .role(Role::Button)
+                .aria_label(candidate.name.clone())
+                .aria_selected(selected)
                 .w_full()
                 .min_h(px(54.))
                 .rounded(px(10.))

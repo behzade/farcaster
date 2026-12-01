@@ -38,22 +38,22 @@ public final class FarcasterActivity extends GpuiInputActivity {
     private boolean composerImageLoading;
     private final DictationRecorder dictation = new DictationRecorder(this);
 
-    private boolean checkoutBackEnabled;
-    private Runnable unregisterCheckoutBack;
+    private boolean overlayBackEnabled;
+    private Runnable unregisterOverlayBack;
 
-    public void setCheckoutBack(boolean enabled) {
+    public void setOverlayBack(boolean enabled) {
         runOnUiThread(() -> {
-            if (checkoutBackEnabled == enabled || isDestroyed()) return;
-            checkoutBackEnabled = enabled;
+            if (overlayBackEnabled == enabled || isDestroyed()) return;
+            overlayBackEnabled = enabled;
             if (Build.VERSION.SDK_INT >= 33 && enabled) {
-                android.window.OnBackInvokedCallback callback = FarcasterActivity::nativeCheckoutBack;
+                android.window.OnBackInvokedCallback callback = FarcasterActivity::nativeOverlayBack;
                 android.window.OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
                 dispatcher.registerOnBackInvokedCallback(
-                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
-                unregisterCheckoutBack = () -> dispatcher.unregisterOnBackInvokedCallback(callback);
-            } else if (unregisterCheckoutBack != null) {
-                unregisterCheckoutBack.run();
-                unregisterCheckoutBack = null;
+                        android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY, callback);
+                unregisterOverlayBack = () -> dispatcher.unregisterOnBackInvokedCallback(callback);
+            } else if (unregisterOverlayBack != null) {
+                unregisterOverlayBack.run();
+                unregisterOverlayBack = null;
             }
         });
     }
@@ -61,11 +61,11 @@ public final class FarcasterActivity extends GpuiInputActivity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (checkoutBackEnabled) nativeCheckoutBack();
+        if (overlayBackEnabled) nativeOverlayBack();
         else super.onBackPressed();
     }
 
-    private static native void nativeCheckoutBack();
+    private static native void nativeOverlayBack();
 
     public void startDictation(long id, String directory, int partBytes) {
         runOnUiThread(() -> dictation.start(id, directory, partBytes));

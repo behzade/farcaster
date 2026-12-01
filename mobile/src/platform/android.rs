@@ -28,7 +28,7 @@ static WINDOW_INSETS: LazyLock<(
 )> = LazyLock::new(async_channel::unbounded);
 
 enum ActivityEvent {
-    CheckoutBack,
+    OverlayBack,
     Foreground(bool),
     FlushDrafts(mpsc::SyncSender<()>),
 }
@@ -39,11 +39,15 @@ static ACTIVITY_EVENTS: LazyLock<(
 )> = LazyLock::new(async_channel::unbounded);
 
 pub(crate) fn set_checkout_back(enabled: bool) {
+    set_overlay_back(enabled);
+}
+
+pub(crate) fn set_overlay_back(enabled: bool) {
     if let Err(error) = jni::with_env(|env| {
         let activity = jni::activity(env)?;
         env.call_method(
             &activity,
-            ::jni::jni_str!("setCheckoutBack"),
+            ::jni::jni_str!("setOverlayBack"),
             ::jni::jni_sig!("(Z)V"),
             &[::jni::objects::JValue::Bool(enabled)],
         )
@@ -58,11 +62,11 @@ pub(crate) fn set_checkout_back(enabled: bool) {
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeCheckoutBack(
+extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nativeOverlayBack(
     _env: *mut c_void,
     _class: *mut c_void,
 ) {
-    let _ = ACTIVITY_EVENTS.0.try_send(ActivityEvent::CheckoutBack);
+    let _ = ACTIVITY_EVENTS.0.try_send(ActivityEvent::OverlayBack);
 }
 
 #[unsafe(no_mangle)]
@@ -147,30 +151,12 @@ fn open_window(checkpoint_path: Option<PathBuf>, cx: &mut App) {
     let result = cx.open_window(WindowOptions::default(), move |window, cx| {
         let screen = cx.new(|cx| SessionScreen::new(checkpoint_path, window, cx));
         let weak_screen = screen.downgrade();
-        let activity_screen = weak_screen.clone();
         let attachment_screen = weak_screen.clone();
         cx.spawn(async move |cx| {
             while let Ok((token, result)) = KEYBOARD_ATTACHMENTS.1.recv().await {
                 if attachment_screen
                     .update(cx, |screen, cx| {
                         screen.receive_keyboard_image(token, result, cx)
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.spawn(async move |cx| {
-            while let Ok(event) = ACTIVITY_EVENTS.1.recv().await {
-                if activity_screen
-                    .update(cx, |screen, cx| match event {
-                        ActivityEvent::CheckoutBack => screen.checkout_back(cx),
-                        ActivityEvent::Foreground(foreground) => {
-                            screen.set_foreground(foreground, cx)
-                        }
-                        ActivityEvent::FlushDrafts(done) => screen.flush_drafts(done, cx),
                     })
                     .is_err()
                 {
@@ -192,10 +178,37 @@ fn open_window(checkpoint_path: Option<PathBuf>, cx: &mut App) {
         .detach();
         cx.new(|cx| Root::new(screen, window, cx))
     });
-    match result {
-        Ok(_) => log::info!("Farcaster mobile window opened"),
-        Err(error) => log::error!("Could not open the Farcaster mobile window: {error:#}"),
-    }
+    let window = match result {
+        Ok(window) => window,
+        Err(error) => {
+            log::error!("Could not open the Farcaster mobile window: {error:#}");
+            return;
+        }
+    };
+    cx.spawn(async move |cx| {
+        while let Ok(event) = ACTIVITY_EVENTS.1.recv().await {
+            if window
+                .update(cx, |root, window, cx| {
+                    if let Ok(screen) = root.view().clone().downcast::<SessionScreen>() {
+                        screen.update(cx, |screen, cx| match event {
+                            ActivityEvent::OverlayBack => {
+                                screen.close_overlays_from_system_back(window, cx)
+                            }
+                            ActivityEvent::Foreground(foreground) => {
+                                screen.set_foreground(foreground, cx)
+                            }
+                            ActivityEvent::FlushDrafts(done) => screen.flush_drafts(done, cx),
+                        });
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+    log::info!("Farcaster mobile window opened");
 }
 
 pub(crate) fn apply_system_chrome(theme: &MobileTheme) {

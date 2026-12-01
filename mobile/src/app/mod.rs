@@ -102,6 +102,8 @@ pub(crate) struct SessionScreen {
     new_chat: Option<NewChatPicker>,
     drawer_close: Option<Task<()>>,
     drawer_swipe: Option<gpui::Pixels>,
+    settings_swipe: Option<gpui::Pixels>,
+    settings_open_id: usize,
     checkpoint_path: Option<PathBuf>,
     checkpoint_writer: Option<state_writer::StateWriter<Checkpoint>>,
     legacy_draft: Option<LegacyDraft>,
@@ -290,6 +292,8 @@ impl SessionScreen {
             new_chat: None,
             drawer_close: None,
             drawer_swipe: None,
+            settings_swipe: None,
+            settings_open_id: 0,
             checkpoint_writer: checkpoint_path.clone().map(|path| {
                 state_writer::StateWriter::new(move |snapshot: &Checkpoint| snapshot.save(&path))
             }),
@@ -300,6 +304,16 @@ impl SessionScreen {
             _subscriptions: vec![draft_sub, search_sub, pairing_sub],
         };
 
+        #[cfg(target_os = "android")]
+        {
+            // Checkout and New Chat also change the overlay from their own modules.
+            let mut back_enabled = false;
+            screen
+                ._subscriptions
+                .push(cx.observe_self(move |screen, _| {
+                    screen.sync_overlay_back(&mut back_enabled);
+                }));
+        }
         #[cfg(target_os = "android")]
         for input in [
             screen.machine_name.clone(),
@@ -338,25 +352,48 @@ impl SessionScreen {
         cx.notify();
     }
 
+    #[cfg(target_os = "android")]
+    fn sync_overlay_back(&self, back_enabled: &mut bool) {
+        let enabled = self.overlay != Overlay::None;
+        if *back_enabled != enabled {
+            *back_enabled = enabled;
+            crate::platform::android::set_overlay_back(enabled);
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn close_overlays_from_system_back(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay == Overlay::NewChat {
+            // Leaving the picker also stops waiting for any pending draft request.
+            self.new_chat = None;
+        }
+        self.close_overlays(window, cx);
+    }
+
     pub(crate) fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.overlay {
-            Overlay::Drawer => self.close_drawer(None, window, cx),
-            Overlay::Checkout | Overlay::CheckoutDiff => self.checkout_back(cx),
-            Overlay::Settings(_) => {
+            Overlay::None => return,
+            Overlay::Drawer => return self.close_drawer(None, window, cx),
+            Overlay::Checkout | Overlay::CheckoutDiff => {
                 self.dismiss_keyboard(window, cx);
-                self.overlay = Overlay::None;
-                cx.notify();
+                return self.checkout_back(cx);
             }
+            Overlay::DrawerClosing(_) => self.drawer_close = None,
+            Overlay::Settings(_) => self.settings_swipe = None,
             Overlay::NewChat => {
                 if self.new_chat.as_ref().is_some_and(|picker| picker.creating) {
                     return;
                 }
                 self.new_chat = None;
-                self.overlay = Overlay::None;
-                cx.notify();
             }
-            _ => {}
         }
+        self.dismiss_keyboard(window, cx);
+        self.overlay = Overlay::None;
+        cx.notify();
     }
 
     pub(crate) fn swipe_drawer(
@@ -436,6 +473,10 @@ impl SessionScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.settings_swipe = None;
+        if !matches!(self.overlay, Overlay::Settings(_)) {
+            self.settings_open_id += 1;
+        }
         self.pairing_error = None;
         if let Some(peer) = self.pairing.confirmed_peer() {
             self.machine_name
@@ -450,6 +491,7 @@ impl SessionScreen {
             self.close_drawer(Some(tab), window, cx);
             return;
         }
+        self.drawer_close = None;
         self.dismiss_keyboard(window, cx);
         self.overlay = Overlay::Settings(tab);
         cx.notify();
@@ -464,6 +506,46 @@ impl SessionScreen {
         self.dismiss_keyboard(window, cx);
         self.overlay = Overlay::Settings(tab);
         cx.notify();
+    }
+
+    pub(crate) fn swipe_settings(
+        &mut self,
+        event: &gpui::ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.source != gpui::ScrollSource::Touch
+            || !matches!(self.overlay, Overlay::Settings(_))
+        {
+            return;
+        }
+        let delta = event.delta.pixel_delta(gpui::px(1.));
+        let distance = match event.touch_phase {
+            gpui::TouchPhase::Started => (delta.y.abs() >= delta.x.abs()).then_some(delta.y),
+            gpui::TouchPhase::Moved | gpui::TouchPhase::Ended => {
+                self.settings_swipe.map(|distance| distance + delta.y)
+            }
+            gpui::TouchPhase::Cancelled => None,
+        };
+        self.settings_swipe = match event.touch_phase {
+            gpui::TouchPhase::Ended => None,
+            _ => distance,
+        };
+        if let Some(distance) = distance {
+            if distance >= gpui::px(56.) {
+                self.close_overlays(window, cx);
+            }
+            cx.stop_propagation();
+        }
+    }
+
+    pub(crate) fn settings_forget_target(&self) -> Option<(usize, &ConfirmedPeer)> {
+        if self.overlay != Overlay::Settings(SettingsTab::Connection) {
+            return None;
+        }
+        self.pairing
+            .confirmed_peer()
+            .map(|peer| (self.settings_open_id, peer))
     }
 
     pub(crate) fn open_qr_scanner(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -521,6 +603,9 @@ impl SessionScreen {
         self.pairing_input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.dismiss_keyboard(window, cx);
+        self.drawer_close = None;
+        self.settings_swipe = None;
+        self.settings_open_id += 1;
         self.overlay = Overlay::Settings(SettingsTab::Connection);
         let previous = self.pairing.confirmed_peer().map(|p| p.peer_id.clone());
         self.park_machine(cx);
@@ -593,6 +678,15 @@ impl SessionScreen {
     pub(crate) fn submit_manual_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let value = self.pairing_input.read(cx).value().to_string();
         self.apply_pairing_uri(&value, window, cx);
+    }
+
+    pub(crate) fn cancel_pairing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.pairing,
+            PairingStatus::Connecting | PairingStatus::PendingApproval { .. }
+        ) {
+            self.disconnect_paired(window, cx);
+        }
     }
 
     pub(crate) fn disconnect_paired(&mut self, window: &mut Window, cx: &mut Context<Self>) {
