@@ -39,13 +39,13 @@ impl Supervisor {
             .pending_session_question(&key)
             .filter(|request| request.id == response.id)
             .ok_or(stale)?;
-        if response.cancelled
-            || request.questions.is_empty()
-            || response.answers.len() != request.questions.len()
-            || !request.questions.iter().all(|q| {
-                matches!(response.answers.get(&q.id).map(Vec::as_slice), Some([value])
-                    if q.accepts_answer(value))
-            })
+        if !response.cancelled
+            && (request.questions.is_empty()
+                || response.answers.len() != request.questions.len()
+                || !request.questions.iter().all(|q| {
+                    matches!(response.answers.get(&q.id).map(Vec::as_slice), Some([value])
+                        if q.accepts_answer(value))
+                }))
         {
             return Err("Choose or enter an answer for each question.".into());
         }

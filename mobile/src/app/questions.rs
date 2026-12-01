@@ -27,6 +27,31 @@ pub(super) struct QuestionForm {
     error: Option<String>,
 }
 
+impl QuestionForm {
+    fn select_question(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<SessionScreen>,
+    ) {
+        let question = &self.request.questions[index];
+        let value = self
+            .answers
+            .get(&question.id)
+            .and_then(|values| values.first())
+            .filter(|_| question.allow_free_text)
+            .cloned()
+            .unwrap_or_default();
+        self.index = index;
+        self.input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(question.secret)
+                .default_value(value)
+        });
+        self.error = None;
+    }
+}
+
 impl SessionScreen {
     pub(super) fn question_panel(
         &mut self,
@@ -61,6 +86,18 @@ impl SessionScreen {
         let key = form.input.entity_id();
         let enabled = self.remote.connected() && !form.sending;
         let colors = self.theme.colors;
+        let heading = if request.questions.len() > 1 {
+            let counter = format!("{}/{}", form.index + 1, request.questions.len());
+            if q.header.is_empty() {
+                counter
+            } else {
+                format!("{} · {counter}", q.header)
+            }
+        } else if q.header.is_empty() {
+            "Question".into()
+        } else {
+            q.header.clone()
+        };
         let panel = div()
             .id("session-question")
             .overflow_y_scroll()
@@ -71,29 +108,49 @@ impl SessionScreen {
             .flex_col()
             .gap(px(6.))
             .bg(colors.composer)
-            .when(
-                !q.header.is_empty() || request.questions.len() > 1,
-                |panel| {
-                    let heading = if request.questions.len() > 1 {
-                        let counter = format!("{}/{}", form.index + 1, request.questions.len());
-                        if q.header.is_empty() {
-                            counter
-                        } else {
-                            format!("{} · {counter}", q.header)
-                        }
-                    } else {
-                        q.header.clone()
-                    };
-                    panel.child(
+            .border_t_1()
+            .border_color(colors.border.alpha(0.5))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
                         div()
+                            .min_w_0()
+                            .flex_1()
                             .text_size(px(12.))
                             .text_color(colors.muted)
                             .child(heading),
                     )
-                },
+                    .when(form.index > 0, |row| {
+                        row.child(
+                            Button::new("back-question")
+                                .ghost()
+                                .min_h(px(44.))
+                                .label("Back")
+                                .disabled(!enabled)
+                                .on_click(cx.listener(move |screen, _, window, cx| {
+                                    screen.back_question(key, window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("cancel-question")
+                            .ghost()
+                            .min_h(px(44.))
+                            .label("Cancel")
+                            .disabled(!enabled)
+                            .on_click(cx.listener(move |screen, _, _, cx| {
+                                screen.cancel_question(key, cx);
+                            })),
+                    ),
             )
             .child(
                 div()
+                    .w_full()
+                    .flex_none()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(q.prompt.clone()),
             )
@@ -109,6 +166,8 @@ impl SessionScreen {
                     .flex_none()
                     .rounded(px(6.))
                     .bg(colors.panel)
+                    .border_1()
+                    .border_color(colors.border.alpha(0.4))
                     .px(px(10.))
                     .py(px(8.))
                     .flex()
@@ -123,10 +182,12 @@ impl SessionScreen {
                         )
                     })
                     .when(enabled, |row| {
-                        row.on_click(cx.listener(move |screen, _, window, cx| {
-                            screen.answer_question(key, Some(value.clone()), window, cx);
-                        }))
+                        row.active(|row| row.bg(colors.highlight))
+                            .on_click(cx.listener(move |screen, _, window, cx| {
+                                screen.answer_question(key, Some(value.clone()), window, cx);
+                            }))
                     })
+                    .when(!enabled, |row| row.opacity(0.55))
             }))
             .when(q.allow_free_text, |panel| {
                 panel.child(
@@ -134,6 +195,7 @@ impl SessionScreen {
                         .flex_none()
                         .flex()
                         .items_center()
+                        .gap(px(8.))
                         .child(
                             div().min_w_0().flex_1().child(
                                 Input::new(&form.input)
@@ -144,7 +206,8 @@ impl SessionScreen {
                         )
                         .child(
                             Button::new("submit-question")
-                                .ghost()
+                                .primary()
+                                .min_h(px(44.))
                                 .label("Submit")
                                 .disabled(!enabled)
                                 .on_click(cx.listener(move |screen, _, window, cx| {
@@ -159,6 +222,29 @@ impl SessionScreen {
         Some(panel.into_any_element())
     }
 
+    fn active_question_form(&mut self, key: gpui::EntityId) -> Option<&mut QuestionForm> {
+        let selected = self.remote_selected_key();
+        self.question_form.as_mut().filter(|form| {
+            self.remote.connected()
+                && Some(form.session) == selected
+                && self.remote.question.as_ref() == Some(&form.request)
+                && form.input.entity_id() == key
+                && !form.sending
+        })
+    }
+
+    fn back_question(&mut self, key: gpui::EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.active_question_form(key).filter(|form| form.index > 0) else {
+            return;
+        };
+        form.select_question(form.index - 1, window, cx);
+        cx.notify();
+    }
+
+    fn cancel_question(&mut self, key: gpui::EntityId, cx: &mut Context<Self>) {
+        self.submit_question_response(key, true, cx);
+    }
+
     fn answer_question(
         &mut self,
         key: gpui::EntityId,
@@ -166,16 +252,7 @@ impl SessionScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(client) = self.remote.client.clone() else {
-            return;
-        };
-        let selected = self.remote_selected_key();
-        let Some(form) = self.question_form.as_mut().filter(|f| {
-            Some(f.session) == selected
-                && self.remote.question.as_ref() == Some(&f.request)
-                && f.input.entity_id() == key
-                && !f.sending
-        }) else {
+        let Some(form) = self.active_question_form(key) else {
             return;
         };
         let value = choice.unwrap_or_else(|| form.input.read(cx).value().to_string());
@@ -184,20 +261,38 @@ impl SessionScreen {
             return;
         }
         form.answers.insert(question.id.clone(), vec![value]);
-        form.error = None;
-        if let Some(next) = form.request.questions.get(form.index + 1) {
-            form.index += 1;
-            form.input = cx.new(|cx| InputState::new(window, cx).masked(next.secret));
+        if form.index + 1 < form.request.questions.len() {
+            form.select_question(form.index + 1, window, cx);
             cx.notify();
             return;
         }
+        self.submit_question_response(key, false, cx);
+    }
+
+    fn submit_question_response(
+        &mut self,
+        key: gpui::EntityId,
+        cancelled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.remote.client.clone() else {
+            return;
+        };
+        let Some(form) = self.active_question_form(key) else {
+            return;
+        };
         form.sending = true;
+        form.error = None;
         let message = RemoteRequest::AnswerQuestions {
             session: form.session,
             response: QuestionResponse {
                 id: form.request.id.clone(),
-                answers: form.answers.clone(),
-                cancelled: false,
+                answers: if cancelled {
+                    Default::default()
+                } else {
+                    form.answers.clone()
+                },
+                cancelled,
             },
         };
         cx.spawn(async move |weak, cx| {
@@ -217,6 +312,7 @@ impl SessionScreen {
                         form.error = Some(match other {
                             Ok(RemoteResponse::Rejected(error)) => error,
                             Err(error) => remote::connection_error(error),
+                            _ if cancelled => "Could not cancel the question.".into(),
                             _ => "Could not send the answer.".into(),
                         });
                     }

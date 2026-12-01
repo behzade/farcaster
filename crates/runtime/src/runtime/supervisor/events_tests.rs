@@ -1775,3 +1775,71 @@ fn paired_question_round_trip_targets_its_session_and_rejects_stale_answers() {
     assert!(fixture.supervisor.process_next_command());
     assert!(second_actor.try_recv().is_err());
 }
+
+#[test]
+fn paired_question_cancel_forwards_response_and_dismisses_pending_question() {
+    let project = PathBuf::from("/project");
+    let path = project.join("cancel");
+    let session = catalog_session(&path, &project, true);
+    let key = sessions::session_target(&path);
+    let mut fixture = SupervisorFixture::new(&key, project, None);
+    let actor = fixture.add_recording_actor(&key);
+    let snapshot = Arc::make_mut(fixture.supervisor.latest.get_mut(&key).unwrap());
+    snapshot.harness = Some(session.harness);
+    snapshot.live_session = Some(path);
+    let request = agents::QuestionRequest {
+        id: "question-to-cancel".into(),
+        blocking: true,
+        questions: vec![agents::Question {
+            id: "reason".into(),
+            header: String::new(),
+            prompt: "What is the reason?".into(),
+            options: vec![],
+            allow_free_text: true,
+            secret: false,
+        }],
+    };
+    fixture.supervisor.handle_actor_event(
+        key.clone(),
+        RuntimeEvent::ExtensionUi {
+            generation: 0,
+            request: ExtensionUiRequest::Questions(request.clone()),
+            system_notification_target: None,
+        },
+    );
+    assert!(fixture.supervisor.needs_input.contains(&key));
+
+    let respond = |fixture: &mut SupervisorFixture, response| {
+        let (reply, result) = async_channel::bounded(1);
+        fixture
+            .commands
+            .send(RuntimeCommand::AnswerSessionQuestions {
+                session: Box::new(session.clone()),
+                response,
+                reply,
+            })
+            .unwrap();
+        assert!(fixture.supervisor.process_next_command());
+        result.try_recv().unwrap()
+    };
+    let mut response = agents::QuestionResponse {
+        id: request.id,
+        answers: Default::default(),
+        cancelled: false,
+    };
+    assert!(respond(&mut fixture, response.clone()).is_err());
+    response.cancelled = true;
+    assert_eq!(respond(&mut fixture, response.clone()), Ok(()));
+    assert!(matches!(
+        actor.recv_timeout(Duration::from_secs(1)),
+        Ok(RuntimeCommand::ExtensionResponse(ExtensionUiResponse::Questions(actual)))
+            if actual == response
+    ));
+    assert!(!fixture.supervisor.active_dialogs.contains_key(&key));
+    assert!(!fixture.supervisor.needs_input.contains(&key));
+    assert!(fixture.drain().iter().any(|event| matches!(
+        event,
+        RuntimeEvent::ExtensionUiDismissed { id, .. } if id == &response.id
+    )));
+    assert!(respond(&mut fixture, response).is_err());
+}
