@@ -24,6 +24,11 @@ pub(super) fn render_body(
     heading: Option<AnyElement>,
     composer_focus: FocusHandle,
 ) -> impl IntoElement {
+    let (actions, shortcuts) = if cfg!(target_os = "macos") {
+        ("⌘⇧P Actions", "⌘⇧/ Shortcuts")
+    } else {
+        ("Ctrl+Shift+P Actions", "Ctrl+Shift+/ Shortcuts")
+    };
     div()
         .id("chat-body")
         .flex_1()
@@ -54,7 +59,20 @@ pub(super) fn render_body(
                         .flex_col()
                         .gap(theme().space.md)
                         .when_some(heading, |body, heading| body.child(heading))
-                        .child(composer),
+                        .child(composer)
+                        .child(
+                            div()
+                                .debug_selector(|| "draft-shortcut-hints".into())
+                                .text_size(theme().type_scale.caption)
+                                .text_color(theme().colors.subtle)
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_center()
+                                .gap_x(theme().space.sm)
+                                .gap_y(theme().space.xs)
+                                .children([actions, "·", shortcuts, "·", "Ctrl+G Leader"]),
+                        ),
                 ),
         )
 }

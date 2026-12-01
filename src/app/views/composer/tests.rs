@@ -1,9 +1,65 @@
 use super::{
-    choice_copy, composer_primary_action, dialog_copy, dialog_number_selection,
-    numbered_dialog_choice, plain_text_html,
+    choice_copy, composer_border_color, composer_primary_action, dialog_copy,
+    dialog_number_selection, numbered_dialog_choice, plain_text_html,
 };
 use crate::protocol::ExtensionUiRequest;
 use gpui::Focusable as _;
+
+#[gpui::test]
+fn composer_frame_paints_a_border_only_while_focused(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::composer_frame_paints_a_border_only_while_focused"
+        ),
+        cx,
+        |cx, app, _, _| {
+            cx.update(|window, cx| {
+                window.activate_window();
+                app.update(cx, |app, cx| {
+                    app.set_surface(crate::app::AppSurface::Chat, cx);
+                    app.composer.focus.focus(window, cx);
+                });
+            });
+            cx.run_until_parked();
+
+            let mut expected = crate::app::ui::theme::theme().colors.focus_border;
+            expected.a *= 0.6;
+            assert_eq!(composer_border_color(true), expected);
+            assert_eq!(composer_border_color(false), gpui::rgba(0x00000000));
+
+            let painted_frame = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let frame = cx.debug_bounds("composer-frame").expect("composer frame");
+                let border = cx.update(|window, _| {
+                    let frame = frame.scale(window.scale_factor());
+                    window
+                        .painted_quads()
+                        .into_iter()
+                        .find(|quad| {
+                            // GPUI snaps quad edges to device pixels when painting.
+                            quad.border_color.a > 0.0
+                                && (quad.bounds.left().0 - frame.left().0).abs() < 1.0
+                                && (quad.bounds.top().0 - frame.top().0).abs() < 1.0
+                                && (quad.bounds.right().0 - frame.right().0).abs() < 1.0
+                                && (quad.bounds.bottom().0 - frame.bottom().0).abs() < 1.0
+                        })
+                        .map(|quad| quad.border_color)
+                });
+                (frame, border)
+            };
+
+            let (focused_frame, border) = painted_frame(cx);
+            assert_eq!(border, Some(expected.into()));
+
+            cx.deactivate_window();
+            cx.run_until_parked();
+            let (unfocused_frame, border) = painted_frame(cx);
+            assert_eq!(border, None);
+            assert_eq!(unfocused_frame, focused_frame);
+        },
+    );
+}
 
 #[gpui::test]
 fn concurrent_question_keeps_composer_focus_and_sends_typed_answer(cx: &mut gpui::TestAppContext) {

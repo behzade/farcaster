@@ -32,7 +32,9 @@ impl Render for DraftView {
 }
 
 #[gpui::test]
-fn draft_composer_centers_on_resize_without_clipping_tall_content(cx: &mut gpui::TestAppContext) {
+fn draft_composer_and_hints_center_on_resize_without_clipping_tall_content(
+    cx: &mut gpui::TestAppContext,
+) {
     cx.update(gpui_component::init);
     let (view, cx) = cx.add_window_view(|window, cx| DraftView {
         root_focus: cx.focus_handle(),
@@ -48,12 +50,29 @@ fn draft_composer_centers_on_resize_without_clipping_tall_content(cx: &mut gpui:
         let composer = cx
             .debug_bounds("draft-composer")
             .expect("composer rendered");
-        let offset = f32::from(composer.center().y - viewport.center().y).abs();
+        let hints = cx
+            .debug_bounds("draft-shortcut-hints")
+            .expect("shortcut hints rendered");
+        assert!(hints.top() > composer.bottom());
+        assert!(hints.bottom() <= viewport.bottom());
+        assert_eq!(hints.center().x, composer.center().x);
+        let center = (composer.top() + hints.bottom()) / 2.0;
+        let offset = f32::from(center - viewport.center().y).abs();
         assert!(
             offset < 1.0,
-            "composer is not centered at height {height}: {offset}"
+            "composer and hints are not centered at height {height}: {offset}"
         );
     }
+
+    let wide_hints = cx
+        .debug_bounds("draft-shortcut-hints")
+        .expect("shortcut hints rendered");
+    cx.simulate_resize(size(px(240.0), px(360.0)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let narrow_hints = cx
+        .debug_bounds("draft-shortcut-hints")
+        .expect("shortcut hints rendered in a narrow pane");
+    assert!(narrow_hints.size.height > wide_hints.size.height);
 
     cx.simulate_resize(size(px(800.0), px(360.0)));
     view.update(cx, |view, cx| {
