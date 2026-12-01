@@ -208,6 +208,7 @@ enum HistoryLoadKind {
 }
 
 enum HistoryUpdate {
+    UnchangedRefresh(u64),
     Saved {
         complete: bool,
         result: HistoryResult,

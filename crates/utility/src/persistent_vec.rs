@@ -156,8 +156,13 @@ impl<T: Clone> PersistentVec<T> {
     }
 
     pub fn set(&mut self, index: usize, value: T) {
-        assert!(index < self.len(), "persistent vector index out of bounds");
-        self.splice(index..index + 1, [value]);
+        let len = self.len();
+        assert!(index < len, "persistent vector index out of bounds");
+        if index + 1 == len {
+            self.tree.update_last(|entry| entry.0 = value, ());
+        } else {
+            self.splice(index..index + 1, [value]);
+        }
     }
 
     pub fn insert(&mut self, index: usize, value: T) {

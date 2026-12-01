@@ -906,8 +906,13 @@ fn refresh_preserves_linked_submission_image_in_the_published_and_reopened_trans
     }
     assert_visible(&owner.snapshot);
 
+    let displayed = owner.snapshot.conversation.clone();
+    owner.refresh_session_document(path.clone(), project.clone());
+    let unchanged = updates.recv_timeout(Duration::from_secs(10))?;
     write_native(false)?;
     owner.refresh_session_document(path.clone(), project.clone());
+    owner.apply_history_update(unchanged);
+    assert!(Arc::ptr_eq(&displayed, &owner.snapshot.conversation));
     let response = updates.recv_timeout(Duration::from_secs(10))?;
     let HistoryUpdate::Finished(result) = &response else {
         panic!("expected changed native history")

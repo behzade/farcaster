@@ -177,6 +177,18 @@ impl RuntimeOwner {
             self.state.as_ref(),
             LaunchTarget::Session(&path, self.harness),
         );
+        let snapshot = &self.snapshot;
+        let displayed_stamp = snapshot.transcript_stamp.filter(|_| {
+            kind == HistoryLoadKind::DocumentRefresh
+                && snapshot.document_ready
+                && snapshot.status == "Ready"
+                && snapshot.selected_session.as_ref() == Some(&path)
+                && snapshot.project == project
+                && snapshot.harness == harness
+                && config
+                    .as_ref()
+                    .is_ok_and(|config| snapshot.profile_id == config.profile_id)
+        });
         let host = self.host.clone();
         let repository = self.state.clone();
         if let Err(error) = thread::Builder::new()
@@ -188,6 +200,7 @@ impl RuntimeOwner {
                     path: &path,
                     project: &project,
                     kind,
+                    displayed_stamp,
                     sender: &sender,
                     wake: &wake,
                 };
@@ -276,6 +289,12 @@ impl RuntimeOwner {
     pub(super) fn apply_history_update(&mut self, update: HistoryUpdate) {
         match update {
             HistoryUpdate::Finished(result) => self.apply_history(result),
+            HistoryUpdate::UnchangedRefresh(generation) => {
+                if self.document_refresh_generation == Some(generation) {
+                    self.document_refresh_generation = None;
+                    self.start_pending_document_refresh();
+                }
+            }
             HistoryUpdate::Saved {
                 result,
                 refreshing,

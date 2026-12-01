@@ -7,6 +7,7 @@ pub(super) struct HistoryRequest<'a> {
     pub path: &'a std::path::Path,
     pub project: &'a std::path::Path,
     pub kind: HistoryLoadKind,
+    pub displayed_stamp: Option<farcaster_storage::TranscriptStamp>,
     pub sender: &'a mpsc::Sender<HistoryUpdate>,
     pub wake: &'a thread::Thread,
 }
@@ -92,6 +93,10 @@ impl HistoryRequest<'_> {
                                 })
                     };
                     if selection || source_matches(&page) {
+                        if self.displayed_stamp == Some(page.stamp) {
+                            self.send(HistoryUpdate::UnchangedRefresh(self.generation));
+                            return Ok(None);
+                        }
                         let full = if page.messages.len() == page.total {
                             Ok(Some(page))
                         } else {
