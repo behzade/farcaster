@@ -1,6 +1,7 @@
 use std::cell::Cell;
 
 use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::{Disableable as _, Selectable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -103,13 +104,15 @@ pub(crate) fn render_new_chat(
                             )
                         })),
                 )
-                .child(
-                    div()
-                        .pt(px(6.))
-                        .text_size(px(12.))
-                        .text_color(colors.muted)
-                        .child("Project"),
-                )
+                .when(picker.options.is_none(), |sheet| {
+                    sheet.child(
+                        div()
+                            .pt(px(6.))
+                            .text_size(px(12.))
+                            .text_color(colors.muted)
+                            .child("Project"),
+                    )
+                })
                 .when(picker.legacy, |sheet| {
                     sheet.child(
                         div()
@@ -126,10 +129,120 @@ pub(crate) fn render_new_chat(
                             .child(error.to_owned()),
                     )
                 })
+                .when_some(picker.options.as_ref(), |sheet, options| {
+                    let controls = &options.controls;
+                    let chosen = controls.selected.as_ref().and_then(|(p, id)| {
+                        controls
+                            .models
+                            .iter()
+                            .find(|m| m.provider == *p && m.id == *id)
+                    });
+                    let current = options.harness;
+                    sheet
+                        .child(
+                            Button::new("new-chat-project-back")
+                                .ghost()
+                                .disabled(creating)
+                                .label(format!("‹  {}", options.project.label))
+                                .on_click(cx.listener(|screen, _, _, cx| {
+                                    screen.show_new_chat_projects(cx)
+                                })),
+                        )
+                        .when(!options.harnesses.is_empty(), |s| {
+                            s.child(setup_menu(
+                                "new-chat-harness",
+                                current
+                                    .and_then(|i| options.harnesses.get(i))
+                                    .map(|h| h.label.clone())
+                                    .unwrap_or_else(|| "Choose harness or profile".into()),
+                                options.harnesses.iter().map(|h| h.label.clone()).collect(),
+                                creating,
+                                cx,
+                                |screen, index, cx| {
+                                    screen.request_chat_options(Some(index), false, cx)
+                                },
+                            ))
+                        })
+                        .when(!controls.models.is_empty(), |s| {
+                            s.child(setup_menu(
+                                "new-chat-model",
+                                chosen
+                                    .map(|m| format!("{} / {}", m.provider, m.name))
+                                    .unwrap_or_else(|| "Choose model".into()),
+                                controls
+                                    .models
+                                    .iter()
+                                    .map(|m| format!("{} / {}", m.provider, m.name))
+                                    .collect(),
+                                creating,
+                                cx,
+                                |screen, index, cx| screen.select_chat_model(index, cx),
+                            ))
+                        })
+                        .when_some(chosen.filter(|m| !m.efforts.is_empty()), |s, m| {
+                            let efforts = m.efforts.clone();
+                            s.child(setup_menu(
+                                "new-chat-effort",
+                                format!(
+                                    "Effort · {}",
+                                    controls.effort.as_deref().unwrap_or("Default")
+                                ),
+                                efforts
+                                    .iter()
+                                    .map(|e| e.as_deref().unwrap_or("Default").to_owned())
+                                    .collect(),
+                                creating,
+                                cx,
+                                move |screen, i, cx| {
+                                    screen.select_chat_effort(efforts[i].clone(), cx)
+                                },
+                            ))
+                        })
+                        .when(options.legacy, |s| {
+                            s.child(
+                                div()
+                                    .text_size(px(13.))
+                                    .text_color(colors.muted)
+                                    .child("Update the desktop to choose a harness and model."),
+                            )
+                        })
+                        .when(picker.error.is_some() && !creating, |s| {
+                            s.child(
+                                Button::new("retry-chat-options")
+                                    .ghost()
+                                    .label("Retry")
+                                    .on_click(cx.listener(move |screen, _, _, cx| {
+                                        screen.request_chat_options(current, true, cx)
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new("create-chat")
+                                .label(if options.legacy {
+                                    "Use desktop defaults"
+                                } else {
+                                    "Create chat"
+                                })
+                                .disabled(
+                                    creating
+                                        || picker.loading()
+                                        || (!options.legacy && chosen.is_none()),
+                                )
+                                .on_click(cx.listener(|screen, _, window, cx| {
+                                    screen.open_configured_chat(window, cx)
+                                })),
+                        )
+                })
                 .when(picker.loading() || creating, |sheet| {
                     sheet.child(div().text_size(px(13.)).text_color(colors.muted).child(
                         if creating {
                             "Opening chat…"
+                        } else if let Some(options) = picker.options.as_ref() {
+                            if options.harness.is_some() {
+                                "Loading models…"
+                            } else {
+                                "Loading harnesses…"
+                            }
                         } else {
                             "Loading projects…"
                         },
@@ -146,7 +259,7 @@ pub(crate) fn render_new_chat(
                         )
                     },
                 )
-                .when(project_count > 0, |sheet| {
+                .when(picker.options.is_none() && project_count > 0, |sheet| {
                     sheet.child(
                         uniform_list(
                             gpui::SharedString::from(format!("new-chat-projects-{machine}")),
@@ -197,6 +310,34 @@ pub(crate) fn render_new_chat(
                     )
                 }),
         )
+}
+
+fn setup_menu(
+    id: &'static str,
+    label: String,
+    items: Vec<String>,
+    disabled: bool,
+    cx: &Context<SessionScreen>,
+    select: impl Fn(&mut SessionScreen, usize, &mut Context<SessionScreen>) + 'static,
+) -> impl IntoElement {
+    let select = std::rc::Rc::new(select);
+    let screen = cx.entity().downgrade();
+    Button::new(id)
+        .ghost()
+        .min_h(px(44.))
+        .label(label)
+        .disabled(disabled)
+        .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |menu, _, _| {
+            let mut menu = menu.scrollable(true);
+            for (index, label) in items.iter().enumerate() {
+                let screen = screen.clone();
+                let select = select.clone();
+                menu = menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, _, cx| {
+                    let _ = screen.update(cx, |screen, cx| select(screen, index, cx));
+                }));
+            }
+            menu
+        })
 }
 
 #[derive(IntoElement)]

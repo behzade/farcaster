@@ -2,7 +2,10 @@ use std::{collections::HashSet, sync::Arc};
 
 use farcaster_pairing::{
     DeviceId,
-    sessions::{Client, RemoteRequest as Request, RemoteResponse as Response, RemoteSession},
+    sessions::{
+        ChatSetup, Client, Controls, HarnessChoice, RemoteProject, RemoteRequest as Request,
+        RemoteResponse as Response, RemoteSession,
+    },
 };
 use gpui::{Context, Task, Window};
 
@@ -40,7 +43,16 @@ impl NewChatProject {
     }
 }
 
+pub(crate) struct ChatOptions {
+    pub(crate) project: RemoteProject,
+    pub(crate) harnesses: Vec<HarnessChoice>,
+    pub(crate) harness: Option<usize>,
+    pub(crate) controls: Controls,
+    pub(crate) legacy: bool,
+}
+
 pub(crate) struct NewChatPicker {
+    pub(crate) options: Option<ChatOptions>,
     pub(crate) machine: DeviceId,
     pub(crate) projects: Arc<Vec<NewChatProject>>,
     pub(crate) error: Option<String>,
@@ -160,6 +172,7 @@ impl SessionScreen {
         });
         self.new_chat = Some(NewChatPicker {
             machine,
+            options: None,
             projects: Arc::default(),
             error: None,
             legacy: false,
@@ -200,10 +213,186 @@ impl SessionScreen {
         let Some(project) = picker.projects.get(index).cloned() else {
             return;
         };
+        if let NewChatProject::Registered(project) = project {
+            picker.options = Some(ChatOptions {
+                project,
+                harnesses: Vec::new(),
+                harness: None,
+                controls: Controls::default(),
+                legacy: false,
+            });
+            self.request_chat_options(None, false, cx);
+            return;
+        }
+        let message = project.request();
+        self.create_chat(machine, client, project, message, window, cx);
+    }
+
+    pub(crate) fn show_new_chat_projects(&mut self, cx: &mut Context<Self>) {
+        if let Some(picker) = self.new_chat.as_mut().filter(|p| !p.creating) {
+            picker.task = None;
+            picker.options = None;
+            picker.error = None;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn request_chat_options(
+        &mut self,
+        harness: Option<usize>,
+        refresh: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self.new_chat.as_mut().filter(|p| !p.creating) else {
+            return;
+        };
+        let Some(options) = picker.options.as_mut() else {
+            return;
+        };
+        let Some(client) = picker.client.clone() else {
+            return;
+        };
+        let project = options.project.id;
+        let setup = match harness {
+            Some(i) => {
+                let Some(choice) = options.harnesses.get(i) else {
+                    return;
+                };
+                ChatSetup::Models {
+                    backend: choice.backend.clone(),
+                    profile: choice.profile.clone(),
+                    refresh,
+                }
+            }
+            None => ChatSetup::Harnesses,
+        };
+        options.harness = harness;
+        options.controls = Controls::default();
+        picker.error = None;
+        picker.task = Some(cx.spawn(async move |weak, cx| {
+            let result = request(client, Request::SetupChat { project, setup }).await;
+            let _ = weak.update(cx, |screen, cx| {
+                let Some(picker) = screen.new_chat.as_mut() else {
+                    return;
+                };
+                let Some(options) = picker
+                    .options
+                    .as_mut()
+                    .filter(|o| o.project.id == project && o.harness == harness)
+                else {
+                    return;
+                };
+                picker.task = None;
+                match result {
+                    Ok(Response::Harnesses { choices, preferred }) if harness.is_none() => {
+                        options.harnesses = choices;
+                        if let Some(i) =
+                            preferred.or_else(|| (options.harnesses.len() == 1).then_some(0))
+                        {
+                            screen.request_chat_options(Some(i), false, cx);
+                        } else if options.harnesses.is_empty() {
+                            picker.error = Some(
+                                "No harness is available. Check Connections on the desktop.".into(),
+                            );
+                        }
+                    }
+                    Ok(Response::ChatModels(controls)) if harness.is_some() => {
+                        options.controls = controls
+                    }
+                    Ok(Response::Rejected(e)) if harness.is_none() && e == "Invalid request." => {
+                        options.legacy = true
+                    }
+                    Ok(Response::Rejected(e)) => picker.error = Some(e),
+                    Err(e) => picker.error = Some(connection_error(e)),
+                    _ => picker.error = Some("Could not load chat settings.".into()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(crate) fn select_chat_model(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(options) = self
+            .new_chat
+            .as_mut()
+            .filter(|p| !p.creating)
+            .and_then(|p| p.options.as_mut())
+        else {
+            return;
+        };
+        if let Some(model) = options.controls.models.get(index) {
+            let effort = &mut options.controls.effort;
+            if !model.efforts.contains(effort) {
+                *effort = model.efforts.first().cloned().flatten();
+            }
+            options.controls.selected = Some((model.provider.clone(), model.id.clone()));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn select_chat_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
+        if let Some(options) = self
+            .new_chat
+            .as_mut()
+            .filter(|p| !p.creating)
+            .and_then(|p| p.options.as_mut())
+        {
+            options.controls.effort = effort;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_configured_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = self.new_chat.as_ref().filter(|p| p.task.is_none()) else {
+            return;
+        };
+        let Some(options) = picker.options.as_ref() else {
+            return;
+        };
+        let Some(client) = picker.client.clone() else {
+            return;
+        };
+        let project = NewChatProject::Registered(options.project.clone());
+        let message = if options.legacy {
+            project.request()
+        } else {
+            let Some(h) = options.harness.and_then(|i| options.harnesses.get(i)) else {
+                return;
+            };
+            let Some((provider, model)) = options.controls.selected.clone() else {
+                return;
+            };
+            Request::SetupChat {
+                project: options.project.id,
+                setup: ChatSetup::Create {
+                    backend: h.backend.clone(),
+                    profile: h.profile.clone(),
+                    provider,
+                    model,
+                    effort: options.controls.effort.clone(),
+                },
+            }
+        };
+        self.create_chat(picker.machine, client, project, message, window, cx);
+    }
+
+    fn create_chat(
+        &mut self,
+        machine: DeviceId,
+        client: Arc<Client>,
+        project: NewChatProject,
+        message: Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self.new_chat.as_mut() else {
+            return;
+        };
         picker.error = None;
         picker.creating = true;
         picker.task = Some(cx.spawn_in(window, async move |weak, cx| {
-            let result = request(client.clone(), project.request()).await;
+            let result = request(client.clone(), message).await;
             let _ = weak.update_in(cx, |screen, window, cx| {
                 let Some(picker) = screen
                     .new_chat
