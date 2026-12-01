@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::workspace::worker_tasks::WorkerProfileEdit;
-use gpui::{Focusable as _, VisualTestContext};
+use gpui::{Focusable as _, VisualTestContext, point, px, size};
 use gpui_component::WindowExt as _;
 
 fn draw(cx: &mut VisualTestContext) {
@@ -19,6 +19,201 @@ fn press_enter(cx: &mut VisualTestContext) {
         keystroke: gpui::Keystroke::parse("enter").unwrap(),
     });
     draw(cx);
+}
+
+#[gpui::test]
+fn settings_body_shrinks_and_scrolls_in_short_windows(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::settings_body_shrinks_and_scrolls_in_short_windows"
+        ),
+        cx,
+        |cx, app, _, _| {
+            cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+            cx.simulate_resize(size(px(960.0), px(820.0)));
+            draw(cx);
+            assert_eq!(
+                cx.debug_bounds("settings-content").unwrap().size.height,
+                theme().size(520.0)
+            );
+
+            let short_height = px(360.0);
+            cx.simulate_resize(size(px(960.0), short_height));
+            draw(cx);
+            let surface = cx.debug_bounds("settings-surface").unwrap();
+            let body = cx.debug_bounds("settings-content").unwrap();
+            let close = cx.debug_bounds("close-settings").unwrap();
+            assert!(surface.top() >= theme().space.md);
+            assert!(surface.bottom() <= short_height - theme().space.md);
+            assert!(close.bottom() <= body.top());
+            assert!(body.bottom() <= surface.bottom());
+            assert!(body.size.height > px(0.0) && body.size.height < theme().size(520.0));
+            assert!(
+                cx.debug_bounds("voice-shortcut")
+                    .is_none_or(|shortcut| shortcut.bottom() > body.bottom())
+            );
+
+            cx.simulate_event(gpui::ScrollEvent {
+                source: gpui::ScrollSource::Pointer,
+                position: body.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-100_000.0))),
+                ..Default::default()
+            });
+            draw(cx);
+            let shortcut = cx.debug_bounds("voice-shortcut").unwrap();
+            assert!(body.contains(&shortcut.origin) && shortcut.bottom() <= body.bottom());
+            assert_eq!(cx.debug_bounds("close-settings"), Some(close));
+        },
+    );
+}
+
+#[gpui::test]
+fn settings_terminal_body_fills_the_available_height(cx: &mut gpui::TestAppContext) {
+    struct TerminalSettings(gpui::Entity<FarcasterApp>);
+
+    impl gpui::Render for TerminalSettings {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            // The test window has no native host for Ghostty. Use the same
+            // flex layout as the login header and terminal frame.
+            let terminal = div()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap(theme().space.md)
+                .child(div().flex_none().h(theme().controls.icon_button))
+                .child(
+                    div()
+                        .debug_selector(|| "terminal-layout-test-frame".into())
+                        .flex_1()
+                        .min_h_0(),
+                );
+            div().size_full().child(settings_dialog(
+                self.0.read(cx),
+                self.0.downgrade(),
+                true,
+                terminal.into_any_element(),
+            ))
+        }
+    }
+
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::settings_terminal_body_fills_the_available_height"
+        ),
+        cx,
+        |cx, app, _, _| {
+            use crate::app::ui::theme::{appearance, set_active};
+
+            let mut active = theme();
+            active.layout.dialog_max_height = px(440.0);
+            set_active(active, appearance(), Vec::new());
+            cx.update(|window, cx| {
+                app.update(cx, |app, _| app.settings.tab = SettingsTab::Accounts);
+                window.replace_root(cx, |_, _| TerminalSettings(app.clone()));
+            });
+            for height in [px(820.0), px(360.0)] {
+                cx.simulate_resize(size(px(960.0), height));
+                draw(cx);
+                let surface = cx.debug_bounds("settings-surface").unwrap();
+                let body = cx.debug_bounds("settings-content").unwrap();
+                let terminal = cx.debug_bounds("terminal-layout-test-frame").unwrap();
+                let inset = crate::app::ui::grid::form_inset();
+                assert_eq!(
+                    surface.size.height,
+                    active
+                        .layout
+                        .dialog_max_height
+                        .min(height - active.space.md * 2.0)
+                );
+                assert!(terminal.size.height > px(0.0));
+                assert_eq!(
+                    terminal.top(),
+                    body.top() + inset + theme().controls.icon_button + theme().space.md
+                );
+                assert_eq!(terminal.bottom(), body.bottom() - inset);
+            }
+        },
+    );
+}
+
+#[gpui::test]
+fn theme_appearance_metadata_fits_minimum_width_cards(cx: &mut gpui::TestAppContext) {
+    use crate::app::ui::theme::LengthKey;
+
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::theme_appearance_metadata_fits_minimum_width_cards"
+        ),
+        cx,
+        |cx, app, _, _| {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.open_settings(window, cx);
+                    app.settings.tab = SettingsTab::Appearance;
+                    let mut custom = app.settings.themes.library.find("Farcaster").unwrap();
+                    custom.name = "A custom theme with a long display name".into();
+                    custom.set_length(LengthKey::from_name("radius").unwrap(), px(11.0));
+                    app.settings.themes.library.upsert(custom).unwrap();
+                })
+            });
+            cx.simulate_resize(size(px(560.0), px(820.0)));
+            draw(cx);
+            for (card, metadata, appearance) in [
+                (
+                    "theme-select-0",
+                    "theme-metadata-0",
+                    "theme-appearance-0-Dark",
+                ),
+                (
+                    "theme-select-4",
+                    "theme-metadata-4",
+                    "theme-appearance-4-Light",
+                ),
+                (
+                    "theme-select-5",
+                    "theme-metadata-5",
+                    "theme-appearance-5-Dark",
+                ),
+            ] {
+                let card = cx.debug_bounds(card).unwrap();
+                let metadata = cx.debug_bounds(metadata).unwrap();
+                let appearance = cx.debug_bounds(appearance).expect(appearance);
+                assert_eq!(card.size.width, theme().size(240.0));
+                assert!(card.contains(&metadata.origin) && metadata.right() < card.right());
+                assert_eq!(metadata.size.height, appearance.size.height);
+                assert!(appearance.right() < metadata.right());
+            }
+
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    for (name, radius) in [
+                        ("Farcaster", px(0.0)),
+                        ("A custom theme with a long display name", px(11.0)),
+                    ] {
+                        app.select_theme(name, window, cx);
+                        let control = settings_control(
+                            "radius-test",
+                            "Radius test",
+                            &app.settings.theme_editor_focus,
+                        )
+                        .style()
+                        .corner_radii
+                        .clone();
+                        assert_eq!(control, div().rounded(radius).style().corner_radii);
+                    }
+                })
+            });
+        },
+    );
 }
 
 #[gpui::test]

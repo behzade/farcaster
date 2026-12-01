@@ -97,6 +97,7 @@ fn theme_list(themes: &ThemeSettings, entity: WeakEntity<FarcasterApp>) -> AnyEl
     for (index, definition) in themes.library.display_order().into_iter().enumerate() {
         let active = definition.name == selected;
         let custom = themes.library.is_user_theme(&definition.name);
+        let appearance = appearance_label(definition.appearance);
         let select = entity.clone();
         let select_name = definition.name.clone();
         list = list.child(
@@ -108,12 +109,13 @@ fn theme_list(themes: &ThemeSettings, entity: WeakEntity<FarcasterApp>) -> AnyEl
                 .flex_none()
                 .px(theme().space.sm)
                 .py(theme().space.sm)
-                .rounded(theme().size(6.0))
+                .rounded(theme().radius)
                 .bg(theme().colors.surface)
                 .selection_style(active)
                 .when(editable, |row| {
                     row.role(gpui::Role::Button)
                         .aria_label(definition.name.clone())
+                        .aria_description(appearance)
                         .aria_toggled(if active {
                             gpui::Toggled::True
                         } else {
@@ -160,21 +162,36 @@ fn theme_list(themes: &ThemeSettings, entity: WeakEntity<FarcasterApp>) -> AnyEl
                         )
                         .child(
                             div()
+                                .debug_selector(move || format!("theme-metadata-{index}"))
                                 .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(theme().space.xs)
                                 .text_size(theme().type_scale.caption)
-                                .when(active, |badge| {
-                                    badge
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(theme().colors.accent)
-                                })
-                                .when(!active, |badge| badge.text_color(theme().colors.muted))
-                                .child(if active {
-                                    "Active"
-                                } else if custom {
-                                    "Your theme"
-                                } else {
-                                    "Built in"
-                                }),
+                                .whitespace_nowrap()
+                                .text_color(theme().colors.muted)
+                                .child(
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("theme-appearance-{index}-{appearance}")
+                                        })
+                                        .child(format!("{appearance} ·")),
+                                )
+                                .child(
+                                    div()
+                                        .when(active, |badge| {
+                                            badge
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(theme().colors.accent)
+                                        })
+                                        .child(if active {
+                                            "Active"
+                                        } else if custom {
+                                            "Your theme"
+                                        } else {
+                                            "Built in"
+                                        }),
+                                ),
                         ),
                 )
                 .child(theme_preview(index, &definition)),
@@ -195,7 +212,7 @@ fn theme_preview(index: usize, definition: &ThemeDefinition) -> gpui::Div {
         .flex_none()
         .gap(theme().space.xs)
         .p(theme().space.sm)
-        .rounded(theme().size(4.0))
+        .rounded(theme().radius)
         .border_1()
         .border_color(colors.border)
         .bg(colors.canvas)
@@ -208,7 +225,7 @@ fn theme_preview(index: usize, definition: &ThemeDefinition) -> gpui::Div {
                 .gap(theme().space.sm)
                 .px(theme().space.sm)
                 .py(theme().space.xs)
-                .rounded(theme().size(3.0))
+                .rounded(theme().radius)
                 .bg(colors.panel)
                 .child(
                     div().flex().font_family(MONO_FONT_FAMILY).children(
@@ -240,7 +257,7 @@ fn theme_preview(index: usize, definition: &ThemeDefinition) -> gpui::Div {
                         .truncate()
                         .px(theme().space.sm)
                         .py(theme().space.xs)
-                        .rounded(theme().size(4.0))
+                        .rounded(theme().radius)
                         .border_1()
                         .border_color(colors.focus_border)
                         .bg(colors.canvas)
@@ -255,7 +272,7 @@ fn theme_preview(index: usize, definition: &ThemeDefinition) -> gpui::Div {
                         .items_center()
                         .px(theme().space.sm)
                         .py(theme().space.xs)
-                        .rounded(theme().size(4.0))
+                        .rounded(theme().radius)
                         .border_1()
                         .border_color(colors.indicator)
                         .shadow(crate::app::ui::primitives::focus_outline(colors.indicator))

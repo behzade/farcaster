@@ -234,7 +234,7 @@ impl RenderOnce for MobilePairingSection {
                     div()
                         .debug_selector(|| "mobile-pairing-card".into())
                         .p(theme().space.md)
-                        .rounded(theme().size(8.0))
+                        .rounded(theme().radius)
                         .bg(theme().colors.surface)
                         .border(theme().border)
                         .border_color(theme().colors.border)

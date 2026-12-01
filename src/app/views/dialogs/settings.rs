@@ -36,7 +36,6 @@ pub(in crate::app::views) fn render(
     entity: WeakEntity<FarcasterApp>,
     cx: &gpui::App,
 ) -> AnyElement {
-    let dismiss = entity.clone();
     let tab = app.settings.tab;
     let terminal_sign_in = tab == SettingsTab::Accounts && app.settings.sign_in.terminal.is_some();
     let content = match tab {
@@ -46,6 +45,17 @@ pub(in crate::app::views) fn render(
         SettingsTab::Connections => connections(app, entity.clone()),
         SettingsTab::Accounts => super::super::accounts::settings(app, entity.clone()),
     };
+    settings_dialog(app, entity, terminal_sign_in, content)
+}
+
+fn settings_dialog(
+    app: &FarcasterApp,
+    entity: WeakEntity<FarcasterApp>,
+    terminal_sign_in: bool,
+    content: AnyElement,
+) -> AnyElement {
+    let dismiss = entity.clone();
+    let tab = app.settings.tab;
     modal(
         "settings",
         "Settings",
@@ -57,8 +67,11 @@ pub(in crate::app::views) fn render(
         |surface| {
             let close = entity.clone();
             surface
+                .debug_selector(|| "settings-surface".into())
                 .w(theme().size(860.0))
                 .max_w_full()
+                .min_h_0()
+                .flex_shrink_1()
                 .flex()
                 .flex_col()
                 .overflow_hidden()
@@ -146,7 +159,7 @@ pub(in crate::app::views) fn render(
                         .debug_selector(|| "settings-content".into())
                         .min_h_0()
                         .h(theme().size(520.0))
-                        .max_h(theme().size(520.0))
+                        .flex_shrink_1()
                         .when(terminal_sign_in, |body| {
                             body.flex().flex_col().overflow_hidden()
                         })
@@ -156,6 +169,8 @@ pub(in crate::app::views) fn render(
                 )
         },
     )
+    // Let the surface shrink along the backdrop's height before laying out the body.
+    .flex_col()
     .into_any_element()
 }
 
@@ -166,7 +181,7 @@ fn settings_control(
 ) -> gpui::Stateful<gpui::Div> {
     crate::app::ui::primitives::icon_control(id, label)
         .track_focus(focus)
-        .rounded(theme().size(4.0))
+        .rounded(theme().radius)
         .hover(|control| control.bg(theme().colors.highlight))
 }
 
