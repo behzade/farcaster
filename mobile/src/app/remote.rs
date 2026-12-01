@@ -472,6 +472,76 @@ impl SessionScreen {
         }));
     }
 
+    pub(crate) fn archive_drawer_session(&mut self, id: MachineSessionId, cx: &mut Context<Self>) {
+        let Some(peer) = self
+            .paired_machine(id.machine)
+            .and_then(|peer| peer.route())
+        else {
+            return;
+        };
+        let Some(path) = self.pairing_key_path() else {
+            return;
+        };
+        let existing = self
+            .remote
+            .client
+            .as_ref()
+            .filter(|client| client.machine() == id.machine)
+            .cloned();
+        self.drawer_archive_error = None;
+        cx.spawn(async move |weak, cx| {
+            let result = farcaster_pairing::run(async move {
+                let client = match existing {
+                    Some(client) => client,
+                    None => Arc::new(
+                        Client::connect(farcaster_pairing::load_or_create_identity(&path)?, &peer)
+                            .await?,
+                    ),
+                };
+                client.request(Request::Archive { session: id }).await
+            })
+            .await;
+            let _ = weak.update(cx, |screen, cx| {
+                match result {
+                    Ok(Response::Archived) => {
+                        if screen.remote_selected_key() == Some(id) {
+                            screen.remote.follow = None;
+                            screen.clear_unavailable_selection(cx);
+                        }
+                        screen.refresh_catalog(false, cx);
+                        screen.refresh_machines(false, cx);
+                    }
+                    Ok(Response::Rejected(e)) if e == "Invalid request." => {
+                        screen.drawer_archive_error =
+                            Some("Update Farcaster on the paired desktop to archive chats.".into())
+                    }
+                    Ok(Response::Rejected(e)) => screen.drawer_archive_error = Some(e),
+                    Err(e) => screen.drawer_archive_error = Some(connection_error(e)),
+                    _ => {
+                        screen.drawer_archive_error = Some("Could not confirm the archive.".into())
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn clear_unavailable_selection(&mut self, cx: &mut Context<Self>) {
+        self.capture_draft(cx);
+        self.remote.selected = None;
+        self.refresh_keyboard_target();
+        self.remote.restore_id = None;
+        self.remote.history = None;
+        self.remote.joining = None;
+        self.detach_voice_tail();
+        self.detach_prompt_tail();
+        self.restore_transcript(None);
+        self.remote.error = None;
+        self.save();
+    }
+
     fn restore_selection(
         &mut self,
         saved: MachineSessionId,
@@ -851,17 +921,7 @@ impl SessionScreen {
                         Ok(Response::Rejected(e))
                             if e == "This session is no longer available." =>
                         {
-                            screen.capture_draft(cx);
-                            screen.remote.selected = None;
-                            screen.refresh_keyboard_target();
-                            screen.remote.restore_id = None;
-                            screen.remote.history = None;
-                            screen.remote.joining = None;
-                            screen.detach_voice_tail();
-                            screen.detach_prompt_tail();
-                            screen.restore_transcript(None);
-                            screen.remote.error = None;
-                            screen.save();
+                            screen.clear_unavailable_selection(cx);
                             screen.refresh_catalog(false, cx);
                             cx.notify();
                             false

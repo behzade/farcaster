@@ -64,14 +64,13 @@ fn flat_drawer_interleaves_machines_while_grouped_drawer_keeps_projects_together
 }
 
 #[test]
-fn grouped_session_subtitle_contains_only_the_preview() {
-    assert_eq!(grouped_session_preview(""), None);
+fn drawer_titles_keep_their_text_direction() {
     assert_eq!(
-        grouped_session_preview("Fix search"),
-        Some(("Fix search".into(), false)),
+        session_title_text("Fix search"),
+        ("Fix search".into(), false)
     );
     assert_eq!(
-        grouped_session_preview("جستجو؟"),
-        Some(("\u{200f}جستجو؟\u{200f}".into(), true)),
+        session_title_text("جستجو؟"),
+        ("\u{200f}جستجو؟\u{200f}".into(), true)
     );
 }

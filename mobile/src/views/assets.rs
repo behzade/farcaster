@@ -66,6 +66,17 @@ const APP_ICON: &str = "icons/app/icon_256x256.png";
 
 const ICON_PATHS: &[&str] = &[
     APP_ICON,
+    "icons/workbench/antigravity.svg",
+    "icons/workbench/pi.svg",
+    "icons/workbench/opencode.svg",
+    "icons/workbench/cursor.svg",
+    "icons/workbench/codex.svg",
+    "icons/workbench/claude.svg",
+    "icons/phosphor/code.svg",
+    "icons/phosphor/repeat.svg",
+    "icons/phosphor/question.svg",
+    "icons/phosphor/hourglass.svg",
+    "icons/phosphor/archive.svg",
     "icons/phosphor/arrow-down.svg",
     "icons/phosphor/arrow-up.svg",
     "icons/phosphor/arrows-clockwise.svg",
@@ -118,6 +129,39 @@ impl AssetSource for MobileAssets {
             other => other,
         };
         let bytes: Option<&'static [u8]> = match path {
+            "icons/phosphor/archive.svg" => {
+                Some(include_bytes!("../../../assets/phosphor-icons/archive.svg"))
+            }
+            "icons/phosphor/hourglass.svg" => Some(include_bytes!(
+                "../../../assets/phosphor-icons/hourglass.svg"
+            )),
+            "icons/phosphor/question.svg" => Some(include_bytes!(
+                "../../../assets/phosphor-icons/question.svg"
+            )),
+            "icons/phosphor/repeat.svg" => {
+                Some(include_bytes!("../../../assets/phosphor-icons/repeat.svg"))
+            }
+            "icons/phosphor/code.svg" => {
+                Some(include_bytes!("../../../assets/phosphor-icons/code.svg"))
+            }
+            "icons/workbench/claude.svg" => {
+                Some(include_bytes!("../../../assets/workbench-icons/claude.svg"))
+            }
+            "icons/workbench/codex.svg" => {
+                Some(include_bytes!("../../../assets/workbench-icons/codex.svg"))
+            }
+            "icons/workbench/cursor.svg" => {
+                Some(include_bytes!("../../../assets/workbench-icons/cursor.svg"))
+            }
+            "icons/workbench/opencode.svg" => Some(include_bytes!(
+                "../../../assets/workbench-icons/opencode.svg"
+            )),
+            "icons/workbench/pi.svg" => {
+                Some(include_bytes!("../../../assets/workbench-icons/pi.svg"))
+            }
+            "icons/workbench/antigravity.svg" => Some(include_bytes!(
+                "../../../assets/workbench-icons/antigravity.svg"
+            )),
             APP_ICON => Some(include_bytes!("../../../assets/icons/app/icon_256x256.png")),
             "icons/phosphor/arrow-down.svg" => Some(include_bytes!(
                 "../../../assets/phosphor-icons/arrow-down.svg"
@@ -220,6 +264,18 @@ impl AssetSource for MobileAssets {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MobileIcon {
+    Archive,
+    Hourglass,
+    Question,
+    Repeat,
+    Code,
+    Claude,
+    Codex,
+    Cursor,
+    OpenCode,
+    Pi,
+    Antigravity,
+
     ArrowDown,
     ArrowUp,
     ArrowsClockwise,
@@ -247,9 +303,35 @@ pub(crate) enum MobileIcon {
     XCircle,
 }
 
+impl MobileIcon {
+    pub(crate) fn for_harness(name: &str) -> Self {
+        use farcaster_contracts::Backend;
+        match name.parse::<Backend>() {
+            Ok(Backend::Claude) => Self::Claude,
+            Ok(Backend::Codex) => Self::Codex,
+            Ok(Backend::Cursor) => Self::Cursor,
+            Ok(Backend::OpenCode) => Self::OpenCode,
+            Ok(Backend::Pi) => Self::Pi,
+            Ok(Backend::Antigravity) => Self::Antigravity,
+            Err(_) => Self::Code,
+        }
+    }
+}
+
 impl IconNamed for MobileIcon {
     fn path(self) -> SharedString {
         let name = match self {
+            Self::Archive => "archive",
+            Self::Hourglass => "hourglass",
+            Self::Question => "question",
+            Self::Repeat => "repeat",
+            Self::Code => "code",
+            Self::Claude => return "icons/workbench/claude.svg".into(),
+            Self::Codex => return "icons/workbench/codex.svg".into(),
+            Self::Cursor => return "icons/workbench/cursor.svg".into(),
+            Self::OpenCode => return "icons/workbench/opencode.svg".into(),
+            Self::Pi => return "icons/workbench/pi.svg".into(),
+            Self::Antigravity => return "icons/workbench/antigravity.svg".into(),
             Self::ArrowDown => "arrow-down",
             Self::ArrowUp => "arrow-up",
             Self::ArrowsClockwise => "arrows-clockwise",

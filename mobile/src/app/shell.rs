@@ -317,6 +317,7 @@ impl Render for SessionScreen {
                 matches!(self.overlay, Overlay::Drawer | Overlay::DrawerClosing(_)),
                 |root| {
                     root.child(render_session_drawer(
+                        self.drawer_archive_error.clone(),
                         self.machine_groups(),
                         self.group_sessions_by_project,
                         session.map(|session| session.id),

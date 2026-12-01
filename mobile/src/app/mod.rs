@@ -101,6 +101,7 @@ pub(crate) struct SessionScreen {
     overlay: Overlay,
     new_chat: Option<NewChatPicker>,
     drawer_close: Option<Task<()>>,
+    drawer_archive_error: Option<String>,
     drawer_swipe: Option<gpui::Pixels>,
     settings_swipe: Option<gpui::Pixels>,
     settings_open_id: usize,
@@ -291,6 +292,7 @@ impl SessionScreen {
             overlay: Overlay::None,
             new_chat: None,
             drawer_close: None,
+            drawer_archive_error: None,
             drawer_swipe: None,
             settings_swipe: None,
             settings_open_id: 0,
@@ -437,6 +439,7 @@ impl SessionScreen {
     pub(crate) fn open_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_keyboard(window, cx);
         self.drawer_close = None;
+        self.drawer_archive_error = None;
         self.overlay = Overlay::Drawer;
         self.refresh_catalog(false, cx);
         self.refresh_machines(false, cx);

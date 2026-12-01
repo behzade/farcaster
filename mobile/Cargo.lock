@@ -1922,6 +1922,7 @@ dependencies = [
  "android_logger",
  "async-channel",
  "farcaster-chat-ui",
+ "farcaster-contracts",
  "farcaster-conversation",
  "farcaster-pairing",
  "farcaster-reviews",

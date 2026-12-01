@@ -1,7 +1,9 @@
 use std::{cmp::Reverse, collections::HashMap};
 
+use farcaster_conversation::RunStatus;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
+use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::{Disableable as _, Sizable as _};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -80,17 +82,95 @@ fn drawer_entries(groups: &[MachineGroup], grouped: bool) -> Vec<Entry> {
     entries
 }
 
-fn grouped_session_preview(preview: &str) -> Option<(String, bool)> {
-    if preview.is_empty() {
-        return None;
-    }
-    let rtl = crate::rtl::is_rtl_paragraph(preview);
+fn session_title_text(title: &str) -> (String, bool) {
+    let rtl = crate::rtl::is_rtl_paragraph(title);
     let text = if rtl {
-        crate::rtl::anchor_rtl_line(preview)
+        crate::rtl::anchor_rtl_line(title)
     } else {
-        preview.to_owned()
+        title.to_owned()
     };
-    Some((text, rtl))
+    (text, rtl)
+}
+
+fn row_metadata(
+    id: farcaster_pairing::sessions::MachineSessionId,
+    status: RunStatus,
+    backend: &str,
+    reveal: &str,
+    screen: WeakEntity<SessionScreen>,
+    theme: &MobileTheme,
+) -> impl IntoElement {
+    let c = theme.colors;
+    let (glyph, color) = match status {
+        RunStatus::Invalid => (None, c.subtle),
+        RunStatus::Draft => (Some(MobileIcon::Question), c.subtle),
+        RunStatus::Done => (Some(MobileIcon::CheckCircle), c.success),
+        RunStatus::Working => (Some(MobileIcon::SpinnerGap), c.indicator),
+        RunStatus::Compacting => (Some(MobileIcon::ArrowsClockwise), c.indicator),
+        RunStatus::Retrying => (Some(MobileIcon::Repeat), c.indicator),
+        RunStatus::NeedsInput => (Some(MobileIcon::WarningCircle), c.warning),
+        RunStatus::Waiting => (Some(MobileIcon::Hourglass), c.indicator),
+        RunStatus::Stopped => (Some(MobileIcon::Stop), c.indicator),
+        RunStatus::Failed => (Some(MobileIcon::XCircle), c.error),
+    };
+    let status_icon = div()
+        .text_color(color)
+        .children(glyph.map(|g| icon(g, px(15.))));
+    let mut metadata = div().flex_none().flex().items_center().gap(px(4.));
+    if id.local > 0 {
+        let status_slot = div()
+            .size(px(16.))
+            .flex_none()
+            .relative()
+            .child(
+                status_icon
+                    .id("run-state")
+                    .group_hover(reveal.to_owned(), |s| s.opacity(0.)),
+            )
+            .child(
+                div()
+                    .id("archive-glyph")
+                    .absolute()
+                    .inset_0()
+                    .opacity(0.)
+                    .group_hover(reveal.to_owned(), |s| s.opacity(1.))
+                    .child(icon(MobileIcon::Archive, px(15.))),
+            );
+        let action = Button::new(format!("archive-session-{}-{}", id.machine, id.local))
+            .ghost()
+            .size(px(24.))
+            .p_0()
+            .accessibility_label(if status == RunStatus::Invalid {
+                "Archive session".to_owned()
+            } else {
+                format!("{} · Archive session", status.label())
+            })
+            .child(status_slot)
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+                let screen = screen.clone();
+                menu.item(
+                    PopupMenuItem::new("Archive session")
+                        .icon(MobileIcon::Archive)
+                        .on_click(move |_, _, cx| {
+                            let _ = screen
+                                .update(cx, |screen, cx| screen.archive_drawer_session(id, cx));
+                        }),
+                )
+            });
+        metadata = metadata.child(
+            div()
+                .id(("session-actions", id.local as usize))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(action),
+        );
+    } else {
+        metadata = metadata.child(status_icon);
+    }
+    metadata.child(
+        div()
+            .text_color(c.muted)
+            .child(icon(MobileIcon::for_harness(backend), px(15.))),
+    )
 }
 
 #[cfg(test)]
@@ -98,6 +178,7 @@ fn grouped_session_preview(preview: &str) -> Option<(String, bool)> {
 mod tests;
 
 pub(crate) fn render_session_drawer(
+    archive_error: Option<String>,
     groups: Vec<MachineGroup>,
     grouped: bool,
     selected: Option<farcaster_pairing::sessions::MachineSessionId>,
@@ -276,6 +357,15 @@ pub(crate) fn render_session_drawer(
                                 }),
                         ),
                 )
+                .when_some(archive_error, |drawer, error| {
+                    drawer.child(
+                        div()
+                            .px(px(12.))
+                            .text_size(px(12.))
+                            .text_color(colors.error)
+                            .child(error),
+                    )
+                })
                 .child({
                     uniform_list(list_id, entries.len(), move |range, _, _| {
                         range
@@ -368,46 +458,72 @@ pub(crate) fn render_session_drawer(
                                 let id = session.id;
                                 let active = group.active && selected == Some(id);
                                 let screen = screen.clone();
-                                let status_color = if session.running {
-                                    colors.indicator
+                                let (title, rtl) = session_title_text(&session.title);
+                                let title = div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .text_color(colors.text)
+                                    .when(rtl, |line| {
+                                        line.font_family(FARSI_FONT_FAMILY).text_right()
+                                    })
+                                    .child(title);
+                                let reveal = format!("drawer-metadata-{}-{}", id.machine, id.local);
+                                let status = session.status.unwrap_or(if session.running {
+                                    RunStatus::Working
                                 } else {
-                                    colors.subtle
-                                };
-                                let subtitle = if grouped {
-                                    grouped_session_preview(&session.preview).map(
-                                        |(preview, rtl)| {
+                                    RunStatus::Invalid
+                                });
+                                let metadata = row_metadata(
+                                    id,
+                                    status,
+                                    &session.backend,
+                                    &reveal,
+                                    screen.clone(),
+                                    theme,
+                                );
+                                let content = if grouped {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(10.))
+                                        .child(title)
+                                        .child(metadata)
+                                } else {
+                                    let details = div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .text_size(px(12.))
+                                        .text_color(colors.subtle)
+                                        .child(
                                             div()
                                                 .truncate()
-                                                .when(rtl, |el| {
-                                                    el.font_family(FARSI_FONT_FAMILY).text_right()
-                                                })
-                                                .child(preview)
-                                        },
-                                    )
-                                } else {
-                                    Some(
-                                        div()
-                                            .flex()
-                                            .min_w_0()
-                                            .gap(px(4.))
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .max_w(relative(0.5))
-                                                    .child(group.name.clone()),
-                                            )
-                                            .child(div().flex_none().child("·"))
-                                            .child(
-                                                div()
-                                                    .truncate()
-                                                    .min_w_0()
-                                                    .child(session.project.clone()),
-                                            ),
-                                    )
+                                                .max_w(relative(0.55))
+                                                .child(group.name.clone()),
+                                        )
+                                        .child(div().flex_none().child("·"))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .child(session.project.clone()),
+                                        )
+                                        .child(metadata);
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .justify_center()
+                                        .gap(px(2.))
+                                        .child(details)
+                                        .child(title.flex_none().w_full())
                                 };
 
                                 let row = div()
                                     .id(format!("drawer-session-{}-{}", id.machine, id.local))
+                                    .group(reveal)
                                     .role(gpui::Role::Button)
                                     .aria_label(session.title.clone())
                                     .aria_selected(active)
@@ -415,7 +531,7 @@ pub(crate) fn render_session_drawer(
                                     .h(px(50.))
                                     .rounded(px(6.))
                                     .px(px(12.))
-                                    .py(px(8.))
+                                    .py(px(3.))
                                     .bg(if active {
                                         colors.highlight
                                     } else {
@@ -424,44 +540,8 @@ pub(crate) fn render_session_drawer(
                                     .active(|row| row.bg(colors.highlight))
                                     .flex()
                                     .items_center()
-                                    .justify_between()
-                                    .gap(px(10.))
                                     .when(grouped, |row| row.ml(px(8.)).w_auto())
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.))
-                                            .child(
-                                                div()
-                                                    .w_full()
-                                                    .truncate()
-                                                    .text_size(px(13.))
-                                                    .font_weight(if active {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::MEDIUM
-                                                    })
-                                                    .text_color(colors.text)
-                                                    .child(session.title.clone()),
-                                            )
-                                            .when_some(subtitle, |body, subtitle| {
-                                                body.child(
-                                                    subtitle
-                                                        .text_size(px(12.))
-                                                        .text_color(colors.subtle),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .size(px(7.))
-                                            .rounded_full()
-                                            .flex_none()
-                                            .bg(status_color),
-                                    )
+                                    .child(content.flex_1().min_w_0())
                                     .on_click(move |_, window, cx| {
                                         let _ = screen.update(cx, |this, cx| {
                                             this.select_session(id, window, cx)
