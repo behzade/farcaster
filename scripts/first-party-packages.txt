@@ -1,11 +1,13 @@
 crates/access/Cargo.toml
 crates/agent-protocol/Cargo.toml
 crates/agents/Cargo.toml
+crates/chat-ui/Cargo.toml
 crates/claude-sdk-types/Cargo.toml
 crates/contracts/Cargo.toml
 crates/conversation/Cargo.toml
 crates/editors/Cargo.toml
 crates/mcp-server/Cargo.toml
+crates/pairing/Cargo.toml
 crates/projects/Cargo.toml
 crates/repository/Cargo.toml
 crates/reviews/Cargo.toml
