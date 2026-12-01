@@ -1,5 +1,6 @@
 mod auth;
 mod backend;
+mod history;
 mod options;
 use super::acp::AcpProfile;
 use crate::Backend;
@@ -27,13 +28,15 @@ pub(super) fn descriptor() -> crate::contract::AgentBackendDescriptor {
     descriptor
 }
 
-fn conversation_project(session_id: &str) -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("GEMINI_HOME")
+fn gemini_home(command: &std::process::Command) -> Option<std::path::PathBuf> {
+    let env = |name| super::process_command::environment(command, name);
+    env("GEMINI_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".gemini"))
-        })?;
-    conversation_project_in(&home, session_id)
+            env("HOME")
+                .or_else(|| env("USERPROFILE"))
+                .map(|home| std::path::PathBuf::from(home).join(".gemini"))
+        })
 }
 
 fn conversation_project_in(home: &std::path::Path, session_id: &str) -> Option<std::path::PathBuf> {
@@ -52,8 +55,28 @@ pub(super) fn load_history(
 ) -> Result<crate::DiscoveredHistory, String> {
     let id = super::main_session::external_session_locator(PROFILE.backend, path)
         .ok_or_else(|| format!("invalid Antigravity session locator: {}", path.display()))?;
-    let project = conversation_project(&id).unwrap_or_else(|| fallback_project.to_owned());
-    super::acp::load_history(&PROFILE, config, path, &project)
+    // A locator is decoded from the ACP identifier, not a local filesystem path.
+    let home = (!id.is_empty()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+    .then(|| {
+        config
+            .command(fallback_project)
+            .ok()
+            .as_ref()
+            .and_then(gemini_home)
+    })
+    .flatten();
+    let project = home
+        .as_deref()
+        .and_then(|home| conversation_project_in(home, &id))
+        .unwrap_or_else(|| fallback_project.to_owned());
+    let mut replay = super::acp::load_history(&PROFILE, config, path, &project)?;
+    if let Some(home) = home {
+        history::recover_text_tail(&home, &id, &mut replay);
+    }
+    Ok(replay)
 }
 
 pub(super) fn account_identity(
@@ -115,14 +138,7 @@ fn account_source(
     command: &std::process::Command,
     project: &std::path::Path,
 ) -> Option<crate::accounts::AccountSource> {
-    let env = |name| super::process_command::environment(command, name);
-    let home = env("GEMINI_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            env("HOME")
-                .or_else(|| env("USERPROFILE"))
-                .map(|home| std::path::PathBuf::from(home).join(".gemini"))
-        })?;
+    let home = gemini_home(command)?;
     Some(super::accounts::source(
         config,
         Backend::Antigravity,
