@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use gpui::component::{Icon, IconNamed, Sizable as _};
 use gpui::{
     AnyElement, App, AssetSource, Font, FontFallbacks, IntoElement, ParentElement, Pixels, Result,
-    Rgba, SharedString, Styled, div, px, rgb,
+    Rgba, SharedString, Styled, div, img, px,
 };
 
 pub(crate) const UI_FONT_FAMILY: &str = "IBM Plex Sans";
@@ -62,7 +62,10 @@ pub(crate) fn load_fonts(cx: &App) -> Result<()> {
     ])
 }
 
+const APP_ICON: &str = "icons/app/icon_256x256.png";
+
 const ICON_PATHS: &[&str] = &[
+    APP_ICON,
     "icons/phosphor/arrow-down.svg",
     "icons/phosphor/arrow-up.svg",
     "icons/phosphor/arrows-clockwise.svg",
@@ -115,6 +118,7 @@ impl AssetSource for MobileAssets {
             other => other,
         };
         let bytes: Option<&'static [u8]> = match path {
+            APP_ICON => Some(include_bytes!("../../../assets/icons/app/icon_256x256.png")),
             "icons/phosphor/arrow-down.svg" => Some(include_bytes!(
                 "../../../assets/phosphor-icons/arrow-down.svg"
             )),
@@ -362,55 +366,6 @@ pub(crate) fn qr_glyph(size: f32, color: Rgba) -> AnyElement {
         .into_any_element()
 }
 
-/// Farcaster portal emblem rendered directly with GPUI shapes so it keeps its
-/// warm portal palette without requiring an image decoding dependency.
 pub(crate) fn brand_mark(size: f32) -> AnyElement {
-    let radius = px(size * 0.24);
-    let arch_w = px(size * 0.64);
-    let arch_h = px(size * 0.68);
-    let arch_border = px((size * 0.105).max(2.0));
-    let arch_radius = px(size * 0.32);
-    let star = px((size * 0.11).max(3.0));
-    div()
-        .relative()
-        .size(px(size))
-        .rounded(radius)
-        .bg(rgb(0x1d2220))
-        .flex()
-        .items_center()
-        .justify_center()
-        .overflow_hidden()
-        .child(
-            div()
-                .relative()
-                .w(arch_w)
-                .h(arch_h)
-                .rounded_t(arch_radius)
-                .rounded_b(px(size * 0.04))
-                .border(arch_border)
-                .border_color(rgb(0xf47b40))
-                .bg(rgb(0x232b27))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(size * 0.18))
-                        .bg(rgb(0x303a35))
-                        .border_t_1()
-                        .border_color(rgb(0xf5e8ce)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top(px(size * 0.14))
-                        .right(px(size * 0.15))
-                        .size(star)
-                        .rounded_full()
-                        .bg(rgb(0xf5e8ce)),
-                ),
-        )
-        .into_any_element()
+    img(APP_ICON).size(px(size)).into_any_element()
 }
