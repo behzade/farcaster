@@ -21,6 +21,52 @@ fn collapse_requires_a_short_press_without_any_drag() {
 }
 
 #[gpui::test]
+fn collapsed_sidebars_reopen_from_their_edge_buttons(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::collapsed_sidebars_reopen_from_their_edge_buttons"
+        ),
+        cx,
+        |cx, app, _, _| {
+            cx.simulate_resize(gpui::size(px(1440.0), px(900.0)));
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    if !app.workspace.session_rail_hidden {
+                        app.toggle_session_rail(cx);
+                    }
+                    if !app.workspace.run_panel_hidden {
+                        app.toggle_run_panel(cx);
+                    }
+                });
+            });
+
+            for (edge, button, divider) in [
+                (
+                    "session-rail-edge",
+                    "toggle-session-rail",
+                    "session-rail-resize",
+                ),
+                ("run-panel-edge", "toggle-run-panel", "run-panel-resize"),
+            ] {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let strip = cx.debug_bounds(edge).expect("collapsed edge strip");
+                let pill = cx.debug_bounds(button).expect("edge expand button");
+                let theme = crate::app::ui::theme::theme();
+                assert_eq!(strip.size.width, theme.size(16.0));
+                assert_eq!(pill.size, gpui::size(theme.size(6.0), theme.size(64.0)));
+                assert_eq!(pill.center(), strip.center());
+
+                cx.simulate_click(pill.center(), Default::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert!(cx.debug_bounds(edge).is_none());
+                assert!(cx.debug_bounds(divider).is_some());
+            }
+        },
+    );
+}
+
+#[gpui::test]
 fn both_dividers_collapse_on_click_but_preserve_width_after_drags_and_holds(
     cx: &mut gpui::TestAppContext,
 ) {

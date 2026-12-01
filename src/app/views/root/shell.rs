@@ -362,14 +362,20 @@ fn expand_sidebar_control(
             on_press_control(
                 icon_control(id, label)
                     .debug_selector(move || id.into())
-                    .w(theme().size(8.0))
-                    .h(theme().size(96.0))
+                    .w(theme().size(6.0))
+                    .h(theme().size(64.0))
                     .max_h_full()
-                    .rounded(theme().size(4.0))
-                    .bg(theme().colors.muted)
-                    .opacity(0.0)
-                    .group_hover(group, |button| button.opacity(1.0))
-                    .focus_visible(|button| button.opacity(1.0))
+                    .rounded(theme().size(3.0))
+                    .bg(theme().colors.border)
+                    .opacity(0.45)
+                    .group_hover(group, |button| button.opacity(1.0).bg(theme().colors.muted))
+                    .focus_visible(|button| {
+                        button
+                            .opacity(1.0)
+                            .bg(theme().colors.muted)
+                            .border(theme().border)
+                            .border_color(theme().colors.focus_border)
+                    })
                     .hover(|button| button.bg(theme().colors.text)),
                 move |_, cx| expand(&click, cx),
             )
