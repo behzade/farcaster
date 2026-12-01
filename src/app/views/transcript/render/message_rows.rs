@@ -1,14 +1,21 @@
+use std::borrow::Cow;
+
+use farcaster_chat_ui::rtl::is_rtl_paragraph;
 use gpui::{
     AnyElement, Entity, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     Styled as _, WeakEntity, div, prelude::FluentBuilder as _,
 };
-use gpui_component::text::{TextViewState, TextViewStyle};
+use gpui_component::text::{TextView, TextViewState, TextViewStyle};
+use markdown::mdast::Node;
 
 use crate::{
     app::{
         FarcasterApp,
         composer::prompt_fragments::invocation_token,
-        ui::{primitives::AppTooltip as _, theme::theme},
+        ui::{
+            primitives::AppTooltip as _,
+            theme::{FARSI_FONT_FAMILY, theme},
+        },
         views::transcript::attachments::render_attachments,
     },
     conversation::{TranscriptItem, TranscriptKind},
@@ -224,9 +231,7 @@ pub(super) fn render_message(
                 Some(style) => text.style(super::scaled_markdown_style(style, font_scale)),
                 None => text,
             };
-            with_transcript_images(text, entity, cx)
-                .text_color(item_color(item))
-                .when(user, |text| text.font_weight(FontWeight::MEDIUM))
+            render_message_text(text, item, entity, cx)
         })
         .into_any_element()
 }
@@ -266,16 +271,55 @@ pub(super) fn render_message_chunk(
         .when(first && item.has_attachments(), |row| {
             row.child(render_attachments(key, item, entity.clone()))
         })
-        .child(
-            with_transcript_images(
-                selectable_text_state(font_scale, &markdown_state),
-                entity,
-                cx,
-            )
-            .text_color(item_color(item))
-            .when(user, |text| text.font_weight(FontWeight::MEDIUM)),
-        )
+        .child(render_message_text(
+            selectable_text_state(font_scale, &markdown_state),
+            item,
+            entity,
+            cx,
+        ))
         .into_any_element()
+}
+
+fn render_message_text(
+    text: TextView,
+    item: &TranscriptItem,
+    entity: WeakEntity<FarcasterApp>,
+    cx: &gpui::App,
+) -> TextView {
+    align_message_text(with_transcript_images(text, entity, cx), item)
+        .text_color(item_color(item))
+        .when(item.kind == TranscriptKind::User, |text| {
+            text.font_weight(FontWeight::MEDIUM)
+        })
+}
+
+fn align_message_text(text: TextView, item: &TranscriptItem) -> TextView {
+    // Frozen stream chunks precede item.text, which holds only the live tail.
+    let source = if item.stream_chunks.is_empty() {
+        Cow::Borrowed(item.text.as_str())
+    } else {
+        Cow::Owned(item.complete_text())
+    };
+    let rtl = is_rtl_paragraph(&source)
+        && !source.contains("```")
+        && !(source.contains("~~~")
+            && markdown::to_mdast(&source, &markdown::ParseOptions::gfm())
+                .is_ok_and(|root| contains_tilde_fence(&root, &source)));
+    text.when(rtl, |text| text.text_right().font_family(FARSI_FONT_FAMILY))
+}
+
+fn contains_tilde_fence(node: &Node, source: &str) -> bool {
+    match node {
+        Node::Code(code) => code
+            .position
+            .as_ref()
+            .is_some_and(|position| source[position.start.offset..].starts_with("~~~")),
+        _ => node.children().is_some_and(|children| {
+            children
+                .iter()
+                .any(|child| contains_tilde_fence(child, source))
+        }),
+    }
 }
 
 fn peer_label(font_scale: f32, label: &str) -> impl gpui::IntoElement {
