@@ -246,7 +246,13 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     };
     let stranger = Client::connect(DeviceKey::generate(), &peer).await.unwrap();
     assert!(stranger.request(catalog()).await.is_err());
-    let client = Client::connect(phone, &peer).await.unwrap();
+    let wrong_key = Peer::new(DeviceKey::generate().public(), address).unwrap();
+    assert!(
+        Client::connect_direct(phone.clone(), &wrong_key)
+            .await
+            .is_err()
+    );
+    let client = Client::connect_direct(phone, &peer).await.unwrap();
     assert!(matches!(
         client
             .request(RemoteRequest::SessionInfo {

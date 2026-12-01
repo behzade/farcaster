@@ -256,24 +256,59 @@ impl Remote {
 
 impl SessionScreen {
     pub(crate) fn connect_paired(&mut self, cx: &mut Context<Self>) {
-        let PairingStatus::Paired(saved) = &self.pairing else {
+        if let Some(peer) = self
+            .pairing
+            .confirmed_peer()
+            .and_then(|saved| saved.route())
+        {
+            self.connect_peer(peer, false, cx);
+        }
+    }
+
+    pub(crate) fn connect_at_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.pairing.confirmed_peer() else {
             return;
         };
+        let address = self.machine_address.read(cx).value();
+        let Some(peer) = saved.manual_route(&address) else {
+            self.remote.error = Some("Enter the machine’s local IPv4 address.".into());
+            cx.notify();
+            return;
+        };
+        self.dismiss_keyboard(window, cx);
+        self.connect_peer(peer, true, cx);
+    }
+
+    fn connect_peer(
+        &mut self,
+        peer: farcaster_pairing::Peer,
+        direct: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.foreground || self.remote.connecting || self.remote.connected() {
             return;
         }
         let Some(path) = self.pairing_key_path() else {
             return;
         };
-        let Some(peer) = saved.route() else { return };
         let owner = peer.id();
+        let name = self.device_name.clone();
         self.remote.connecting = true;
         self.remote.error = None;
         self.remote.history_failed_at = None;
         self.remote.connect = Some(cx.spawn(async move |weak, cx| {
             let result = farcaster_pairing::run(async move {
                 let key = farcaster_pairing::load_or_create_identity(&path)?;
-                Client::connect(key, &peer).await
+                if direct {
+                    let client = Client::connect_direct(key, &peer).await?;
+                    match client.request(Request::Identify { name }).await? {
+                        Response::Identified => Ok(client),
+                        Response::Rejected(message) if message == "Invalid request." => Ok(client),
+                        _ => Err(Error::Denied),
+                    }
+                } else {
+                    Client::connect(key, &peer).await
+                }
             })
             .await;
             let _ = weak.update(cx, |screen, cx| {
@@ -284,11 +319,13 @@ impl SessionScreen {
                 match result {
                     Ok(client) => {
                         if let PairingStatus::Paired(saved) = &mut screen.pairing {
-                            saved.host = client.address().to_string();
+                            saved.remember_address(client.address());
                             screen.save();
                         }
                         screen.remote.client = Some(Arc::new(client));
-                        screen.identify(cx);
+                        if !direct {
+                            screen.identify(cx);
+                        }
                         screen.upload_voice_parts(cx);
                         screen.refresh_catalog(false, cx);
                         if let Some(session) = screen.remote.selected.as_ref() {
@@ -301,7 +338,11 @@ impl SessionScreen {
                         }
                     }
                     Err(error) => {
-                        screen.remote.error = Some(connection_error(error));
+                        screen.remote.error = Some(if direct {
+                            "Could not reach this paired machine at that address.".into()
+                        } else {
+                            connection_error(error)
+                        });
                     }
                 }
                 cx.notify();
@@ -496,7 +537,7 @@ impl SessionScreen {
             self.remote.connect = None;
             self.remote.connecting = false;
             if let PairingStatus::Paired(peer) = &mut self.pairing {
-                peer.host = client.address().to_string();
+                peer.remember_address(client.address());
             }
             self.remote.client = Some(client);
             self.identify(cx);

@@ -11,6 +11,7 @@ fn session(peer: &ConfirmedPeer, local: i64) -> farcaster_pairing::sessions::Mac
 fn restores_multiple_drafts_and_writes_attachment_bytes_only_on_change() {
     let directory = tempfile::tempdir().unwrap();
     let peer = ConfirmedPeer {
+        previous_addresses: Vec::new(),
         alias: String::new(),
         name: String::new(),
         host: "192.168.1.2:7433".into(),
@@ -77,6 +78,7 @@ fn restores_multiple_drafts_and_writes_attachment_bytes_only_on_change() {
 fn failed_migration_survives_a_checkpoint_save_and_retries_the_original_chat() {
     let directory = tempfile::tempdir().unwrap();
     let peer = ConfirmedPeer {
+        previous_addresses: Vec::new(),
         alias: String::new(),
         name: String::new(),
         host: "192.168.1.2:7433".into(),
@@ -149,6 +151,7 @@ fn failed_migration_survives_a_checkpoint_save_and_retries_the_original_chat() {
 fn failed_offscreen_promotion_recovers_under_the_permanent_chat_on_restart() {
     let directory = tempfile::tempdir().unwrap();
     let peer = ConfirmedPeer {
+        previous_addresses: Vec::new(),
         alias: String::new(),
         name: String::new(),
         host: "192.168.1.2:7433".into(),
@@ -208,6 +211,7 @@ fn failed_offscreen_promotion_recovers_under_the_permanent_chat_on_restart() {
 fn flush_retries_a_failed_save_without_another_edit() {
     let directory = tempfile::tempdir().unwrap();
     let peer = ConfirmedPeer {
+        previous_addresses: Vec::new(),
         alias: String::new(),
         name: String::new(),
         host: "192.168.1.2:7433".into(),

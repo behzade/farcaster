@@ -22,7 +22,10 @@ pub(crate) fn render_empty_chat(
     } else if connecting {
         ("Connecting to the paired device…", None)
     } else if !connected {
-        ("Paired device unavailable", Some("Reconnect"))
+        (
+            "Paired device unavailable",
+            (!selected).then_some("Find machine"),
+        )
     } else if selected && !ready && error.is_none() {
         ("Loading history…", None)
     } else if selected && !ready {
@@ -48,7 +51,7 @@ pub(crate) fn render_empty_chat(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
-        .children(error.map(|message| {
+        .children(error.filter(|_| !selected).map(|message| {
             div()
                 .text_size(px(13.))
                 .text_center()
@@ -69,7 +72,7 @@ pub(crate) fn render_empty_chat(
                         if !paired {
                             screen.open_settings(SettingsTab::Connection, window, cx);
                         } else if !connected {
-                            screen.connect_paired(cx);
+                            screen.open_settings(SettingsTab::Connection, window, cx);
                         } else {
                             screen.open_drawer(window, cx);
                         }

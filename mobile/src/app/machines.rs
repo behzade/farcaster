@@ -179,6 +179,11 @@ impl SessionScreen {
         self.machine_name.update(cx, |input, cx| {
             input.set_value(next.saved.peer.label(), window, cx)
         });
+        if let Some(route) = next.saved.peer.route() {
+            self.machine_address.update(cx, |input, cx| {
+                input.set_value(route.address().ip().to_string(), window, cx)
+            });
+        }
         self.pairing = PairingStatus::Paired(next.saved.peer);
         self.save();
         cx.notify();
@@ -332,7 +337,7 @@ impl SessionScreen {
                         },
                     )) = result
                     {
-                        machine.saved.peer.host = addr.to_string();
+                        machine.saved.peer.remember_address(addr);
                         machine.saved.peer.name = machine_name;
                         if append {
                             Arc::make_mut(&mut machine.sessions).extend(sessions);

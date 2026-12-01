@@ -360,6 +360,11 @@ impl Render for SessionScreen {
                         self.group_sessions_by_project,
                         &self.pairing,
                         &self.pairing_input,
+                        (!self.remote.connected() && self.pairing.is_paired()).then_some((
+                            &self.machine_address,
+                            self.remote.connecting,
+                            self.remote.error.as_deref(),
+                        )),
                         &self.machine_name,
                         &self.device_name_input,
                         self.pairing_error.as_deref(),

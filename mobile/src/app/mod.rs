@@ -90,6 +90,7 @@ pub(crate) struct SessionScreen {
     machines: Vec<machines::Machine>,
     group_sessions_by_project: bool,
     machine_name: Entity<InputState>,
+    machine_address: Entity<InputState>,
     device_name: String,
     device_name_input: Entity<InputState>,
     pairing_error: Option<String>,
@@ -277,6 +278,7 @@ impl SessionScreen {
             machines,
             group_sessions_by_project: checkpoint.group_sessions_by_project,
             machine_name,
+            machine_address: cx.new(|cx| InputState::new(window, cx).placeholder("LAN IP address")),
             device_name,
             device_name_input,
             pairing_error: None,
@@ -438,6 +440,11 @@ impl SessionScreen {
         if let Some(peer) = self.pairing.confirmed_peer() {
             self.machine_name
                 .update(cx, |input, cx| input.set_value(peer.label(), window, cx));
+            if let Some(route) = peer.route() {
+                self.machine_address.update(cx, |input, cx| {
+                    input.set_value(route.address().ip().to_string(), window, cx)
+                });
+            }
         }
         if self.overlay == Overlay::Drawer {
             self.close_drawer(Some(tab), window, cx);
@@ -562,7 +569,7 @@ impl SessionScreen {
                             .iter_mut()
                             .find(|m| m.saved.peer.peer_id == key)
                         {
-                            saved.saved.peer.host = confirmed.host;
+                            saved.saved.peer.remember_address(peer.address());
                         } else {
                             screen.machines.push(machines::Machine::new(confirmed));
                         }

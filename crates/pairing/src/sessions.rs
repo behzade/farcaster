@@ -727,6 +727,15 @@ pub struct Client {
 
 impl Client {
     pub async fn connect(identity: DeviceKey, peer: &Peer) -> Result<Self, Error> {
+        Self::dial(identity, peer, true).await
+    }
+
+    /// Dial only the supplied route, authenticating the paired device key.
+    pub async fn connect_direct(identity: DeviceKey, peer: &Peer) -> Result<Self, Error> {
+        Self::dial(identity, peer, false).await
+    }
+
+    async fn dial(identity: DeviceKey, peer: &Peer, discover: bool) -> Result<Self, Error> {
         let address = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
         let endpoint = bind_endpoint(identity, address, None).await?;
         let connect = |address: SocketAddrV4| {
@@ -736,7 +745,7 @@ impl Client {
         let mut address = peer.address();
         let connection = match connect(address).await {
             Ok(Ok(connection)) => connection,
-            _ if address.port() == SESSION_PORT => {
+            _ if discover && address.port() == SESSION_PORT => {
                 address = discover_address(
                     peer.id(),
                     SocketAddrV4::new(Ipv4Addr::BROADCAST, DISCOVERY_PORT),

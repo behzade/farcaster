@@ -142,14 +142,24 @@ pub(crate) fn render_composer(
                             row.child(
                                 div()
                                     .id("reconnect-device")
+                                    .role(gpui::Role::Button)
+                                    .aria_label("Find paired machine")
                                     .flex_none()
+                                    .min_h(px(44.))
+                                    .rounded(px(8.))
+                                    .flex()
+                                    .items_center()
                                     .px(px(12.))
-                                    .py(px(8.))
                                     .text_color(colors.accent)
-                                    .child("Reconnect")
-                                    .on_click(
-                                        cx.listener(|screen, _, _, cx| screen.connect_paired(cx)),
-                                    ),
+                                    .active(|button| button.bg(colors.highlight))
+                                    .child("Find machine")
+                                    .on_click(cx.listener(|screen, _, window, cx| {
+                                        screen.open_settings(
+                                            crate::app::SettingsTab::Connection,
+                                            window,
+                                            cx,
+                                        )
+                                    })),
                             )
                         })
                         .when(voice_control, |row| {

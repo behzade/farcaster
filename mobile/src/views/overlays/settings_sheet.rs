@@ -1,16 +1,16 @@
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui::component::switch::Switch;
-use gpui::component::{Sizable as _, Size};
+use gpui::component::{Disableable as _, Sizable as _, Size};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Edges, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, StatefulInteractiveElement as _, Styled as _, WeakEntity, div, px,
 };
 
-use crate::app::{PairingStatus, SessionScreen, SettingsTab};
+use crate::app::{ConfirmedPeer, PairingStatus, SessionScreen, SettingsTab};
 use crate::views::assets::{MONO_FONT_FAMILY, MobileIcon, icon, qr_glyph, ui_font};
-use crate::views::theme::{MobileTheme, built_in_themes};
+use crate::views::theme::{Colors, MobileTheme, built_in_themes};
 
 use super::theme_swatches;
 
@@ -20,6 +20,7 @@ pub(crate) fn render_settings_sheet(
     grouped: bool,
     pairing: &PairingStatus,
     pairing_input: &Entity<TextareaState>,
+    recovery: Option<(&Entity<InputState>, bool, Option<&str>)>,
     machine_name: &Entity<InputState>,
     device_name: &Entity<InputState>,
     pairing_error: Option<&str>,
@@ -166,6 +167,7 @@ pub(crate) fn render_settings_sheet(
                                 active_theme,
                                 pairing,
                                 pairing_input,
+                                recovery,
                                 machine_name,
                                 device_name,
                                 pairing_error,
@@ -222,9 +224,11 @@ fn settings_tab_button(
         .into_any_element()
 }
 
-fn name_field(
+fn settings_field(
     id: &'static str,
-    label: &'static str,
+    label: String,
+    action: &'static str,
+    disabled: bool,
     input: &Entity<InputState>,
     save: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
@@ -236,7 +240,7 @@ fn name_field(
             div()
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
-                .child(label),
+                .child(label.to_owned()),
         )
         .child(
             div()
@@ -256,16 +260,77 @@ fn name_field(
                         .primary()
                         .with_size(px(44.))
                         .h(px(44.))
-                        .label("Save")
+                        .disabled(disabled)
+                        .label(action)
                         .on_click(move |_, window, cx| save(window, cx)),
                 ),
         )
+}
+
+fn address_recovery(
+    peer: &ConfirmedPeer,
+    input: &Entity<InputState>,
+    connecting: bool,
+    error: Option<&str>,
+    colors: Colors,
+    screen: WeakEntity<SessionScreen>,
+) -> impl IntoElement {
+    let submit = screen.clone();
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(settings_field(
+            "connect-at-address",
+            format!("LAN address for {}", peer.label()),
+            if connecting {
+                "Connecting…"
+            } else {
+                "Connect"
+            },
+            connecting,
+            input,
+            move |window, cx| {
+                let _ = submit.update(cx, |this, cx| this.connect_at_address(window, cx));
+            },
+        ))
+        .children(
+            peer.previous_addresses
+                .iter()
+                .enumerate()
+                .map(|(index, ip)| {
+                    let address = ip.to_string();
+                    let input = input.clone();
+                    let screen = screen.clone();
+                    Button::new(("use-machine-address", index))
+                        .ghost()
+                        .h(px(44.))
+                        .label(address.clone())
+                        .disabled(connecting)
+                        .on_click(move |_, window, cx| {
+                            input.update(cx, |field, cx| {
+                                field.set_value(address.clone(), window, cx)
+                            });
+                            let _ =
+                                screen.update(cx, |this, cx| this.connect_at_address(window, cx));
+                        })
+                }),
+        )
+        .when_some(error, |field, message| {
+            field.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(colors.error)
+                    .child(message.to_owned()),
+            )
+        })
 }
 
 fn render_connection_tab(
     theme: &'static MobileTheme,
     pairing: &PairingStatus,
     pairing_input: &Entity<TextareaState>,
+    recovery: Option<(&Entity<InputState>, bool, Option<&str>)>,
     machine_name: &Entity<InputState>,
     device_name: &Entity<InputState>,
     pairing_error: Option<&str>,
@@ -276,7 +341,7 @@ fn render_connection_tab(
     let submit_manual = screen.clone();
     let rename = screen.clone();
     let name_phone = screen.clone();
-    let disconnect = screen;
+    let disconnect = screen.clone();
 
     let (status_dot, status_title, action_label) = match pairing {
         PairingStatus::Unpaired => (colors.subtle, "Not connected", None),
@@ -292,7 +357,10 @@ fn render_connection_tab(
         .flex()
         .flex_col()
         .gap(px(14.))
-        .child(name_field("name-phone", "This device’s name", device_name, move |window, cx| {
+        .when_some(pairing.confirmed_peer().zip(recovery), |section, (peer, (input, connecting, error))| {
+            section.child(address_recovery(peer, input, connecting, error, colors, screen.clone()))
+        })
+        .child(settings_field("name-phone", "This device’s name".into(), "Save", false, device_name, move |window, cx| {
             let _ = name_phone.update(cx, |screen, cx| {
                 screen.rename_device(cx);
                 screen.dismiss_keyboard(window, cx);
@@ -355,7 +423,7 @@ fn render_connection_tab(
                         }),
                 )
                 .when(matches!(pairing, PairingStatus::Paired(_)), |card| {
-                    card.child(name_field("rename-machine", "Paired machine name", machine_name, move |window, cx| {
+                    card.child(settings_field("rename-machine", "Paired machine name".into(), "Save", false, machine_name, move |window, cx| {
                         let _ = rename.update(cx, |screen, cx| {
                             screen.rename_machine(cx);
                             screen.dismiss_keyboard(window, cx);
