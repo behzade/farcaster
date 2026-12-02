@@ -42,7 +42,6 @@ struct HistoryTail {
 }
 
 pub(in crate::app) struct PreparedPage {
-    stamp: Option<crate::storage::TranscriptStamp>,
     full: bool,
     coverage: HistoryCoverage,
     rows: PersistentVec<transcript::TranscriptRow>,
@@ -95,7 +94,6 @@ impl PreparedPage {
             let loading_boundary = (stored.coverage == HistoryCoverage::Suffix)
                 .then(|| suffix_boundary(&presentation, &rows));
             return Some(Self {
-                stamp: Some(stored.stamp),
                 full: true,
                 coverage: stored.coverage,
                 rows,
@@ -104,16 +102,14 @@ impl PreparedPage {
                 loading_boundary,
             });
         }
-        let mut prepared = Self::new(
+        Self::new(
             &HistoryPage {
                 content: stored.content,
                 coverage: stored.coverage,
             },
             project,
             stored.markdown,
-        )?;
-        prepared.stamp = Some(stored.stamp);
-        Some(prepared)
+        )
     }
 
     fn new(
@@ -138,7 +134,6 @@ impl PreparedPage {
         let loading_boundary = (page.coverage == HistoryCoverage::Suffix)
             .then(|| suffix_boundary(&presentation, &projected));
         Some(Self {
-            stamp: None,
             full: false,
             coverage: page.coverage,
             rows: projected,
@@ -156,7 +151,6 @@ impl HistoryTail {
 
     fn from_prepared(prepared: PreparedPage) -> Self {
         let PreparedPage {
-            stamp: _,
             full: _,
             coverage: _,
             rows: projected,

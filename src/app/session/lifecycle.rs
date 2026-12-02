@@ -774,9 +774,7 @@ impl FarcasterApp {
             path.clone(),
             crate::app::infrastructure::performance::Timing::new("switch.session_total"),
         ));
-        let display_stamp = prepared
-            .as_ref()
-            .and_then(crate::app::views::DisplayRead::stamp);
+        let display_stamp = prepared.as_ref().and_then(|read| read.revision()).flatten();
         self.present_or_read_transcript(
             query,
             self.lifecycle.requested_session_key.clone(),

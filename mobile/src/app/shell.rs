@@ -22,6 +22,26 @@ enum LocalRow {
     Prompt(PendingPrompt),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum TranscriptBody {
+    BlankDraft,
+    Status { ready: bool },
+    Rows,
+}
+
+impl TranscriptBody {
+    fn for_session(draft: bool, revision: Option<u64>, row_count: usize) -> Self {
+        let ready = draft || revision.is_some();
+        if ready && row_count > 0 {
+            Self::Rows
+        } else if draft {
+            Self::BlankDraft
+        } else {
+            Self::Status { ready }
+        }
+    }
+}
+
 impl Render for SessionScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
@@ -61,12 +81,12 @@ impl Render for SessionScreen {
             .collect::<Vec<_>>();
         let row_count = base_count + tail.len();
         let new_chat = session.is_some_and(|session| session.id.local < 0);
-        let ready = new_chat || self.remote.revision.is_some();
+        let body = TranscriptBody::for_session(new_chat, self.remote.revision, row_count);
 
         let composer_focused =
             self.composer_focused || self.composer.read(cx).focus_handle(cx).is_focused(window);
         self.rendered_following_tail = self.rows.is_following_tail();
-        let scrolled_away = row_count > 0 && !self.rendered_following_tail;
+        let scrolled_away = body == TranscriptBody::Rows && !self.rendered_following_tail;
 
         let viewport_width = f32::from(viewport.width - insets.left - insets.right);
         let expanded = self.expanded.clone();
@@ -116,9 +136,9 @@ impl Render for SessionScreen {
                             cx.notify();
                         }))
                     })
-                    .child(if new_chat && row_count == 0 {
+                    .child(if body == TranscriptBody::BlankDraft {
                         div().into_any_element()
-                    } else if row_count == 0 {
+                    } else if let TranscriptBody::Status { ready } = body {
                         render_empty_chat(
                             theme,
                             empty_screen,
@@ -380,3 +400,7 @@ impl Render for SessionScreen {
             )
     }
 }
+
+#[cfg(test)]
+#[path = "shell_tests.rs"]
+mod tests;

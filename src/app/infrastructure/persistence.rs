@@ -1,5 +1,6 @@
 pub(crate) use farcaster_storage::*;
 
+use farcaster_chat_ui::history::TranscriptRead;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::{MutexGuard, OnceLock};
@@ -50,6 +51,24 @@ pub(crate) fn shared() -> Result<SharedStateStore, String> {
     return open_fresh().map(SharedStateStore::new);
     #[cfg(not(test))]
     Err("State database is not initialized".into())
+}
+
+pub(in crate::app) fn read_display(
+    repository: &SharedStateStore,
+    session: TranscriptSession<'_>,
+    resident: Option<Option<TranscriptStamp>>,
+    full: bool,
+) -> Result<TranscriptRead<Option<TranscriptStamp>, StoredViewport>, String> {
+    if let Some(stamp) = resident
+        && repository.transcript_stamp(session)? == stamp
+    {
+        return Ok(TranscriptRead::Resident(stamp));
+    }
+    Ok(repository
+        .load_transcript_display(session, full)?
+        .map_or(TranscriptRead::Missing, |page| {
+            TranscriptRead::Page(Some(page.stamp), page)
+        }))
 }
 
 pub(crate) fn open() -> Result<StoreGuard<'static>, String> {

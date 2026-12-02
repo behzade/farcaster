@@ -1,24 +1,11 @@
 use super::*;
 use crate::app::infrastructure::performance::{SwitchPaintStage, SwitchPaintTrace};
 use crate::sessions::{SessionKey, SessionSummary};
-use crate::storage::{SessionRepository as _, TranscriptSession, TranscriptStamp};
+use crate::storage::{TranscriptSession, TranscriptStamp};
+use farcaster_chat_ui::history::{TranscriptRead, load_transcript};
 use gpui::AppContext as _;
 
-pub(in crate::app) enum DisplayRead {
-    Resident(Option<TranscriptStamp>),
-    Page(PreparedPage),
-    Missing,
-}
-
-impl DisplayRead {
-    pub(in crate::app) fn stamp(&self) -> Option<TranscriptStamp> {
-        match self {
-            Self::Resident(stamp) => *stamp,
-            Self::Page(page) => page.stamp,
-            Self::Missing => None,
-        }
-    }
-}
+pub(in crate::app) type DisplayRead = TranscriptRead<Option<TranscriptStamp>, PreparedPage>;
 
 #[derive(Clone)]
 pub(in crate::app) struct DisplayQuery {
@@ -60,27 +47,27 @@ impl DisplayQuery {
                 harness: self.harness,
                 profile_id: self.profile.as_deref(),
             };
-            let result = crate::app::persistence::shared().and_then(|repository| {
+            let result = async {
+                let repository = crate::app::persistence::shared()?;
                 mark(SwitchPaintStage::RepositoryReady);
-                if let Some(cached) = resident {
-                    let current = repository.transcript_stamp(session)?;
-                    if cached == current {
+                load_transcript(
+                    resident,
+                    full,
+                    |revision, full| {
+                        let result = crate::app::persistence::read_display(
+                            &repository,
+                            session,
+                            revision,
+                            full,
+                        );
                         mark(SwitchPaintStage::ReadDone);
-                        return Ok(DisplayRead::Resident(current));
-                    }
-                }
-                let page = repository.load_transcript_display(session, full)?;
-                mark(SwitchPaintStage::ReadDone);
-                let compact = page.as_ref().is_some_and(|s| !s.full_document);
-                let mut prepared =
-                    page.and_then(|page| PreparedPage::from_store(page, &self.project));
-                if compact && prepared.is_none() {
-                    prepared = repository
-                        .load_transcript_display(session, true)?
-                        .and_then(|page| PreparedPage::from_store(page, &self.project));
-                }
-                Ok(prepared.map_or(DisplayRead::Missing, DisplayRead::Page))
-            });
+                        std::future::ready(result)
+                    },
+                    |page| PreparedPage::from_store(page, &self.project),
+                )
+                .await
+            }
+            .await;
             mark(SwitchPaintStage::PagePrepared);
             result.unwrap_or_else(|error| {
                 zlog::warn!("Read local transcript viewport: {error}");
@@ -121,8 +108,7 @@ impl FarcasterApp {
             let installed = view.update(cx, |view, _| {
                 view.local = None;
                 match read {
-                    DisplayRead::Page(prepared) => {
-                        let stamp = prepared.stamp;
+                    DisplayRead::Page(stamp, prepared) => {
                         let page = view.local_layout(prepared, &query.path, key.clone());
                         view.local = Some(LocalTranscript {
                             request,
@@ -146,7 +132,7 @@ impl FarcasterApp {
         let path = query.path.clone();
         let read = query.read(None, full, cx);
         let apply = cx.spawn(async move |weak, cx| {
-            let DisplayRead::Page(prepared) = read.await else {
+            let DisplayRead::Page(stamp, prepared) = read.await else {
                 return;
             };
             let _ = weak.update(cx, |app, cx| {
@@ -160,7 +146,6 @@ impl FarcasterApp {
                         .as_ref()
                         .is_some_and(|local| local.request == request && local.matches(app))
                     {
-                        let stamp = prepared.stamp;
                         let page = view.local_layout(prepared, &path, key);
                         let local = view.local.as_mut().unwrap();
                         local.stamp = stamp;

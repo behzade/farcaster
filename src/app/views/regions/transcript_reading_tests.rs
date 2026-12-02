@@ -1006,6 +1006,11 @@ fn reopened_page_transfers_only_reader_input_over_a_saved_anchor(cx: &mut gpui::
                 cx.update(|_, cx| {
                     app.update(cx, |app, cx| {
                         app.drain_runtime(cx);
+                        let stamp = TranscriptStamp {
+                            session_id: 1,
+                            revision: 1,
+                            prompt_event_seq: 0,
+                        };
                         let page = PreparedPage::from_store(
                             StoredViewport {
                                 full_document: true,
@@ -1013,11 +1018,7 @@ fn reopened_page_transfers_only_reader_input_over_a_saved_anchor(cx: &mut gpui::
                                 content: (*ready.conversation).clone(),
                                 markdown: Default::default(),
                                 revision: 1,
-                                stamp: TranscriptStamp {
-                                    session_id: 1,
-                                    revision: 1,
-                                    prompt_event_seq: 0,
-                                },
+                                stamp,
                             },
                             project,
                         )
@@ -1031,7 +1032,7 @@ fn reopened_page_transfers_only_reader_input_over_a_saved_anchor(cx: &mut gpui::
                                 profile: None,
                             },
                             None,
-                            Some(DisplayRead::Page(page)),
+                            Some(DisplayRead::Page(Some(stamp), page)),
                             cx,
                         );
                     })

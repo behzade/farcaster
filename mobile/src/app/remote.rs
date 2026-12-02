@@ -4,6 +4,9 @@ use std::{
     time::Duration,
 };
 
+mod history;
+
+use farcaster_chat_ui::history::TranscriptRead;
 use farcaster_chat_ui::{list::TranscriptListState, resident::ResidentLayouts};
 use farcaster_conversation::{
     ConversationState, EncodedImage, FileAttachment, RunStatus, TranscriptItem, TranscriptKind,
@@ -16,6 +19,7 @@ use farcaster_pairing::{
     },
 };
 use gpui::{Context, ScrollEvent, Task, Window, px};
+use history::RemoteFailure;
 use serde::{Deserialize, Serialize};
 
 use super::checkpoint::SavedSession;
@@ -465,7 +469,7 @@ impl SessionScreen {
                             screen.restore_selection(restore, session, cx);
                         }
                     }
-                    other => screen.handle_remote_error(other),
+                    other => screen.handle_remote_error(other.into()),
                 }
                 cx.notify();
             });
@@ -789,10 +793,7 @@ impl SessionScreen {
         self.refresh_keyboard_target();
         self.remote.error = None;
         self.restore_transcript(Some(id));
-        if self.sync_voice_rows() {
-            self.save_voice_messages();
-        }
-        self.sync_pending_prompts();
+        self.sync_local_messages();
         self.start_follow(id, cx);
         self.request_info(id, Request::SessionInfo { session: id }, cx);
         self.save();
@@ -878,24 +879,13 @@ impl SessionScreen {
         let mut attempts = 0;
         self.remote.follow = Some(cx.spawn(async move |weak, cx| {
             loop {
-                let result = request(
-                    client.clone(),
-                    Request::Transcript {
-                        session: id,
-                        before: None,
-                        revision,
-                    },
-                )
-                .await;
+                let result = history::read(&client, id, None, revision).await;
                 let updated = weak.update(cx, |screen, cx| {
                     if screen.remote.selected.as_ref().map(|session| session.id) != Some(id) {
                         return false;
                     }
                     match result {
-                        Ok(Response::Transcript {
-                            revision: current,
-                            page,
-                        }) => {
+                        Ok(TranscriptRead::Page(current, page)) => {
                             if screen.remote.joining == Some(id) {
                                 screen.remote.joining = None;
                                 screen.request_info(id, Request::SessionInfo { session: id }, cx);
@@ -904,30 +894,25 @@ impl SessionScreen {
                             screen.remote.revision = Some(current);
                             running = page.running;
                             screen.apply_tail(page);
-                            if screen.sync_voice_rows() {
-                                screen.save_voice_messages();
-                            }
-                            screen.sync_pending_prompts();
+                            screen.sync_local_messages();
                             cx.notify();
                             true
                         }
-                        Ok(Response::Current) => true,
-                        Ok(Response::Rejected(_))
+                        Ok(TranscriptRead::Resident(_)) => true,
+                        Ok(TranscriptRead::Missing) | Err(RemoteFailure::Rejected(_))
                             if screen.remote.joining == Some(id) && attempts < 20 =>
                         {
                             attempts += 1;
                             true
                         }
-                        Ok(Response::Rejected(e))
-                            if e == "This session is no longer available." =>
-                        {
+                        Ok(TranscriptRead::Missing) => {
                             screen.clear_unavailable_selection(cx);
                             screen.refresh_catalog(false, cx);
                             cx.notify();
                             false
                         }
-                        other => {
-                            screen.handle_remote_error(other);
+                        Err(error) => {
+                            screen.handle_remote_error(error);
                             screen.remote.follow = None;
                             cx.notify();
                             false
@@ -961,22 +946,14 @@ impl SessionScreen {
         }
         let id = session.id;
         self.remote.history = Some(cx.spawn(async move |weak, cx| {
-            let result = request(
-                client,
-                Request::Transcript {
-                    session: id,
-                    before: Some(before),
-                    revision: None,
-                },
-            )
-            .await;
+            let result = history::read(&client, id, Some(before), None).await;
             let _ = weak.update(cx, |screen, cx| {
                 if screen.remote.selected.as_ref().map(|session| session.id) != Some(id) {
                     return;
                 }
                 screen.remote.history = None;
                 match result {
-                    Ok(Response::Transcript { page, .. })
+                    Ok(TranscriptRead::Page(_, page))
                         if screen.remote.first == before
                             && !page.rows.is_empty()
                             && page.first + page.rows.len() == before =>
@@ -992,17 +969,18 @@ impl SessionScreen {
                         {
                             screen.expanded.insert(Disclosure::Activity(start));
                         }
-                        if screen.sync_voice_rows() {
-                            screen.save_voice_messages();
-                        }
-                        screen.sync_pending_prompts();
+                        screen.sync_local_messages();
                     }
-                    Ok(Response::Transcript { .. }) => {
+                    Ok(TranscriptRead::Page(..) | TranscriptRead::Resident(_)) => {
                         screen.remote.history_failed_at = Some(before)
                     }
-                    other => {
+                    Ok(TranscriptRead::Missing) => {
                         screen.remote.history_failed_at = Some(before);
-                        screen.handle_remote_error(other);
+                        screen.remote.error = Some("This session is no longer available.".into());
+                    }
+                    Err(error) => {
+                        screen.remote.history_failed_at = Some(before);
+                        screen.handle_remote_error(error);
                     }
                 }
                 cx.notify();
@@ -1064,6 +1042,13 @@ impl SessionScreen {
         self.rows
             .splice_with_size_hints(first..last, std::iter::empty());
         self.remote.prompting_tail.clear();
+    }
+
+    fn sync_local_messages(&mut self) {
+        if self.sync_voice_rows() {
+            self.save_voice_messages();
+        }
+        self.sync_pending_prompts();
     }
 
     fn sync_pending_prompts(&mut self) {
@@ -1332,20 +1317,20 @@ impl SessionScreen {
         }));
     }
 
-    fn handle_remote_error(&mut self, result: Result<Response, Error>) {
-        match result {
-            Ok(Response::Rejected(message)) => {
+    fn handle_remote_error(&mut self, failure: RemoteFailure) {
+        match failure {
+            RemoteFailure::Rejected(message) => {
                 self.remote.error = Some(if message == "This transcript page is too large." {
                     "Update Farcaster on the paired device to load this transcript.".into()
                 } else {
                     message
                 })
             }
-            Err(error) => {
+            RemoteFailure::Connection(error) => {
                 self.remote.error = Some(connection_error(error));
                 self.disconnect_remote();
             }
-            _ => {
+            RemoteFailure::Unexpected => {
                 self.remote.error =
                     Some("The paired device sent an unexpected response.".to_owned())
             }

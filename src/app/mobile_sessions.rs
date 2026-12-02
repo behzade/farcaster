@@ -12,6 +12,7 @@ use std::{
 use crate::{
     agents::Backend, protocol::Model, sessions::DraftSession, storage::SessionControlSelection,
 };
+use farcaster_chat_ui::history::TranscriptRead;
 use farcaster_conversation::{ConversationState, TranscriptKind};
 use farcaster_pairing::{
     DeviceId, Error, Peer,
@@ -30,7 +31,7 @@ use crate::{
     protocol::{PromptImage, PromptMode},
     runtime::{HarnessAccessMode, RuntimeCommand, RuntimeSnapshot, TaskSettings},
     sessions::SessionSummary,
-    storage::{SessionRepository as _, TranscriptSession, TranscriptStamp},
+    storage::{TranscriptSession, TranscriptStamp},
 };
 
 type Reply = async_channel::Sender<Response>;
@@ -1282,23 +1283,20 @@ fn saved_transcript(
     locator: TranscriptSession<'_>,
 ) -> Result<Arc<ConversationState>, String> {
     let repository = persistence::shared()?;
-    let Some(stamp) = repository.transcript_stamp(locator)? else {
-        return Ok(Arc::default());
-    };
-    if let Ok(cache) = cache.lock()
-        && let Some((cached, conversation)) = cache.as_ref()
-        && *cached == stamp
-    {
-        return Ok(conversation.clone());
+    let cached = cache.lock().ok().and_then(|cache| cache.clone());
+    let revision = cached.as_ref().map(|(stamp, _)| Some(*stamp));
+    match persistence::read_display(&repository, locator, revision, true)? {
+        TranscriptRead::Resident(_) => Ok(cached.expect("validated resident").1),
+        TranscriptRead::Missing => Ok(Arc::default()),
+        TranscriptRead::Page(_, page) => {
+            let stamp = page.stamp;
+            let conversation = Arc::new(page.content);
+            if let Ok(mut cache) = cache.lock() {
+                *cache = Some((stamp, conversation.clone()));
+            }
+            Ok(conversation)
+        }
     }
-    let Some(page) = repository.load_transcript_display(locator, true)? else {
-        return Ok(Arc::default());
-    };
-    let conversation = Arc::new(page.content);
-    if let Ok(mut cache) = cache.lock() {
-        *cache = Some((page.stamp, conversation.clone()));
-    }
-    Ok(conversation)
 }
 
 fn saved_prefix(saved: &ConversationState, live: &ConversationState) -> Option<usize> {
