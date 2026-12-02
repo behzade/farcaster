@@ -464,6 +464,7 @@ impl FarcasterApp {
         );
         this.refresh_project_launch(cx);
         this.load_project_defaults(cx);
+        this.warm_project_catalog(window, cx);
         this.activate_theme(cx);
         this.initialize_chat_navigation(window, cx);
         this.refresh_voice_availability(cx);

@@ -116,17 +116,19 @@ impl FarcasterApp {
             .items_center()
             .gap(theme().space.xs)
             .child(filter)
-            .child(icon_button(
-                "add-project",
-                AppIcon::FolderPlus,
-                "Add project",
-                ButtonTone::Quiet,
-                move |window, cx| {
-                    let _ = project_entity.update(cx, |this, cx| {
-                        this.choose_project_folder(None, window, cx);
-                    });
-                },
-            ))
+            .child(
+                icon_button_with_size(
+                    "open-projects",
+                    AppIcon::Folder,
+                    "Projects",
+                    AppIconSize::Control,
+                    ButtonTone::Quiet,
+                    move |window, cx| {
+                        let _ = project_entity.update(cx, |app, cx| app.open_projects(window, cx));
+                    },
+                )
+                .debug_selector(|| "sidebar-projects-control".into()),
+            )
             .child(icon_button(
                 "new-session",
                 AppIcon::PencilSimple,
@@ -166,7 +168,6 @@ impl FarcasterApp {
                     .map(|(source, detail)| (Some(source), detail))
             });
         let settings_entity = entity.clone();
-        let projects_entity = entity.clone();
         let plan_entity = entity.clone();
         let notice_entity = entity.clone();
         let notice_count = self.worker_notices.snapshot(&self.project.path).len();
@@ -506,20 +507,6 @@ impl FarcasterApp {
                             - theme().icons.control)
                             / 2.0
                             + theme().icons.control / 16.0)),
-                    )
-                    .child(
-                        icon_button_with_size(
-                            "open-projects",
-                            AppIcon::Folder,
-                            "Projects",
-                            AppIconSize::Control,
-                            ButtonTone::Quiet,
-                            move |window, cx| {
-                                let _ = projects_entity
-                                    .update(cx, |app, cx| app.open_projects(window, cx));
-                            },
-                        )
-                        .debug_selector(|| "sidebar-projects-control".into()),
                     )
                     .child(
                         icon_button_with_size(

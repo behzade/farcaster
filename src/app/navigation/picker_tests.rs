@@ -125,6 +125,64 @@ fn open_session_project_leads_without_changing_the_remaining_order() {
 }
 
 #[gpui::test]
+fn new_session_can_add_a_project_from_the_picker_header(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::new_session_can_add_a_project_from_the_picker_header"
+        ),
+        cx,
+        |cx, app, _, workspace| {
+            let project = workspace.canonicalize().unwrap().join("new-project");
+            std::fs::create_dir(&project).unwrap();
+            let scope = PickerScope::Projects(ProjectPickerIntent::NewSession);
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| app.open_picker(scope.clone(), window, cx));
+            });
+            cx.update(|window, cx| {
+                let list = app
+                    .read(cx)
+                    .navigation
+                    .picker
+                    .as_ref()
+                    .unwrap()
+                    .list
+                    .clone();
+                list.update(cx, |list, cx| {
+                    list.set_query("no matching project", window, cx)
+                });
+            });
+            cx.run_until_parked();
+
+            let click_add = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let add = cx.debug_bounds("picker-add-project").unwrap();
+                cx.simulate_click(add.center(), Default::default());
+                assert!(cx.did_prompt_for_paths());
+            };
+            click_add(cx);
+            cx.simulate_path_prompt_response(|_| None);
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let picker = app.read(cx).navigation.picker.as_ref().unwrap();
+                assert_eq!(picker.scope, scope);
+                assert_eq!(&*picker.query.borrow(), "no matching project");
+            });
+
+            click_add(cx);
+            cx.simulate_path_prompt_response(|_| Some(vec![project.clone()]));
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                assert!(app.navigation.picker.is_none());
+                assert_eq!(app.project.path, project);
+                assert!(app.sessions.selected_draft.is_some());
+            });
+        },
+    );
+}
+
+#[gpui::test]
 fn new_session_uses_the_shared_project_id_and_current_machine_checkout(
     cx: &mut gpui::TestAppContext,
 ) {

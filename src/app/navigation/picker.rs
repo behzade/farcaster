@@ -9,8 +9,8 @@ use std::{
 };
 
 use gpui::{
-    AppContext as _, Context, Entity, Focusable as _, IntoElement as _, ParentElement as _,
-    Styled as _, Subscription, WeakEntity, Window, div,
+    AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, Styled as _, Subscription, WeakEntity, Window, div,
 };
 use gpui_component::{
     input::Backspace,
@@ -21,7 +21,10 @@ use super::FarcasterApp;
 use crate::{
     app::ui::assets::AppIcon,
     app::ui::keybindings::application_key,
-    app::ui::primitives::{ButtonTone, PickerDelegate, PickerRow, button, icon_button, modal},
+    app::ui::primitives::{
+        AppIconSize, ButtonTone, PickerDelegate, PickerRow, icon_button, icon_button_with_size,
+        modal,
+    },
     app::ui::theme::theme,
     runtime::RuntimeCommand,
     sessions::{SessionKey, SessionSummary},
@@ -93,7 +96,7 @@ enum PickerCommand {
     OpenProjects(ProjectPickerIntent),
     OpenSessions,
     StartCodeTask,
-    AddProject(Option<ProjectPickerIntent>),
+    AddProject,
     OpenWorkGraph,
     OpenSettings,
     OpenProjectsPanel,
@@ -147,6 +150,24 @@ impl PickerState {
 }
 
 impl FarcasterApp {
+    pub(in crate::app) fn prompt_to_add_project(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let intent = self.navigation.picker.as_ref().and_then(|picker| {
+            if let PickerScope::Projects(intent) = &picker.scope {
+                Some(intent.clone())
+            } else {
+                None
+            }
+        });
+        if intent.is_none() {
+            self.close_picker(window, cx);
+        }
+        self.choose_project_folder(intent, window, cx);
+    }
+
     pub(in crate::app) fn refresh_new_session_picker(
         &mut self,
         window: &mut Window,
@@ -423,6 +444,31 @@ impl FarcasterApp {
             .unwrap_or_else(|| "Back to Actions".into());
         let is_root = picker.scope == PickerScope::Actions;
         let back = entity.clone();
+        let add = entity.clone();
+        let add_project = matches!(picker.scope, PickerScope::Projects(_)).then(|| {
+            icon_button_with_size(
+                "picker-add-project",
+                AppIcon::FolderPlus,
+                "Add project",
+                AppIconSize::Control,
+                ButtonTone::Quiet,
+                move |window, cx| {
+                    let _ = add.update(cx, |app, cx| app.prompt_to_add_project(window, cx));
+                },
+            )
+            .debug_selector(|| "picker-add-project".into())
+        });
+        let back_button = (!is_root).then(|| {
+            icon_button(
+                "picker-back",
+                AppIcon::ArrowLeft,
+                back_label,
+                ButtonTone::Quiet,
+                move |window, cx| {
+                    let _ = back.update(cx, |app, cx| app.picker_navigate_back(window, cx));
+                },
+            )
+        });
         let close_button = entity.clone();
         let close = entity;
         Some(
@@ -450,6 +496,7 @@ impl FarcasterApp {
                                         .flex()
                                         .items_center()
                                         .gap(theme().space.sm)
+                                        .children(back_button)
                                         .child(
                                             div()
                                                 .flex_1()
@@ -460,19 +507,7 @@ impl FarcasterApp {
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .child(picker.scope.title()),
                                         )
-                                        .children((!is_root).then(|| {
-                                            button(
-                                                "picker-back",
-                                                back_label,
-                                                ButtonTone::Quiet,
-                                                true,
-                                                move |window, cx| {
-                                                    let _ = back.update(cx, |this, cx| {
-                                                        this.picker_navigate_back(window, cx)
-                                                    });
-                                                },
-                                            )
-                                        }))
+                                        .children(add_project)
                                         .child(icon_button(
                                             "picker-close",
                                             AppIcon::X,
@@ -594,12 +629,8 @@ impl FarcasterApp {
             PickerCommand::OpenSessions => {
                 self.open_picker(PickerScope::Sessions, window, cx);
             }
-            PickerCommand::AddProject(None) => {
+            PickerCommand::AddProject => {
                 window.dispatch_action(Box::new(crate::app::AddProject), cx);
-            }
-            PickerCommand::AddProject(intent) => {
-                self.close_picker(window, cx);
-                self.choose_project_folder(intent, window, cx);
             }
             PickerCommand::OpenWorkGraph => {
                 self.close_picker(window, cx);
@@ -698,18 +729,6 @@ impl FarcasterApp {
                 )
                 .disabled(true),
             );
-        } else if projects.is_empty() && catalog.is_loading() {
-            rows.push(
-                PickerRow::new(
-                    "projects-loading",
-                    AppIcon::SpinnerGap,
-                    "Loading projects…",
-                    None,
-                    None,
-                    "",
-                )
-                .disabled(true),
-            );
         }
         for project in projects {
             let uid = project.uid;
@@ -748,16 +767,6 @@ impl FarcasterApp {
             };
             rows.push(row);
         }
-        rows.push(picker_row(
-            commands,
-            "project:new",
-            PickerCommand::AddProject(Some(intent)),
-            AppIcon::FolderPlus,
-            "New project",
-            None,
-            None,
-            "add choose folder checkout",
-        ));
         rows
     }
 
@@ -783,7 +792,7 @@ impl FarcasterApp {
                 if moving && let Some((_, dirs)) = &self.project.launch {
                     paths.extend(dirs.iter().filter(|p| p.is_dir()).cloned());
                 }
-                let mut rows = paths
+                paths
                     .into_iter()
                     .map(|path| {
                         if moving {
@@ -821,18 +830,7 @@ impl FarcasterApp {
                         )
                         .removable_project(project)
                     })
-                    .collect::<Vec<_>>();
-                rows.push(picker_row(
-                    &mut commands,
-                    "project:new",
-                    PickerCommand::AddProject(Some(intent)),
-                    AppIcon::FolderPlus,
-                    "New project",
-                    None,
-                    None,
-                    "add choose folder checkout",
-                ));
-                rows
+                    .collect::<Vec<_>>()
             }
             PickerScope::Sessions => {
                 let mut entries = self

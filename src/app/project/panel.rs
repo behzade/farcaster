@@ -84,8 +84,7 @@ impl FarcasterApp {
             return;
         }
         let catalog = &mut self.project.catalog;
-        if catalog.loading.is_some()
-            || catalog.saving_defaults.contains_key(&uid)
+        if catalog.saving_defaults.contains_key(&uid)
             || self.project.panel.git.actions.contains_key(&uid)
         {
             return;
@@ -96,6 +95,8 @@ impl FarcasterApp {
         if local.default_path == path || !local.paths.contains(&path) {
             return;
         }
+        // A refresh begun before this save could publish the old default.
+        let resume_catalog = catalog.loading.take().is_some();
         self.project.panel.errors.remove(&uid);
         let save = cx.background_spawn(async move {
             let path = PathBuf::from(path)
@@ -137,6 +138,9 @@ impl FarcasterApp {
                         Err(error) => {
                             app.project.panel.errors.insert(uid, error);
                         }
+                    }
+                    if resume_catalog || app.project.catalog.refresh_machines_on_load {
+                        app.warm_project_catalog(window, cx);
                     }
                     cx.notify();
                 });

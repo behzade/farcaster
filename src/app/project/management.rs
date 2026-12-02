@@ -7,6 +7,12 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let owner_intent = intent.clone();
+        if self.route_overlay_action(window, cx, move |app, window, cx| {
+            app.choose_project_folder(owner_intent, window, cx);
+        }) {
+            return;
+        }
         let selected = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -24,6 +30,9 @@ impl FarcasterApp {
                 let Some(project) = this.add_project(project, cx) else {
                     return;
                 };
+                if intent.is_some() {
+                    this.close_picker(window, cx);
+                }
                 match intent {
                     Some(ProjectPickerIntent::NewSession) => {
                         this.new_session(project, window, cx);
@@ -37,6 +46,9 @@ impl FarcasterApp {
                     }
                     Some(ProjectPickerIntent::MoveSession { path, .. }) => {
                         this.move_session(path, project, window, cx);
+                    }
+                    None if this.overlays.view.projects => {
+                        this.refresh_project_catalog(window, cx);
                     }
                     None => {}
                 }

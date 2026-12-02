@@ -55,8 +55,7 @@ pub(in crate::app::views) fn bind_actions(
         );
     }))
     .on_action(cx.listener(|this, _: &AddProject, window, cx| {
-        this.close_picker(window, cx);
-        this.choose_project_folder(None, window, cx);
+        this.prompt_to_add_project(window, cx);
     }))
     .on_action(cx.listener(|this, _: &crate::app::SetSandbox, window, cx| {
         this.open_picker(PickerScope::Sandbox, window, cx);

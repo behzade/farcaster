@@ -30,6 +30,13 @@ fn projects_panel_saves_the_chosen_projects_default_checkout(cx: &mut gpui::Test
         ),
         cx,
         |cx, app, _, active| {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.open_projects(window, cx);
+                    assert!(app.project.panel.selected.is_some());
+                    app.close_sheet(window, cx);
+                });
+            });
             let root = tempfile::tempdir().unwrap();
             let root = root.path().canonicalize().unwrap();
             let other = root.join("project");
@@ -65,15 +72,17 @@ fn projects_panel_saves_the_chosen_projects_default_checkout(cx: &mut gpui::Test
                     .unwrap();
             }
 
-            let draft = cx.update(|window, cx| {
-                app.update(cx, |app, cx| {
-                    app.add_project(other.clone(), cx).unwrap();
-                    app.open_projects(window, cx);
-                    app.sessions.selected_draft.clone()
-                })
-            });
+            let draft = cx.update(|_, cx| app.read(cx).sessions.selected_draft.clone());
             cx.simulate_resize(size(px(960.0), px(820.0)));
             draw(cx);
+            assert!(
+                cx.debug_bounds("sidebar-projects-control").unwrap().top()
+                    < cx.debug_bounds("session-sidebar-footer").unwrap().top()
+            );
+            click(cx, "sidebar-projects-control");
+            click(cx, "projects-add");
+            assert!(cx.did_prompt_for_paths());
+            cx.simulate_path_prompt_response(|_| Some(vec![other.clone()]));
             assert!(cx.debug_bounds("settings-tab-Projects").is_none());
             assert!(cx.debug_bounds("projects-panel").is_some());
             cx.run_until_parked();
@@ -111,6 +120,14 @@ fn projects_panel_saves_the_chosen_projects_default_checkout(cx: &mut gpui::Test
 
             click(cx, other_dropdown);
             click(cx, "project-other-checkout-actions");
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    // The checkout action must work while a catalog refresh is pending.
+                    let paths = app.project_catalog_paths();
+                    let waiting = cx.spawn_in(window, async |_, _| std::future::pending().await);
+                    app.project.catalog.loading = Some((paths, waiting));
+                });
+            });
             cx.simulate_keystrokes("down down enter");
             cx.run_until_parked();
             draw(cx);

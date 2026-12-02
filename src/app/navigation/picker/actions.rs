@@ -126,7 +126,7 @@ impl FarcasterApp {
             picker_row(
                 &mut commands,
                 "action:add-project",
-                PickerCommand::AddProject(None),
+                PickerCommand::AddProject,
                 AppIcon::FolderPlus,
                 "Add project",
                 None,

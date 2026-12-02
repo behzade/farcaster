@@ -44,14 +44,9 @@ impl ProjectGitState {
             .flatten()
     }
 
-    pub(in crate::app) fn loading(&self, project: ProjectId, machine: Option<DeviceId>) -> bool {
-        self.pending.contains_key(&(project, machine))
-    }
-
     pub(super) fn invalidate_local(&mut self, project: ProjectId) {
         self.pending.remove(&(project, None));
         self.attempted.remove(&(project, None));
-        self.reports.remove(&(project, None));
         self.local.remove(&project);
     }
 
@@ -351,8 +346,10 @@ impl FarcasterApp {
             };
             if git.pending.contains_key(&key)
                 || (machine.machine.is_none() && git.actions.contains_key(&uid))
-                || (machine.machine.is_some()
-                    && (!active || (!machine.is_online() && self.project.catalog.is_loading())))
+                || machine.machine.is_some_and(|device| {
+                    !active
+                        || (!machine.is_online() && self.project.catalog.refreshing_machine(device))
+                })
                 || git
                     .attempted
                     .get(&key)
@@ -426,6 +423,7 @@ impl FarcasterApp {
                     let should_fetch = weak.update_in(cx, |app, window, cx| {
                         app.project_panel_active(window, cx)
                             && app.project.panel.selected == Some(uid)
+                            && !app.project.panel.git.actions.contains_key(&uid)
                     });
                     let refreshed = if matches!(should_fetch, Ok(true)) {
                         Some(
@@ -480,7 +478,6 @@ impl FarcasterApp {
             return;
         };
         if path != current.default_path
-            || git.pending.contains_key(&(uid, None))
             || git.actions.contains_key(&uid)
             || self.project.catalog.saving_defaults.contains_key(&uid)
             || expected.sync_action() != Some(action)
@@ -488,9 +485,15 @@ impl FarcasterApp {
             return;
         }
         let project = current.clone();
+        let refresh = git.pending.remove(&(uid, None));
         git.actions.insert(uid, action);
         git.action_errors.remove(&uid);
         cx.spawn_in(window, async move |weak, cx| {
+            // A fetch already in progress owns the upstream update. Let it finish
+            // before sync checks the branch against the latest refs.
+            if let Some(refresh) = refresh {
+                refresh.await;
+            }
             let (result, report) = cx
                 .background_spawn(async move {
                     let path = std::path::Path::new(&path);

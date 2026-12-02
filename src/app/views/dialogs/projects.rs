@@ -18,8 +18,8 @@ use crate::{
             assets::AppIcon,
             primitives::{
                 AppIconSize, AppTooltip as _, ButtonTone, DropdownMenu as _, FeedbackTone,
-                RaisedEdge, SearchField, SelectionStyle as _, app_icon, feedback, icon_button,
-                modal, raised_edge_shadow, surface_radius,
+                RaisedEdge, SearchField, SelectionStyle as _, app_icon, button, feedback,
+                icon_button, icon_button_with_size, modal, raised_edge_shadow, surface_radius,
             },
             theme::theme,
         },
@@ -71,16 +71,10 @@ fn project_list(
         .iter()
         .filter(|row| row.matches(&query))
         .collect::<Vec<_>>();
-    let status = if rows.is_empty() {
-        Some(if catalog.is_loading() {
-            "Loading projects…"
-        } else if query.is_empty() {
-            "No projects yet"
-        } else {
-            "No matching projects"
-        })
-    } else {
-        None
+    let empty = rows.is_empty() && catalog.has_local_catalog();
+    let add = entity.clone();
+    let add_project = move |window: &mut gpui::Window, cx: &mut gpui::App| {
+        let _ = add.update(cx, |app, cx| app.choose_project_folder(None, window, cx));
     };
     div()
         .id("project-list")
@@ -98,11 +92,23 @@ fn project_list(
                 .flex_none()
                 .flex()
                 .items_center()
+                .justify_between()
                 .h(theme().size(36.0))
-                .px(theme().space.sm)
+                .pl(theme().space.sm)
                 .text_size(theme().type_scale.reading)
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Projects"),
+                .child("Projects")
+                .child(
+                    icon_button_with_size(
+                        "projects-add",
+                        AppIcon::Plus,
+                        "Add project",
+                        AppIconSize::Control,
+                        ButtonTone::Quiet,
+                        add_project.clone(),
+                    )
+                    .debug_selector(|| "projects-add".into()),
+                ),
         )
         .child(
             div()
@@ -148,8 +154,17 @@ fn project_list(
                                 .update(cx, |app, cx| app.select_project_in_panel(uid, window, cx));
                         })
                 }))
-                .when_some(status, |list, status| {
-                    list.child(muted(status).p(theme().space.sm))
+                .when(empty && !query.is_empty(), |list| {
+                    list.child(muted("No matching projects").p(theme().space.sm))
+                })
+                .when(empty && query.is_empty(), |list| {
+                    list.child(button(
+                        "projects-empty-add",
+                        "Add project",
+                        ButtonTone::Neutral,
+                        true,
+                        add_project,
+                    ))
                 }),
         )
         .when_some(catalog.error.clone(), |list, error| {
@@ -277,7 +292,6 @@ fn machine_section(
         &machine.checkouts.paths,
         report,
     );
-    let loading = git.loading(uid, machine.machine);
     let local = machine.machine.is_none();
     let unavailable = git.unavailable.get(&key);
     div()
@@ -290,9 +304,6 @@ fn machine_section(
                 .font_weight(FontWeight::SEMIBOLD)
                 .truncate(),
         )
-        .when(loading && report.is_none(), |body| {
-            body.child(muted("Checking Git status…"))
-        })
         .when_some(unavailable, |body, error| {
             body.child(muted(if let Some(report) = report {
                 format!("Last seen {} · {error}", relative_time(report.observed_at))
@@ -327,9 +338,7 @@ fn machine_section(
                                     .any(|candidate| candidate == path),
                             action,
                             busy,
-                            disabled: git.actions.contains_key(&uid)
-                                || saving
-                                || (local && is_default && loading),
+                            disabled: git.actions.contains_key(&uid) || saving,
                         },
                         entity.clone(),
                     )
@@ -412,12 +421,15 @@ fn checkout_row(
     } else {
         "Checkout"
     };
-    let description = status_description(status, options.action);
-    let status_hint = format!(
-        "{role} · {name}
-{path}
-{description}"
-    );
+    let mut status_hint = format!("{role} · {name}\n{path}");
+    let mut accessible_label = format!("{role}, {name}");
+    if let Some(status) = status {
+        let description = status_description(status, options.action);
+        status_hint.push('\n');
+        status_hint.push_str(&description);
+        accessible_label.push_str(". ");
+        accessible_label.push_str(&description);
+    }
     let rebase = (options.action == Some(GitSync::Rebase))
         .then(|| status.and_then(|status| status.comparison.as_ref()))
         .flatten()
@@ -448,7 +460,7 @@ fn checkout_row(
     div()
         .id(format!("checkout-{path}"))
         .role(gpui::Role::Group)
-        .aria_label(format!("{role}, {name}. {description}"))
+        .aria_label(accessible_label)
         .flex()
         .items_center()
         .min_h(theme().size(44.0))
@@ -644,10 +656,7 @@ fn sync_count(icon: AppIcon, count: u64, color: gpui::Rgba) -> gpui::Div {
         .child(count.to_string())
 }
 
-fn status_description(status: Option<&CheckoutGitStatus>, action: Option<GitSync>) -> String {
-    let Some(status) = status else {
-        return "Checking Git status".into();
-    };
+fn status_description(status: &CheckoutGitStatus, action: Option<GitSync>) -> String {
     if let Some(error) = &status.unavailable {
         return error.clone();
     }
