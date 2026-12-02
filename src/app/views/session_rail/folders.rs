@@ -106,11 +106,17 @@ pub(super) fn project_group_rows(
     items: Vec<ActiveSessionItem>,
     collapsed: &std::collections::HashSet<PathBuf>,
     order: &[PathBuf],
+    defaults: &std::collections::HashMap<PathBuf, PathBuf>,
 ) -> Vec<FolderRow> {
     let mut projects = std::collections::BTreeMap::<PathBuf, Vec<ActiveSessionItem>>::new();
     for item in items {
         projects
-            .entry(item.project().to_path_buf())
+            .entry(
+                defaults
+                    .get(item.project())
+                    .cloned()
+                    .unwrap_or_else(|| item.project().to_path_buf()),
+            )
             .or_default()
             .push(item);
     }

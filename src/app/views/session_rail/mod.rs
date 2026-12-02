@@ -308,6 +308,7 @@ impl FarcasterApp {
                 items,
                 &self.sessions.collapsed_projects,
                 &self.sessions.folders.project_order,
+                &self.project.defaults,
             )
         } else {
             folders::folder_rows_with_pending(
@@ -332,7 +333,11 @@ impl FarcasterApp {
         groups::active_session_rail_lists_for_roots(
             self.sessions.visible.roots(),
             &self.sessions.drafts,
-            project_filter,
+            |path| {
+                project_filter.is_none_or(|filter| {
+                    self.project.default_for(filter) == self.project.default_for(path)
+                })
+            },
             &self.sessions.order,
             |draft| self.present_rail_draft(draft),
         )

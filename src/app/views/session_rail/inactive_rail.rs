@@ -126,6 +126,13 @@ pub(in crate::app::views) fn remap_archived_scroll(
     });
 }
 impl FarcasterApp {
+    fn archive_project_matches(&self, path: &std::path::Path) -> bool {
+        self.sessions
+            .project_filter
+            .as_deref()
+            .is_none_or(|filter| self.project.default_for(filter) == self.project.default_for(path))
+    }
+
     pub(in crate::app) fn update_archive_membership(
         &self,
         session: Option<&SessionKey>,
@@ -137,7 +144,6 @@ impl FarcasterApp {
             return;
         }
         let catalog = &self.sessions.visible;
-        let filter = self.sessions.project_filter.as_deref();
         let (item, archived) = if let Some(id) = draft {
             let Some(row) = self.sessions.drafts.iter().find(|row| row.id == id) else {
                 self.notify_archived_session_rail(cx);
@@ -149,7 +155,7 @@ impl FarcasterApp {
                 self.notify_archived_session_rail(cx);
                 return;
             }
-            if filter.is_some_and(|project| project != row.project) {
+            if !self.archive_project_matches(&row.project) {
                 return;
             }
             (ArchivedRow::draft(row), row.archived)
@@ -158,14 +164,14 @@ impl FarcasterApp {
                 self.notify_archived_session_rail(cx);
                 return;
             };
-            if !catalog.is_root_row(row) || filter.is_some_and(|project| project != row.project) {
+            if !catalog.is_root_row(row) || !self.archive_project_matches(&row.project) {
                 return;
             }
             if row.app_session_id > 0
                 && self.sessions.drafts.iter().any(|d| {
                     d.archived
                         && d.app_session_id == row.app_session_id
-                        && filter.is_none_or(|project| project == d.project)
+                        && self.archive_project_matches(&d.project)
                 })
             {
                 return;
@@ -184,7 +190,7 @@ impl FarcasterApp {
         archived_session_rows_for_roots(
             self.sessions.visible.roots(),
             &self.sessions.drafts,
-            self.sessions.project_filter.as_deref(),
+            |path| self.archive_project_matches(path),
         )
         .into_iter()
         .map(|item| match item {

@@ -384,6 +384,10 @@ fn switching_active_chats_reuses_the_expanded_archive(cx: &mut gpui::TestAppCont
                 let rail = app.read(cx).views.archived_session_rail.clone();
                 let before = rail.read(cx).preparations;
                 app.update(cx, |app, cx| {
+                    let linked = project.join("linked-checkout");
+                    let default = app.project.default_for(&archived.project).to_path_buf();
+                    app.project.defaults.insert(linked.clone(), default);
+                    app.sessions.project_filter = Some(linked);
                     app.request_rail_archive(archived.catalog_key(), false, window, cx)
                 });
                 window.draw(cx).clear(cx);
@@ -760,7 +764,7 @@ fn archiving_an_unassigned_draft_keeps_unrelated_archived_roots(cx: &mut gpui::T
                     let archived = super::super::groups::archived_session_rows_for_roots(
                         app.sessions.visible.roots(),
                         &app.sessions.drafts,
-                        None,
+                        |_| true,
                     );
                     assert_eq!(archived.len(), 2);
                     assert!(archived.iter().any(|item| match item {
@@ -971,6 +975,112 @@ fn switching_to_a_draft_cancels_the_persisted_selection(cx: &mut gpui::TestAppCo
                     assert_eq!(app.sidebar_catalog_row(&app.sessions.all), Some(&a));
                 });
             });
+        },
+    );
+}
+
+#[gpui::test]
+fn opening_and_replying_to_an_archived_chat_restores_its_checkout(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        app::persistence,
+        runtime::{RuntimeCommand, RuntimeEvent},
+    };
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::opening_and_replying_to_an_archived_chat_restores_its_checkout"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            crate::app::project::trust::apply(project, crate::projects::TrustChoice::TrustProject)
+                .unwrap();
+            for args in [
+                vec!["init", "-q"],
+                vec![
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "commit",
+                    "-qm",
+                    "fixture",
+                    "--allow-empty",
+                ],
+            ] {
+                assert!(
+                    std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(project)
+                        .args(args)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            let checkout =
+                crate::app::project::locations::worktree(project, "archived", "archived").unwrap();
+            let locator = project.join("archive.jsonl");
+            let mut draft = crate::sessions::DraftSession::with_id(
+                Some(Backend::Codex),
+                "archived".into(),
+                checkout.clone(),
+            );
+            draft.session_path = Some(locator.clone());
+            draft.submitted = true;
+            let mut store = persistence::open().unwrap();
+            let id = store.save_draft_with_identity(draft).unwrap();
+            store.set_app_session_archived(id, true).unwrap();
+            drop(store);
+            assert!(!checkout.exists());
+            let mut row = unassigned_session("archived", &checkout).with_app_session_id(id.get());
+            row.path = locator.clone();
+            row.harness = Backend::Codex;
+            row.archived = true;
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.sessions.all = vec![row.clone()].into();
+                    app.sessions.visible = vec![row.clone()].into();
+                    while runtime.try_recv_command().is_some() {}
+                    app.select_rail_session(row.catalog_key(), window, cx);
+                })
+            });
+            cx.run_until_parked();
+            let route = std::iter::from_fn(|| runtime.try_recv_command())
+                .find_map(|cmd| match cmd {
+                    RuntimeCommand::SelectSession {
+                        project, request, ..
+                    } if project == checkout => request,
+                    _ => None,
+                })
+                .expect("route to the restored checkout");
+            assert!(checkout.is_dir());
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    let mut snapshot = (*app.snapshot).clone();
+                    snapshot.selected_session = Some(locator);
+                    snapshot.harness = Some(row.harness);
+                    snapshot.project = checkout.clone();
+                    runtime.send_event(RuntimeEvent::SelectionRouted(route));
+                    runtime.send_event(RuntimeEvent::Snapshot {
+                        generation: app.runtime_generation,
+                        snapshot: std::sync::Arc::new(snapshot),
+                    });
+                    app.drain_runtime(cx);
+                    app.submit(
+                        "resume".into(),
+                        crate::protocol::PromptMode::Normal,
+                        window,
+                        cx,
+                    );
+                })
+            });
+            let commands = std::iter::from_fn(|| runtime.try_recv_command()).collect::<Vec<_>>();
+            assert!(commands.iter().any(
+                |cmd| matches!(cmd, RuntimeCommand::Prompt{message,..} if message == "resume")
+            ));
+            assert!(commands.iter().any(|cmd|matches!(cmd, RuntimeCommand::SetSessionArchived{request,..} if !request.archived)));
         },
     );
 }

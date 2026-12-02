@@ -276,7 +276,9 @@ impl PreparedActiveRows {
             .sessions
             .project_filter
             .as_deref()
-            .is_some_and(|filter| filter != item.project())
+            .is_some_and(|filter| {
+                app.project.default_for(filter) != app.project.default_for(item.project())
+            })
         {
             return true;
         }
@@ -305,7 +307,11 @@ impl PreparedActiveRows {
                         count,
                         collapsed,
                         ..
-                    } => (grouped && path == item.project(), *count, *collapsed),
+                    } => (
+                        grouped && path == app.project.default_for(item.project()),
+                        *count,
+                        *collapsed,
+                    ),
                     FolderRow::Header(h) => {
                         (!grouped && Some(h.id) == folder, h.count, h.collapsed)
                     }
@@ -319,7 +325,7 @@ impl PreparedActiveRows {
             let (index, count, collapsed) = match found {
                 Some(found) => found,
                 None if grouped && !archived => {
-                    let path = item.project();
+                    let path = app.project.default_for(item.project());
                     let rank = |path: &std::path::Path| {
                         app.sessions
                             .folders

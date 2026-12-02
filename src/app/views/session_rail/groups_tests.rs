@@ -82,9 +82,16 @@ fn active_sidebar_counts_archives_without_preparing_their_rows() {
     };
     for filter in [None, Some(alpha.as_path()), Some(beta.as_path())] {
         let full = session_rail_lists_for_roots(sessions.iter(), &drafts, filter, &[1, 2]);
-        let active =
-            active_session_rail_lists_for_roots(sessions.iter(), &drafts, filter, &[1, 2], |_| {});
-        let archived = archived_session_rows_for_roots(sessions.iter(), &drafts, filter);
+        let active = active_session_rail_lists_for_roots(
+            sessions.iter(),
+            &drafts,
+            |p| filter.is_none_or(|f| f == p),
+            &[1, 2],
+            |_| {},
+        );
+        let archived = archived_session_rows_for_roots(sessions.iter(), &drafts, |p| {
+            filter.is_none_or(|f| f == p)
+        });
         assert_eq!(ids(&archived), ids(&full.archived));
         assert_eq!(active.archived_count, full.archived.len());
         assert!(

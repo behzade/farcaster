@@ -86,13 +86,20 @@ pub(super) fn session_rail_lists_for_roots<'a>(
     project_filter: Option<&Path>,
     manual_order: &[i64],
 ) -> SessionRailLists {
-    build_session_rail_lists(roots, drafts, project_filter, manual_order, true, |_| {})
+    build_session_rail_lists(
+        roots,
+        drafts,
+        |p| project_filter.is_none_or(|f| f == p),
+        manual_order,
+        true,
+        |_| {},
+    )
 }
 
 pub(super) fn active_session_rail_lists_for_roots<'a>(
     roots: impl IntoIterator<Item = &'a SessionSummary>,
     drafts: &[DraftSession],
-    project_filter: Option<&Path>,
+    project_filter: impl Fn(&Path) -> bool,
     manual_order: &[i64],
     present_draft: impl Fn(&mut DraftSession),
 ) -> SessionRailLists {
@@ -109,7 +116,7 @@ pub(super) fn active_session_rail_lists_for_roots<'a>(
 pub(super) fn archived_session_rows_for_roots<'a>(
     roots: impl IntoIterator<Item = &'a SessionSummary>,
     drafts: &[DraftSession],
-    project_filter: Option<&Path>,
+    project_filter: impl Fn(&Path) -> bool,
 ) -> Vec<ActiveSessionItem> {
     build_session_rail_lists(
         roots.into_iter().filter(|row| row.archived),
@@ -125,7 +132,7 @@ pub(super) fn archived_session_rows_for_roots<'a>(
 fn build_session_rail_lists<'a, 'd>(
     roots: impl IntoIterator<Item = &'a SessionSummary>,
     drafts: impl IntoIterator<Item = &'d DraftSession>,
-    project_filter: Option<&Path>,
+    project_filter: impl Fn(&Path) -> bool,
     manual_order: &[i64],
     include_archived: bool,
     present_draft: impl Fn(&mut DraftSession),
@@ -138,7 +145,7 @@ fn build_session_rail_lists<'a, 'd>(
     let mut shadowed = HashSet::new();
     for draft in drafts
         .into_iter()
-        .filter(|draft| project_filter.is_none_or(|filter| filter == draft.project))
+        .filter(|draft| project_filter(&draft.project))
     {
         if draft.archived {
             archived_count += 1;
@@ -157,7 +164,7 @@ fn build_session_rail_lists<'a, 'd>(
 
     for session in roots
         .into_iter()
-        .filter(|session| project_filter.is_none_or(|filter| filter == session.project))
+        .filter(|session| project_filter(&session.project))
     {
         let (items, kind) = if session.archived {
             if shadowed.contains(&session.app_session_id) {

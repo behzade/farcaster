@@ -208,7 +208,12 @@ fn folder_drop_accepts_session_across_header_width(cx: &mut gpui::TestAppContext
 fn project_groups_include_filed_chats_and_preserve_membership() {
     let mut folders = SessionFolders::default();
     folders.create("Later".into(), Some(3));
-    let rows = project_group_rows(vec![draft(3), draft(2), draft(1)], &Default::default(), &[]);
+    let rows = project_group_rows(
+        vec![draft(3), draft(2), draft(1)],
+        &Default::default(),
+        &[],
+        &Default::default(),
+    );
     assert!(
         matches!(&rows[0], FolderRow::Project { path, .. } if path == std::path::Path::new("/project"))
     );
@@ -220,6 +225,25 @@ fn project_groups_include_filed_chats_and_preserve_membership() {
     let flat = folder_rows(vec![draft(3), draft(2)], &folders);
     assert!(matches!(&flat[0], FolderRow::Session(item) if item.app_session_id() == 2));
     assert_eq!(folders.folder_for(3), Some(1));
+}
+
+#[test]
+fn project_group_collects_worktrees_without_changing_session_targets() {
+    let source = PathBuf::from("/project");
+    let linked = PathBuf::from("/elsewhere/worktree");
+    let mut second = draft(2);
+    if let ActiveSessionItem::Draft(d) = &mut second {
+        d.project = linked.clone();
+    }
+    let rows = project_group_rows(
+        vec![second, draft(1)],
+        &Default::default(),
+        &[],
+        &[(linked.clone(), source.clone())].into(),
+    );
+    assert!(matches!(&rows[0],FolderRow::Project{path,count:2,..} if path==&source));
+    assert!(matches!(&rows[1],FolderRow::Session(item) if item.project()==linked));
+    assert_eq!(rows.len(), 3);
 }
 
 #[gpui::test]
