@@ -84,12 +84,27 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let checkout = self.project.catalog.rows.iter().find_map(|row| {
+            let checkout = row.local_checkout()?;
+            checkout
+                .paths
+                .iter()
+                .any(|path| Path::new(path) == project)
+                .then(|| checkout.clone())
+        });
         let members = self
             .project
             .registered
             .iter()
             .filter(|candidate| {
-                candidate.as_path() == project || self.project.default_for(candidate) == project
+                candidate.as_path() == project
+                    || self.project.default_for(candidate) == project
+                    || checkout.as_ref().is_some_and(|checkout| {
+                        checkout
+                            .paths
+                            .iter()
+                            .any(|path| Path::new(path) == *candidate)
+                    })
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -104,6 +119,15 @@ impl FarcasterApp {
         }
         if !removed {
             return;
+        }
+        let catalog = &mut self.project.catalog;
+        // A pending refresh may still contain the paths just removed.
+        catalog.loading = None;
+        if let Some(checkout) = checkout
+            && let Some(local) = &mut catalog.local
+        {
+            local.projects.retain(|project| project.uid != checkout.uid);
+            catalog.rebuild_rows();
         }
         self.save_project_registry();
         self.warm_repository_observations(cx);
@@ -155,11 +179,11 @@ impl FarcasterApp {
         self.remember_session_selection();
     }
 
-    pub(in crate::app) fn save_project_directory_choice(
+    pub(in crate::app) fn save_project_directory_mode(
         &mut self,
         uid: [u8; 16],
         path: PathBuf,
-        mode: Option<bool>,
+        new_directory: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -169,28 +193,18 @@ impl FarcasterApp {
         self.project.saving_location = true;
         let selected = self.project.path.clone();
         let draft = self.sessions.selected_draft.clone();
-        let relocate = mode.is_some()
-            || self
-                .project
-                .launch
-                .as_ref()
-                .is_some_and(|(l, _)| l.is_default);
         let task = cx.background_spawn(async move {
             let mut store = super::locations::open_store()?;
-            if let Some(enabled) = mode {
-                let current = store.project_location(&path)?;
-                if current.uid != uid {
-                    return Err("The project changed. Select it again.".to_string());
-                }
-                store.set_project_mode(
-                    uid,
-                    enabled,
-                    super::locations::revision(current.mode_revision),
-                )?;
-            } else {
-                store.set_default_directory(uid, &path)?;
+            let current = store.project_location(&path)?;
+            if current.uid != uid {
+                return Err("The project changed. Select it again.".to_string());
             }
-            Ok(path)
+            store.set_project_mode(
+                uid,
+                new_directory,
+                super::locations::revision(current.mode_revision),
+            )?;
+            Ok(current.default_path)
         });
         cx.spawn_in(window, async move |weak, cx| {
             let result = task.await;
@@ -198,13 +212,8 @@ impl FarcasterApp {
                 app.project.saving_location = false;
                 match result {
                     Ok(path) => {
-                        if mode.is_none() {
-                            app.project.defaults.clear();
-                            app.load_project_defaults(cx);
-                        }
                         if app.project.path == selected
                             && app.sessions.selected_draft == draft
-                            && relocate
                             && app.editable_draft_project().is_some()
                             && app.project.path != path
                         {

@@ -120,6 +120,9 @@ impl FarcasterApp {
             .when(self.overlays.view.project_trust, |root| {
                 root.child(dialogs::project_trust::render(self, entity.clone()))
             })
+            .when(self.overlays.view.projects, |root| {
+                root.child(dialogs::projects::render(self, entity.clone(), cx))
+            })
             .when(self.overlays.view.settings, |root| {
                 root.child(dialogs::settings::render(self, entity.clone(), cx))
             })

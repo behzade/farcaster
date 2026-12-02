@@ -125,6 +125,107 @@ fn open_session_project_leads_without_changing_the_remaining_order() {
 }
 
 #[gpui::test]
+fn new_session_uses_the_shared_project_id_and_current_machine_checkout(
+    cx: &mut gpui::TestAppContext,
+) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::new_session_uses_the_shared_project_id_and_current_machine_checkout"
+        ),
+        cx,
+        |cx, app, _, workspace| {
+            let root = workspace.canonicalize().unwrap();
+            let primary = root.join("first-checkout");
+            let second = root.join("second-checkout");
+            for path in [&primary, &second] {
+                std::fs::create_dir(path).unwrap();
+                for args in [
+                    &["init", "-q"][..],
+                    &["remote", "add", "origin", "https://example.org/shared.git"][..],
+                ] {
+                    assert!(
+                        std::process::Command::new("git")
+                            .arg("-C")
+                            .arg(path)
+                            .args(args)
+                            .status()
+                            .unwrap()
+                            .success()
+                    );
+                }
+                crate::app::project::trust::apply(path, crate::projects::TrustChoice::TrustProject)
+                    .unwrap();
+            }
+            let mut store = crate::app::project::locations::open_store().unwrap();
+            let uid = store.project_location(&primary).unwrap().uid;
+            assert_eq!(store.project_location(&second).unwrap().uid, uid);
+            let scope = PickerScope::Projects(ProjectPickerIntent::NewSession);
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.add_project(primary.clone(), cx).unwrap();
+                    app.add_project(second.clone(), cx).unwrap();
+                    app.open_picker(scope.clone(), window, cx);
+                });
+            });
+            cx.run_until_parked();
+
+            let id = format!("project:{:032x}", u128::from_be_bytes(uid));
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    let (rows, commands) = app.picker_rows(scope);
+                    let shared: Vec<_> = rows.iter().filter(|row| row.label == "shared").collect();
+                    assert_eq!(shared.len(), 1);
+                    assert_eq!(shared[0].id, id);
+                    assert_eq!(shared[0].detail, None);
+                    assert_eq!(
+                        commands[&id],
+                        PickerCommand::NewSession {
+                            project: ProjectId(uid),
+                            folder: None,
+                        }
+                    );
+                    assert!(
+                        app.navigation
+                            .picker
+                            .as_ref()
+                            .unwrap()
+                            .commands
+                            .contains_key(&id)
+                    );
+
+                    // The picker was already open when this machine's default changed.
+                    store.set_default_directory(uid, &second).unwrap();
+                    app.execute_picker_row(&id, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| assert_eq!(app.read(cx).project.path, second));
+
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.remove_project_from_picker(&second, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                assert!(app.project.catalog.local_checkout(ProjectId(uid)).is_none());
+                assert!(
+                    !app.navigation
+                        .picker
+                        .as_ref()
+                        .unwrap()
+                        .commands
+                        .contains_key(&id)
+                );
+                assert!(primary.is_dir() && second.is_dir());
+            });
+        },
+    );
+}
+
+#[gpui::test]
 fn action_picker_routes_themes_and_models_without_losing_parent_context(
     cx: &mut gpui::TestAppContext,
 ) {

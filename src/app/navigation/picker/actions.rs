@@ -169,6 +169,17 @@ impl FarcasterApp {
             .section("Appearance"),
             picker_row(
                 &mut commands,
+                "action:projects",
+                PickerCommand::OpenProjectsPanel,
+                AppIcon::Folder,
+                "Projects",
+                None,
+                None,
+                "checkouts worktrees repositories git",
+            )
+            .section("Projects"),
+            picker_row(
+                &mut commands,
                 "action:settings",
                 PickerCommand::OpenSettings,
                 AppIcon::GearSix,

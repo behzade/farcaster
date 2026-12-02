@@ -56,6 +56,7 @@ fn settings_dialog(
 ) -> AnyElement {
     let dismiss = entity.clone();
     let tab = app.settings.tab;
+    let scrolls_internally = terminal_sign_in;
     modal(
         "settings",
         "Settings",
@@ -160,10 +161,10 @@ fn settings_dialog(
                         .min_h_0()
                         .h(theme().size(520.0))
                         .flex_shrink_1()
-                        .when(terminal_sign_in, |body| {
+                        .when(scrolls_internally, |body| {
                             body.flex().flex_col().overflow_hidden()
                         })
-                        .when(!terminal_sign_in, |body| body.overflow_y_scroll())
+                        .when(!scrolls_internally, |body| body.overflow_y_scroll())
                         .p(crate::app::ui::grid::form_inset())
                         .child(content),
                 )
@@ -211,40 +212,6 @@ fn general(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>, cx: &gpui::App)
         .flex_col()
         .gap(theme().size(24.0))
         .child(editor_setting(app, entity.clone()))
-        .when_some(app.project.launch.as_ref(), |content, (location, dirs)| {
-            let items = dirs
-                .iter()
-                .map(|dir| {
-                    let selected = *dir == location.default_path;
-                    let path = dir.clone();
-                    let uid = location.uid;
-                    let entity = entity.clone();
-                    DropdownItem::new(path.display().to_string(), move |window, cx| {
-                        let _ = entity.update(cx, |app, cx| {
-                            app.save_project_directory_choice(uid, path.clone(), None, window, cx);
-                        });
-                    })
-                    .selected(selected)
-                })
-                .collect();
-            content.child(
-                setting_row("Default project directory", "On this machine").child(
-                    Dropdown::new(
-                        "default-project-directory",
-                        location.default_path.display().to_string(),
-                        items,
-                    )
-                    .auto_menu_width(),
-                ),
-            )
-        })
-        .child(
-            setting_row(
-                "New directory strategy",
-                "Start from the default directory’s current commit.",
-            )
-            .child("Git worktree"),
-        )
         .when_some(app.settings.editor_error.clone(), |content, error| {
             content.child(feedback(
                 "settings-editor-error",

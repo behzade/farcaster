@@ -474,6 +474,24 @@ impl StateStore {
         Ok(paths)
     }
 
+    pub fn available_default_directories(
+        &mut self,
+        location: &ProjectLocation,
+    ) -> Result<Vec<PathBuf>, String> {
+        let mut paths = self.available_project_directories(location)?;
+        let mut managed = self
+            .connection
+            .prepare("SELECT path FROM managed_worktrees")
+            .map_err(|error| error.to_string())?;
+        let managed = managed
+            .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        paths.retain(|path| !managed.iter().any(|worktree| path.starts_with(worktree)));
+        Ok(paths)
+    }
+
     pub fn project_directories(&self, uid: [u8; 16]) -> Result<Vec<PathBuf>, String> {
         let mut stmt=self.connection.prepare("SELECT p.path FROM projects p JOIN project_locations l ON l.location_id=p.id JOIN project_roots r ON r.path=l.root_path WHERE r.project_uid=?1 AND p.deleted_at IS NULL ORDER BY p.path").map_err(|e|e.to_string())?;
         stmt.query_map([uid], |r| r.get::<_, String>(0).map(PathBuf::from))

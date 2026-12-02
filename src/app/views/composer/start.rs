@@ -117,13 +117,7 @@ pub(super) fn directory_selector(
         items.push(
             DropdownItem::new(label, move |window, cx| {
                 let _ = entity.update(cx, |app, cx| {
-                    app.save_project_directory_choice(
-                        uid,
-                        default_path.clone(),
-                        Some(enabled),
-                        window,
-                        cx,
-                    );
+                    app.save_project_directory_mode(uid, default_path.clone(), enabled, window, cx);
                 });
             })
             .selected(!manual && enabled == location.new_directory),

@@ -71,7 +71,7 @@ impl SettingsTab {
 
 pub(in crate::app) struct SettingsState {
     pub(in crate::app) tab: SettingsTab,
-    pub(in crate::app) tab_focus: [FocusHandle; 5],
+    pub(in crate::app) tab_focus: [FocusHandle; SettingsTab::ALL.len()],
     pub(in crate::app) adding_harness_profile: bool,
     pub(in crate::app) harness_form_focus: FocusHandle,
     pub(in crate::app) theme_editor_focus: FocusHandle,

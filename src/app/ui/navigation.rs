@@ -227,6 +227,7 @@ impl FarcasterApp {
         cx.observe_window_activation(window, |this, window, cx| {
             this.workspace.voice.release_keys(window.modifiers());
             if window.is_window_active() {
+                this.refresh_project_panel(window, cx);
                 this.refresh_voice_availability(cx);
             } else {
                 this.cancel_voice(cx);
@@ -293,6 +294,7 @@ impl FarcasterApp {
             || self.overlays.view.run
             || self.overlays.view.keybindings
             || self.overlays.view.settings
+            || self.overlays.view.projects
         {
             self.close_sheet(window, cx);
         }

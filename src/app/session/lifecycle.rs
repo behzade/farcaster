@@ -893,6 +893,17 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.new_session_at_project(project, None, folder, window, cx);
+    }
+
+    pub(in crate::app) fn new_session_at_project(
+        &mut self,
+        project: PathBuf,
+        expected_project: Option<[u8; 16]>,
+        folder: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.begin_navigation_intent(cx);
         let cached = self
             .project
@@ -907,7 +918,7 @@ impl FarcasterApp {
                 }
             })
             .or_else(|| self.project.defaults.get(&project).cloned());
-        let expected = self.project.remote_ids.get(&project).copied();
+        let expected = expected_project.or_else(|| self.project.remote_ids.get(&project).copied());
         if let Some(path) = cached.filter(|p| expected.is_none() && p.is_dir()) {
             self.start_session_at_directory(path, folder, window, cx);
             return;

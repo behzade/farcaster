@@ -6,6 +6,7 @@ pub(super) mod jj_init_confirmation;
 pub(super) mod model_access_confirmation;
 pub(super) mod move_confirmation;
 pub(super) mod project_trust;
+pub(super) mod projects;
 pub(super) mod quit_confirmation;
 pub(super) mod repository_edit;
 pub(in crate::app) mod send_to_chat;

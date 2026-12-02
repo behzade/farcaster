@@ -20,6 +20,7 @@ enum AppSheet {
     WorkerNotices,
     Keybindings,
     Settings,
+    Projects,
     ProjectTrust,
 }
 
@@ -30,6 +31,7 @@ struct SheetFlags {
     worker_notices: bool,
     keybindings: bool,
     settings: bool,
+    projects: bool,
     project_trust: bool,
 }
 
@@ -40,6 +42,7 @@ const fn sheet_flags(active: Option<AppSheet>) -> SheetFlags {
         worker_notices: matches!(active, Some(AppSheet::WorkerNotices)),
         keybindings: matches!(active, Some(AppSheet::Keybindings)),
         settings: matches!(active, Some(AppSheet::Settings)),
+        projects: matches!(active, Some(AppSheet::Projects)),
         project_trust: matches!(active, Some(AppSheet::ProjectTrust)),
     }
 }
@@ -51,6 +54,7 @@ impl SheetFlags {
             || self.worker_notices
             || self.keybindings
             || self.settings
+            || self.projects
             || self.project_trust
     }
 }
@@ -1006,6 +1010,15 @@ impl FarcasterApp {
         self.open_sheet(AppSheet::Keybindings, window, cx);
     }
 
+    pub(in crate::app) fn open_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.route_overlay_action(window, cx, Self::open_projects) {
+            return;
+        }
+        self.open_sheet(AppSheet::Projects, window, cx);
+        self.refresh_project_catalog(window, cx);
+        self.start_project_panel_refresh(window, cx);
+    }
+
     pub(in crate::app) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.route_overlay_action(window, cx, Self::open_settings) {
             return;
@@ -1246,6 +1259,7 @@ impl FarcasterApp {
             worker_notices: self.overlays.view.worker_notices,
             keybindings: self.overlays.view.keybindings,
             settings: self.overlays.view.settings,
+            projects: self.overlays.view.projects,
             project_trust: self.overlays.view.project_trust,
         }
     }
@@ -1259,6 +1273,7 @@ impl FarcasterApp {
         self.overlays.view.worker_notices = flags.worker_notices;
         self.overlays.view.keybindings = flags.keybindings;
         self.overlays.view.settings = flags.settings;
+        self.overlays.view.projects = flags.projects;
         self.overlays.view.project_trust = flags.project_trust;
     }
 
@@ -1407,6 +1422,7 @@ impl FarcasterApp {
             || self.overlays.view.run
             || self.overlays.view.keybindings
             || self.overlays.view.settings
+            || self.overlays.view.projects
             || self.overlays.view.worker_notices
         {
             self.close_sheet(window, cx);

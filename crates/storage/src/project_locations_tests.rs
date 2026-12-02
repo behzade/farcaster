@@ -456,6 +456,16 @@ fn missing_default_recovers_to_a_registered_clone_and_skips_managed_worktrees() 
     repository(&other);
     git(&other, &["remote", "add", "origin", origin]).unwrap();
     store.project_location(&other).unwrap();
+    assert!(
+        store
+            .available_project_directories(&record)
+            .unwrap()
+            .contains(&managed)
+    );
+    assert_eq!(
+        store.available_default_directories(&record).unwrap(),
+        [&other, &primary].map(PathBuf::from)
+    );
     fs::rename(&primary, root.join("moved")).unwrap();
     let recovered = store.project_location(&primary).unwrap();
     assert_eq!(recovered.default_path, other);

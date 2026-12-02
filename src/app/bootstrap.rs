@@ -213,6 +213,8 @@ impl FarcasterApp {
             }),
             runtime_generation: 0,
             project: project::ProjectState {
+                panel: project::ProjectPanel::new(window, cx),
+                catalog: Default::default(),
                 remote_ids: Default::default(),
                 defaults: Default::default(),
                 launch: None,

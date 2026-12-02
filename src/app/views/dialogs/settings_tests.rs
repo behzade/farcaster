@@ -22,6 +22,126 @@ fn press_enter(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn projects_panel_saves_the_chosen_projects_default_checkout(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::projects_panel_saves_the_chosen_projects_default_checkout"
+        ),
+        cx,
+        |cx, app, _, active| {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            let other = root.join("project");
+            let checkout = root.join("project-worktree");
+            std::fs::create_dir(&other).unwrap();
+            let git = |args: &[&str]| {
+                assert!(
+                    std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(&other)
+                        .args(args)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            };
+            git(&["init", "-q"]);
+            git(&[
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qm",
+                "base",
+                "--allow-empty",
+            ]);
+            git(&["worktree", "add", "-qd", checkout.to_str().unwrap()]);
+            for path in [&other, &checkout] {
+                crate::app::project::trust::apply(path, crate::projects::TrustChoice::TrustProject)
+                    .unwrap();
+            }
+
+            let draft = cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.add_project(other.clone(), cx).unwrap();
+                    app.open_projects(window, cx);
+                    app.sessions.selected_draft.clone()
+                })
+            });
+            cx.simulate_resize(size(px(960.0), px(820.0)));
+            draw(cx);
+            assert!(cx.debug_bounds("settings-tab-Projects").is_none());
+            assert!(cx.debug_bounds("projects-panel").is_some());
+            cx.run_until_parked();
+            draw(cx);
+            let checkout_button = |path: &std::path::Path| {
+                let mut store = crate::app::project::locations::open_store().unwrap();
+                let uid = store.project_location(path).unwrap().uid;
+                Box::leak(
+                    format!("project-panel-{:032x}", u128::from_be_bytes(uid)).into_boxed_str(),
+                ) as &str
+            };
+            assert_eq!(
+                cx.update(|_, cx| app.read(cx).project.catalog.rows.len()),
+                2
+            );
+            let active_dropdown = checkout_button(active);
+            let other_dropdown = checkout_button(&other);
+            assert!(cx.debug_bounds(active_dropdown).is_some());
+            assert!(cx.debug_bounds(other_dropdown).is_some());
+
+            click(cx, "project-panel-search");
+            cx.simulate_input("PrOjEcT");
+            draw(cx);
+            assert!(cx.debug_bounds(active_dropdown).is_none());
+            assert!(cx.debug_bounds(other_dropdown).is_some());
+            cx.update(|window, cx| {
+                let search = app.read(cx).project.panel.search.clone();
+                search.update(cx, |input, cx| {
+                    input.set_value(other.display().to_string(), window, cx);
+                });
+            });
+            draw(cx);
+            assert!(cx.debug_bounds(active_dropdown).is_none());
+            assert!(cx.debug_bounds(other_dropdown).is_some());
+
+            click(cx, other_dropdown);
+            click(cx, "project-other-checkout-actions");
+            cx.simulate_keystrokes("down down enter");
+            cx.run_until_parked();
+            draw(cx);
+            cx.update(|window, cx| {
+                let mut store = crate::app::project::locations::open_store().unwrap();
+                assert_eq!(
+                    store.project_location(&other).unwrap().default_path,
+                    checkout
+                );
+                assert_eq!(
+                    store.project_location(active).unwrap().default_path,
+                    active.canonicalize().unwrap()
+                );
+                app.update(cx, |app, cx| {
+                    assert_eq!(
+                        app.project.path.canonicalize().unwrap(),
+                        active.canonicalize().unwrap()
+                    );
+                    assert_eq!(app.sessions.selected_draft, draft);
+                    assert_eq!(app.project.default_for(&other), checkout);
+                    app.close_sheet(window, cx);
+                    app.new_session(other.clone(), window, cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| assert_eq!(app.read(cx).project.path, checkout));
+        },
+    );
+}
+
+#[gpui::test]
 fn settings_body_shrinks_and_scrolls_in_short_windows(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(
         concat!(
@@ -305,9 +425,9 @@ fn tabs_keep_worker_drafts_and_move_focus_to_visible_controls(cx: &mut gpui::Tes
             draw(cx);
             cx.update(|window, cx| {
                 assert!(
-                    app.read(cx).settings.tab_focus[1].is_focused(window),
-                    "Workers focused after Tab"
-                )
+                    app.read(cx).settings.tab_focus[SettingsTab::Workers as usize]
+                        .is_focused(window)
+                );
             });
             press_enter(cx);
             assert!(cx.debug_bounds("settings-workers").is_some());

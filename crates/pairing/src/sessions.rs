@@ -104,6 +104,51 @@ pub struct ProjectLocations {
 pub type Project = ProjectRecord<ProjectId>;
 pub type RemoteProject = ProjectRecord<MachineProjectId>;
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CheckoutCatalog {
+    pub machine_name: String,
+    pub projects: Vec<ProjectCheckouts>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectCheckouts {
+    pub uid: ProjectId,
+    pub name: String,
+    pub default_path: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectGitStatus {
+    pub observed_at: u64,
+    pub checkouts: Vec<CheckoutGitStatus>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CheckoutGitStatus {
+    pub path: String,
+    pub branch: Option<String>,
+    pub comparison: Option<CheckoutComparison>,
+    pub tracks_upstream: bool,
+    pub dirty: bool,
+    pub operation_in_progress: bool,
+    pub checked_at: Option<u64>,
+    pub fetch_failed: bool,
+    pub worktree_of: Option<String>,
+    #[serde(default)]
+    pub linked_worktree: bool,
+    pub managed_worktree: bool,
+    pub unavailable: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CheckoutComparison {
+    pub reference: String,
+    pub commit: String,
+    pub ahead: u64,
+    pub behind: u64,
+}
+
 pub const CHECKOUT_PAGE_SIZE: usize = 80;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -182,6 +227,10 @@ pub enum SessionRequest<I, P> {
         from: Option<I>,
     },
     Projects,
+    ProjectCheckouts,
+    ProjectGitStatus {
+        project: ProjectId,
+    },
     SetupChat {
         project: P,
         setup: ChatSetup,
@@ -320,6 +369,8 @@ impl RemoteRequest {
                 from: from.map(local).transpose()?,
             },
             Self::Projects => Request::Projects,
+            Self::ProjectCheckouts => Request::ProjectCheckouts,
+            Self::ProjectGitStatus { project } => Request::ProjectGitStatus { project },
             Self::NewProjectDraft { project } if project.machine == machine => {
                 Request::NewProjectDraft {
                     project: project.local,
@@ -719,6 +770,8 @@ pub enum SessionResponse<I, P> {
     Projects {
         projects: Vec<ProjectRecord<P>>,
     },
+    ProjectCheckouts(CheckoutCatalog),
+    ProjectGitStatus(ProjectGitStatus),
 
     Catalog {
         sessions: Vec<SessionRecord<I>>,
@@ -771,6 +824,8 @@ impl Response {
                     })
                     .collect(),
             },
+            Self::ProjectCheckouts(catalog) => RemoteResponse::ProjectCheckouts(catalog),
+            Self::ProjectGitStatus(status) => RemoteResponse::ProjectGitStatus(status),
             Self::Catalog {
                 sessions,
                 more,

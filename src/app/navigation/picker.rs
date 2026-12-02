@@ -1,4 +1,5 @@
 use crate::agents::Backend;
+use farcaster_pairing::sessions::ProjectId;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -95,10 +96,11 @@ enum PickerCommand {
     AddProject(Option<ProjectPickerIntent>),
     OpenWorkGraph,
     OpenSettings,
+    OpenProjectsPanel,
     OpenThemes,
     ImportSessions,
     NewSession {
-        project: PathBuf,
+        project: ProjectId,
         folder: Option<u64>,
     },
     ChangeDraftProject(PathBuf),
@@ -145,6 +147,30 @@ impl PickerState {
 }
 
 impl FarcasterApp {
+    pub(in crate::app) fn refresh_new_session_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = self.navigation.picker.as_ref() else {
+            return;
+        };
+        let PickerScope::Projects(
+            ProjectPickerIntent::NewSession | ProjectPickerIntent::NewSessionInFolder(_),
+        ) = &picker.scope
+        else {
+            return;
+        };
+        let (rows, commands) = self.picker_rows(picker.scope.clone());
+        let picker = self.navigation.picker.as_mut().expect("picker is open");
+        picker.commands = commands;
+        picker.list.update(cx, |list, cx| {
+            let selected = list.delegate_mut().replace_rows(rows);
+            list.set_selected_index(selected, window, cx);
+            cx.notify();
+        });
+    }
+
     pub(in crate::app) fn refresh_configuration_picker(&mut self, cx: &mut Context<Self>) {
         let Some(scope) = self
             .navigation
@@ -229,7 +255,8 @@ impl FarcasterApp {
             let sheet_open = self.overlays.view.sessions
                 || self.overlays.view.run
                 || self.overlays.view.keybindings
-                || self.overlays.view.settings;
+                || self.overlays.view.settings
+                || self.overlays.view.projects;
             self.navigation.picker_return_focus = if sheet_open {
                 self.overlays
                     .sheet_return_focus
@@ -246,9 +273,18 @@ impl FarcasterApp {
                 self.overlays.view.run = false;
                 self.overlays.view.keybindings = false;
                 self.overlays.view.settings = false;
+                self.overlays.view.projects = false;
                 self.overlays.view.pending_setup = false;
                 self.overlays.sheet_return_focus = None;
             }
+        }
+        if matches!(
+            scope,
+            PickerScope::Projects(
+                ProjectPickerIntent::NewSession | ProjectPickerIntent::NewSessionInFolder(_)
+            )
+        ) {
+            self.refresh_project_catalog(window, cx);
         }
         let (rows, commands) = self.picker_rows(scope.clone());
         let active_profile_id = (scope == PickerScope::Harnesses)
@@ -569,6 +605,7 @@ impl FarcasterApp {
                 self.close_picker(window, cx);
                 self.open_workgraph_surface(window, cx);
             }
+            PickerCommand::OpenProjectsPanel => self.open_projects(window, cx),
             PickerCommand::OpenSettings | PickerCommand::OpenThemes => {
                 self.close_picker(window, cx);
                 if command == PickerCommand::OpenThemes {
@@ -582,8 +619,15 @@ impl FarcasterApp {
                 self.open_session_import(window, cx);
             }
             PickerCommand::NewSession { project, folder } => {
-                self.close_picker(window, cx);
-                self.new_session_with_folder(project, folder, window, cx);
+                if let Some(checkout) = self.project.catalog.local_checkout(project) {
+                    let path = std::iter::once(&checkout.default_path)
+                        .chain(&checkout.paths)
+                        .map(PathBuf::from)
+                        .find(|path| path.is_dir())
+                        .unwrap_or_else(|| PathBuf::from(&checkout.default_path));
+                    self.close_picker(window, cx);
+                    self.new_session_at_project(path, Some(project.0), folder, window, cx);
+                }
             }
             PickerCommand::ChangeDraftProject(project) => {
                 self.close_picker(window, cx);
@@ -605,6 +649,118 @@ impl FarcasterApp {
         }
     }
 
+    fn new_session_project_rows(
+        &self,
+        intent: ProjectPickerIntent,
+        commands: &mut HashMap<String, PickerCommand>,
+    ) -> Vec<PickerRow> {
+        let folder = match intent {
+            ProjectPickerIntent::NewSessionInFolder(folder) => Some(folder),
+            _ => None,
+        };
+        let catalog = &self.project.catalog;
+        let active = self
+            .snapshot
+            .selected_session
+            .is_some()
+            .then_some(self.project.path.as_path());
+        let order: HashMap<_, _> =
+            ordered_projects(&self.project_catalog_paths(), &self.sessions.all, active)
+                .into_iter()
+                .enumerate()
+                .map(|(index, path)| (path, index))
+                .collect();
+        let mut projects: Vec<_> = catalog.rows.iter().collect();
+        projects.sort_by_cached_key(|project| {
+            project
+                .local_checkout()
+                .map_or((true, usize::MAX), |checkout| {
+                    let rank = checkout
+                        .paths
+                        .iter()
+                        .filter_map(|path| order.get(std::path::Path::new(path)))
+                        .copied()
+                        .min()
+                        .unwrap_or(usize::MAX);
+                    (false, rank)
+                })
+        });
+        let mut rows = Vec::new();
+        if let Some(error) = &catalog.error {
+            rows.push(
+                PickerRow::new(
+                    "projects-error",
+                    AppIcon::WarningCircle,
+                    "Could not load projects",
+                    Some(error.clone()),
+                    None,
+                    "",
+                )
+                .disabled(true),
+            );
+        } else if projects.is_empty() && catalog.is_loading() {
+            rows.push(
+                PickerRow::new(
+                    "projects-loading",
+                    AppIcon::SpinnerGap,
+                    "Loading projects…",
+                    None,
+                    None,
+                    "",
+                )
+                .disabled(true),
+            );
+        }
+        for project in projects {
+            let uid = project.uid;
+            let id = format!("project:{:032x}", u128::from_be_bytes(uid.0));
+            let row = if let Some(checkout) = project.local_checkout() {
+                picker_row(
+                    commands,
+                    &id,
+                    PickerCommand::NewSession {
+                        project: uid,
+                        folder,
+                    },
+                    AppIcon::Folder,
+                    &project.name,
+                    None,
+                    None,
+                    "project",
+                )
+                .removable_project(PathBuf::from(&checkout.default_path))
+            } else {
+                let machines = project
+                    .machines
+                    .iter()
+                    .map(|machine| machine.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                PickerRow::new(
+                    id,
+                    AppIcon::Folder,
+                    &project.name,
+                    Some(machines),
+                    None,
+                    "project",
+                )
+                .disabled(true)
+            };
+            rows.push(row);
+        }
+        rows.push(picker_row(
+            commands,
+            "project:new",
+            PickerCommand::AddProject(Some(intent)),
+            AppIcon::FolderPlus,
+            "New project",
+            None,
+            None,
+            "add choose folder checkout",
+        ));
+        rows
+    }
+
     fn picker_rows(&self, scope: PickerScope) -> (Vec<PickerRow>, HashMap<String, PickerCommand>) {
         let mut commands = HashMap::new();
         let rows = match scope {
@@ -615,19 +771,15 @@ impl FarcasterApp {
             | PickerScope::Models(_)
             | PickerScope::Efforts(_)
             | PickerScope::ArchivedSessions => self.configuration_picker_rows(scope, &mut commands),
+            PickerScope::Projects(
+                intent @ (ProjectPickerIntent::NewSession
+                | ProjectPickerIntent::NewSessionInFolder(_)),
+            ) => self.new_session_project_rows(intent, &mut commands),
             PickerScope::Projects(intent) => {
-                let open_session_project = (matches!(
-                    intent,
-                    ProjectPickerIntent::NewSession | ProjectPickerIntent::NewSessionInFolder(_)
-                ) && self.snapshot.selected_session.is_some())
-                .then_some(self.project.path.as_path());
                 let mut seen = std::collections::HashSet::new();
                 let moving = matches!(intent, ProjectPickerIntent::MoveSession { .. });
-                let mut paths = ordered_projects(
-                    &self.project.registered,
-                    &self.sessions.all,
-                    open_session_project,
-                );
+                let mut paths =
+                    ordered_projects(&self.project.registered, &self.sessions.all, None);
                 if moving && let Some((_, dirs)) = &self.project.launch {
                     paths.extend(dirs.iter().filter(|p| p.is_dir()).cloned());
                 }
@@ -645,16 +797,8 @@ impl FarcasterApp {
                     .enumerate()
                     .map(|(index, project)| {
                         let command = match &intent {
-                            ProjectPickerIntent::NewSession => PickerCommand::NewSession {
-                                project: project.clone(),
-                                folder: None,
-                            },
-                            ProjectPickerIntent::NewSessionInFolder(folder) => {
-                                PickerCommand::NewSession {
-                                    project: project.clone(),
-                                    folder: Some(*folder),
-                                }
-                            }
+                            ProjectPickerIntent::NewSession
+                            | ProjectPickerIntent::NewSessionInFolder(_) => unreachable!(),
                             ProjectPickerIntent::ChangeDraft => {
                                 PickerCommand::ChangeDraftProject(project.clone())
                             }

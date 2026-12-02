@@ -1,0 +1,306 @@
+use super::*;
+use crate::app::mobile_sessions::{directory, machine_name, saved_machines};
+use farcaster_pairing::{
+    DeviceId, Error, Peer, load_or_create_identity,
+    sessions::{
+        CheckoutCatalog, Client, ProjectCheckouts, ProjectId, RemoteRequest, RemoteResponse,
+    },
+};
+
+#[derive(Default)]
+pub(in crate::app) struct ProjectCatalog {
+    pub(in crate::app) rows: Vec<CatalogProject>,
+    pub(in crate::app) loading: Option<Task<()>>,
+    pub(in crate::app) saving_defaults: HashMap<ProjectId, Task<()>>,
+    pub(in crate::app) error: Option<String>,
+    pub(super) local: Option<CheckoutCatalog>,
+    machines: Vec<MachineCatalog>,
+    refreshes: HashMap<DeviceId, Task<()>>,
+}
+
+struct MachineCatalog {
+    peer: Peer,
+    catalog: Option<CheckoutCatalog>,
+    online: bool,
+}
+
+pub(in crate::app) struct CatalogProject {
+    pub(in crate::app) uid: ProjectId,
+    pub(in crate::app) name: String,
+    pub(in crate::app) machines: Vec<ProjectMachineCheckouts>,
+}
+
+#[derive(Clone)]
+pub(in crate::app) struct ProjectMachineCheckouts {
+    pub(in crate::app) machine: Option<DeviceId>,
+    pub(in crate::app) name: String,
+    online: bool,
+    pub(in crate::app) checkouts: ProjectCheckouts,
+}
+
+impl ProjectMachineCheckouts {
+    pub(in crate::app) fn is_online(&self) -> bool {
+        self.online
+    }
+
+    pub(in crate::app) fn label(&self) -> String {
+        match (self.machine, self.online) {
+            (None, _) => format!("{} · This machine", self.name),
+            (_, false) => format!("{} · Last seen", self.name),
+            _ => self.name.clone(),
+        }
+    }
+}
+
+impl CatalogProject {
+    pub(in crate::app) fn local_checkout(&self) -> Option<&ProjectCheckouts> {
+        self.machines
+            .iter()
+            .find(|machine| machine.machine.is_none())
+            .map(|machine| &machine.checkouts)
+    }
+
+    pub(in crate::app) fn matches(&self, query: &str) -> bool {
+        self.name.to_lowercase().contains(query)
+            || self.machines.iter().any(|machine| {
+                machine.name.to_lowercase().contains(query)
+                    || machine
+                        .checkouts
+                        .paths
+                        .iter()
+                        .any(|path| path.to_lowercase().contains(query))
+            })
+    }
+}
+
+impl ProjectCatalog {
+    pub(super) fn rebuild_rows(&mut self) {
+        let mut rows = HashMap::<_, CatalogProject>::new();
+        let local = self.local.iter().map(|catalog| (None, true, catalog));
+        let remote = self.machines.iter().filter_map(|machine| {
+            Some((
+                Some(machine.peer.id()),
+                machine.online,
+                machine.catalog.as_ref()?,
+            ))
+        });
+        for (machine, online, catalog) in local.chain(remote) {
+            for checkouts in &catalog.projects {
+                let row = rows.entry(checkouts.uid).or_insert_with(|| CatalogProject {
+                    uid: checkouts.uid,
+                    name: checkouts.name.clone(),
+                    machines: Vec::new(),
+                });
+                row.machines.push(ProjectMachineCheckouts {
+                    machine,
+                    name: catalog.machine_name.clone(),
+                    online,
+                    checkouts: checkouts.clone(),
+                });
+            }
+        }
+        self.rows = rows.into_values().collect();
+        self.rows
+            .sort_by_cached_key(|row| (row.name.to_lowercase(), row.uid.0));
+    }
+
+    pub(in crate::app) fn is_loading(&self) -> bool {
+        self.loading.is_some() || !self.refreshes.is_empty()
+    }
+
+    pub(super) fn peer(&self, id: DeviceId) -> Option<Peer> {
+        self.machines
+            .iter()
+            .find(|machine| machine.peer.id() == id)
+            .map(|machine| machine.peer.clone())
+    }
+
+    pub(in crate::app) fn local_checkout(&self, uid: ProjectId) -> Option<&ProjectCheckouts> {
+        self.rows
+            .iter()
+            .find(|row| row.uid == uid)?
+            .local_checkout()
+    }
+
+    pub(in crate::app) fn unavailable_machines(&self) -> Vec<String> {
+        self.machines
+            .iter()
+            .filter(|machine| !machine.online && !self.refreshes.contains_key(&machine.peer.id()))
+            .map(|machine| {
+                machine.catalog.as_ref().map_or_else(
+                    || machine.peer.address().ip().to_string(),
+                    |catalog| catalog.machine_name.clone(),
+                )
+            })
+            .collect()
+    }
+}
+
+pub(in crate::app) fn checkout_catalog(paths: Vec<PathBuf>) -> Result<CheckoutCatalog, String> {
+    let mut store = locations::open_store()?;
+    let paths: Vec<_> = paths
+        .into_iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|path| path.is_dir())
+        .collect();
+    for path in &paths {
+        store.project_location(path)?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut projects = Vec::new();
+    for path in paths {
+        let Some(location) = store.known_project_location(&path)? else {
+            continue;
+        };
+        if !seen.insert(location.uid) {
+            continue;
+        }
+        let default_path = location.default_path.to_string_lossy().into_owned();
+        let mut paths: Vec<_> = store
+            .available_default_directories(&location)?
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        if !paths.contains(&default_path) {
+            paths.push(default_path.clone());
+        }
+        projects.push(ProjectCheckouts {
+            uid: ProjectId(location.uid),
+            name: location.name,
+            default_path,
+            paths,
+        });
+    }
+    Ok(CheckoutCatalog {
+        machine_name: machine_name(),
+        projects,
+    })
+}
+
+fn cached_machines() -> Vec<MachineCatalog> {
+    let base = directory().ok();
+    saved_machines()
+        .into_iter()
+        .map(|peer| {
+            let catalog = base
+                .as_ref()
+                .and_then(|base| {
+                    std::fs::read(base.join(format!("checkouts-{}.json", peer.id()))).ok()
+                })
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            MachineCatalog {
+                peer,
+                catalog,
+                online: false,
+            }
+        })
+        .collect()
+}
+
+fn cache_machine(device: DeviceId, catalog: &CheckoutCatalog) -> Result<(), String> {
+    let base = directory().map_err(|error| error.to_string())?;
+    let mut file = tempfile::NamedTempFile::new_in(&base).map_err(|error| error.to_string())?;
+    serde_json::to_writer(&mut file, catalog).map_err(|error| error.to_string())?;
+    file.persist(base.join(format!("checkouts-{device}.json")))
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+async fn remote_checkout_catalog(peer: Peer) -> Result<CheckoutCatalog, Error> {
+    let key = load_or_create_identity(&directory()?.join("device.key"))?;
+    let client = Client::connect(key, &peer).await?;
+    match client.request(RemoteRequest::ProjectCheckouts).await? {
+        RemoteResponse::ProjectCheckouts(catalog) => Ok(catalog),
+        _ => Err(Error::Protocol),
+    }
+}
+
+impl FarcasterApp {
+    pub(in crate::app) fn project_catalog_paths(&self) -> Vec<PathBuf> {
+        let mut paths = self.project.registered.clone();
+        if !self.project.excluded.contains(&self.project.path) {
+            crate::projects::add_unique(&mut paths, self.project.path.clone());
+        }
+        paths
+    }
+
+    pub(in crate::app) fn refresh_project_catalog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let catalog = &mut self.project.catalog;
+        if catalog.loading.is_some() || !catalog.saving_defaults.is_empty() {
+            return;
+        }
+        catalog.refreshes.clear();
+        catalog.error = None;
+        let paths = self.project_catalog_paths();
+        let load = cx.background_spawn(async move { (checkout_catalog(paths), cached_machines()) });
+        self.project.catalog.loading = Some(cx.spawn_in(window, async move |weak, cx| {
+            let (local, machines) = load.await;
+            let _ = weak.update_in(cx, |app, window, cx| {
+                let catalog = &mut app.project.catalog;
+                catalog.loading = None;
+                match local {
+                    Ok(local) => catalog.local = Some(local),
+                    Err(error) => catalog.error = Some(error),
+                }
+                let peers: Vec<_> = machines
+                    .iter()
+                    .map(|machine| machine.peer.clone())
+                    .collect();
+                catalog.machines = machines;
+                catalog.rebuild_rows();
+                for peer in peers {
+                    let device = peer.id();
+                    catalog.refreshes.insert(
+                        device,
+                        cx.spawn_in(window, async move |weak, cx| {
+                            let result =
+                                farcaster_pairing::run(remote_checkout_catalog(peer)).await;
+                            let _ = weak.update_in(cx, |app, window, cx| {
+                                let catalog = &mut app.project.catalog;
+                                catalog.refreshes.remove(&device);
+                                if let Ok(feed) = result
+                                    && let Some(machine) =
+                                        catalog.machines.iter_mut().find(|m| m.peer.id() == device)
+                                {
+                                    if let Err(error) = cache_machine(device, &feed) {
+                                        zlog::warn!("Could not cache project checkouts: {error}");
+                                    }
+                                    machine.catalog = Some(feed);
+                                    machine.online = true;
+                                    catalog.rebuild_rows();
+                                    app.refresh_new_session_picker(window, cx);
+                                    app.refresh_project_panel(window, cx);
+                                }
+                                cx.notify();
+                            });
+                        }),
+                    );
+                }
+                app.refresh_new_session_picker(window, cx);
+                app.refresh_project_panel(window, cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(in crate::app) fn remove_project_catalog_machine(&mut self, device: DeviceId) {
+        self.project.panel.git.remove_machine(device);
+        let catalog = &mut self.project.catalog;
+        // A load started before forgetting this machine may still contain its route.
+        catalog.loading = None;
+        catalog.refreshes.remove(&device);
+        catalog
+            .machines
+            .retain(|machine| machine.peer.id() != device);
+        catalog.rebuild_rows();
+    }
+}
+
+#[cfg(test)]
+#[path = "catalog_tests.rs"]
+mod tests;

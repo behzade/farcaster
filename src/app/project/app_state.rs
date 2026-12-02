@@ -1,6 +1,8 @@
 use crate::app::*;
 
 pub(in crate::app) struct ProjectState {
+    pub(in crate::app) panel: super::panel::ProjectPanel,
+    pub(in crate::app) catalog: super::catalog::ProjectCatalog,
     pub(in crate::app) launch: Option<(crate::storage::ProjectLocation, Vec<PathBuf>)>,
     pub(in crate::app) launch_task: Option<Task<()>>,
     pub(in crate::app) loading_defaults: std::collections::BTreeSet<PathBuf>,

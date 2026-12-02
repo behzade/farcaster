@@ -607,6 +607,39 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                                 label: "Shared project".into(),
                             }],
                         },
+                        Request::ProjectCheckouts => Response::ProjectCheckouts(CheckoutCatalog {
+                            machine_name: title.into(),
+                            projects: vec![ProjectCheckouts {
+                                uid: ProjectId([23; 16]),
+                                name: "Shared project".into(),
+                                default_path: format!("/{title}/shared"),
+                                paths: vec![format!("/{title}/shared"), format!("/{title}/other")],
+                            }],
+                        }),
+                        Request::ProjectGitStatus { project } if project == ProjectId([23; 16]) => {
+                            Response::ProjectGitStatus(ProjectGitStatus {
+                                observed_at: 20,
+                                checkouts: vec![CheckoutGitStatus {
+                                    path: format!("/{title}/shared"),
+                                    branch: Some("main".into()),
+                                    comparison: Some(CheckoutComparison {
+                                        reference: "origin/main".into(),
+                                        commit: "a1b2c3d4".into(),
+                                        ahead: 0,
+                                        behind: 1,
+                                    }),
+                                    tracks_upstream: true,
+                                    dirty: false,
+                                    operation_in_progress: false,
+                                    checked_at: Some(19),
+                                    fetch_failed: false,
+                                    worktree_of: None,
+                                    linked_worktree: false,
+                                    managed_worktree: false,
+                                    unavailable: None,
+                                }],
+                            })
+                        }
                         Request::SetupChat {
                             project: PROJECT,
                             setup: ChatSetup::Harnesses,
@@ -685,6 +718,27 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
         );
         assert_eq!(projects[0].id.local, PROJECT);
         assert_eq!(projects[0].id.machine, machine);
+        let RemoteResponse::ProjectCheckouts(catalog) = client
+            .request(RemoteRequest::ProjectCheckouts)
+            .await
+            .unwrap()
+        else {
+            panic!("missing project checkouts");
+        };
+        assert_eq!(catalog.machine_name, title);
+        assert_eq!(catalog.projects[0].uid, ProjectId([23; 16]));
+        assert_eq!(catalog.projects[0].default_path, format!("/{title}/shared"));
+        let RemoteResponse::ProjectGitStatus(status) = client
+            .request(RemoteRequest::ProjectGitStatus {
+                project: catalog.projects[0].uid,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("missing Git status");
+        };
+        assert_eq!(status.checkouts[0].path, format!("/{title}/shared"));
+        assert_eq!(status.checkouts[0].comparison.as_ref().unwrap().behind, 1);
         clients.push((client, session.id, projects[0].id, prompts));
     }
     let keys = [clients[0].1, clients[1].1];

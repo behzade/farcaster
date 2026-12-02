@@ -17,8 +17,8 @@ use super::setting_row;
 use crate::app::{
     FarcasterApp,
     mobile_sessions::{
-        directory, forget_peer, lan_address, machine_name, peer_name, save_device_name, save_peer,
-        saved_peers,
+        directory, forget_machine, forget_peer, lan_address, machine_name, peer_name,
+        save_device_name, save_machine, save_peer, saved_machines, saved_peers,
     },
     ui::{
         primitives::ButtonPressExt as _,
@@ -45,6 +45,9 @@ enum Phase {
         directory: PathBuf,
     },
     Responding,
+    Joining,
+    ConfirmJoin(String),
+    Joined,
     Paired(Peer),
     Declined,
     Failed(String),
@@ -57,6 +60,7 @@ struct PairingUiState {
     copied: bool,
     copy_reset: Option<Task<()>>,
     peers: Vec<Peer>,
+    machines: Vec<Peer>,
     forget_error: Option<String>,
 }
 
@@ -149,6 +153,62 @@ impl PairingUiState {
         cx.notify();
     }
 
+    fn join(&mut self, uri: &str, cx: &mut Context<Self>) {
+        let invite = match Invite::from_uri(uri.trim()) {
+            Ok(invite) => invite,
+            Err(error) => {
+                self.phase = Phase::Failed(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        self.phase = Phase::Joining;
+        self.operation = Some(cx.spawn(async move |weak, cx| {
+            let result = async {
+                let (endpoint, pending) = farcaster_pairing::run(async move {
+                    let key = farcaster_pairing::load_or_create_identity(
+                        &directory()?.join("device.key"),
+                    )?;
+                    let endpoint = PairingEndpoint::bind_outbound(key).await?;
+                    let pending = endpoint.begin_pairing(&invite).await?;
+                    Ok((endpoint, pending))
+                })
+                .await?;
+                if weak
+                    .update(cx, |state, cx| {
+                        state.phase = Phase::ConfirmJoin(pending.code().to_owned());
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return Ok(None);
+                }
+                farcaster_pairing::run(async move {
+                    let result = pending.finish().await;
+                    drop(endpoint);
+                    result.map(Some)
+                })
+                .await
+            }
+            .await;
+            let _ = weak.update(cx, |state, cx| {
+                state.phase = match result {
+                    Ok(Some(peer)) => match save_machine(&peer) {
+                        Ok(()) => {
+                            state.machines = saved_machines();
+                            Phase::Joined
+                        }
+                        Err(error) => Phase::Failed(error.to_string()),
+                    },
+                    Ok(None) => return,
+                    Err(error) => Phase::Failed(error.to_string()),
+                };
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     fn copied(&mut self, cx: &mut Context<Self>) {
         self.copied = true;
         self.copy_reset = Some(cx.spawn(async move |weak, cx| {
@@ -179,6 +239,7 @@ impl RenderOnce for MobilePairingSection {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state("settings-mobile-pairing", cx, |_, _| PairingUiState {
             peers: saved_peers(),
+            machines: saved_machines(),
             ..Default::default()
         });
         let name_input = window.use_keyed_state("pairing-machine-name", cx, |window, cx| {
@@ -189,6 +250,8 @@ impl RenderOnce for MobilePairingSection {
         let model = state.read(cx);
         let expanded = !matches!(model.phase, Phase::Closed);
         let toggle_state = state.clone();
+        let invite_app = self.app.clone();
+        let join_state = state.clone();
 
         div()
             .debug_selector(|| "settings-mobile-pairing".into())
@@ -196,26 +259,36 @@ impl RenderOnce for MobilePairingSection {
             .flex_col()
             .gap(theme().space.sm)
             .child(
-                setting_row(
-                    "Device pairing",
-                    "Invite another Farcaster device on your local network.",
-                )
-                .child(
-                    pairing_button(
-                        "toggle-mobile-pairing-qr",
-                        if expanded { "Close" } else { "Pair device…" },
-                    )
-                    .on_press(true, move |_, cx| {
-                        let _ = self.app.update(cx, |app, cx| app.start_mobile_sessions(cx));
-                        toggle_state.update(cx, |state, cx| {
-                            if matches!(state.phase, Phase::Closed) {
-                                state.start(cx);
-                            } else {
-                                state.close(cx);
-                            }
-                        });
-                    }),
-                ),
+                setting_row("Device pairing", "Connect Farcaster devices on your local network.")
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(theme().space.sm)
+                            .child(
+                                pairing_button(
+                                    "toggle-mobile-pairing-qr",
+                                    if expanded { "Close" } else { "Pair device…" },
+                                )
+                                .on_press(true, move |_, cx| {
+                                    let _ = invite_app.update(cx, |app, cx| app.start_mobile_sessions(cx));
+                                    toggle_state.update(cx, |state, cx| {
+                                        if matches!(state.phase, Phase::Closed) {
+                                            state.start(cx);
+                                        } else {
+                                            state.close(cx);
+                                        }
+                                    });
+                                }),
+                            )
+                            .when(!expanded, |buttons| {
+                                buttons.child(pairing_button("join-machine", "Join from clipboard").on_press(true, move |_, cx| {
+                                    let uri = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+                                    join_state.update(cx, |state, cx| state.join(&uri, cx));
+                                }))
+                            }),
+                    ),
             )
             .child(
                 setting_row("Machine name", "Shown to paired devices in their session list.")
@@ -265,6 +338,26 @@ impl RenderOnce for MobilePairingSection {
                         cx.notify();
                     });
                 }))
+            }))
+            .children(model.machines.iter().map(|peer| {
+                let device = peer.id();
+                let entity = state.clone();
+                let app = self.app.clone();
+                setting_row(peer.address().ip().to_string(), "Linked project catalog")
+                    .id(format!("machine-{device}"))
+                    .child(pairing_button("forget-linked-machine", "Forget").on_press(true, move |_, cx| {
+                        entity.update(cx, |state, cx| {
+                            match forget_machine(device) {
+                                Ok(()) => {
+                                    state.machines.retain(|peer| peer.id() != device);
+                                    state.forget_error = None;
+                                    let _ = app.update(cx, |app, _| app.remove_project_catalog_machine(device));
+                                }
+                                Err(error) => state.forget_error = Some(error.to_string()),
+                            }
+                            cx.notify();
+                        });
+                    }))
             }))
             .children(model.forget_error.iter().map(|error| div().child(error.clone())))
     }
@@ -346,6 +439,23 @@ fn render_phase(state: &PairingUiState, entity: Entity<PairingUiState>) -> AnyEl
         }
         Phase::Responding => div()
             .child("Sending the pairing decision…")
+            .into_any_element(),
+        Phase::Joining => div().child("Connecting to the machine…").into_any_element(),
+        Phase::ConfirmJoin(code) => div()
+            .flex()
+            .flex_col()
+            .gap(theme().space.sm)
+            .child("Check that the other machine shows the same code, then approve there.")
+            .child(
+                div()
+                    .font_family(MONO_FONT_FAMILY)
+                    .text_size(theme().type_scale.display)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(code.clone()),
+            )
+            .into_any_element(),
+        Phase::Joined => div()
+            .child("Machine linked. Its checkouts are available in Projects.")
             .into_any_element(),
         Phase::Paired(peer) => {
             pairing_result(format!("Device paired · {}", peer.address()), entity)

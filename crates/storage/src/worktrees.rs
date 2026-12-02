@@ -105,6 +105,17 @@ fn read_worktree(conn: &Connection, key: &str) -> Result<Option<Worktree>, Strin
 }
 
 impl StateStore {
+    pub fn session_worktree_base(&self, path: &Path) -> Result<Option<String>, String> {
+        self.connection
+            .query_row(
+                "SELECT base FROM managed_worktrees WHERE path=?1 AND removed=0",
+                [path.to_string_lossy().as_ref()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())
+    }
+
     pub(super) fn retire_archived_worktrees(&self, ids: &[i64]) {
         let result = (|| {
             let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)

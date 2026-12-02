@@ -6,5 +6,6 @@ pub(crate) struct OverlayViewState {
     pub(crate) worker_notices: bool,
     pub(crate) keybindings: bool,
     pub(crate) settings: bool,
+    pub(crate) projects: bool,
     pub(crate) project_trust: bool,
 }

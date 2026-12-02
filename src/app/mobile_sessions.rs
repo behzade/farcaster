@@ -129,6 +129,11 @@ impl FarcasterApp {
                 );
                 Work::Projects(paths)
             }
+            Request::ProjectCheckouts => Work::ProjectCheckouts(self.project_catalog_paths()),
+            Request::ProjectGitStatus { project } => Work::ProjectGitStatus {
+                paths: self.project_catalog_paths(),
+                project,
+            },
             Request::SetupChat { project, setup } => self
                 .setup_mobile_chat(device, project, setup, cx)
                 .unwrap_or_else(|e| Work::Ready(Response::Rejected(e))),
@@ -821,14 +826,34 @@ pub(in crate::app) fn save_device_name(key: &str, name: &str) -> io::Result<()> 
 }
 
 pub(in crate::app) fn save_peer(directory: &Path, peer: &Peer) -> io::Result<()> {
+    save_route(directory, "peer", peer)
+}
+
+pub(in crate::app) fn save_machine(peer: &Peer) -> Result<(), Error> {
+    let mut address = peer.address();
+    address.set_port(link::SESSION_PORT);
+    let peer = Peer::new(peer.id(), address)?;
+    save_route(&directory()?, "machine", &peer)?;
+    Ok(())
+}
+
+fn save_route(directory: &Path, prefix: &str, peer: &Peer) -> io::Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     writeln!(file, "{}", peer.address())?;
     file.as_file().sync_all()?;
-    file.persist(directory.join(format!("peer-{}", peer.id())))?;
+    file.persist(directory.join(format!("{prefix}-{}", peer.id())))?;
     Ok(())
 }
 
 pub(in crate::app) fn saved_peers() -> Vec<Peer> {
+    saved_routes("peer-")
+}
+
+pub(in crate::app) fn saved_machines() -> Vec<Peer> {
+    saved_routes("machine-")
+}
+
+fn saved_routes(prefix: &str) -> Vec<Peer> {
     let Ok(base) = crate::app::paths::data_dir() else {
         return Vec::new();
     };
@@ -844,7 +869,7 @@ pub(in crate::app) fn saved_peers() -> Vec<Peer> {
             let id = entry
                 .file_name()
                 .to_str()?
-                .strip_prefix("peer-")?
+                .strip_prefix(prefix)?
                 .parse()
                 .ok()?;
             let address = fs::read_to_string(entry.path()).ok()?.trim().parse().ok()?;
@@ -856,8 +881,27 @@ pub(in crate::app) fn saved_peers() -> Vec<Peer> {
 }
 
 pub(in crate::app) fn forget_peer(device: DeviceId) -> io::Result<()> {
-    let target = directory()?.join(format!("peer-{device}"));
-    match fs::remove_file(target) {
+    remove_pairing_file(format!("peer-{device}"))
+}
+
+pub(in crate::app) fn forget_machine(device: DeviceId) -> io::Result<()> {
+    remove_pairing_file(format!("checkouts-{device}.json"))?;
+    remove_pairing_file(format!("machine-{device}"))?;
+    let prefix = format!("git-status-{device}-");
+    for entry in fs::read_dir(directory()?)?.filter_map(Result::ok) {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json"))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn remove_pairing_file(name: String) -> io::Result<()> {
+    match fs::remove_file(directory()?.join(name)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
@@ -1029,6 +1073,11 @@ enum Work {
     },
     Launch(async_channel::Receiver<Response>),
     Projects(Vec<PathBuf>),
+    ProjectCheckouts(Vec<PathBuf>),
+    ProjectGitStatus {
+        paths: Vec<PathBuf>,
+        project: link::ProjectId,
+    },
     Checkout {
         project: PathBuf,
         preference: crate::repository::BackendPreference,
@@ -1114,6 +1163,14 @@ impl Work {
                 }
             }
             Self::Projects(paths) => setup::projects(paths).unwrap_or_else(Response::Rejected),
+            Self::ProjectCheckouts(paths) => crate::app::project::checkout_catalog(paths)
+                .map(Response::ProjectCheckouts)
+                .unwrap_or_else(Response::Rejected),
+            Self::ProjectGitStatus { paths, project } => {
+                crate::app::project::git_status::paired_status(paths, project)
+                    .map(Response::ProjectGitStatus)
+                    .unwrap_or_else(Response::Rejected)
+            }
             Self::Ready(response) => response,
             Self::Controls(result, response) => match result.recv().await {
                 Ok(Ok(())) => response,
