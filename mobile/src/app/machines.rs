@@ -277,13 +277,11 @@ impl SessionScreen {
         groups
     }
 
-    pub(crate) fn load_more_sessions(&mut self, grouped: bool, cx: &mut Context<Self>) {
+    pub(crate) fn load_more_sessions(&mut self, cx: &mut Context<Self>) {
         if self.remote.more {
             self.refresh_catalog(true, cx);
         }
-        if !grouped {
-            self.refresh_machines(true, cx);
-        }
+        self.refresh_machines(true, cx);
     }
 
     pub(super) fn refresh_machines(&mut self, append: bool, cx: &mut Context<Self>) {

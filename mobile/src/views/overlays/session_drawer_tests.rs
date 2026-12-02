@@ -52,16 +52,13 @@ fn flat_drawer_interleaves_machines_while_grouped_drawer_keeps_projects_together
     assert_eq!(
         drawer_entries(&groups, true),
         [
-            Entry::Machine(0),
             Entry::Project(0, 0),
             Entry::Session(0, 0),
+            Entry::Session(1, 0),
             Entry::Session(0, 2),
             Entry::Project(0, 1),
             Entry::Session(0, 1),
             Entry::More,
-            Entry::Machine(1),
-            Entry::Project(1, 0),
-            Entry::Session(1, 0),
         ]
     );
 }

@@ -20,7 +20,6 @@ use crate::views::theme::MobileTheme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
-    Machine(usize),
     Project(usize, usize),
     Session(usize, usize),
     More,
@@ -55,29 +54,36 @@ fn drawer_entries(groups: &[MachineGroup], grouped: bool) -> Vec<Entry> {
     }
 
     let mut entries = Vec::new();
-    for (g, group) in groups.iter().enumerate() {
-        entries.push(Entry::Machine(g));
-        let mut by_project = HashMap::new();
-        let mut projects: Vec<Vec<usize>> = Vec::new();
-        for (i, session) in group.sessions.iter().enumerate() {
-            let index = *by_project
-                .entry(session.project.as_str())
-                .or_insert_with(|| {
-                    projects.push(Vec::new());
-                    projects.len() - 1
-                });
-            projects[index].push(i);
+    let mut by_project = HashMap::new();
+    let mut projects: Vec<Vec<(usize, usize)>> = Vec::new();
+    for entry in drawer_entries(groups, false) {
+        if let Entry::Session(g, i) = entry {
+            let session = &groups[g].sessions[i];
+            // Older hosts only send a display name. Scope such names to their host.
+            let key = (
+                session.project_uid,
+                session
+                    .project_uid
+                    .is_none()
+                    .then_some((g, session.project.as_str())),
+            );
+            let bucket = *by_project.entry(key).or_insert_with(|| {
+                projects.push(Vec::new());
+                projects.len() - 1
+            });
+            projects[bucket].push((g, i));
         }
-        for project in projects {
-            entries.push(Entry::Project(g, project[0]));
-            entries.extend(project.into_iter().map(|i| Entry::Session(g, i)));
-        }
-        if group.sessions.is_empty() {
-            entries.push(Entry::Empty);
-        }
-        if group.active && group.more {
-            entries.push(Entry::More);
-        }
+    }
+    for project in projects {
+        let (g, i) = project[0];
+        entries.push(Entry::Project(g, i));
+        entries.extend(project.into_iter().map(|(g, i)| Entry::Session(g, i)));
+    }
+    if entries.is_empty() && !groups.is_empty() {
+        entries.push(Entry::Empty);
+    }
+    if groups.iter().any(|g| g.more) {
+        entries.push(Entry::More);
     }
     entries
 }
@@ -372,39 +378,6 @@ pub(crate) fn render_session_drawer(
                             .map(|index| {
                                 let (group, session) = match entries[index] {
                                     Entry::Session(g, i) => (&groups[g], &groups[g].sessions[i]),
-                                    Entry::Machine(g) => {
-                                        let group = &groups[g];
-                                        let screen = screen.clone();
-                                        let key = group.key.clone();
-                                        return div()
-                                            .id(("drawer-machine", index))
-                                            .role(gpui::Role::Button)
-                                            .aria_label(format!("{}, {}", group.name, group.status))
-                                            .h(px(53.))
-                                            .px(px(12.))
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .truncate()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(group.name.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.))
-                                                    .text_color(colors.muted)
-                                                    .child(group.status),
-                                            )
-                                            .on_click(move |_, window, cx| {
-                                                let _ = screen.update(cx, |this, cx| {
-                                                    this.switch_machine(&key, window, cx)
-                                                });
-                                            })
-                                            .into_any_element();
-                                    }
                                     Entry::Project(g, i) => {
                                         let project = &groups[g].sessions[i].project;
                                         return div()
@@ -445,9 +418,7 @@ pub(crate) fn render_session_drawer(
                                                     .on_click(move |_, _, cx| {
                                                         let _ = load_more.update(cx, |this, cx| {
                                                             if this.machine_id() == owner {
-                                                                this.load_more_sessions(
-                                                                    grouped, cx,
-                                                                );
+                                                                this.load_more_sessions(cx);
                                                             }
                                                         });
                                                     }),
@@ -489,6 +460,14 @@ pub(crate) fn render_session_drawer(
                                         .items_center()
                                         .gap(px(10.))
                                         .child(title)
+                                        .child(
+                                            div()
+                                                .max_w(px(76.))
+                                                .truncate()
+                                                .text_size(px(11.))
+                                                .text_color(colors.subtle)
+                                                .child(group.name.clone()),
+                                        )
                                         .child(metadata)
                                 } else {
                                     let details = div()
