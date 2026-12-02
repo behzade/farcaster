@@ -503,14 +503,27 @@ impl StateStore {
         ids.sort_unstable();
         ids.dedup();
         super::workgraph_identity::delete(&transaction, &ids)?;
+        let mut checkouts = std::collections::BTreeSet::new();
         for id in ids {
+            let tree: Option<String> = transaction.query_row(
+                "SELECT w.path FROM sessions s JOIN projects p ON p.id=s.project_id JOIN managed_worktrees w
+                 ON p.path=w.path OR substr(p.path,1,length(w.path)+1)=w.path||'/' WHERE s.id=?1
+                 ORDER BY length(w.path) DESC LIMIT 1", [id], |r| r.get(0))
+                .optional().map_err(|error| error.to_string())?;
+            checkouts.extend(tree);
             transaction
                 .execute("DELETE FROM sessions WHERE id=?1", [id])
                 .map_err(|error| format!("delete saved state for session {id}: {error}"))?;
         }
         transaction
             .commit()
-            .map_err(|error| format!("commit session state deletion: {error}"))
+            .map_err(|error| format!("commit session state deletion: {error}"))?;
+        for path in checkouts {
+            if let Err(error) = self.release_unused_worktree(Path::new(&path)) {
+                log::warn!("Retained checkout after session deletion: {error}");
+            }
+        }
+        Ok(())
     }
 
     pub fn set_session_archived(&self, path: &Path, archived: bool) -> Result<(), String> {
@@ -617,7 +630,7 @@ impl StateStore {
             ids.push(id);
         }
         let mut rows = Vec::new();
-        for id in ids {
+        for &id in &ids {
             if let Some(target) = target {
                 let native_id: Option<String> = tx
                     .query_row("SELECT backend_id FROM sessions WHERE id=?1", [id], |row| {
@@ -636,6 +649,9 @@ impl StateStore {
         }
         tx.commit()
             .map_err(|error| format!("commit session archive intent: {error}"))?;
+        if archived {
+            self.retire_archived_worktrees(&ids);
+        }
         Ok(rows)
     }
 }

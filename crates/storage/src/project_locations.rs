@@ -1,0 +1,492 @@
+use super::*;
+use sha2::{Digest, Sha256};
+use std::process::Command;
+
+#[derive(Clone, Debug)]
+pub struct ProjectLocation {
+    pub uid: [u8; 16],
+    pub name: String,
+    pub default_path: PathBuf,
+    pub is_default: bool,
+    pub remote: bool,
+    pub new_directory: bool,
+    pub mode_revision: i64,
+}
+
+pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+        ])
+        .args(args)
+        .output()
+        .map_err(|e| format!("Run git: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    String::from_utf8(output.stdout)
+        .map(|s| s.trim_end_matches('\n').to_owned())
+        .map_err(|e| e.to_string())
+}
+
+fn remote_key(value: &str) -> Option<String> {
+    let scp = !value.contains("://");
+    let (url, relative) = if scp {
+        let (host, path) = value.split_once(':')?;
+        if host.contains('/') || host.is_empty() || path.contains('\\') {
+            return None;
+        }
+        (
+            url::Url::parse(&format!("ssh://{host}/{}", path.trim_start_matches('/'))).ok()?,
+            !path.starts_with('/'),
+        )
+    } else {
+        (url::Url::parse(value).ok()?, false)
+    };
+    if !matches!(url.scheme(), "ssh" | "git" | "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let port = url.port().filter(|p| !(url.scheme() == "ssh" && *p == 22));
+    let path = url
+        .path()
+        .trim_matches('/')
+        .strip_suffix(".git")
+        .unwrap_or(url.path().trim_matches('/'));
+    if path.is_empty() {
+        return None;
+    }
+    let host = port.map_or(host.clone(), |p| format!("{host}:{p}"));
+    // These services use a shared git account and the same repo namespace over HTTPS.
+    let hosted_ssh = matches!(host.as_str(), "github.com" | "gitlab.com" | "bitbucket.org")
+        && url.username() == "git";
+    if url.scheme() == "ssh" && !hosted_ssh {
+        let user = url.username();
+        let separator = if relative { ":" } else { "/" };
+        return Some(format!("ssh://{user}@{host}{separator}{path}"));
+    }
+    Some(format!("{host}/{path}"))
+}
+
+fn dir_remote_name(remote: &str) -> Option<String> {
+    let path = remote.trim_end_matches('/').rsplit(['/', ':']).next()?;
+    Some(path.strip_suffix(".git").unwrap_or(path).to_owned())
+}
+
+fn remote_identity(dir: &Path) -> Option<([u8; 16], String)> {
+    let remote = git(dir, &["remote", "get-url", "origin"])
+        .or_else(|_| {
+            let names = git(dir, &["remote"])?;
+            if names.lines().count() == 1 {
+                git(dir, &["remote", "get-url", &names])
+            } else {
+                Err("Ambiguous remote".into())
+            }
+        })
+        .ok()?;
+    let key = remote_key(&remote)?;
+    let hash = Sha256::digest(format!("farcaster/project/remote/v1\0{key}").as_bytes());
+    Some((hash[..16].try_into().ok()?, dir_remote_name(&key)?))
+}
+
+fn location(row: &rusqlite::Row<'_>, path: &Path) -> rusqlite::Result<ProjectLocation> {
+    let default_path = PathBuf::from(row.get::<_, String>(2)?);
+    Ok(ProjectLocation {
+        is_default: path == default_path,
+        uid: row.get(0)?,
+        name: row.get(1)?,
+        default_path,
+        new_directory: row.get(3)?,
+        mode_revision: row.get(4)?,
+        remote: row.get(5)?,
+    })
+}
+
+pub(super) fn repository_allowed(conn: &Connection, path: &Path) -> bool {
+    conn.path()
+        .map(Path::new)
+        .and_then(Path::parent)
+        .is_some_and(|parent| {
+            projects::repository_execution_allowed(&parent.join("project-trust.json"), path)
+                .unwrap_or(false)
+        })
+}
+
+fn repair_missing_default(
+    conn: &Connection,
+    path: &Path,
+    mut record: ProjectLocation,
+) -> Result<ProjectLocation, String> {
+    let belongs = |candidate: &Path| {
+        candidate.is_dir()
+            && (!record.remote
+                || candidate == path
+                || !repository_allowed(conn, candidate)
+                || remote_identity(candidate).is_some_and(|(uid, _)| uid == record.uid))
+    };
+    if belongs(&record.default_path) {
+        return Ok(record);
+    }
+    let mut candidates = conn.prepare(
+        "SELECT p.path FROM projects p JOIN project_locations l ON l.location_id=p.id
+         JOIN project_roots r ON r.path=l.root_path WHERE r.project_uid=?1 AND p.deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM managed_worktrees w WHERE p.path=w.path OR substr(p.path,1,length(w.path)+1)=w.path||'/')
+         ORDER BY p.id"
+    ).map_err(|e|e.to_string())?;
+    for candidate in candidates
+        .query_map([record.uid], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+    {
+        let candidate = PathBuf::from(candidate.map_err(|e| e.to_string())?);
+        if belongs(&candidate) {
+            conn.execute(
+                "UPDATE project_identities SET default_path=?2 WHERE uid=?1",
+                params![record.uid, candidate.to_string_lossy()],
+            )
+            .map_err(|e| e.to_string())?;
+            record.is_default = candidate == path;
+            record.default_path = candidate;
+            break;
+        }
+    }
+    Ok(record)
+}
+
+fn reconcile_project_identity(
+    tx: &Transaction<'_>,
+    old: [u8; 16],
+    uid: [u8; 16],
+    preserve_default: bool,
+) -> Result<(), String> {
+    let (provisional,remaining):(bool,bool)=tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_identity_aliases WHERE previous_uid=?1 AND project_uid=?1),
+                EXISTS(SELECT 1 FROM project_roots WHERE project_uid=?1)",[old],|r|Ok((r.get(0)?,r.get(1)?))
+    ).map_err(|e|e.to_string())?;
+    if remaining {
+        tx.execute("UPDATE project_identities SET default_path=COALESCE((
+            SELECT p.path FROM projects p JOIN project_locations l ON l.location_id=p.id JOIN project_roots r ON r.path=l.root_path
+            WHERE r.project_uid=?1 AND NOT EXISTS (SELECT 1 FROM managed_worktrees w WHERE p.path=w.path OR substr(p.path,1,length(w.path)+1)=w.path||'/')
+            ORDER BY p.deleted_at IS NOT NULL,p.id LIMIT 1
+        ),default_path) WHERE uid=?1 AND NOT EXISTS (SELECT 1 FROM projects p JOIN project_locations l ON l.location_id=p.id
+            JOIN project_roots r ON r.path=l.root_path WHERE r.project_uid=?1 AND p.path=default_path)",[old]).map_err(|e|e.to_string())?;
+        return Ok(());
+    }
+    if provisional {
+        tx.execute(
+            "UPDATE project_identities AS target SET (new_directory,mode_revision) =
+            (SELECT new_directory,mode_revision FROM project_identities WHERE uid=?2)
+            WHERE uid=?1 AND EXISTS (SELECT 1 FROM project_identities p WHERE p.uid=?2
+            AND (p.mode_revision,p.new_directory) > (target.mode_revision,target.new_directory))",
+            params![uid, old],
+        )
+        .map_err(|e| e.to_string())?;
+        if preserve_default {
+            tx.execute("UPDATE project_identities SET default_path=(SELECT default_path FROM project_identities WHERE uid=?2)
+                WHERE uid=?1 AND EXISTS(SELECT 1 FROM project_identities i JOIN projects p ON p.path=i.default_path
+                JOIN project_locations l ON l.location_id=p.id JOIN project_roots r ON r.path=l.root_path WHERE i.uid=?2 AND r.project_uid=?1)",
+                params![uid,old]).map_err(|e|e.to_string())?;
+        }
+        tx.execute(
+            "UPDATE project_identity_aliases SET project_uid=?1 WHERE project_uid=?2",
+            params![uid, old],
+        )
+        .map_err(|e| e.to_string())?;
+    } else {
+        tx.execute(
+            "DELETE FROM project_identity_aliases WHERE project_uid=?1",
+            [old],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    tx.execute("DELETE FROM project_identities WHERE uid=?1", [old])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+impl StateStore {
+    pub fn known_project_location(&self, path: &Path) -> Result<Option<ProjectLocation>, String> {
+        self.connection.query_row(
+            "SELECT i.uid,i.name,i.default_path,i.new_directory,i.mode_revision, NOT EXISTS(SELECT 1 FROM project_identity_aliases a WHERE a.previous_uid=i.uid AND a.project_uid=i.uid)
+             FROM projects p JOIN project_locations l ON l.location_id=p.id
+             JOIN project_roots r ON r.path=l.root_path JOIN project_identities i ON i.uid=r.project_uid
+             WHERE p.path=?1", [path.to_string_lossy().as_ref()], |row|location(row,path)
+        ).optional().map_err(|e| e.to_string())
+    }
+
+    pub fn project_location(&mut self, path: &Path) -> Result<ProjectLocation, String> {
+        let path = sessions::normalize_session_path(path);
+        let known = self.known_project_location(&path)?;
+        let exists = path.is_dir();
+        let allowed = exists && repository_allowed(&self.connection, &path);
+        if !allowed && let Some(known) = known.as_ref() {
+            if known.default_path.is_dir() {
+                return Ok(known.clone());
+            }
+            let tx = self
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            let current=tx.query_row("SELECT uid,name,default_path,new_directory,mode_revision,NOT EXISTS(SELECT 1 FROM project_identity_aliases WHERE previous_uid=?1 AND project_uid=?1) FROM project_identities WHERE uid=?1",[known.uid],|row|location(row,&path)).map_err(|e|e.to_string())?;
+            let record = repair_missing_default(&tx, &path, current)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            return Ok(record);
+        }
+        if !exists {
+            return Err(format!(
+                "Project directory is unavailable: {}",
+                path.display()
+            ));
+        }
+        let common = allowed
+            .then(|| {
+                git(
+                    &path,
+                    &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                )
+                .ok()
+            })
+            .flatten()
+            .map(PathBuf::from)
+            .and_then(|p| p.canonicalize().ok());
+        let root = common.as_deref().unwrap_or(&path);
+        let default_path = common
+            .as_ref()
+            .and_then(|_| git(&path, &["worktree", "list", "--porcelain", "-z"]).ok())
+            .and_then(|list| {
+                list.split('\0')
+                    .next()?
+                    .strip_prefix("worktree ")
+                    .map(PathBuf::from)
+            })
+            .filter(|p| p.is_dir() && p != root)
+            .unwrap_or_else(|| path.clone());
+        let candidate = common
+            .as_ref()
+            .filter(|_| repository_allowed(&self.connection, &default_path))
+            .and_then(|_| remote_identity(&default_path));
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let root = root.to_string_lossy();
+        let root_uid: Option<[u8; 16]> = tx
+            .query_row(
+                "SELECT project_uid FROM project_roots WHERE path=?1",
+                [root.as_ref()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let mut old_roots = Vec::new();
+        for member in [&default_path, &path] {
+            let prior:Option<(String,[u8;16])>=tx.query_row(
+                "SELECT r.path,r.project_uid FROM projects p JOIN project_locations l ON l.location_id=p.id
+                 JOIN project_roots r ON r.path=l.root_path WHERE p.path=?1",
+                 [member.to_string_lossy().as_ref()],|r|Ok((r.get(0)?,r.get(1)?))
+            ).optional().map_err(|e|e.to_string())?;
+            if let Some(prior) = prior
+                && !old_roots.contains(&prior)
+            {
+                old_roots.push(prior);
+            }
+        }
+        let mut previous = root_uid.or_else(|| old_roots.first().map(|(_, uid)| *uid));
+        if candidate.is_none()
+            && allowed
+            && repository_allowed(&tx, &default_path)
+            && let Some(id) = previous
+        {
+            let local: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM project_identity_aliases WHERE previous_uid=?1 AND project_uid=?1)",[id],|r|r.get(0)).map_err(|e|e.to_string())?;
+            if !local {
+                previous = None;
+            }
+        }
+        let new_local_identity = previous.is_none() && candidate.is_none();
+        let (uid, name) = match candidate {
+            Some(identity) => identity,
+            None => {
+                let uid = match previous {
+                    Some(uid) => uid,
+                    None => tx
+                        .query_row("SELECT randomblob(16)", [], |r| r.get(0))
+                        .map_err(|e| e.to_string())?,
+                };
+                (
+                    uid,
+                    default_path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                )
+            }
+        };
+        let inserted = tx
+            .execute(
+                "INSERT OR IGNORE INTO project_identities(uid,name,default_path) VALUES(?1,?2,?3)",
+                params![uid, name, default_path.to_string_lossy()],
+            )
+            .map_err(|e| e.to_string())?
+            > 0;
+        tx.execute("INSERT INTO project_roots VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET project_uid=excluded.project_uid WHERE project_uid!=excluded.project_uid",
+            params![root.as_ref(),uid]).map_err(|e|e.to_string())?;
+        for member in [&default_path, &path] {
+            let member_path = member.to_string_lossy();
+            if common.is_some() && root != member_path {
+                // Relink any paths recorded while this checkout was still a plain folder.
+                tx.execute(
+                    "UPDATE project_locations SET root_path=?1 WHERE root_path=?2",
+                    params![root.as_ref(), member_path.as_ref()],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            let id = ensure_project(&tx, member, u64_to_i64(now_ms()))?;
+            tx.execute("INSERT INTO project_locations VALUES(?1,?2) ON CONFLICT(location_id) DO UPDATE SET root_path=excluded.root_path WHERE root_path!=excluded.root_path",
+                params![id,root.as_ref()]).map_err(|e|e.to_string())?;
+        }
+        for (old_root, _) in &old_roots {
+            tx.execute("DELETE FROM project_roots WHERE path=?1 AND NOT EXISTS (SELECT 1 FROM project_locations WHERE root_path=?1)",
+                [old_root]).map_err(|e|e.to_string())?;
+        }
+        if new_local_identity {
+            tx.execute("INSERT INTO project_identity_aliases VALUES(?1,?1)", [uid])
+                .map_err(|e| e.to_string())?;
+        }
+        let previous_ids: std::collections::BTreeSet<_> = root_uid
+            .into_iter()
+            .chain(old_roots.into_iter().map(|(_, id)| id))
+            .filter(|id| *id != uid)
+            .collect();
+        for old in previous_ids {
+            reconcile_project_identity(
+                &tx,
+                old,
+                uid,
+                inserted
+                    && known.as_ref().is_none_or(|l| {
+                        l.uid != old || l.default_path != path || path == default_path
+                    }),
+            )?;
+        }
+        let record = tx.query_row("SELECT uid,name,default_path,new_directory,mode_revision,NOT EXISTS(SELECT 1 FROM project_identity_aliases WHERE previous_uid=?1 AND project_uid=?1) FROM project_identities WHERE uid=?1",[uid],|row|location(row,&path)).map_err(|e|e.to_string())?;
+        let record = repair_missing_default(&tx, &path, record)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(record)
+    }
+
+    pub fn previous_project_ids(&self, uid: [u8; 16]) -> Result<Vec<[u8; 16]>, String> {
+        let mut stmt = self
+            .connection
+            .prepare("SELECT previous_uid FROM project_identity_aliases WHERE project_uid=?1 AND previous_uid!=project_uid")
+            .map_err(|e| e.to_string())?;
+        stmt.query_map([uid], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn set_default_directory(&mut self, uid: [u8; 16], path: &Path) -> Result<(), String> {
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        if !path.is_dir() || self.project_location(&path)?.uid != uid {
+            return Err("Choose a directory from this project.".into());
+        }
+        let changed=self.connection.execute(
+            "UPDATE project_identities SET default_path=?2 WHERE uid=?1 AND NOT EXISTS
+             (SELECT 1 FROM managed_worktrees w WHERE ?2=w.path OR substr(?2,1,length(w.path)+1)=w.path||'/')",
+            params![uid,path.to_string_lossy()]
+        ).map_err(|e|e.to_string())?;
+        if changed == 0 {
+            return Err("A temporary Farcaster worktree cannot be the default.".into());
+        }
+        Ok(())
+    }
+
+    pub fn set_project_mode(
+        &self,
+        uid: [u8; 16],
+        new_directory: bool,
+        revision: i64,
+    ) -> Result<(), String> {
+        self.connection.execute("UPDATE project_identities SET new_directory=?2,mode_revision=?3 WHERE uid=?1 AND (mode_revision < ?3 OR (mode_revision=?3 AND new_directory < ?2))",
+            params![uid,new_directory,revision]).map(|_|()).map_err(|e|e.to_string())
+    }
+
+    pub fn available_project_directories(
+        &mut self,
+        location: &ProjectLocation,
+    ) -> Result<Vec<PathBuf>, String> {
+        let mut paths = self.project_directories(location.uid)?;
+        let mut roots = self
+            .connection
+            .prepare(
+                "SELECT l.root_path,p.path FROM project_locations l
+             JOIN project_roots r ON r.path=l.root_path JOIN projects p ON p.id=l.location_id
+             WHERE r.project_uid=?1 AND p.deleted_at IS NULL ORDER BY l.root_path,p.id",
+            )
+            .map_err(|error| error.to_string())?;
+        let roots = roots
+            .query_map([location.uid], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    PathBuf::from(row.get::<_, String>(1)?),
+                ))
+            })
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        let mut listed = HashSet::new();
+        for (root, checkout) in roots {
+            if !listed.contains(&root)
+                && checkout.is_dir()
+                && repository_allowed(&self.connection, &checkout)
+                && let Ok(list) = git(&checkout, &["worktree", "list", "--porcelain", "-z"])
+            {
+                listed.insert(root);
+                paths.extend(
+                    list.split('\0')
+                        .filter_map(|s| s.strip_prefix("worktree "))
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_dir()),
+                );
+            }
+        }
+        let mut excluded = self
+            .connection
+            .prepare("SELECT path FROM projects WHERE deleted_at IS NOT NULL")
+            .map_err(|error| error.to_string())?;
+        let excluded = excluded
+            .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<HashSet<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        paths.retain(|p| !excluded.contains(p));
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+
+    pub fn project_directories(&self, uid: [u8; 16]) -> Result<Vec<PathBuf>, String> {
+        let mut stmt=self.connection.prepare("SELECT p.path FROM projects p JOIN project_locations l ON l.location_id=p.id JOIN project_roots r ON r.path=l.root_path WHERE r.project_uid=?1 AND p.deleted_at IS NULL ORDER BY p.path").map_err(|e|e.to_string())?;
+        stmt.query_map([uid], |r| r.get::<_, String>(0).map(PathBuf::from))
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| match r {
+                Ok(p) if !p.is_dir() => None,
+                other => Some(other),
+            })
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+#[path = "project_locations_tests.rs"]
+mod tests;

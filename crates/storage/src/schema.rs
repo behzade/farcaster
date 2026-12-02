@@ -50,7 +50,7 @@ impl StateStore {
                     migrate_v14_to_v15(&migration)?;
                 }
                 Some(14) => migrate_v14_to_v15(&migration)?,
-                Some(15..=25 | 29) => {}
+                Some(15..=25 | 29..=31) => {}
                 Some(26..=27) => {
                     migration
                         .execute("DELETE FROM transcript_viewports", [])
@@ -78,6 +78,9 @@ impl StateStore {
             super::migrate_v22::migrate(&migration)?;
             migration.execute_batch("CREATE TABLE IF NOT EXISTS account_state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);")
                 .map_err(|e| format!("Create account state: {e}"))?;
+            migration
+                .execute_batch(include_str!("project_locations.sql"))
+                .map_err(|e| e.to_string())?;
             super::worker_status::migrate(&migration)?;
             migration
                 .execute_batch(include_str!("transcript_schema.sql"))

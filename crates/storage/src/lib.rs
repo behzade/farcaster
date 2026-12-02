@@ -47,8 +47,10 @@ mod migrate_v21;
 mod migrate_v22;
 #[cfg(test)]
 mod persistence_tests;
+mod project_locations;
 #[path = "projects.rs"]
 mod project_storage;
+pub use project_locations::ProjectLocation;
 mod prompts;
 mod relocation;
 mod reviews;
@@ -65,6 +67,7 @@ mod snapshot;
 mod traits;
 mod transcript;
 mod transcript_viewport;
+mod worktrees;
 pub use transcript_viewport::StoredViewport;
 mod worker_status;
 mod workgraph_identity;
@@ -83,7 +86,7 @@ pub use session_state::SessionStateChanges;
 pub use session_writer::SessionStateWriter;
 pub use snapshot::snapshot_database;
 
-const SCHEMA_VERSION: i64 = 30;
+const SCHEMA_VERSION: i64 = 32;
 const DATABASE_BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 const LEGACY_PI_GPUI_IMPORT_KEY: &str = "legacy_pi_gpui_state_imported";
 const REPOSITORY_BACKENDS: [&str; 3] = ["auto", "git", "jj"];

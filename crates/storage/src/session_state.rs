@@ -113,6 +113,9 @@ impl StateStore {
         let row = Self::read_cached_sessions(&tx, Some(app_session_id.get()))?.pop();
         tx.commit()
             .map_err(|error| format!("commit session archive intent: {error}"))?;
+        if archived {
+            self.retire_archived_worktrees(&[app_session_id.get()]);
+        }
         Ok(row)
     }
 
@@ -189,6 +192,9 @@ pub(super) fn apply_archive_intent(
         .map_err(|error| format!("apply session archive intent: {error}"))?;
     if updated == 0 {
         return Err("The chat is no longer available to archive".into());
+    }
+    if !archived {
+        super::worktrees::archive_worktree(tx, session_id, false)?;
     }
     tx.execute(
         "INSERT INTO session_events(session_id,seq,t,schema_version,body)
