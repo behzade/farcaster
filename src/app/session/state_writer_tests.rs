@@ -352,6 +352,7 @@ fn failed_composer_save_blocks_quit(cx: &mut gpui::TestAppContext) {
                         ));
                     app.sessions.selected_draft = None;
                     app.request_application_quit(window, cx);
+                    futures::executor::block_on(app.sessions.writer.flush()).unwrap();
                     assert!(futures::executor::block_on(app.composer.sessions.flush()).is_err());
                 });
             });

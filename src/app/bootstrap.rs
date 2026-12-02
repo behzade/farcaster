@@ -213,6 +213,14 @@ impl FarcasterApp {
             }),
             runtime_generation: 0,
             project: project::ProjectState {
+                remote_ids: Default::default(),
+                defaults: Default::default(),
+                launch: None,
+                launch_task: None,
+                loading_defaults: Default::default(),
+                saving_location: false,
+                preparing: None,
+                first_send: None,
                 path: project.clone(),
                 registered: persisted.projects.projects,
                 excluded: persisted.projects.excluded_projects,
@@ -452,6 +460,8 @@ impl FarcasterApp {
                 .map(|draft| draft.project.clone())
                 .collect::<Vec<_>>(),
         );
+        this.refresh_project_launch(cx);
+        this.load_project_defaults(cx);
         this.activate_theme(cx);
         this.initialize_chat_navigation(window, cx);
         this.refresh_voice_availability(cx);

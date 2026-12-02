@@ -101,3 +101,60 @@ pub(super) fn harness_selector(
         .auto_menu_width()
         .text_color(theme().colors.text)
 }
+
+pub(super) fn directory_selector(
+    project: &std::path::Path,
+    location: &crate::storage::ProjectLocation,
+    directories: &[std::path::PathBuf],
+    entity: WeakEntity<FarcasterApp>,
+) -> impl IntoElement {
+    let manual = !location.is_default;
+    let mut items = Vec::new();
+    for (enabled, label) in [(false, "Open in default"), (true, "Open in new directory")] {
+        let entity = entity.clone();
+        let default_path = location.default_path.clone();
+        let uid = location.uid;
+        items.push(
+            DropdownItem::new(label, move |window, cx| {
+                let _ = entity.update(cx, |app, cx| {
+                    app.save_project_directory_choice(
+                        uid,
+                        default_path.clone(),
+                        Some(enabled),
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .selected(!manual && enabled == location.new_directory),
+        );
+    }
+    for path in directories.iter().filter(|p| **p != location.default_path) {
+        let path = path.clone();
+        let entity = entity.clone();
+        let selected = path == project;
+        items.push(
+            DropdownItem::new(path.display().to_string(), move |window, cx| {
+                let _ = entity.update(cx, |app, cx| {
+                    app.change_draft_project(path.clone(), window, cx)
+                });
+            })
+            .selected(selected),
+        );
+    }
+    let label = if manual {
+        project
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    } else if location.new_directory {
+        "New directory".into()
+    } else {
+        "Default directory".into()
+    };
+    Dropdown::new("draft-directory", label, items)
+        .tone(ButtonTone::Quiet)
+        .anchor(gpui::Anchor::BottomLeft)
+        .auto_menu_width()
+}

@@ -168,16 +168,40 @@ impl FarcasterApp {
             return;
         }
         let backend = command_backend(&command).or(self.snapshot.harness);
+        let archived = self
+            .lifecycle
+            .requested_session_key
+            .as_ref()
+            .and_then(|key| self.sessions.all.by_key(key))
+            .is_some_and(|row| row.archived)
+            || self.sessions.selected_draft.as_ref().is_some_and(|id| {
+                self.sessions
+                    .drafts
+                    .iter()
+                    .any(|d| d.id == *id && d.archived)
+            });
         let project = project.to_owned();
         self.project.navigation_trust = Some(cx.spawn_in(window, async move |weak, cx| {
             let path = project.clone();
-            let check = cx
-                .background_spawn(async move { command_trust(&path, backend) })
+            let checked = cx
+                .background_spawn(async move {
+                    if archived || !path.is_dir() {
+                        crate::app::persistence::open()?.restore_archived_directory(&path)?;
+                    }
+                    Ok::<_, String>(command_trust(&path, backend))
+                })
                 .await;
             let _ = weak.update_in(cx, |app, window, cx| {
                 if app.project.path == project && app.lifecycle.awaiting_switch_route == sequence {
                     app.project.navigation_trust = None;
-                    app.finish_command_trust(project, command, check, window, cx);
+                    match checked {
+                        Ok(check) => app.finish_command_trust(project, command, check, window, cx),
+                        Err(error) => {
+                            app.restore_rejected_selection(window, cx);
+                            app.sessions.error = Some(error);
+                            app.notify_session_rail(cx);
+                        }
+                    }
                     app.notify_composer(cx);
                 }
             });
@@ -221,6 +245,12 @@ impl FarcasterApp {
         match applied {
             Ok(applied) => {
                 if backend.is_none() {
+                    if self.project.path == project {
+                        self.refresh_project_launch(cx);
+                        self.project.defaults.clear();
+                        self.load_project_defaults(cx);
+                        self.notify_composer(cx);
+                    }
                     if self.project.repository.project == project
                         || self.workspace_project() == project
                     {

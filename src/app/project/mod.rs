@@ -1,3 +1,4 @@
+pub(in crate::app) mod locations;
 use super::*;
 
 mod app_state;

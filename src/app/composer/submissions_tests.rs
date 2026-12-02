@@ -983,3 +983,136 @@ fn tab_prompts_when_idle_and_queues_a_follow_up_while_running() {
     assert_eq!(prompt_mode_for_follow_up(false), PromptMode::Normal);
     assert_eq!(prompt_mode_for_follow_up(true), PromptMode::FollowUp);
 }
+
+#[gpui::test]
+fn first_send_waits_for_the_managed_worktree_route(cx: &mut gpui::TestAppContext) {
+    use crate::agents::Backend;
+    crate::app::test_support::with_prepared_offline_app(
+        concat!(
+            module_path!(),
+            "::first_send_waits_for_the_managed_worktree_route"
+        ),
+        cx,
+        |path| {
+            for args in [
+                vec!["init", "-q"],
+                vec![
+                    "-c",
+                    "user.email=test@example.org",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "commit",
+                    "-qm",
+                    "base",
+                    "--allow-empty",
+                ],
+            ] {
+                assert!(
+                    std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(path)
+                        .args(args)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            crate::app::project::trust::apply(path, crate::projects::TrustChoice::TrustProject)
+                .unwrap();
+        },
+        |cx, app, runtime, project| {
+            let parent = crate::app::paths::data_dir().unwrap().join("worktrees");
+            let id = cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    let mut store = crate::app::persistence::open().unwrap();
+                    let location = store.project_location(project).unwrap();
+                    store.set_project_mode(location.uid, true, 1).unwrap();
+                    app.apply_project_launch(
+                        crate::app::project::locations::load(project).unwrap(),
+                    );
+                    assert!(!parent.exists());
+                    let id = app.sessions.selected_draft.clone().unwrap();
+                    app.sessions
+                        .drafts
+                        .iter_mut()
+                        .find(|d| d.id == id)
+                        .unwrap()
+                        .harness = Some(Backend::Codex);
+                    Arc::make_mut(&mut app.snapshot).harness = Some(Backend::Codex);
+                    app.composer
+                        .input
+                        .update(cx, |input, cx| input.set_value("hello", window, cx));
+                    while runtime.try_recv_command().is_some() {}
+                    let target = app.composer.sessions.current_buffer().to_owned();
+                    let paste = ComposerPaste {
+                        path: project.join("a.txt"),
+                        content: "attached".into(),
+                        line_count: 1,
+                    };
+                    app.composer.pastes.insert(target.clone(), vec![paste]);
+                    app.submit("hello".into(), PromptMode::Normal, window, cx);
+                    app.composer.pastes.remove(&target);
+                    id
+                })
+            });
+            cx.run_until_parked();
+            assert!(
+                std::fs::read_dir(&parent)
+                    .unwrap()
+                    .all(|entry| entry.unwrap().file_name() == ".locks")
+            );
+            assert!(
+                !std::iter::from_fn(|| runtime.try_recv_command())
+                    .any(|command| matches!(command, RuntimeCommand::Prompt { .. }))
+            );
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.composer
+                        .input
+                        .update(cx, |input, cx| input.set_value("hello", window, cx));
+                    app.submit("hello".into(), PromptMode::Normal, window, cx);
+                })
+            });
+            cx.run_until_parked();
+            let (request, checkout) = std::iter::from_fn(|| runtime.try_recv_command())
+                .find_map(|command| match command {
+                    RuntimeCommand::NewSession {
+                        request, project, ..
+                    } => Some((request, project)),
+                    RuntimeCommand::Prompt { .. } => {
+                        panic!("sent before the new checkout was ready")
+                    }
+                    _ => None,
+                })
+                .expect("switch runtime to the managed worktree");
+            assert!(checkout.starts_with(parent.canonicalize().unwrap()));
+            assert_ne!(checkout, project);
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    assert_eq!(app.sessions.selected_draft.as_ref(), Some(&id));
+                    assert_eq!(app.lifecycle.awaiting_switch_route, request);
+                    app.resolve_pending_submission(window, cx);
+                    assert!(app.project.first_send.is_some());
+                    app.lifecycle.awaiting_switch_route = None;
+                    Arc::make_mut(&mut app.snapshot).project = checkout.clone();
+                    app.resolve_pending_submission(window, cx);
+                    assert!(app.project.first_send.is_none());
+                })
+            });
+            let prompts = std::iter::from_fn(|| runtime.try_recv_command())
+                .filter_map(|command| match command {
+                    RuntimeCommand::Prompt {
+                        target, message, ..
+                    } => Some((target, message)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                prompts,
+                vec![(crate::sessions::draft_target(&id), "hello".into())]
+            );
+        },
+    );
+}

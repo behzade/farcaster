@@ -621,49 +621,63 @@ impl FarcasterApp {
                     ProjectPickerIntent::NewSession | ProjectPickerIntent::NewSessionInFolder(_)
                 ) && self.snapshot.selected_session.is_some())
                 .then_some(self.project.path.as_path());
-                let mut rows = ordered_projects(
+                let mut seen = std::collections::HashSet::new();
+                let moving = matches!(intent, ProjectPickerIntent::MoveSession { .. });
+                let mut paths = ordered_projects(
                     &self.project.registered,
                     &self.sessions.all,
                     open_session_project,
-                )
-                .into_iter()
-                .filter(|project| project_is_available_for_intent(&intent, project))
-                .enumerate()
-                .map(|(index, project)| {
-                    let command = match &intent {
-                        ProjectPickerIntent::NewSession => PickerCommand::NewSession {
-                            project: project.clone(),
-                            folder: None,
-                        },
-                        ProjectPickerIntent::NewSessionInFolder(folder) => {
-                            PickerCommand::NewSession {
+                );
+                if moving && let Some((_, dirs)) = &self.project.launch {
+                    paths.extend(dirs.iter().filter(|p| p.is_dir()).cloned());
+                }
+                let mut rows = paths
+                    .into_iter()
+                    .map(|path| {
+                        if moving {
+                            path
+                        } else {
+                            self.project.default_for(&path).to_owned()
+                        }
+                    })
+                    .filter(|path| seen.insert(path.clone()))
+                    .filter(|project| project_is_available_for_intent(&intent, project))
+                    .enumerate()
+                    .map(|(index, project)| {
+                        let command = match &intent {
+                            ProjectPickerIntent::NewSession => PickerCommand::NewSession {
                                 project: project.clone(),
-                                folder: Some(*folder),
+                                folder: None,
+                            },
+                            ProjectPickerIntent::NewSessionInFolder(folder) => {
+                                PickerCommand::NewSession {
+                                    project: project.clone(),
+                                    folder: Some(*folder),
+                                }
                             }
-                        }
-                        ProjectPickerIntent::ChangeDraft => {
-                            PickerCommand::ChangeDraftProject(project.clone())
-                        }
-                        ProjectPickerIntent::MoveSession { path, .. } => {
-                            PickerCommand::MoveSession {
-                                path: path.clone(),
-                                project: project.clone(),
+                            ProjectPickerIntent::ChangeDraft => {
+                                PickerCommand::ChangeDraftProject(project.clone())
                             }
-                        }
-                    };
-                    picker_row(
-                        &mut commands,
-                        &format!("project:{index}"),
-                        command,
-                        AppIcon::Folder,
-                        &project_label(&project),
-                        Some(project.display().to_string()),
-                        None,
-                        "project folder checkout",
-                    )
-                    .removable_project(project)
-                })
-                .collect::<Vec<_>>();
+                            ProjectPickerIntent::MoveSession { path, .. } => {
+                                PickerCommand::MoveSession {
+                                    path: path.clone(),
+                                    project: project.clone(),
+                                }
+                            }
+                        };
+                        picker_row(
+                            &mut commands,
+                            &format!("project:{index}"),
+                            command,
+                            AppIcon::Folder,
+                            &project_label(&project),
+                            Some(project.display().to_string()),
+                            None,
+                            "project folder checkout",
+                        )
+                        .removable_project(project)
+                    })
+                    .collect::<Vec<_>>();
                 rows.push(picker_row(
                     &mut commands,
                     "project:new",

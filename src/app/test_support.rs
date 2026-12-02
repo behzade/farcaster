@@ -89,6 +89,7 @@ fn with_app(
     let window: AnyWindowHandle = window.into();
     let cx = VisualTestContext::from_window(window, cx).into_mut();
     let _updates = (workgraph_updates, worker_updates);
+    cx.run_until_parked();
     test(cx, &app, project.path());
 }
 

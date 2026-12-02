@@ -896,6 +896,84 @@ impl FarcasterApp {
         cx: &mut Context<Self>,
     ) {
         self.begin_navigation_intent(cx);
+        let cached = self
+            .project
+            .launch
+            .as_ref()
+            .filter(|_| project == self.project.path)
+            .map(|(l, _)| {
+                if l.is_default {
+                    project.clone()
+                } else {
+                    l.default_path.clone()
+                }
+            })
+            .or_else(|| self.project.defaults.get(&project).cloned());
+        let expected = self.project.remote_ids.get(&project).copied();
+        if let Some(path) = cached.filter(|p| expected.is_none() && p.is_dir()) {
+            self.start_session_at_directory(path, folder, window, cx);
+            return;
+        }
+        let intent = self.lifecycle.navigation_intent;
+        let task = cx.background_spawn(async move {
+            let (location, dirs) = crate::app::project::locations::load(&project)?;
+            if expected.is_some_and(|uid| uid != location.uid) {
+                return Err(
+                    "The repository at this directory changed. Select the project again.".into(),
+                );
+            }
+            if !location.default_path.is_dir() {
+                return Err(format!(
+                    "Project directory is unavailable: {}",
+                    location.default_path.display()
+                ));
+            }
+            Ok((
+                if location.is_default {
+                    project
+                } else {
+                    location.default_path.clone()
+                },
+                dirs,
+                location,
+            ))
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |app, window, cx| {
+                if app.lifecycle.navigation_intent != intent {
+                    return;
+                }
+                match result {
+                    Ok((path, dirs, location)) => {
+                        for dir in dirs {
+                            app.project
+                                .defaults
+                                .insert(dir, location.default_path.clone());
+                        }
+                        app.start_session_at_directory(path, folder, window, cx);
+                    }
+                    Err(error) => {
+                        app.project.defaults.clear();
+                        app.project.remote_ids.clear();
+                        app.load_project_defaults(cx);
+                        app.refresh_project_launch(cx);
+                        app.sessions.error = Some(error);
+                        app.notify_session_rail(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn start_session_at_directory(
+        &mut self,
+        project: PathBuf,
+        folder: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if folder.is_some_and(|id| {
             !self
                 .sessions

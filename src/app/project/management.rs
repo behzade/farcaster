@@ -84,15 +84,28 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !projects::remove(
-            &mut self.project.registered,
-            &mut self.project.excluded,
-            project,
-        ) {
+        let members = self
+            .project
+            .registered
+            .iter()
+            .filter(|candidate| {
+                candidate.as_path() == project || self.project.default_for(candidate) == project
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut removed = false;
+        for path in members {
+            removed |= projects::remove(
+                &mut self.project.registered,
+                &mut self.project.excluded,
+                &path,
+            );
+            self.forget_repository_project(&path);
+        }
+        if !removed {
             return;
         }
         self.save_project_registry();
-        self.forget_repository_project(project);
         self.warm_repository_observations(cx);
         let scope = self
             .navigation
@@ -126,7 +139,11 @@ impl FarcasterApp {
             self.composer.project_files_project = None;
             self.composer.project_files_loading = None;
         }
+        let changed = self.project.path != project;
         self.project.path = project.clone();
+        if changed || (self.project.launch.is_none() && self.project.launch_task.is_none()) {
+            self.refresh_project_launch(cx);
+        }
         if projects::select(
             &mut self.project.registered,
             &self.project.excluded,
@@ -136,6 +153,177 @@ impl FarcasterApp {
         }
         self.start_offscreen_observation_pass(cx);
         self.remember_session_selection();
+    }
+
+    pub(in crate::app) fn save_project_directory_choice(
+        &mut self,
+        uid: [u8; 16],
+        path: PathBuf,
+        mode: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.saving_location {
+            return;
+        }
+        self.project.saving_location = true;
+        let selected = self.project.path.clone();
+        let draft = self.sessions.selected_draft.clone();
+        let relocate = mode.is_some()
+            || self
+                .project
+                .launch
+                .as_ref()
+                .is_some_and(|(l, _)| l.is_default);
+        let task = cx.background_spawn(async move {
+            let mut store = super::locations::open_store()?;
+            if let Some(enabled) = mode {
+                let current = store.project_location(&path)?;
+                if current.uid != uid {
+                    return Err("The project changed. Select it again.".to_string());
+                }
+                store.set_project_mode(
+                    uid,
+                    enabled,
+                    super::locations::revision(current.mode_revision),
+                )?;
+            } else {
+                store.set_default_directory(uid, &path)?;
+            }
+            Ok(path)
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |app, window, cx| {
+                app.project.saving_location = false;
+                match result {
+                    Ok(path) => {
+                        if mode.is_none() {
+                            app.project.defaults.clear();
+                            app.load_project_defaults(cx);
+                        }
+                        if app.project.path == selected
+                            && app.sessions.selected_draft == draft
+                            && relocate
+                            && app.editable_draft_project().is_some()
+                            && app.project.path != path
+                        {
+                            app.change_draft_project(path, window, cx);
+                        }
+                        app.refresh_project_launch(cx);
+                    }
+                    Err(error) => app.sessions.error = Some(error),
+                }
+                app.notify_session_rail(cx);
+                app.notify_composer(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        self.notify_composer(cx);
+    }
+
+    pub(in crate::app) fn refresh_project_launch(&mut self, cx: &mut Context<Self>) {
+        self.project.launch = None;
+        let path = self.project.path.clone();
+        let task = cx.background_spawn(async move { super::locations::load(&path) });
+        self.project.launch_task = Some(cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |app, cx| {
+                app.project.launch_task = None;
+                match result {
+                    Ok(launch) => app.apply_project_launch(launch),
+                    Err(error) => app.sessions.error = Some(error),
+                }
+                app.invalidate_active_rail_rows(cx);
+                app.notify_session_rail(cx);
+                app.notify_composer(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(in crate::app) fn apply_project_launch(
+        &mut self,
+        launch: (crate::storage::ProjectLocation, Vec<PathBuf>),
+    ) {
+        self.project.launch_task = None;
+        let (location, directories) = &launch;
+        for path in directories
+            .iter()
+            .chain(std::iter::once(&self.project.path))
+        {
+            if location.remote {
+                self.project.remote_ids.insert(path.clone(), location.uid);
+            } else {
+                self.project.remote_ids.remove(path);
+            }
+            self.project
+                .defaults
+                .insert(path.clone(), location.default_path.clone());
+        }
+        self.project.launch = Some(launch);
+    }
+
+    pub(in crate::app) fn load_project_defaults(&mut self, cx: &mut Context<Self>) {
+        let paths = self
+            .project
+            .registered
+            .iter()
+            .chain(self.sessions.all.iter().map(|s| &s.project))
+            .chain(self.sessions.drafts.iter().map(|s| &s.project))
+            .filter(|p| {
+                !self.project.defaults.contains_key(*p)
+                    && !self.project.loading_defaults.contains(*p)
+            })
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        if paths.is_empty() {
+            return;
+        }
+        self.project.loading_defaults.extend(paths.iter().cloned());
+        let requested = paths.clone();
+        let task = cx.background_spawn(async move {
+            let mut store = super::locations::open_store()?;
+            Ok::<_, String>(
+                paths
+                    .into_iter()
+                    .filter_map(|path| {
+                        let location = store.project_location(&path).ok()?;
+                        Some((path, location))
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |app, cx| {
+                app.project
+                    .loading_defaults
+                    .retain(|p| !requested.contains(p));
+                if let Ok(rows) = result {
+                    for (path, location) in rows {
+                        if location.remote {
+                            app.project
+                                .remote_ids
+                                .entry(path.clone())
+                                .or_insert(location.uid);
+                            app.project
+                                .remote_ids
+                                .entry(location.default_path.clone())
+                                .or_insert(location.uid);
+                        }
+                        app.project
+                            .defaults
+                            .entry(path)
+                            .or_insert(location.default_path);
+                    }
+                    app.invalidate_active_rail_rows(cx);
+                    app.notify_session_rail(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub(in crate::app) fn request_composer_project_files(&mut self, cx: &mut Context<Self>) {

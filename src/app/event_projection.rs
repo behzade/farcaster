@@ -667,6 +667,7 @@ impl FarcasterApp {
                 .map(|session| session.project.clone())
                 .collect::<Vec<_>>(),
         );
+        self.load_project_defaults(cx);
         let catalog = &self.sessions.all;
         let mut changed_worker = |key: &crate::agent_activity::WorkerActivityKey| {
             if let Some(root) = catalog
@@ -805,8 +806,10 @@ impl FarcasterApp {
         }
         if selected_was_deleted && generation >= self.runtime_generation {
             let current_target = self.composer.sessions.current_buffer().to_owned();
+            let project = self.project.default_for(&self.project.path).to_owned();
+            self.select_project_for_navigation(project.clone(), cx);
             let draft = session::draft_store::new(
-                self.project.path.clone(),
+                project,
                 self.sessions.preferred_harness,
                 self.sessions.preferred_profile_id.clone(),
             );

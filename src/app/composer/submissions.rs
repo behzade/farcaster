@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use gpui::{Context, Window};
+use gpui::{AppContext as _, Context, Window};
 
 use super::{
     ComposerImage, ComposerPaste, FarcasterApp, pastes as composer_pastes, prompt_fragments,
@@ -35,11 +35,46 @@ pub(in crate::app) struct PendingSubmission {
     pub(in crate::app) result: Option<(crate::agents::PromptOutcome, Option<std::path::PathBuf>)>,
 }
 
+pub(in crate::app) struct FirstSend {
+    draft: String,
+    path: std::path::PathBuf,
+    text: String,
+    mode: PromptMode,
+    editor: String,
+    images: Vec<ComposerImage>,
+    pastes: Vec<ComposerPaste>,
+    backend: crate::agents::Backend,
+    profile: Option<String>,
+}
+
+impl FirstSend {
+    fn unchanged(&self, app: &FarcasterApp, cx: &Context<FarcasterApp>) -> bool {
+        app.sessions.selected_draft.as_ref() == Some(&self.draft)
+            && self.path == app.project.path
+            && app.snapshot.harness == Some(self.backend)
+            && app.active_profile_id() == self.profile
+            && app.composer.input.read(cx).value().as_ref() == self.editor
+            && app.current_composer_images() == self.images
+            && app.current_composer_pastes() == self.pastes
+    }
+}
+
 impl FarcasterApp {
     pub(crate) fn submit(
         &mut self,
         value: String,
         mode: PromptMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.submit_to_project(value, mode, false, window, cx);
+    }
+
+    fn submit_to_project(
+        &mut self,
+        value: String,
+        mode: PromptMode,
+        verified: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -59,6 +94,122 @@ impl FarcasterApp {
         };
         let project = self.project.path.clone();
         if !self.ensure_backend_trust(backend, &project, window, cx) {
+            return;
+        }
+        let expected = self.project.remote_ids.get(&project).copied();
+        let lookup = self.project.launch.is_none() || (expected.is_some() && !verified);
+        if let Some(id) = self.sessions.selected_draft.clone()
+            && self.editable_draft_project().is_some()
+            && (lookup
+                || self
+                    .project
+                    .launch
+                    .as_ref()
+                    .is_some_and(|(l, _)| l.is_default && l.new_directory))
+        {
+            if self.project.preparing.is_some() || self.project.first_send.is_some() {
+                return;
+            }
+            let mut first = FirstSend {
+                draft: id.clone(),
+                path: project.clone(),
+                text: value,
+                mode,
+                editor: self.composer.input.read(cx).value().to_string(),
+                images: self.current_composer_images().to_vec(),
+                pastes: self.current_composer_pastes().to_vec(),
+                backend,
+                profile: self.active_profile_id(),
+            };
+            self.project.preparing = Some(id.clone());
+            let source = project.clone();
+            cx.spawn_in(window, async move |weak, cx| {
+                if lookup {
+                    let result = cx
+                        .background_spawn(
+                            async move { crate::app::project::locations::load(&source) },
+                        )
+                        .await;
+                    let _ = weak.update_in(cx, |app, window, cx| {
+                        app.project.preparing = None;
+                        if !first.unchanged(app, cx) {
+                            return;
+                        }
+                        match result {
+                            Ok(launch) => {
+                                if expected.is_some_and(|uid| uid != launch.0.uid) {
+                                    app.sessions.error = Some("The repository at this directory changed. Select the project again.".into());
+                                    app.notify_session_rail(cx);
+                                } else {
+                                    app.apply_project_launch(launch);
+                                    app.submit_to_project(first.text, first.mode, true, window, cx);
+                                }
+                            }
+                            Err(error) => {
+                                app.sessions.error = Some(error);
+                                app.notify_session_rail(cx);
+                            }
+                        }
+                        app.notify_composer(cx);
+                        cx.notify();
+                    });
+                    return;
+                }
+                let key = format!("desktop:{}:{}", id, source.display());
+                let result = cx
+                    .background_spawn(async move {
+                        crate::app::project::locations::worktree(&source, &id, &key)
+                    })
+                    .await;
+                let mut unused = result.as_ref().ok().cloned();
+                let _ = weak.update_in(cx, |app, window, cx| {
+                    if !first.unchanged(app, cx)
+                        || !app
+                            .project
+                            .launch
+                            .as_ref()
+                            .is_some_and(|(l, _)| l.is_default && l.new_directory)
+                    {
+                        cx.notify();
+                        return;
+                    }
+                    match result {
+                        Ok(path) => {
+                            app.change_draft_project(path.clone(), window, cx);
+                            if app.project.path == path {
+                                unused = None;
+                                first.path = path;
+                                app.project.first_send = Some(first);
+                            }
+                        }
+                        Err(error) => {
+                            app.sessions.error = Some(error);
+                            app.notify_session_rail(cx);
+                        }
+                    }
+                    app.notify_composer(cx);
+                    cx.notify();
+                });
+                if let Some(path) = unused {
+                    cx.background_spawn(async move {
+                        if let Err(error) = crate::app::project::locations::open_store()
+                            .and_then(|mut s| s.release_unused_worktree(&path))
+                        {
+                            zlog::warn!("Release canceled worktree: {error}");
+                        }
+                    })
+                    .await;
+                }
+                let _ = weak.update_in(cx, |app, window, cx| {
+                    app.project.preparing = None;
+                    app.resolve_pending_submission(window, cx);
+                    app.notify_composer(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+            self.notify_composer(cx);
+            cx.notify();
             return;
         }
         let target = self.composer.sessions.current_buffer().to_owned();
@@ -202,7 +353,9 @@ impl FarcasterApp {
     }
 
     pub(crate) fn can_submit(&self) -> bool {
-        self.project.navigation_trust.is_none()
+        self.project.preparing.is_none()
+            && !self.project.saving_location
+            && self.project.navigation_trust.is_none()
             && !self.awaiting_selection_snapshot()
             && self
                 .sessions
@@ -228,6 +381,17 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(first) = &self.project.first_send {
+            if !first.unchanged(self, cx) {
+                self.project.first_send = None;
+            } else if self.snapshot.project == first.path
+                && self.can_submit()
+                && self.project.pending_trust_command.is_none()
+                && let Some(first) = self.project.first_send.take()
+            {
+                self.submit(first.text, first.mode, window, cx);
+            }
+        }
         let completed = take_resolved_pending_submissions(&mut self.composer.pending_submissions);
         for (target, pending, outcome, session) in completed {
             if !restores_composer(outcome) {

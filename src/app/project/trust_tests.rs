@@ -281,17 +281,27 @@ fn cold_draft_waits_for_its_snapshot_and_keeps_its_project_on_trust_cancel(
                 assert_eq!(crate::sessions::normalize_session_path(&restored.project), original_project);
                 assert!(app.can_submit());
                 app.submit(text.into(), PromptMode::Normal, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            {
                 let mut prompts = Vec::new();
                 while let Some(command) = runtime.try_recv_command() {
                     match command {
-                        RuntimeCommand::Prompt { target, message, .. } => prompts.push((target, message)),
-                        RuntimeCommand::NewSession { .. } => panic!("canceled draft change reached runtime"),
+                        RuntimeCommand::Prompt {
+                            target, message, ..
+                        } => prompts.push((target, message)),
+                        RuntimeCommand::NewSession { .. } => {
+                            panic!("canceled draft change reached runtime")
+                        }
                         _ => {}
                     }
                 }
-                assert_eq!(prompts, [(crate::sessions::draft_target(&id), text.to_owned())]);
-                });
-            });
+                assert_eq!(
+                    prompts,
+                    [(crate::sessions::draft_target(&id), text.to_owned())]
+                );
+            }
         },
     );
 }

@@ -1,5 +1,8 @@
 use crate::{agents::Backend, runtime::RunStatus};
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use gpui::{Context, Window};
 
@@ -163,7 +166,12 @@ impl FarcasterApp {
     }
 
     pub(in crate::app) fn available_projects(&self) -> Vec<PathBuf> {
+        let mut seen = HashSet::new();
         available_projects(&self.project.registered, &self.project.path)
+            .into_iter()
+            .map(|p| self.project.default_for(&p).to_owned())
+            .filter(|p| seen.insert(p.clone()))
+            .collect()
     }
 
     pub(in crate::app) fn selected_draft_is_empty_and_unsubmitted(&self) -> bool {
