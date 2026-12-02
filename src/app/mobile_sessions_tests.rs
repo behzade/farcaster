@@ -1,5 +1,27 @@
 use super::*;
 
+fn finish_setup(
+    app: &mut FarcasterApp,
+    device: DeviceId,
+    request: Request,
+    cx: &mut Context<FarcasterApp>,
+) -> Work {
+    let Request::SetupChat { project, setup } = request else {
+        panic!("expected chat setup")
+    };
+    let id = match &setup {
+        link::ChatSetup::Launch { key, .. } => {
+            Some(format!("mobile-{device}-{}", link::submission_key(*key)))
+        }
+        _ => None,
+    };
+    let result = app
+        .mobile_setup_request(project, setup, id)
+        .and_then(|r| r.run())
+        .and_then(|answer| app.apply_mobile_setup(answer, cx));
+    Work::Ready(result.unwrap_or_else(Response::Rejected))
+}
+
 #[gpui::test]
 fn drawer_archive_acknowledges_the_saved_session(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(
@@ -23,9 +45,9 @@ fn drawer_archive_acknowledges_the_saved_session(cx: &mut gpui::TestAppContext) 
                     });
                     app.sessions.all = rows.to_vec().into();
                     let device = farcaster_pairing::DeviceKey::generate().public();
-                    let Work::Ready(Response::Catalog { sessions, .. }) = app.prepare_mobile_request(
+                    let Response::Catalog { sessions, .. } = futures::executor::block_on(app.prepare_mobile_request(
                         device, Request::Catalog { query: String::new(), offset: 0 }, cx,
-                    ) else { panic!("expected catalog") };
+                    ).finish()) else { panic!("expected catalog") };
                     assert_eq!(sessions.iter().find(|row| row.id == 42).unwrap().status,
                         Some(farcaster_conversation::RunStatus::Working));
                     assert!(matches!(app.prepare_mobile_request(device, Request::Archive { session: 42 }, cx),
@@ -95,9 +117,10 @@ fn mobile_project_draft_uses_chosen_registered_folder(cx: &mut gpui::TestAppCont
                     )
                     .unwrap();
                     let device = farcaster_pairing::DeviceKey::generate().public();
-                    let Work::Ready(Response::Projects { projects }) =
+                    let Response::Projects { projects } = futures::executor::block_on(
                         app.prepare_mobile_request(device, Request::Projects, cx)
-                    else {
+                            .finish(),
+                    ) else {
                         panic!("expected projects");
                     };
                     assert_eq!(projects.len(), 2);
@@ -197,9 +220,9 @@ fn mobile_draft_starts_in_an_empty_catalog_with_its_selected_controls(
                         query: String::new(),
                         offset: 0,
                     };
-                    let Work::Ready(Response::Catalog { sessions, .. }) =
-                        app.prepare_mobile_request(device, catalog, cx)
-                    else {
+                    let Response::Catalog { sessions, .. } = futures::executor::block_on(
+                        app.prepare_mobile_request(device, catalog, cx).finish(),
+                    ) else {
                         panic!("expected a catalog")
                     };
                     assert!(sessions.iter().any(|row| row.id == session.id));
@@ -328,13 +351,14 @@ server.serve_forever()
                     };
                     let device = farcaster_pairing::DeviceKey::generate().public();
                     let Work::Ready(Response::Harnesses { choices, preferred }) =
-                        app.prepare_mobile_request(device, setup(ChatSetup::Harnesses), cx)
+                        finish_setup(app, device, setup(ChatSetup::Harnesses), cx)
                     else {
                         panic!("missing harnesses")
                     };
                     assert_eq!(choices[preferred.unwrap()].profile.as_ref(), Some(&profile));
                     let models = || {
                         setup(ChatSetup::Models {
+                            directory: None,
                             backend: "opencode".into(),
                             profile: Some(profile.clone()),
                             refresh: false,
@@ -364,11 +388,9 @@ server.serve_forever()
                             },
                         ])
                         .unwrap();
-                    let Work::ChatModels(load) = app.prepare_mobile_request(device, models(), cx)
+                    let Work::Ready(Response::ChatModels(controls)) =
+                        finish_setup(app, device, models(), cx)
                     else {
-                        panic!("missing model request")
-                    };
-                    let Response::ChatModels(controls) = load.load().unwrap() else {
                         panic!("missing catalog")
                     };
                     assert_eq!(
@@ -377,11 +399,9 @@ server.serve_forever()
                     );
                     assert_eq!(controls.effort.as_deref(), Some("max"));
                     store.save_session_control_defaults(&[]).unwrap();
-                    let Work::ChatModels(load) = app.prepare_mobile_request(device, models(), cx)
+                    let Work::Ready(Response::ChatModels(native)) =
+                        finish_setup(app, device, models(), cx)
                     else {
-                        panic!("missing model request")
-                    };
-                    let Response::ChatModels(native) = load.load().unwrap() else {
                         panic!("missing catalog")
                     };
                     assert_eq!(
@@ -399,14 +419,14 @@ server.serve_forever()
                     };
                     let before = app.sessions.drafts.len();
                     assert!(matches!(
-                        app.prepare_mobile_request(device, create(Some("unknown".into())), cx),
+                        finish_setup(app, device, create(Some("unknown".into())), cx),
                         Work::Ready(Response::Rejected(_))
                     ));
                     assert_eq!(app.sessions.drafts.len(), before);
                     let Work::Ready(Response::SessionInfo {
                         session,
                         controls: created,
-                    }) = app.prepare_mobile_request(device, create(controls.effort.clone()), cx)
+                    }) = finish_setup(app, device, create(controls.effort.clone()), cx)
                     else {
                         panic!("missing draft")
                     };
@@ -439,6 +459,267 @@ server.serve_forever()
                     assert_eq!(settings.effort, created.effort);
                 })
             });
+        },
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn project_launch_creates_one_worktree_and_keeps_manual_directory_one_use(
+    cx: &mut gpui::TestAppContext,
+) {
+    crate::app::test_support::with_prepared_offline_app(
+        concat!(
+            module_path!(),
+            "::project_launch_creates_one_worktree_and_keeps_manual_directory_one_use"
+        ),
+        cx,
+        |path| {
+            for args in [
+                vec!["init", "-q"],
+                vec![
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "-qm",
+                    "base",
+                    "--allow-empty",
+                ],
+            ] {
+                assert!(
+                    std::process::Command::new("git")
+                        .arg("-C")
+                        .arg(path)
+                        .args(args)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            }
+            crate::app::project::trust::apply(path, crate::projects::TrustChoice::TrustProject)
+                .unwrap();
+        },
+        |cx, app, runtime, source| {
+            let project = source.canonicalize().unwrap();
+            let _shared = persistence::initialize().unwrap();
+            let manual = tempfile::tempdir().unwrap();
+            let linked = manual.path().join("existing");
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&project)
+                    .args(["worktree", "add", "--detach"])
+                    .arg(&linked)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let linked = linked.canonicalize().unwrap();
+            crate::app::project::trust::apply(&linked, crate::projects::TrustChoice::TrustProject)
+                .unwrap();
+            let device = farcaster_pairing::DeviceKey::generate().public();
+            let profile = "88c06323-e80e-42ed-801d-4c362c738530";
+            let launch = |directory: Option<link::ProjectId>, mode| Request::SetupChat {
+                project: mobile_project_id(&project),
+                setup: link::ChatSetup::Launch {
+                    expected_project: None,
+                    key: if directory.is_some() {
+                        [9; 16]
+                    } else {
+                        [8; 16]
+                    },
+                    mode_revision: 1,
+                    new_directory: mode,
+                    directory,
+                    backend: "opencode".into(),
+                    profile: Some(profile.into()),
+                    provider: "example".into(),
+                    model: "model".into(),
+                    effort: None,
+                },
+            };
+            let managed = crate::app::paths::data_dir().unwrap().join("worktrees");
+            let rx = cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.settings
+                        .harness_profiles
+                        .replace(vec![crate::agents::HarnessProfile {
+                            id: profile.into(),
+                            name: "Fixture".into(),
+                            backend: Backend::OpenCode,
+                            executable: "/bin/sh".into(),
+                            data_directory: None,
+                        }])
+                        .unwrap();
+                    app.project.registered = vec![project.clone()];
+                    let snapshot = Arc::make_mut(&mut app.snapshot);
+                    snapshot.project = project.clone();
+                    snapshot.harness = Some(Backend::OpenCode);
+                    snapshot.profile_id = Some(profile.into());
+                    snapshot.models = vec![
+                        serde_json::from_value(
+                            serde_json::json!({"provider":"example","id":"model","name":"Model"}),
+                        )
+                        .unwrap(),
+                    ];
+                    let discovery = app.prepare_mobile_request(device, Request::Projects, cx);
+                    let Response::Projects { projects } =
+                        futures::executor::block_on(discovery.finish())
+                    else {
+                        panic!("missing project")
+                    };
+                    let location = projects[0].locations.as_ref().unwrap();
+                    assert!(!location.new_directory);
+                    assert!(
+                        location
+                            .directories
+                            .iter()
+                            .any(|d| d.0 == mobile_project_id(&linked))
+                    );
+                    assert!(!managed.exists());
+                    let work = app.prepare_mobile_request(device, launch(None, true), cx);
+                    match work {
+                        Work::Launch(rx) => rx,
+                        Work::Ready(Response::Rejected(e)) => panic!("{e}"),
+                        _ => panic!("expected worktree creation"),
+                    }
+                })
+            });
+            cx.run_until_parked();
+            let session = match rx.try_recv().unwrap() {
+                Response::SessionInfo { session, .. } => session,
+                Response::Rejected(e) => panic!("{e}"),
+                _ => panic!("expected draft"),
+            };
+            let (replay, moved) = cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    let mut request = launch(None, true);
+                    let Request::SetupChat {
+                        setup:
+                            link::ChatSetup::Launch {
+                                expected_project, ..
+                            },
+                        ..
+                    } = &mut request
+                    else {
+                        unreachable!()
+                    };
+                    *expected_project = Some(link::ProjectId(
+                        persistence::open()
+                            .unwrap()
+                            .project_location(&project)
+                            .unwrap()
+                            .uid,
+                    ));
+                    let Work::Launch(replay) = app.prepare_mobile_request(device, request, cx)
+                    else {
+                        panic!("expected replay validation")
+                    };
+                    let mut request = launch(None, true);
+                    let Request::SetupChat {
+                        setup:
+                            link::ChatSetup::Launch {
+                                expected_project, ..
+                            },
+                        ..
+                    } = &mut request
+                    else {
+                        unreachable!()
+                    };
+                    *expected_project = Some(link::ProjectId([0; 16]));
+                    let Work::Launch(moved) = app.prepare_mobile_request(device, request, cx)
+                    else {
+                        panic!("expected replay validation")
+                    };
+                    (replay, moved)
+                })
+            });
+            cx.run_until_parked();
+            assert!(
+                matches!(replay.try_recv().unwrap(),Response::SessionInfo{session:again,..} if again.id == session.id)
+            );
+            assert!(matches!(moved.try_recv().unwrap(), Response::Rejected(_)));
+            let second = cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    let dir = app.mobile_draft(-session.id).unwrap().project.clone();
+                    assert!(dir.starts_with(managed.canonicalize().unwrap()));
+                    assert!(dir.join(".git").is_file());
+                    let query = project.file_name().unwrap().to_string_lossy().to_string();
+                    let catalog = app.prepare_mobile_request(
+                        device,
+                        Request::Catalog { query, offset: 0 },
+                        cx,
+                    );
+                    let Response::Catalog { sessions, .. } =
+                        futures::executor::block_on(catalog.finish())
+                    else {
+                        panic!("missing catalog")
+                    };
+                    assert!(
+                        sessions
+                            .iter()
+                            .any(|row| row.id == session.id && row.project_uid.is_some())
+                    );
+                    // The manual checkout advertises its own model catalog.
+                    persistence::open()
+                        .unwrap()
+                        .save_configuration_catalogs(&[
+                            crate::storage::CachedConfigurationCatalog {
+                                harness: Backend::OpenCode,
+                                profile_id: Some(profile.into()),
+                                project: linked.clone(),
+                                catalog: crate::agents::ConfigurationCatalog {
+                                    models: app.snapshot.models.clone(),
+                                    ..Default::default()
+                                },
+                            },
+                        ])
+                        .unwrap();
+                    let Work::Ready(Response::SessionInfo {
+                        session: manual, ..
+                    }) = finish_setup(
+                        app,
+                        device,
+                        launch(Some(mobile_project_id(&linked)), false),
+                        cx,
+                    )
+                    else {
+                        panic!("manual launch failed")
+                    };
+                    assert_eq!(app.mobile_draft(-manual.id).unwrap().project, linked);
+                    assert!(
+                        persistence::open()
+                            .unwrap()
+                            .project_location(&project)
+                            .unwrap()
+                            .new_directory
+                    );
+                    while runtime.try_recv_command().is_some() {}
+                    assert!(matches!(
+                        app.prepare_mobile_request(
+                            device,
+                            Request::StartChat {
+                                from: session.id,
+                                id: [4; 16],
+                                text: "hello".into()
+                            },
+                            cx
+                        ),
+                        Work::Prompt(_)
+                    ));
+                    let Some(RuntimeCommand::StartTask { settings, .. }) =
+                        runtime.try_recv_command()
+                    else {
+                        panic!("runtime did not get first message")
+                    };
+                    assert_eq!(settings.project, dir);
+                    assert_eq!(settings.model.unwrap().id, "model");
+                    dir
+                })
+            });
+            assert!(second.is_dir());
         },
     );
 }

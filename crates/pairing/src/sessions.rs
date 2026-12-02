@@ -41,6 +41,7 @@ const MAX_WIRE_REQUEST_BYTES: usize = MAX_FILE_DATA_BYTES + MAX_REQUEST_BYTES;
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const ALPN: &[u8] = b"farcaster/sessions/1";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
+pub const DESKTOP_REQUEST_TIMEOUT: &str = "The desktop did not finish the request in time.";
 const HANDLER_TIMEOUT: Duration = Duration::from_secs(20);
 const DICTATION_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -86,6 +87,18 @@ pub struct MachineProjectId {
 pub struct ProjectRecord<P> {
     pub id: P,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locations: Option<ProjectLocations>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ProjectLocations {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_ids: Vec<ProjectId>,
+    pub uid: ProjectId,
+    pub new_directory: bool,
+    pub mode_revision: i64,
+    pub directories: Vec<(ProjectId, String)>,
 }
 
 pub type Project = ProjectRecord<ProjectId>;
@@ -122,10 +135,31 @@ pub struct HarnessChoice {
     pub label: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum ChatSetup {
     Harnesses,
+    SetMode {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_project: Option<ProjectId>,
+        new_directory: bool,
+        revision: i64,
+    },
+    Launch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_project: Option<ProjectId>,
+        mode_revision: i64,
+        new_directory: bool,
+        key: [u8; 16],
+        directory: Option<ProjectId>,
+        backend: String,
+        profile: Option<String>,
+        provider: String,
+        model: String,
+        effort: Option<String>,
+    },
     Models {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<ProjectId>,
         backend: String,
         profile: Option<String>,
         refresh: bool,
@@ -490,6 +524,8 @@ pub struct SessionRecord<I> {
     pub id: I,
     pub title: String,
     pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_uid: Option<ProjectId>,
     pub backend: String,
     pub preview: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -514,6 +550,7 @@ impl Session {
             draft,
             title,
             project,
+            project_uid,
             backend,
             preview,
             status,
@@ -525,6 +562,7 @@ impl Session {
             draft,
             title,
             project,
+            project_uid,
             backend,
             preview,
             status,
@@ -705,6 +743,7 @@ pub enum SessionResponse<I, P> {
     Dictated {
         text: String,
     },
+    ApprovalRequired(String),
     Rejected(String),
 }
 
@@ -728,6 +767,7 @@ impl Response {
                             local: project.id,
                         },
                         label: project.label,
+                        locations: project.locations,
                     })
                     .collect(),
             },
@@ -760,6 +800,7 @@ impl Response {
             Self::VoicePartMissing => RemoteResponse::VoicePartMissing,
             Self::DictationReady => RemoteResponse::DictationReady,
             Self::Dictated { text } => RemoteResponse::Dictated { text },
+            Self::ApprovalRequired(e) => RemoteResponse::ApprovalRequired(e),
             Self::Rejected(e) => RemoteResponse::Rejected(e),
         }
     }
@@ -1098,7 +1139,7 @@ async fn serve_connection<F, Reply, Authorize>(
             | Request::FilePrompt { .. } => {
                 "Delivery is unknown. Check the transcript before sending again."
             }
-            _ => "The desktop did not finish the request in time.",
+            _ => DESKTOP_REQUEST_TIMEOUT,
         };
         let response = timeout(HANDLER_TIMEOUT, handle(device, request))
             .await

@@ -25,6 +25,9 @@ fn flat_drawer_interleaves_machines_while_grouped_drawer_keeps_projects_together
                     preview: String::new(),
                     draft: false,
                     running: false,
+                    project_uid: Some(farcaster_pairing::sessions::ProjectId(
+                        [project.as_bytes()[0]; 16],
+                    )),
                     status: None,
                     updated_ms: *updated_ms,
                 })

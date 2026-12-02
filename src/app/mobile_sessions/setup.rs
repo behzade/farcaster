@@ -1,6 +1,58 @@
 use super::*;
 use crate::agents::{AgentLaunchConfig, ConfigurationCatalog};
+use gpui::AppContext as _;
 use link::{ChatSetup, HarnessChoice};
+
+pub(super) fn projects(paths: Vec<PathBuf>) -> Result<Response, String> {
+    let mut store = crate::app::project::locations::open_store()?;
+    let mut seen = std::collections::HashSet::new();
+    let mut records = Vec::new();
+    for path in paths.into_iter().filter(|p| p.is_dir()) {
+        let location = store.project_location(&path)?;
+        if seen.insert(location.uid) {
+            records.push((path, location));
+        }
+    }
+    let labels = crate::app::views::project_labels(
+        records
+            .iter()
+            .map(|(_, record)| record.default_path.clone())
+            .collect(),
+    );
+    let mut counts = HashMap::new();
+    for (_, r) in &records {
+        *counts.entry(r.name.clone()).or_insert(0) += 1;
+    }
+    let mut projects = Vec::new();
+    for ((path, record), label) in records.into_iter().zip(labels) {
+        let directories = store
+            .available_project_directories(&record)?
+            .into_iter()
+            .filter(|p| *p != record.default_path)
+            .map(|p| (mobile_project_id(&p), p.display().to_string()))
+            .collect();
+        projects.push(link::Project {
+            id: mobile_project_id(&path),
+            label: if counts[&record.name] == 1 {
+                record.name.clone()
+            } else {
+                label
+            },
+            locations: Some(link::ProjectLocations {
+                previous_ids: store
+                    .previous_project_ids(record.uid)?
+                    .into_iter()
+                    .map(link::ProjectId)
+                    .collect(),
+                uid: link::ProjectId(record.uid),
+                new_directory: record.new_directory,
+                mode_revision: record.mode_revision,
+                directories,
+            }),
+        });
+    }
+    Ok(Response::Projects { projects })
+}
 
 pub(super) fn trusted(project: &Path, harness: Backend) -> bool {
     matches!(trust::startup_trust(project), Ok(StartupTrust::Ready))
@@ -10,90 +62,162 @@ pub(super) fn trusted(project: &Path, harness: Backend) -> bool {
         )
 }
 
-impl FarcasterApp {
-    fn mobile_harnesses(&self) -> Result<Vec<HarnessChoice>, String> {
-        let mut choices: Vec<_> = crate::agents::backend_statuses()
-            .into_iter()
-            .filter(|backend| backend.available)
-            .map(|backend| HarnessChoice {
-                backend: backend.id.as_str().into(),
-                profile: None,
-                label: backend.name,
-            })
-            .collect();
-        choices.extend(
-            self.settings
-                .harness_profiles
-                .list()?
-                .into_iter()
-                .filter(|p| {
-                    p.is_selectable() && !Self::harness_sign_in_required(p.backend, Some(&p.id))
-                })
-                .map(|p| HarnessChoice {
-                    backend: p.backend.as_str().into(),
-                    profile: Some(p.id),
-                    label: p.name,
-                }),
-        );
-        Ok(choices)
-    }
+fn approve_draft(path: &Path) -> String {
+    format!(
+        "Open the draft in {} on the desktop, review project access, then retry on the phone.",
+        path.display()
+    )
+}
 
-    pub(super) fn mobile_launch_config(
-        &self,
-        profile_id: Option<String>,
-    ) -> Result<AgentLaunchConfig, String> {
-        Ok(AgentLaunchConfig {
-            profiles: self.settings.harness_profiles.clone(),
-            profile_id,
-            session_locator_root: Some(crate::app::paths::data_dir()?.join("session-locators")),
-            app_proxy: persistence::open()?.load_network_proxy()?,
-            ..Default::default()
+fn mobile_harnesses(
+    profiles: &crate::agents::HarnessProfiles,
+) -> Result<Vec<HarnessChoice>, String> {
+    let mut choices: Vec<_> = crate::agents::backend_statuses()
+        .into_iter()
+        .filter(|backend| backend.available)
+        .map(|backend| HarnessChoice {
+            backend: backend.id.as_str().into(),
+            profile: None,
+            label: backend.name,
         })
-    }
+        .collect();
+    choices.extend(
+        profiles
+            .list()?
+            .into_iter()
+            .filter(|p| {
+                p.is_selectable() && !FarcasterApp::harness_sign_in_required(p.backend, Some(&p.id))
+            })
+            .map(|p| HarnessChoice {
+                backend: p.backend.as_str().into(),
+                profile: Some(p.id),
+                label: p.name,
+            }),
+    );
+    Ok(choices)
+}
 
-    pub(super) fn known_mobile_catalog(
-        &self,
-        project: &Path,
-        harness: Backend,
-        profile: Option<&str>,
-        config: Option<&AgentLaunchConfig>,
-    ) -> ConfigurationCatalog {
-        let cached = config.and_then(|config| {
-            crate::agents::cached_configuration_catalog(config, harness, project)
-        });
-        let matching = self.snapshot.harness == Some(harness)
-            && self.snapshot.project == project
-            && self.snapshot.profile_id.as_deref() == profile;
-        if let Some(cached) = cached.filter(|c| !c.models.is_empty()) {
-            cached
-        } else if matching && !self.snapshot.models.is_empty() {
-            crate::agents::ConfigurationCatalog {
-                default_model: None,
-                models: self.snapshot.models.clone(),
-                efforts: self.snapshot.thinking_levels.clone(),
-                sandbox_adapter: self.snapshot.sandbox_adapter.clone(),
-            }
-        } else {
-            persistence::open()
-                .and_then(|s| s.load_configuration_catalogs())
-                .unwrap_or_default()
-                .into_iter()
-                .find(|c| {
-                    c.harness == harness
-                        && c.project == project
-                        && c.profile_id.as_deref() == profile
-                })
-                .map(|c| c.catalog)
-                .unwrap_or_default()
+pub(super) fn mobile_launch_config(
+    profiles: Arc<crate::agents::HarnessProfiles>,
+    profile_id: Option<String>,
+) -> Result<AgentLaunchConfig, String> {
+    Ok(AgentLaunchConfig {
+        profiles,
+        profile_id,
+        session_locator_root: Some(crate::app::paths::data_dir()?.join("session-locators")),
+        app_proxy: persistence::open()?.load_network_proxy()?,
+        ..Default::default()
+    })
+}
+
+pub(super) fn known_mobile_catalog(
+    snapshot: &RuntimeSnapshot,
+    project: &Path,
+    harness: Backend,
+    profile: Option<&str>,
+    config: Option<&AgentLaunchConfig>,
+) -> ConfigurationCatalog {
+    let cached = config
+        .and_then(|config| crate::agents::cached_configuration_catalog(config, harness, project));
+    let matching = snapshot.harness == Some(harness)
+        && snapshot.project == project
+        && snapshot.profile_id.as_deref() == profile;
+    if let Some(cached) = cached.filter(|c| !c.models.is_empty()) {
+        cached
+    } else if matching && !snapshot.models.is_empty() {
+        crate::agents::ConfigurationCatalog {
+            default_model: None,
+            models: snapshot.models.clone(),
+            efforts: snapshot.thinking_levels.clone(),
+            sandbox_adapter: snapshot.sandbox_adapter.clone(),
         }
+    } else {
+        persistence::open()
+            .and_then(|s| s.load_configuration_catalogs())
+            .unwrap_or_default()
+            .into_iter()
+            .find(|c| {
+                c.harness == harness && c.project == project && c.profile_id.as_deref() == profile
+            })
+            .map(|c| c.catalog)
+            .unwrap_or_default()
     }
+}
 
+impl FarcasterApp {
     pub(super) fn setup_mobile_chat(
         &mut self,
+        device: DeviceId,
         project: link::ProjectId,
         setup: ChatSetup,
         cx: &mut Context<Self>,
     ) -> Result<Work, String> {
+        let launch_id = match &setup {
+            ChatSetup::Launch { key, .. } => {
+                Some(format!("mobile-{device}-{}", link::submission_key(*key)))
+            }
+            _ => None,
+        };
+        let existing = launch_id
+            .as_ref()
+            .and_then(|id| self.sessions.drafts.iter().find(|d| &d.id == id))
+            .cloned();
+        let task = if let Some(draft) = existing {
+            let ChatSetup::Launch {
+                expected_project, ..
+            } = setup
+            else {
+                unreachable!()
+            };
+            cx.background_spawn(async move {
+                if !draft.can_change_project() || draft.archived {
+                    return Err("This chat has already started.".into());
+                }
+                if let Some(expected) = expected_project {
+                    let actual = crate::app::project::locations::open_store()?
+                        .project_location(&draft.project)?;
+                    if actual.uid != expected.0 {
+                        return Err(
+                            "The repository for this draft changed. Select the project again."
+                                .into(),
+                        );
+                    }
+                }
+                if let Some(harness) = draft.harness
+                    && !trusted(&draft.project, harness)
+                {
+                    return Ok(SetupAnswer::Ready(Response::ApprovalRequired(
+                        approve_draft(&draft.project),
+                    )));
+                }
+                Ok(SetupAnswer::Replay(draft))
+            })
+        } else {
+            let request = self.mobile_setup_request(project, setup, launch_id)?;
+            cx.background_spawn(async move { request.run() })
+        };
+        let (reply, received) = async_channel::bounded(1);
+        cx.spawn(async move |weak, cx| {
+            let result = match task.await {
+                Ok(answer) => weak
+                    .update(cx, |app, cx| app.apply_mobile_setup(answer, cx))
+                    .unwrap_or_else(
+                        |_| Err("The desktop closed before creating this chat.".into()),
+                    ),
+                Err(error) => Err(error),
+            };
+            let _ = reply.send(result.unwrap_or_else(Response::Rejected)).await;
+        })
+        .detach();
+        Ok(Work::Launch(received))
+    }
+
+    pub(super) fn mobile_setup_request(
+        &self,
+        project: link::ProjectId,
+        setup: ChatSetup,
+        launch_id: Option<String>,
+    ) -> Result<MobileSetup, String> {
         let project = self
             .project
             .registered
@@ -101,17 +225,184 @@ impl FarcasterApp {
             .find(|p| mobile_project_id(p) == project && p.is_dir())
             .cloned()
             .ok_or("This project is no longer available.")?;
-        let choices = self.mobile_harnesses()?;
+        Ok(MobileSetup {
+            profiles: self.settings.harness_profiles.clone(),
+            preferred: match self.sessions.preferred_harness {
+                Some(b) => (Some(b), self.sessions.preferred_profile_id.clone()),
+                None => (self.active_harness(), self.active_profile_id()),
+            },
+            snapshot: self.snapshot.clone(),
+            project,
+            setup,
+            launch_id,
+        })
+    }
+
+    pub(super) fn apply_mobile_setup(
+        &mut self,
+        answer: SetupAnswer,
+        cx: &mut Context<Self>,
+    ) -> Result<Response, String> {
+        match answer {
+            SetupAnswer::Ready(response) => Ok(response),
+            SetupAnswer::Replay(draft) => {
+                if !self.sessions.drafts.iter().any(|d| d == &draft) {
+                    return Err("The draft changed while reconnecting. Retry the launch.".into());
+                }
+                match self.mobile_controls(-draft.app_session_id, None) {
+                    Work::Ready(answer) => Ok(answer),
+                    _ => Err("The draft controls are unavailable.".into()),
+                }
+            }
+            SetupAnswer::Mode(location) => {
+                if let Some((selected, _)) = &mut self.project.launch
+                    && selected.uid == location.uid
+                    && (location.mode_revision, location.new_directory)
+                        >= (selected.mode_revision, selected.new_directory)
+                {
+                    selected.mode_revision = location.mode_revision;
+                    selected.new_directory = location.new_directory;
+                    self.notify_composer(cx);
+                }
+                Ok(Response::Current)
+            }
+            SetupAnswer::Created(draft, id, controls, default_path, needs_approval) => {
+                let approval = needs_approval.then(|| approve_draft(&draft.project));
+                if !self.sessions.drafts.iter().any(|d| d.id == draft.id) {
+                    let key = draft.id.clone();
+                    self.project
+                        .defaults
+                        .insert(draft.project.clone(), default_path);
+                    self.sessions.drafts.insert(0, draft);
+                    self.adopt_draft_identity(key, id);
+                    self.invalidate_active_rail_rows(cx);
+                }
+                if let Some(message) = approval {
+                    return Ok(Response::ApprovalRequired(message));
+                }
+                let session = self.mobile_target(-id.get()).ok_or(UNAVAILABLE)?.info;
+                Ok(Response::SessionInfo { session, controls })
+            }
+        }
+    }
+}
+
+pub(super) enum SetupAnswer {
+    Replay(DraftSession),
+    Ready(Response),
+    Mode(crate::storage::ProjectLocation),
+    Created(
+        DraftSession,
+        crate::sessions::AppSessionId,
+        link::Controls,
+        PathBuf,
+        bool,
+    ),
+}
+
+pub(super) struct MobileSetup {
+    profiles: Arc<crate::agents::HarnessProfiles>,
+    preferred: (Option<Backend>, Option<String>),
+    snapshot: Arc<RuntimeSnapshot>,
+    project: PathBuf,
+    setup: ChatSetup,
+    launch_id: Option<String>,
+}
+
+impl MobileSetup {
+    pub(super) fn run(self) -> Result<SetupAnswer, String> {
+        let Self {
+            profiles,
+            preferred,
+            snapshot,
+            project,
+            setup,
+            launch_id,
+        } = self;
+        let mut store = crate::app::project::locations::open_store()?;
+        let location = store.project_location(&project)?;
+        let expected = match &setup {
+            ChatSetup::Launch {
+                expected_project, ..
+            }
+            | ChatSetup::SetMode {
+                expected_project, ..
+            } => *expected_project,
+            _ => None,
+        };
+        if expected.is_some_and(|id| id.0 != location.uid) {
+            return Err(
+                "The repository at this directory changed. Select the project again.".into(),
+            );
+        }
+        if let ChatSetup::SetMode {
+            new_directory,
+            revision,
+            ..
+        } = setup
+        {
+            store.set_project_mode(location.uid, new_directory, revision)?;
+            return Ok(SetupAnswer::Mode(store.project_location(&project)?));
+        }
+        let mut new_directory = false;
+        let mut launch_path = location.default_path.clone();
+        let directory = match &setup {
+            ChatSetup::Models { directory, .. } | ChatSetup::Launch { directory, .. } => *directory,
+            _ => None,
+        };
+        if let Some(id) = directory {
+            launch_path = store
+                .available_project_directories(&location)?
+                .into_iter()
+                .find(|p| mobile_project_id(p) == id)
+                .ok_or("This directory is no longer available.")?;
+            if store.project_location(&launch_path)?.uid != location.uid {
+                return Err(
+                    "The repository at this directory changed. Select the project again.".into(),
+                );
+            }
+        }
+        let setup = match setup {
+            ChatSetup::Launch {
+                key: _,
+                expected_project: _,
+                directory,
+                backend,
+                profile,
+                provider,
+                model,
+                effort,
+                mode_revision,
+                new_directory: chosen_mode,
+            } => {
+                if directory.is_none() {
+                    store.set_project_mode(location.uid, chosen_mode, mode_revision)?;
+                    new_directory = chosen_mode;
+                }
+                ChatSetup::Create {
+                    backend,
+                    profile,
+                    provider,
+                    model,
+                    effort,
+                }
+            }
+            setup => setup,
+        };
+        drop(store);
+        let project = launch_path.clone();
+        let choices = mobile_harnesses(&profiles)?;
         let (backend, profile) = match &setup {
+            ChatSetup::SetMode { .. } | ChatSetup::Launch { .. } => unreachable!(),
             ChatSetup::Harnesses => {
-                let (backend, profile) = match self.sessions.preferred_harness {
-                    Some(b) => (Some(b), self.sessions.preferred_profile_id.clone()),
-                    None => (self.active_harness(), self.active_profile_id()),
-                };
+                let (backend, profile) = preferred;
                 let preferred = choices.iter().position(|c| {
                     Some(c.backend.as_str()) == backend.map(|b| b.as_str()) && c.profile == profile
                 });
-                return Ok(Work::Ready(Response::Harnesses { choices, preferred }));
+                return Ok(SetupAnswer::Ready(Response::Harnesses {
+                    choices,
+                    preferred,
+                }));
             }
             ChatSetup::Models {
                 backend, profile, ..
@@ -138,19 +429,27 @@ impl FarcasterApp {
             .as_ref()
             .and_then(|d| d.access_mode)
             .unwrap_or_default();
-        let mut config = self.mobile_launch_config(profile.clone())?;
+        let mut config = mobile_launch_config(profiles, profile.clone())?;
         config.access_mode = mode;
-        let catalog =
-            self.known_mobile_catalog(&project, harness, profile.as_deref(), Some(&config));
+        let catalog = known_mobile_catalog(
+            &snapshot,
+            &project,
+            harness,
+            profile.as_deref(),
+            Some(&config),
+        );
         match setup {
-            ChatSetup::Models { refresh, .. } => Ok(Work::ChatModels(Box::new(ModelRequest {
-                config,
-                harness,
-                project,
-                catalog,
-                defaults,
-                refresh,
-            }))),
+            ChatSetup::Models { refresh, .. } => Ok(SetupAnswer::Ready(
+                ModelRequest {
+                    config,
+                    harness,
+                    project,
+                    catalog,
+                    defaults,
+                    refresh,
+                }
+                .load()?,
+            )),
             ChatSetup::Create {
                 profile,
                 provider,
@@ -172,27 +471,52 @@ impl FarcasterApp {
                     .iter()
                     .find(|m| m.provider == provider && m.id == model)
                     .ok_or("Model unavailable.")?;
-                let draft =
-                    super::super::session::draft_store::new(project, Some(harness), profile);
-                let id = persistence::open()?.create_draft_with_controls(
-                    &draft,
-                    model,
-                    effort.clone(),
-                )?;
-                let key = draft.id.clone();
-                self.sessions.drafts.insert(0, draft);
-                self.adopt_draft_identity(key, id);
-                self.invalidate_active_rail_rows(cx);
-                let session = self.mobile_target(-id.get()).ok_or(UNAVAILABLE)?.info;
+                let mut draft = super::super::session::draft_store::new(
+                    launch_path.clone(),
+                    Some(harness),
+                    profile,
+                );
                 controls.selected = Some((provider, model.id.clone()));
                 controls.effort = effort;
-                Ok(Work::Ready(Response::SessionInfo { session, controls }))
+                if let Some(id) = launch_id {
+                    draft.id = id;
+                }
+                let model = model.clone();
+                if new_directory {
+                    draft.project =
+                        crate::app::project::locations::worktree(&project, &draft.id, &draft.id)?;
+                }
+                // A new checkout may need a separate backend trust decision. Keep the
+                // unsent draft visible on desktop so the user can review that exact path.
+                let needs_approval = !trusted(&draft.project, harness);
+                let result = crate::app::project::locations::open_store().and_then(|mut s| {
+                    s.create_draft_with_controls(&draft, &model, controls.effort.clone())
+                });
+                match result {
+                    Ok(id) => Ok(SetupAnswer::Created(
+                        draft,
+                        id,
+                        controls,
+                        location.default_path,
+                        needs_approval,
+                    )),
+                    Err(error) => {
+                        if new_directory
+                            && let Err(cleanup) = crate::app::project::locations::open_store()
+                                .and_then(|mut s| s.release_unused_worktree(&draft.project))
+                        {
+                            zlog::warn!("Retain unused mobile worktree: {cleanup}");
+                        }
+                        Err(error)
+                    }
+                }
             }
-            ChatSetup::Harnesses => unreachable!(),
+            ChatSetup::Harnesses | ChatSetup::Launch { .. } | ChatSetup::SetMode { .. } => {
+                unreachable!()
+            }
         }
     }
 }
-
 pub(super) struct ModelRequest {
     config: AgentLaunchConfig,
     harness: Backend,

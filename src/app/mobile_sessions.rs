@@ -126,19 +126,10 @@ impl FarcasterApp {
                     &self.sessions.all,
                     None,
                 );
-                let labels = super::views::project_labels(paths.clone());
-                let projects = paths
-                    .into_iter()
-                    .zip(labels)
-                    .map(|(path, label)| link::Project {
-                        id: mobile_project_id(&path),
-                        label,
-                    })
-                    .collect();
-                Work::Ready(Response::Projects { projects })
+                Work::Projects(paths)
             }
             Request::SetupChat { project, setup } => self
-                .setup_mobile_chat(project, setup, cx)
+                .setup_mobile_chat(device, project, setup, cx)
                 .unwrap_or_else(|e| Work::Ready(Response::Rejected(e))),
             Request::NewProjectDraft { project } => {
                 let Some(path) = self
@@ -192,13 +183,7 @@ impl FarcasterApp {
                         draft.app_session_id > 0 && !draft.archived && draft.can_change_project()
                     })
                     .filter_map(MobileTarget::draft)
-                    .map(|target| target.info)
-                    .filter(|session| {
-                        query.split_whitespace().all(|word| {
-                            session.project.to_lowercase().contains(word)
-                                || session.title.to_lowercase().contains(word)
-                        })
-                    });
+                    .map(|target| (target.info, target.project, Arc::<str>::from("")));
                 let waiting = super::session::status::roots_waiting_for_active_descendants(
                     &self.sessions.all,
                     &self.activity.agents,
@@ -208,35 +193,23 @@ impl FarcasterApp {
                     .all
                     .roots()
                     .filter(|session| session.app_session_id > 0 && !session.archived)
-                    .filter(|session| {
-                        query.split_whitespace().all(|word| {
-                            session.search.contains(word)
-                                || session.title.to_lowercase().contains(word)
-                                || session
-                                    .project
-                                    .to_string_lossy()
-                                    .to_lowercase()
-                                    .contains(word)
-                        })
-                    })
-                    .map(|row| Session {
-                        status: Some(
-                            self.rail_row_status(row, waiting.contains(&row.catalog_key())),
-                        ),
-                        ..session_summary(row)
+                    .map(|row| {
+                        (
+                            Session {
+                                status: Some(
+                                    self.rail_row_status(row, waiting.contains(&row.catalog_key())),
+                                ),
+                                ..session_summary(row)
+                            },
+                            row.project.clone(),
+                            row.search.clone(),
+                        )
                     });
-                let mut matches = drafts
-                    .chain(sessions)
-                    .skip(offset)
-                    .take(CATALOG_PAGE_SIZE + 1)
-                    .collect::<Vec<_>>();
-                let more = matches.len() > CATALOG_PAGE_SIZE;
-                matches.truncate(CATALOG_PAGE_SIZE);
-                Work::Ready(Response::Catalog {
-                    machine_name: machine_name(),
-                    sessions: matches,
-                    more,
-                })
+                Work::Catalog {
+                    rows: drafts.chain(sessions).collect(),
+                    query,
+                    offset,
+                }
             }
             Request::Transcript {
                 session,
@@ -453,12 +426,19 @@ impl FarcasterApp {
             return Work::Ready(reject(UNAVAILABLE));
         };
         let row = self.mobile_session(id);
-        let catalog = self.known_mobile_catalog(
+        let catalog = setup::known_mobile_catalog(
+            &self.snapshot,
             &target.project,
             target.harness,
             target.profile.as_deref(),
             (id < 0)
-                .then(|| self.mobile_launch_config(target.profile.clone()).ok())
+                .then(|| {
+                    setup::mobile_launch_config(
+                        self.settings.harness_profiles.clone(),
+                        target.profile.clone(),
+                    )
+                    .ok()
+                })
                 .flatten()
                 .as_ref(),
         );
@@ -909,6 +889,7 @@ impl MobileTarget {
                 draft: true,
                 id: -draft.app_session_id,
                 title: "New chat".into(),
+                project_uid: None,
                 status: None,
                 updated_ms: None,
                 project: draft
@@ -978,6 +959,7 @@ fn session_summary(session: &SessionSummary) -> Session {
         backend: session.harness.to_string(),
         preview: session.first_user_message.chars().take(160).collect(),
         running: session.is_running,
+        project_uid: None,
         status: None,
         updated_ms: session
             .modified
@@ -1039,7 +1021,13 @@ fn voice_part(dir: &Path, index: u64, pcm: Option<String>) -> io::Result<Respons
 }
 
 enum Work {
-    ChatModels(Box<setup::ModelRequest>),
+    Catalog {
+        rows: Vec<(Session, PathBuf, Arc<str>)>,
+        query: String,
+        offset: usize,
+    },
+    Launch(async_channel::Receiver<Response>),
+    Projects(Vec<PathBuf>),
     Checkout {
         project: PathBuf,
         preference: crate::repository::BackendPreference,
@@ -1083,8 +1071,49 @@ impl Work {
                 Ok(false) => reject("Trust this project on the desktop to view changes."),
                 Err(error) => reject(&error),
             },
+            Self::Catalog {
+                rows,
+                query,
+                offset,
+            } => {
+                let mut store = crate::app::project::locations::open_store().ok();
+                let mut locations = HashMap::new();
+                let mut sessions: Vec<_> = rows
+                    .into_iter()
+                    .filter_map(|(mut session, path, search)| {
+                        if let Some(location) = locations.entry(path.clone()).or_insert_with(|| {
+                            let s = store.as_mut()?;
+                            s.known_project_location(&path)
+                                .ok()
+                                .flatten()
+                                .or_else(|| s.project_location(&path).ok())
+                        }) {
+                            session.project_uid = Some(link::ProjectId(location.uid));
+                            session.project.clone_from(&location.name);
+                        }
+                        query
+                            .split_whitespace()
+                            .all(|word| {
+                                search.contains(word)
+                                    || session.title.to_lowercase().contains(word)
+                                    || session.project.to_lowercase().contains(word)
+                                    || path.to_string_lossy().to_lowercase().contains(word)
+                            })
+                            .then_some(session)
+                    })
+                    .skip(offset)
+                    .take(CATALOG_PAGE_SIZE + 1)
+                    .collect();
+                let more = sessions.len() > CATALOG_PAGE_SIZE;
+                sessions.truncate(CATALOG_PAGE_SIZE);
+                Response::Catalog {
+                    machine_name: machine_name(),
+                    sessions,
+                    more,
+                }
+            }
+            Self::Projects(paths) => setup::projects(paths).unwrap_or_else(Response::Rejected),
             Self::Ready(response) => response,
-            Self::ChatModels(request) => request.load().unwrap_or_else(Response::Rejected),
             Self::Controls(result, response) => match result.recv().await {
                 Ok(Ok(())) => response,
                 Ok(Err(e)) => reject(&e),
@@ -1100,9 +1129,11 @@ impl Work {
                 Ok(Err(error)) => reject(&error),
                 Err(_) => reject("Could not stop this run."),
             },
-            Self::Prompt(receipt) => receipt.recv().await.unwrap_or_else(|_| {
-                reject("Delivery is unknown. Check the transcript before sending again.")
-            }),
+            Self::Launch(receipt) | Self::Prompt(receipt) => {
+                receipt.recv().await.unwrap_or_else(|_| {
+                    reject("Delivery is unknown. Check the transcript before sending again.")
+                })
+            }
             Self::VoicePart {
                 device,
                 id,

@@ -203,6 +203,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                                 backend: "test".to_owned(),
                                 preview: String::new(),
                                 running: true,
+                                project_uid: None,
                                 status: None,
                                 updated_ms: None,
                             },
@@ -507,6 +508,7 @@ fn session_numbers_get_the_authenticated_host_in_catalogs_details_and_promotions
         backend: String::new(),
         preview: String::new(),
         running: false,
+        project_uid: None,
         status: None,
         updated_ms: Some(100),
     };
@@ -594,6 +596,13 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                     match req {
                         Request::Projects => Response::Projects {
                             projects: vec![Project {
+                                locations: Some(ProjectLocations {
+                                    previous_ids: vec![],
+                                    uid: ProjectId([23; 16]),
+                                    new_directory: false,
+                                    mode_revision: 0,
+                                    directories: vec![],
+                                }),
                                 id: PROJECT,
                                 label: "Shared project".into(),
                             }],
@@ -618,6 +627,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                                 backend: String::new(),
                                 preview: String::new(),
                                 running: false,
+                                project_uid: None,
                                 status: None,
                                 updated_ms: None,
                             },
@@ -636,6 +646,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                                 backend: String::new(),
                                 preview: String::new(),
                                 running: false,
+                                project_uid: None,
                                 status: None,
                                 updated_ms: None,
                             },
@@ -668,6 +679,10 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
         else {
             panic!("missing projects");
         };
+        assert_eq!(
+            projects[0].locations.as_ref().unwrap().uid,
+            ProjectId([23; 16])
+        );
         assert_eq!(projects[0].id.local, PROJECT);
         assert_eq!(projects[0].id.machine, machine);
         clients.push((client, session.id, projects[0].id, prompts));

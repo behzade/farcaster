@@ -59,6 +59,13 @@ impl StateStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| e.to_string())?;
+        if let Some((id,available))=tx.query_row(
+            "SELECT id,submitted=0 AND archived_at IS NULL AND locator IS NULL FROM sessions WHERE client_key=?1",
+            [&draft.id],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,bool>(1)?))
+        ).optional().map_err(|e|e.to_string())? {
+            if !available {return Err("This chat has already started.".into());}
+            return sessions::AppSessionId::new(id).ok_or_else(||"Invalid draft identity".to_owned());
+        }
         let id = save_draft(&tx, draft)?;
         append_controls(&tx, id, model, effort)?;
         let id = sessions::AppSessionId::new(id).ok_or("Invalid draft identity")?;

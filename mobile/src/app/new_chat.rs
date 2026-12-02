@@ -259,6 +259,7 @@ impl SessionScreen {
                     return;
                 };
                 ChatSetup::Models {
+                    directory: None,
                     backend: choice.backend.clone(),
                     profile: choice.profile.clone(),
                     refresh,
