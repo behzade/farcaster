@@ -1131,11 +1131,22 @@ impl SessionScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.queue_composer(session, mode, None, window, cx);
+    }
+
+    pub(super) fn queue_composer(
+        &mut self,
+        session: MachineSessionId,
+        mode: Delivery,
+        project: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(client) = self.remote.client.clone() else {
-            return;
+            return false;
         };
         let Some(selected) = self.remote.selected.as_ref().filter(|s| s.id == session) else {
-            return;
+            return false;
         };
         let target = selected.submission_target();
         let text = self.composer.read(cx).value().to_string();
@@ -1148,20 +1159,20 @@ impl SessionScreen {
             || self.voice_starting_chat(session)
             || (text.trim().is_empty() && attachment.is_none())
         {
-            return;
+            return false;
         }
         if text.len() > sessions::MAX_PROMPT_BYTES {
             self.remote.submission_error =
                 Some((session, "Enter a message of up to 32 KB.".into()));
             cx.notify();
-            return;
+            return false;
         }
         let id = match sessions::submission_id() {
             Ok(id) => id,
             Err(error) => {
                 self.remote.submission_error = Some((session, error.to_string()));
                 cx.notify();
-                return;
+                return false;
             }
         };
         self.remote.submission_error = None;
@@ -1178,9 +1189,12 @@ impl SessionScreen {
                 .map(|_| self.remote.first + self.remote.rows.len()),
         };
         let Some(pending) = saved.into_pending(client.machine()) else {
-            return;
+            return false;
         };
         self.remote.pending.push(pending);
+        if let Some(key) = project {
+            self.finish_project_handoff(key, session.machine, cx);
+        }
         self.sync_pending_prompts();
         self.clear_composer(window, cx);
         self.rows.scroll_to_end();
@@ -1193,8 +1207,10 @@ impl SessionScreen {
             text,
             attachment,
         });
+        self.save();
         self.send_next_prompt(window, cx);
         cx.notify();
+        true
     }
 
     fn send_next_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -38,6 +38,9 @@ pub(super) struct LegacyDraft {
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Checkpoint {
     #[serde(default)]
+    pub(super) project_preferences:
+        std::collections::HashMap<String, super::new_chat::ProjectPreference>,
+    #[serde(default)]
     pub(super) draft: String,
     #[serde(
         default,

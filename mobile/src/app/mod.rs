@@ -99,6 +99,7 @@ pub(crate) struct SessionScreen {
     scan_task: Option<Task<()>>,
     expanded: HashSet<Disclosure>,
     overlay: Overlay,
+    project_preferences: std::collections::HashMap<String, new_chat::ProjectPreference>,
     new_chat: Option<NewChatPicker>,
     drawer_close: Option<Task<()>>,
     drawer_archive_error: Option<String>,
@@ -290,6 +291,7 @@ impl SessionScreen {
             scan_task: None,
             expanded: HashSet::new(),
             overlay: Overlay::None,
+            project_preferences: checkpoint.project_preferences,
             new_chat: None,
             drawer_close: None,
             drawer_archive_error: None,
@@ -369,10 +371,6 @@ impl SessionScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlay == Overlay::NewChat {
-            // Leaving the picker also stops waiting for any pending draft request.
-            self.new_chat = None;
-        }
         self.close_overlays(window, cx);
     }
 
@@ -387,7 +385,11 @@ impl SessionScreen {
             Overlay::DrawerClosing(_) => self.drawer_close = None,
             Overlay::Settings(_) => self.settings_swipe = None,
             Overlay::NewChat => {
-                if self.new_chat.as_ref().is_some_and(|picker| picker.creating) {
+                if self
+                    .new_chat
+                    .as_ref()
+                    .is_some_and(|picker| picker.creating || picker.media_busy())
+                {
                     return;
                 }
                 self.new_chat = None;
@@ -785,6 +787,7 @@ impl SessionScreen {
             return;
         };
         let checkpoint = Checkpoint {
+            project_preferences: self.project_preferences.clone(),
             draft: String::new(),
             draft_attachment: None,
             legacy_draft: self.legacy_draft.clone(),

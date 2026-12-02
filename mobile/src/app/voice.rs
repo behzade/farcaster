@@ -850,7 +850,7 @@ fn recording_path(checkpoint: &Path, id: VoiceId, parted: bool) -> PathBuf {
 }
 
 // Only the last file can have an unfinished header if Android killed the process.
-fn finish_parts(directory: &Path) -> io::Result<u64> {
+pub(super) fn finish_parts(directory: &Path) -> io::Result<u64> {
     let mut bytes = 0u64;
     for index in 0u64.. {
         let path = directory.join(format!("{index}.wav"));
@@ -906,7 +906,7 @@ fn read_part(path: &Path, index: u64) -> io::Result<Vec<u8>> {
     Ok(audio)
 }
 
-async fn transcribe_recording<F: Future<Output = Result<Response, String>>>(
+pub(super) async fn transcribe_recording<F: Future<Output = Result<Response, String>>>(
     id: VoiceId,
     path: &Path,
     bytes: u64,

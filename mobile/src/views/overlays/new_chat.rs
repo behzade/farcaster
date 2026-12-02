@@ -1,6 +1,7 @@
 use std::cell::Cell;
 
 use gpui::component::button::{Button, ButtonVariants as _};
+use gpui::component::input::Textarea;
 use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::{Disableable as _, Selectable as _};
 use gpui::prelude::FluentBuilder as _;
@@ -25,8 +26,34 @@ pub(crate) fn render_new_chat(
 ) -> impl gpui::IntoElement {
     let colors = theme.colors;
     let machine = picker.machine;
-    let creating = picker.creating;
+    let creating = picker.creating || picker.media_busy();
     let projects = picker.projects.clone();
+    let origins = picker.origins.clone();
+    let mut counts = std::collections::HashMap::new();
+    for project in projects.iter() {
+        *counts.entry(project.label()).or_insert(0) += 1;
+    }
+    let labels: Vec<_> = projects
+        .iter()
+        .zip(origins.iter())
+        .map(|(p, origin)| {
+            let label = p.label();
+            if counts[label] == 1 {
+                return label.to_owned();
+            }
+            let id = origin.to_string();
+            let name = machines
+                .iter()
+                .find(|m| m.key == id)
+                .map(|m| m.name.as_str());
+            match name {
+                Some(name) if machines.iter().filter(|m| m.name == name).count() == 1 => {
+                    format!("{label} · {name}")
+                }
+                _ => format!("{label} · {}", &id[..8.min(id.len())]),
+            }
+        })
+        .collect();
     let screen = cx.entity().downgrade();
     let project_count = projects.len();
 
@@ -51,8 +78,10 @@ pub(crate) fn render_new_chat(
         .child(
             div()
                 .id("new-chat-sheet")
+                .when(picker.options.is_some(), |sheet| sheet.overflow_y_scroll())
                 .w_full()
-                .h(px(470.).min((viewport_height - insets.top - insets.bottom).max(px(0.))))
+                .h(px(if picker.options.is_some() { 620. } else { 470. })
+                    .min((viewport_height - insets.top - insets.bottom).max(px(0.))))
                 .rounded_t(px(16.))
                 .bg(colors.panel)
                 .border_t_1()
@@ -70,40 +99,47 @@ pub(crate) fn render_new_chat(
                     creating,
                     screen: screen.clone(),
                 })
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(colors.muted)
-                        .child("Machine"),
-                )
-                .child(
-                    div()
-                        .id("new-chat-machines")
-                        .flex()
-                        .flex_none()
-                        .gap(px(6.))
-                        .overflow_x_scroll()
-                        .children(machines.into_iter().filter_map(|group| {
-                            let key = group.key.parse::<farcaster_pairing::DeviceId>().ok()?;
-                            Some(
-                                Button::new(gpui::SharedString::from(format!(
-                                    "new-chat-machine-{key}"
-                                )))
-                                .ghost()
-                                .selected(key == machine)
-                                .disabled(creating)
+                .when(picker.options.is_some(), |sheet| {
+                    sheet
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(colors.muted)
+                                .child("Machine"),
+                        )
+                        .child(
+                            div()
+                                .id("new-chat-machines")
+                                .flex()
                                 .flex_none()
-                                .min_h(px(44.))
-                                .min_w(px(44.))
-                                .label(group.name)
-                                .on_click(cx.listener(
-                                    move |screen, _, _, cx| {
-                                        screen.select_new_chat_machine(key, cx);
-                                    },
-                                )),
-                            )
-                        })),
-                )
+                                .gap(px(6.))
+                                .overflow_x_scroll()
+                                .children(machines.into_iter().filter_map(|group| {
+                                    let key =
+                                        group.key.parse::<farcaster_pairing::DeviceId>().ok()?;
+                                    if !picker.supports_machine(key) {
+                                        return None;
+                                    }
+                                    Some(
+                                        Button::new(gpui::SharedString::from(format!(
+                                            "new-chat-machine-{key}"
+                                        )))
+                                        .ghost()
+                                        .selected(key == machine)
+                                        .disabled(creating || picker.recovery.is_some())
+                                        .flex_none()
+                                        .min_h(px(44.))
+                                        .min_w(px(44.))
+                                        .label(group.name)
+                                        .on_click(
+                                            cx.listener(move |screen, _, _, cx| {
+                                                screen.select_new_chat_machine(key, cx);
+                                            }),
+                                        ),
+                                    )
+                                })),
+                        )
+                })
                 .when(picker.options.is_none(), |sheet| {
                     sheet.child(
                         div()
@@ -111,14 +147,6 @@ pub(crate) fn render_new_chat(
                             .text_size(px(12.))
                             .text_color(colors.muted)
                             .child("Project"),
-                    )
-                })
-                .when(picker.legacy, |sheet| {
-                    sheet.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(colors.muted)
-                            .child("Update Farcaster on this machine to see all its projects."),
                     )
                 })
                 .when_some(picker.error.as_deref(), |sheet, error| {
@@ -130,6 +158,29 @@ pub(crate) fn render_new_chat(
                     )
                 })
                 .when_some(picker.options.as_ref(), |sheet, options| {
+                    if let Some(details) = &picker.recovery {
+                        return sheet
+                            .child(div().child(details.clone()))
+                            .child(Textarea::new(&picker.input).disabled(true))
+                            .child(
+                                Button::new("edit-pending-chat")
+                                    .label("Edit saved message")
+                                    .disabled(creating)
+                                    .on_click(
+                                        cx.listener(|screen, _, _, cx| {
+                                            screen.edit_pending_chat(cx)
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                Button::new("recover-first-send")
+                                    .label("Retry first message")
+                                    .disabled(creating)
+                                    .on_click(cx.listener(|screen, _, window, cx| {
+                                        screen.open_configured_chat(window, cx)
+                                    })),
+                            );
+                    }
                     let controls = &options.controls;
                     let chosen = controls.selected.as_ref().and_then(|(p, id)| {
                         controls
@@ -148,6 +199,81 @@ pub(crate) fn render_new_chat(
                                     screen.show_new_chat_projects(cx)
                                 })),
                         )
+                        .child(
+                            Textarea::new(&picker.input)
+                                .disabled(picker.creating)
+                                .aria_label("First message")
+                                .w_full(),
+                        )
+                        .map(|sheet| {
+                            #[cfg(target_os = "android")]
+                            let sheet = sheet.child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .child(
+                                        Button::new("new-chat-attachment")
+                                            .ghost()
+                                            .disabled(creating)
+                                            .label(picker.attachment.as_ref().map_or_else(
+                                                || "Attach file".into(),
+                                                |a| {
+                                                    format!(
+                                                        "Remove {}",
+                                                        a.file_name().unwrap_or("image")
+                                                    )
+                                                },
+                                            ))
+                                            .on_click(cx.listener(|screen, _, _, cx| {
+                                                screen.project_attachment(cx)
+                                            })),
+                                    )
+                                    .when(picker.has_recording && !picker.media_busy(), |row| {
+                                        row.child(
+                                            Button::new("discard-project-recording")
+                                                .ghost()
+                                                .label("Discard recording")
+                                                .on_click(cx.listener(|screen, _, _, cx| {
+                                                    screen.discard_project_recording(cx)
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("new-chat-voice")
+                                            .ghost()
+                                            .disabled(creating && !picker.recording)
+                                            .label(if picker.recording {
+                                                "Finish recording"
+                                            } else {
+                                                "Dictate"
+                                            })
+                                            .on_click(cx.listener(|screen, _, window, cx| {
+                                                screen.project_dictation(window, cx)
+                                            })),
+                                    ),
+                            );
+                            sheet
+                        })
+                        .when_some(options.project.locations.as_ref(), |sheet, l| {
+                            let mut labels = vec![
+                                "Open in default".to_owned(),
+                                "Open in new directory".to_owned(),
+                            ];
+                            labels.extend(l.directories.iter().map(|(_, path)| path.clone()));
+                            let selected = options
+                                .directory
+                                .and_then(|id| l.directories.iter().position(|d| d.0 == id))
+                                .map(|i| i + 2)
+                                .unwrap_or(usize::from(l.new_directory));
+                            sheet.child(setup_menu(
+                                "new-chat-directory",
+                                labels[selected].clone(),
+                                labels,
+                                creating,
+                                cx,
+                                |screen, index, cx| screen.select_directory(index, cx),
+                            ))
+                        })
                         .when(!options.harnesses.is_empty(), |s| {
                             s.child(setup_menu(
                                 "new-chat-harness",
@@ -218,14 +344,14 @@ pub(crate) fn render_new_chat(
                         })
                         .child(
                             Button::new("create-chat")
-                                .label(if options.legacy {
-                                    "Use desktop defaults"
-                                } else {
-                                    "Create chat"
-                                })
+                                .label("Send")
                                 .disabled(
                                     creating
                                         || picker.loading()
+                                        || (picker.input.read(cx).value().trim().is_empty()
+                                            && picker.attachment.is_none())
+                                        || picker.input.read(cx).value().len()
+                                            > farcaster_pairing::sessions::MAX_PROMPT_BYTES
                                         || (!options.legacy && chosen.is_none()),
                                 )
                                 .on_click(cx.listener(|screen, _, window, cx| {
@@ -233,7 +359,7 @@ pub(crate) fn render_new_chat(
                                 })),
                         )
                 })
-                .when(picker.loading() || creating, |sheet| {
+                .when(picker.loading() || picker.creating, |sheet| {
                     sheet.child(div().text_size(px(13.)).text_color(colors.muted).child(
                         if creating {
                             "Opening chat…"
@@ -255,7 +381,7 @@ pub(crate) fn render_new_chat(
                             div()
                                 .text_size(px(13.))
                                 .text_color(colors.muted)
-                                .child("No projects on this machine."),
+                                .child("No projects available."),
                         )
                     },
                 )
@@ -268,6 +394,8 @@ pub(crate) fn render_new_chat(
                                 range
                                     .map(|index| {
                                         let screen = screen.clone();
+                                        let project = projects[index].clone();
+                                        let origin = origins[index];
                                         div()
                                             .id(("new-chat-project", index))
                                             .w_full()
@@ -278,7 +406,7 @@ pub(crate) fn render_new_chat(
                                             .gap(px(8.))
                                             .rounded(px(6.))
                                             .role(gpui::Role::Button)
-                                            .aria_label(projects[index].label().to_owned())
+                                            .aria_label(labels[index].clone())
                                             .active(|row| row.bg(colors.highlight))
                                             .child(
                                                 div()
@@ -291,12 +419,15 @@ pub(crate) fn render_new_chat(
                                                     .min_w_0()
                                                     .truncate()
                                                     .text_size(px(14.))
-                                                    .child(projects[index].label().to_owned()),
+                                                    .child(labels[index].clone()),
                                             )
                                             .on_click(move |_, window, cx| {
                                                 let _ = screen.update(cx, |screen, cx| {
                                                     screen.create_selected_chat(
-                                                        machine, index, window, cx,
+                                                        origin,
+                                                        project.clone(),
+                                                        window,
+                                                        cx,
                                                     )
                                                 });
                                             })
