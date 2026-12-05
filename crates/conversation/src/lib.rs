@@ -2,6 +2,7 @@
 pub mod activity;
 pub mod markdown_chunks;
 pub mod markdown_structure;
+pub mod transcript_loading;
 
 use std::{
     collections::{BTreeMap, HashMap},

@@ -1,7 +1,6 @@
-use farcaster_chat_ui::composer::{
-    ComposerAction, ContextMeterColors, composer_primary_action, context_meter,
-};
+use farcaster_chat_ui::composer::{ContextMeterColors, context_meter};
 use farcaster_pairing::sessions::{Controls, Delivery};
+use farcaster_sessions::{ComposerAction, composer_primary_action};
 use gpui::component::Disableable as _;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{Textarea, TextareaState};

@@ -3,13 +3,17 @@ use super::{ComposerSessions, ComposerSnapshot, HistoryNavigation};
 #[test]
 fn composer_saves_share_history_and_keep_queued_snapshots_unchanged() {
     use super::{ComposerPersistence, ComposerRecord};
-    use std::{cell::RefCell, future::Future, pin::Pin, rc::Rc, sync::Arc};
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::{Arc, Mutex},
+    };
 
-    struct RecordingPersistence(Rc<RefCell<Vec<ComposerRecord<String>>>>);
+    struct RecordingPersistence(Arc<Mutex<Vec<ComposerRecord<String>>>>);
 
     impl ComposerPersistence<String> for RecordingPersistence {
         fn save(&self, record: ComposerRecord<String>) {
-            self.0.borrow_mut().push(record);
+            self.0.lock().unwrap().push(record);
         }
 
         fn delete(&self, _target: String) {}
@@ -19,11 +23,11 @@ fn composer_saves_share_history_and_keep_queued_snapshots_unchanged() {
         }
 
         fn revision(&self) -> u64 {
-            self.0.borrow().len() as u64
+            self.0.lock().unwrap().len() as u64
         }
     }
 
-    let records = Rc::new(RefCell::new(Vec::new()));
+    let records = Arc::new(Mutex::new(Vec::new()));
     let history: Arc<Vec<String>> =
         Arc::new((0..100).map(|index| format!("entry-{index}")).collect());
     let mut sessions = ComposerSessions::new(
@@ -42,7 +46,8 @@ fn composer_saves_share_history_and_keep_queued_snapshots_unchanged() {
     assert_eq!(sessions.persistence_revision(), 3);
     assert!(
         records
-            .borrow()
+            .lock()
+            .unwrap()
             .iter()
             .all(|record| Arc::ptr_eq(&record.history, &history))
     );
@@ -58,7 +63,7 @@ fn composer_saves_share_history_and_keep_queued_snapshots_unchanged() {
     let replacement = sessions.sessions["draft:one"].history.clone();
     sessions.promote("draft:one", "session:one".into());
 
-    let records = records.borrow();
+    let records = records.lock().unwrap();
     assert_eq!(records.len(), 6);
     assert_eq!(records[0].text, "draft");
     assert_eq!(records[1].text, "draft!");

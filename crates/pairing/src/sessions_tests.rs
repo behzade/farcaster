@@ -129,12 +129,16 @@ fn oversized_history_pages_keep_a_contiguous_suffix() {
 fn an_individually_oversized_row_preserves_the_history_index() {
     let mut conversation = farcaster_conversation::ConversationState::default();
     conversation.push_extension_notice("X".repeat(MAX_RESPONSE_BYTES));
+    let mut row = conversation.items[0].clone();
+    let item = Arc::make_mut(&mut row);
+    item.kind = TranscriptKind::User;
+    item.submission_id = Some("mobile-receipt".into());
     let response = Transcript {
         question: None,
         context_percent: None,
         first: 18,
         total: 26,
-        rows: vec![conversation.items[0].clone()],
+        rows: vec![row],
         running: false,
         status: None,
         steering: Vec::new(),
@@ -147,6 +151,10 @@ fn an_individually_oversized_row_preserves_the_history_index() {
         panic!("expected transcript")
     };
     assert_eq!((page.first, page.total, page.rows.len()), (18, 26, 1));
+    assert_eq!(
+        page.rows[0].submission_id.as_deref(),
+        Some("mobile-receipt")
+    );
     assert_eq!(
         page.rows[0].text,
         "Full output is available on the paired device."

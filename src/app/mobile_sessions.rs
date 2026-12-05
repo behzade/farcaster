@@ -17,7 +17,7 @@ use std::{
 use crate::{
     agents::Backend, protocol::Model, sessions::DraftSession, storage::SessionControlSelection,
 };
-use farcaster_chat_ui::history::TranscriptRead;
+use farcaster_conversation::transcript_loading::TranscriptRead;
 use farcaster_conversation::{ConversationState, TranscriptKind};
 use farcaster_pairing::{
     DeviceId, Error, Peer,

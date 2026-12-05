@@ -20,6 +20,9 @@ serde_json = { version = "1.0.151", features = ["preserve_order"] }
 shell-words = "1.1.1"
 url = "2.5.8"
 
+[dev-dependencies]
+futures-lite = "2"
+
 [lints.rust]
 unsafe_code = "forbid"
 unused_must_use = "deny"

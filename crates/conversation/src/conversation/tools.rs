@@ -218,7 +218,7 @@ fn json_eq_in_order(left: &Value, right: &Value) -> bool {
     }
 }
 
-fn format_tool_arguments(name: &str, arguments: &Value) -> String {
+pub(super) fn format_tool_arguments(name: &str, arguments: &Value) -> String {
     if name == "request_user_input"
         && let Some(script) = arguments.get("script").and_then(Value::as_str)
         && !script.is_empty()

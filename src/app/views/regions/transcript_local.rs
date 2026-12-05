@@ -2,7 +2,7 @@ use super::*;
 use crate::app::infrastructure::performance::{SwitchPaintStage, SwitchPaintTrace};
 use crate::sessions::{SessionKey, SessionSummary};
 use crate::storage::{TranscriptSession, TranscriptStamp};
-use farcaster_chat_ui::history::{TranscriptRead, load_transcript};
+use farcaster_conversation::transcript_loading::{TranscriptRead, load_transcript};
 use gpui::AppContext as _;
 
 pub(in crate::app) type DisplayRead = TranscriptRead<Option<TranscriptStamp>, PreparedPage>;

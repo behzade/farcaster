@@ -64,3 +64,8 @@ impl MarkdownStructure {
 }
 
 pub type MarkdownIndex = std::collections::BTreeMap<usize, MarkdownStructure>;
+
+/// Portable GFM rendering for native surfaces with an attributed text renderer.
+pub fn markdown_html(text: &str) -> Option<String> {
+    markdown::to_html_with_options(text, &markdown::Options::gfm()).ok()
+}

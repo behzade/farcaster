@@ -45,5 +45,5 @@ where
 }
 
 #[cfg(test)]
-#[path = "history_tests.rs"]
+#[path = "transcript_loading_tests.rs"]
 mod tests;

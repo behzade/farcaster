@@ -1,9 +1,11 @@
+use futures_lite::future::block_on;
+
 use super::*;
 
-#[gpui::test]
-async fn changed_viewport_retries_with_the_full_document_only_when_needed() {
+#[test]
+fn changed_viewport_retries_with_the_full_document_only_when_needed() {
     let mut requests = Vec::new();
-    let result = load_transcript(
+    let result = block_on(load_transcript(
         Some(7),
         false,
         |revision, full| {
@@ -11,17 +13,16 @@ async fn changed_viewport_retries_with_the_full_document_only_when_needed() {
             std::future::ready(Ok::<_, ()>(TranscriptRead::Page(8, full)))
         },
         |presentable| presentable.then_some("document"),
-    )
-    .await;
+    ));
     assert!(matches!(result, Ok(TranscriptRead::Page(8, "document"))));
     assert_eq!(requests, [(Some(7), false), (None, true)]);
 }
 
-#[gpui::test]
-async fn current_revision_and_presentable_peer_page_each_take_one_read() {
+#[test]
+fn current_revision_and_presentable_peer_page_each_take_one_read() {
     for revision in [None, Some(1), Some(2)] {
         let mut reads = 0;
-        let result = load_transcript(
+        let result = block_on(load_transcript(
             revision,
             false,
             |cached, full| {
@@ -35,8 +36,7 @@ async fn current_revision_and_presentable_peer_page_each_take_one_read() {
                 }))
             },
             Some,
-        )
-        .await;
+        ));
         assert_eq!(reads, 1);
         assert!(match revision {
             Some(2) => matches!(result, Ok(TranscriptRead::Resident(2))),

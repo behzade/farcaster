@@ -9,7 +9,7 @@ mod suggestions;
 mod tests;
 mod widgets;
 
-use farcaster_chat_ui::composer::{ComposerAction, composer_primary_action};
+use farcaster_sessions::{ComposerAction, composer_primary_action};
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement as _, MouseButton,
     ParentElement as _, Styled as _, WeakEntity, div, prelude::FluentBuilder as _,

@@ -122,6 +122,32 @@ impl ToolDetails {
             .flatten()
     }
 
+    /// Omit separately displayed fields only when the row body is the formatted argument object.
+    pub fn remaining_arguments(
+        &self,
+        rendered: &str,
+        exclude: impl Fn(&str, &Value) -> bool,
+    ) -> Option<String> {
+        use super::tools::format_tool_arguments;
+
+        let fields = self.arguments.as_object()?;
+        if !fields.iter().any(|(name, value)| exclude(name, value))
+            || format_tool_arguments(&self.name, &self.arguments) != rendered
+        {
+            return None;
+        }
+        let remaining: serde_json::Map<_, _> = fields
+            .iter()
+            .filter(|(name, value)| !exclude(name, value))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        Some(if remaining.is_empty() {
+            String::new()
+        } else {
+            format_tool_arguments(&self.name, &Value::Object(remaining))
+        })
+    }
+
     pub fn inspection_text(&self) -> String {
         let mut text = Vec::new();
         self.write_inspection(&mut text)

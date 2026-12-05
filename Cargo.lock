@@ -2218,6 +2218,7 @@ dependencies = [
  "base64 0.23.1",
  "farcaster-agent-protocol",
  "farcaster-utility",
+ "futures-lite",
  "markdown",
  "serde",
  "serde_json",

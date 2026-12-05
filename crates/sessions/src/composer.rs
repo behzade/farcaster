@@ -27,7 +27,7 @@ impl<A> Default for ComposerRecord<A> {
     }
 }
 
-pub trait ComposerPersistence<A> {
+pub trait ComposerPersistence<A>: Send {
     fn save(&self, record: ComposerRecord<A>);
     fn delete(&self, target: String);
     fn promote(&self, from: String, record: ComposerRecord<A>) {

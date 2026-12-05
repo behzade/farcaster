@@ -1,3 +1,6 @@
+mod composer_action;
+pub use composer_action::{ComposerAction, composer_primary_action};
+
 pub mod activity;
 mod composer;
 mod contract;

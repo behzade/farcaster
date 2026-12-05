@@ -1,5 +1,5 @@
 use super::{Client, Error, MachineSessionId, Request, Response, Transcript, request};
-use farcaster_chat_ui::history::{TranscriptRead, load_transcript};
+use farcaster_conversation::transcript_loading::{TranscriptRead, load_transcript};
 use std::sync::Arc;
 
 pub(super) enum RemoteFailure {

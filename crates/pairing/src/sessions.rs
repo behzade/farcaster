@@ -732,7 +732,11 @@ impl Transcript {
                     tool_details: None,
                     tool_review: None,
                     invocation: None,
-                    submission_id: None,
+                    submission_id: row
+                        .submission_id
+                        .as_ref()
+                        .filter(|id| id.len() <= 128)
+                        .cloned(),
                 }));
             } else {
                 self.rows = rows.into_iter().skip(skip).collect();

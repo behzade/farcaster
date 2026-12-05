@@ -1,34 +1,63 @@
-use farcaster_agent_protocol::ToolCategory;
+pub use farcaster_agent_protocol::ToolCategory;
 
 use crate::{ToolExecutionState, TranscriptItem, TranscriptKind};
 
+/// The fields needed to summarize a tool or thinking row, independent of its payload.
+pub struct ActivityPart {
+    /// Thinking has no category. Uncategorized tools use `Other`.
+    pub category: Option<ToolCategory>,
+    pub custom_title: Option<String>,
+    pub live: bool,
+}
+
+impl ActivityPart {
+    pub fn from_item(item: &TranscriptItem) -> Option<Self> {
+        let category = match item.kind {
+            TranscriptKind::Thinking => None,
+            TranscriptKind::Tool => Some(
+                item.tool_details
+                    .as_ref()
+                    .and_then(|details| details.metadata.category)
+                    .unwrap_or(ToolCategory::Other),
+            ),
+            _ => return None,
+        };
+        let custom_title = (category == Some(ToolCategory::Other)).then(|| {
+            item.tool_details
+                .as_ref()
+                .map_or_else(|| item.label.clone(), |details| details.summary())
+        });
+        Some(Self {
+            category,
+            custom_title,
+            live: matches!(
+                item.tool_execution_state(),
+                Some(ToolExecutionState::Pending | ToolExecutionState::Running)
+            ),
+        })
+    }
+}
+
 pub fn activity_header<'a>(items: impl Iterator<Item = &'a TranscriptItem>) -> String {
+    activity_header_for_parts(items.filter_map(ActivityPart::from_item))
+}
+
+pub fn activity_header_for_parts(parts: impl Iterator<Item = ActivityPart>) -> String {
     let mut live = None;
-    let summary = activity_summary(items.inspect(|item| {
-        if matches!(
-            item.tool_execution_state(),
-            Some(ToolExecutionState::Pending | ToolExecutionState::Running)
-        ) {
-            live = Some(*item);
+    let summary = summarize(parts.inspect(|part| {
+        if part.live {
+            live = Some(part.category);
         }
     }));
-    let status = live.map(|item| {
-        if item.kind == TranscriptKind::Thinking {
-            return "Thinking…";
-        }
-        match item
-            .tool_details
-            .as_ref()
-            .and_then(|details| details.metadata.category)
-        {
-            Some(ToolCategory::Read) => "Reading…",
-            Some(ToolCategory::Search) => "Searching…",
-            Some(ToolCategory::List) => "Listing…",
-            Some(ToolCategory::Change) => "Editing…",
-            Some(ToolCategory::Execute) => "Running…",
-            Some(ToolCategory::Fetch) => "Fetching…",
-            _ => "Working…",
-        }
+    let status = live.map(|category| match category {
+        None => "Thinking…",
+        Some(ToolCategory::Read) => "Reading…",
+        Some(ToolCategory::Search) => "Searching…",
+        Some(ToolCategory::List) => "Listing…",
+        Some(ToolCategory::Change) => "Editing…",
+        Some(ToolCategory::Execute) => "Running…",
+        Some(ToolCategory::Fetch) => "Fetching…",
+        _ => "Working…",
     });
     match (summary.is_empty(), status) {
         (true, Some(status)) => status.to_owned(),
@@ -39,29 +68,27 @@ pub fn activity_header<'a>(items: impl Iterator<Item = &'a TranscriptItem>) -> S
 }
 
 pub fn activity_summary<'a>(items: impl Iterator<Item = &'a TranscriptItem>) -> String {
+    summarize(items.filter_map(ActivityPart::from_item))
+}
+
+fn summarize(parts: impl Iterator<Item = ActivityPart>) -> String {
     let mut counts = [0usize; 8];
     let mut calls = 0;
     let mut custom_title = None;
-    for item in items.filter(|item| item.kind == TranscriptKind::Tool) {
+    for (category, title) in
+        parts.filter_map(|part| part.category.map(|category| (category, part.custom_title)))
+    {
         calls += 1;
-        let category = item
-            .tool_details
-            .as_ref()
-            .and_then(|details| details.metadata.category);
         let slot = match category {
-            Some(ToolCategory::Read) => 0,
-            Some(ToolCategory::Search) => 1,
-            Some(ToolCategory::List) => 2,
-            Some(ToolCategory::Change) => 3,
-            Some(ToolCategory::Execute) => 4,
-            Some(ToolCategory::Fetch) => 5,
-            Some(ToolCategory::Delegate) => 6,
-            Some(ToolCategory::Other) | None => {
-                custom_title = Some(
-                    item.tool_details
-                        .as_ref()
-                        .map_or_else(|| item.label.clone(), |details| details.summary()),
-                );
+            ToolCategory::Read => 0,
+            ToolCategory::Search => 1,
+            ToolCategory::List => 2,
+            ToolCategory::Change => 3,
+            ToolCategory::Execute => 4,
+            ToolCategory::Fetch => 5,
+            ToolCategory::Delegate => 6,
+            ToolCategory::Other => {
+                custom_title = title;
                 7
             }
         };
