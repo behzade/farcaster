@@ -61,6 +61,7 @@ farcaster-sessions = { path = "crates/sessions" }
 farcaster-storage = { path = "crates/storage" }
 farcaster-utility = { path = "crates/utility" }
 futures = "0.3.32"
+tokio = { version = "1", features = ["io-util", "macros", "net", "time"] }
 gpui = { package = "gpui-kit", version = "=0.8.1", default-features = false, features = ["component", "profiler"] }
 gpui-base = "=0.8.1"
 gpui-component = "=0.8.1"

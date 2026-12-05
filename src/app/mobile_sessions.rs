@@ -1,10 +1,12 @@
 mod checkout;
 mod machines;
+mod relay;
 mod setup;
 pub(in crate::app) use machines::{
-    forget_machine, machines_revision, request_machine, save_machine, saved_machines,
-    set_machine_address,
+    cache_machine_data, forget_machine, machines_revision, request_machine, save_machine,
+    saved_machines, set_machine_address,
 };
+pub(in crate::app) use relay::{RelayAccess, saved_relay_url};
 use std::{
     collections::{HashMap, VecDeque},
     fs,
@@ -51,6 +53,8 @@ enum Attachment {
 #[derive(Default)]
 pub(super) struct MobileSessions {
     listener: Option<Task<()>>,
+    relay_listener: relay::RelayListener,
+    requests: Option<async_channel::Sender<Envelope>>,
     dispatcher: Option<Task<()>>,
     saved_display: SavedDisplay,
     pub(in crate::app) archives: HashMap<u64, async_channel::Sender<Result<(), String>>>,
@@ -62,6 +66,8 @@ impl FarcasterApp {
     pub(super) fn restore_mobile_sessions(&mut self, cx: &mut Context<Self>) {
         if !saved_peers().is_empty() {
             self.start_mobile_sessions(cx);
+        } else if !saved_machines().is_empty() || saved_relay_url().is_ok_and(|url| url.is_some()) {
+            self.refresh_session_relay(cx);
         }
     }
 
@@ -69,7 +75,17 @@ impl FarcasterApp {
         if self.mobile_sessions.listener.is_some() {
             return;
         }
+        let requests = self.session_requests(cx);
+        self.start_lan_listener(requests, cx);
+        self.refresh_session_relay(cx);
+    }
+
+    fn session_requests(&mut self, cx: &mut Context<Self>) -> async_channel::Sender<Envelope> {
+        if let Some(requests) = &self.mobile_sessions.requests {
+            return requests.clone();
+        }
         let (requests, incoming) = async_channel::bounded::<Envelope>(32);
+        self.mobile_sessions.requests = Some(requests.clone());
         self.mobile_sessions.dispatcher = Some(cx.spawn(async move |weak, cx| {
             while let Ok((device, request, reply)) = incoming.recv().await {
                 if !directory().is_ok_and(|directory| paired(&directory, device)) {
@@ -88,6 +104,14 @@ impl FarcasterApp {
                     .detach();
             }
         }));
+        requests
+    }
+
+    fn start_lan_listener(
+        &mut self,
+        requests: async_channel::Sender<Envelope>,
+        cx: &mut Context<Self>,
+    ) {
         self.mobile_sessions.listener = Some(cx.spawn(async move |weak, cx| {
             let result = farcaster_pairing::run(serve(requests)).await;
             if let Err(error) = result {
@@ -95,7 +119,6 @@ impl FarcasterApp {
             }
             let _ = weak.update(cx, |app, _| {
                 app.mobile_sessions.listener = None;
-                app.mobile_sessions.dispatcher = None;
             });
         }));
     }
@@ -735,21 +758,24 @@ async fn serve(requests: async_channel::Sender<Envelope>) -> Result<(), Error> {
         address,
         |_| {},
         move |device| paired(&directory, device),
-        move |device, request| {
-            let requests = requests.clone();
-            async move {
-                let (reply, result) = async_channel::bounded(1);
-                if requests.send((device, request, reply)).await.is_err() {
-                    return reject("The desktop session window closed.");
-                }
-                result
-                    .recv()
-                    .await
-                    .unwrap_or_else(|_| reject("The desktop did not finish the request."))
-            }
-        },
+        move |device, request| dispatch_request(requests.clone(), device, request),
     )
     .await
+}
+
+async fn dispatch_request(
+    requests: async_channel::Sender<Envelope>,
+    device: DeviceId,
+    request: Request,
+) -> Response {
+    let (reply, result) = async_channel::bounded(1);
+    if requests.send((device, request, reply)).await.is_err() {
+        return reject("The desktop session window closed.");
+    }
+    result
+        .recv()
+        .await
+        .unwrap_or_else(|_| reject("The desktop did not finish the request."))
 }
 
 fn paired(directory: &Path, device: DeviceId) -> bool {

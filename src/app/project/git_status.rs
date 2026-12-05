@@ -231,41 +231,41 @@ pub(in crate::app) fn paired_status(
     Ok(read_status(checkout, true).report)
 }
 
-fn peer_cache_path(device: DeviceId, project: ProjectId) -> std::io::Result<std::path::PathBuf> {
-    Ok(crate::app::mobile_sessions::directory()?.join(format!(
+fn peer_cache_file(device: DeviceId, project: ProjectId) -> String {
+    format!(
         "git-status-{device}-{:032x}.json",
         u128::from_be_bytes(project.0)
-    )))
+    )
 }
 
 fn cached_peer_status(device: DeviceId, project: ProjectId) -> Option<ProjectGitStatus> {
-    let path = peer_cache_path(device, project).ok()?;
+    let path = crate::app::mobile_sessions::directory()
+        .ok()?
+        .join(peer_cache_file(device, project));
     let data = std::fs::read(path).ok()?;
     serde_json::from_slice(&data).ok()
 }
 
 fn cache_peer_status(device: DeviceId, project: ProjectId, report: &ProjectGitStatus) {
-    let result = (|| {
-        let path = peer_cache_path(device, project)?;
-        let directory = crate::app::mobile_sessions::directory()?;
-        if !directory.join(format!("machine-{device}")).is_file() {
-            return Ok::<(), std::io::Error>(());
-        }
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(&mut file, report)?;
-        file.persist(path)?;
-        Ok(())
-    })();
-    if let Err(error) = result {
+    if let Err(error) = crate::app::mobile_sessions::cache_machine_data(
+        device,
+        peer_cache_file(device, project),
+        report,
+    ) {
         zlog::warn!("Could not cache paired Git status: {error}");
     }
 }
 
-async fn peer_status(device: DeviceId, project: ProjectId) -> Result<ProjectGitStatus, Error> {
+async fn peer_status(
+    device: DeviceId,
+    project: ProjectId,
+    relay: crate::app::mobile_sessions::RelayAccess,
+) -> Result<ProjectGitStatus, Error> {
     match crate::app::mobile_sessions::request_machine(
         device,
         RemoteRequest::ProjectGitStatus { project },
         None,
+        relay,
     )
     .await?
     {
@@ -336,6 +336,7 @@ impl FarcasterApp {
         };
         let machines = row.machines.clone();
         let active = self.project_panel_active(window, cx);
+        let relay = self.relay_access();
         let git = &mut self.project.panel.git;
         for machine in machines {
             let key = (uid, machine.machine);
@@ -360,6 +361,7 @@ impl FarcasterApp {
             git.attempted.insert(key, Instant::now());
             let task = if let Some(device) = machine.machine {
                 let load_cache = !git.reports.contains_key(&key);
+                let relay = relay.clone();
                 cx.spawn_in(window, async move |weak, cx| {
                     if load_cache
                         && let Some(report) = cx
@@ -383,7 +385,7 @@ impl FarcasterApp {
                         });
                         return;
                     }
-                    let result = farcaster_pairing::run(peer_status(device, uid)).await;
+                    let result = farcaster_pairing::run(peer_status(device, uid, relay)).await;
                     if let Ok(report) = &result {
                         let report = report.clone();
                         cx.background_spawn(async move { cache_peer_status(device, uid, &report) })

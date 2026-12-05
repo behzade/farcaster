@@ -45,7 +45,7 @@ fn groups_checkouts_by_project_across_local_and_cached_machines(cx: &mut gpui::T
                     settings.machines = cached_machines();
                     settings.machines.push(MachineCatalog {
                         device: studio.id(),
-                        address: *studio.address().ip(),
+                        address: Some(*studio.address().ip()),
                         catalog: Some(CheckoutCatalog {
                             machine_name: "Studio".into(),
                             projects: vec![project(1, "Shared", "/studio/shared")],
@@ -77,6 +77,13 @@ fn groups_checkouts_by_project_across_local_and_cached_machines(cx: &mut gpui::T
                     assert_eq!(settings.rows[0].machines[0].machine, Some(laptop.id()));
                     assert_eq!(settings.unavailable_machines(), ["Laptop"]);
                     crate::app::mobile_sessions::forget_machine(laptop.id()).unwrap();
+                    cache_machine(laptop.id(), &catalog).unwrap();
+                    assert!(
+                        !directory()
+                            .unwrap()
+                            .join(format!("checkouts-{}.json", laptop.id()))
+                            .exists()
+                    );
                     app.remove_project_catalog_machine(laptop.id());
                     assert_eq!(app.project.catalog.rows.len(), 1);
                     assert_eq!(app.project.catalog.rows[0].machines.len(), 2);

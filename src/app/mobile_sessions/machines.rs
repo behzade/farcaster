@@ -2,10 +2,7 @@ use std::{
     fs, io,
     net::{Ipv4Addr, SocketAddrV4},
     path::Path,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use farcaster_pairing::{
@@ -15,21 +12,24 @@ use farcaster_pairing::{
 
 use super::{directory, remove_pairing_file};
 
-static MACHINES: Mutex<()> = Mutex::new(());
 static MACHINES_REVISION: AtomicU64 = AtomicU64::new(0);
 
 pub(in crate::app) fn machines_revision() -> u64 {
     MACHINES_REVISION.load(Ordering::Acquire)
 }
 
-fn edit_machine<T>(edit: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
-    let _guard = MACHINES
-        .lock()
-        .map_err(|error| Error::Runtime(error.to_string()))?;
-    edit()
+fn edit_machine<T>(edit: impl FnOnce(&Path) -> Result<T, Error>) -> Result<T, Error> {
+    let base = directory()?;
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(base.join("machines.lock"))?;
+    lock.lock()?;
+    edit(&base)
 }
 
-fn read_machine(base: &Path, id: DeviceId) -> Result<ConfirmedPeer, Error> {
+pub(super) fn read_machine(base: &Path, id: DeviceId) -> Result<ConfirmedPeer, Error> {
     let contents = fs::read_to_string(base.join(format!("machine-{id}")))?;
     let peer = if let Ok(address) = contents.trim().parse::<SocketAddrV4>() {
         ConfirmedPeer::from_peer(&Peer::new(id, address)?)
@@ -51,7 +51,7 @@ fn write_machine(base: &Path, id: DeviceId, peer: &ConfirmedPeer) -> io::Result<
 }
 
 pub(in crate::app) fn save_machine(peer: &Peer) -> Result<(), Error> {
-    edit_machine(|| save_invite(&directory()?, peer))
+    edit_machine(|base| save_invite(base, peer))
 }
 
 fn save_invite(base: &Path, peer: &Peer) -> Result<(), Error> {
@@ -95,24 +95,23 @@ pub(in crate::app) fn set_machine_address(
     address: Ipv4Addr,
     enabled: bool,
 ) -> Result<(), Error> {
-    edit_machine(|| {
-        let base = directory()?;
-        let mut machine = read_machine(&base, id)?;
+    edit_machine(|base| {
+        let mut machine = read_machine(base, id)?;
         if !machine.addresses.contains(&address) {
             return Err(Error::InvalidAddress);
         }
         machine.set_address_enabled(address, enabled);
-        Ok(write_machine(&base, id, &machine)?)
+        Ok(write_machine(base, id, &machine)?)
     })
 }
 
 pub(in crate::app) fn forget_machine(device: DeviceId) -> Result<(), Error> {
-    edit_machine(|| {
-        remove_pairing_file(format!("checkouts-{device}.json"))?;
+    edit_machine(|base| {
         remove_pairing_file(format!("machine-{device}"))?;
+        remove_pairing_file(format!("checkouts-{device}.json"))?;
         MACHINES_REVISION.fetch_add(1, Ordering::Release);
         let prefix = format!("git-status-{device}-");
-        for entry in fs::read_dir(directory()?)?.filter_map(Result::ok) {
+        for entry in fs::read_dir(base)?.filter_map(Result::ok) {
             if entry
                 .file_name()
                 .to_str()
@@ -121,6 +120,23 @@ pub(in crate::app) fn forget_machine(device: DeviceId) -> Result<(), Error> {
                 let _ = fs::remove_file(entry.path());
             }
         }
+        Ok(())
+    })
+}
+
+pub(in crate::app) fn cache_machine_data(
+    device: DeviceId,
+    file_name: String,
+    data: &impl serde::Serialize,
+) -> Result<(), Error> {
+    edit_machine(|base| {
+        if !base.join(format!("machine-{device}")).is_file() {
+            return Ok(());
+        }
+        let mut file = tempfile::NamedTempFile::new_in(base)?;
+        serde_json::to_writer(&mut file, data).map_err(io::Error::other)?;
+        file.persist(base.join(file_name))
+            .map_err(|error| error.error)?;
         Ok(())
     })
 }
@@ -138,33 +154,46 @@ pub(in crate::app) async fn request_machine(
     id: DeviceId,
     request: RemoteRequest,
     find_address: Option<String>,
-) -> Result<(Ipv4Addr, RemoteResponse), Error> {
+    relay: super::RelayAccess,
+) -> Result<(Option<Ipv4Addr>, RemoteResponse), Error> {
     let base = directory()?;
     let peer = read_machine(&base, id)?;
     let key = load_or_create_identity(&base.join("device.key"))?;
-    let client = if let Some(address) = find_address
+    let manual = find_address
         .as_deref()
-        .filter(|input| !input.trim().is_empty())
-    {
+        .filter(|input| !input.trim().is_empty());
+    let direct = if let Some(address) = manual {
         let route = peer.manual_route(address).ok_or(Error::InvalidAddress)?;
-        Client::connect_direct(key, &route).await?
+        Client::connect_direct(key, &route).await
     } else {
         let subnets = active_subnets();
         if find_address.is_some() && peer.addresses.iter().all(|ip| !peer.is_address_enabled(ip)) {
-            Client::discover(key, id, &peer.disabled_addresses, Some(&subnets)).await?
+            Client::discover(key, id, &peer.disabled_addresses, Some(&subnets)).await
         } else {
-            peer.connect_on(key, Some(&subnets)).await?
+            peer.connect_on(key, Some(&subnets)).await
         }
     };
     let checkouts = matches!(&request, RemoteRequest::ProjectCheckouts);
-    let response = client.request(request).await?;
+    let (address, response) = match direct {
+        Ok(client) => (
+            client.lan_address().map(|address| *address.ip()),
+            client.request(request).await?,
+        ),
+        Err(error) if manual.is_none() => {
+            (None, relay.request(&base, id, request).await?.ok_or(error)?)
+        }
+        Err(error) => return Err(error),
+    };
     match (checkouts, &response) {
         (true, RemoteResponse::ProjectCheckouts(_))
         | (false, RemoteResponse::ProjectGitStatus(_)) => {}
         _ => return Err(Error::Protocol),
     }
-    let address = *client.lan_address().ok_or(Error::Protocol)?.ip();
-    edit_machine(|| remember_address(&base, id, address))?;
+    if let Some(address) = address {
+        edit_machine(|base| remember_address(base, id, address))?;
+    } else {
+        read_machine(&base, id)?;
+    }
     Ok((address, response))
 }
 

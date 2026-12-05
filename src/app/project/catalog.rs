@@ -1,5 +1,7 @@
 use super::*;
-use crate::app::mobile_sessions::{directory, machine_name, request_machine, saved_machines};
+use crate::app::mobile_sessions::{
+    RelayAccess, cache_machine_data, directory, machine_name, request_machine, saved_machines,
+};
 use farcaster_pairing::{
     DeviceId, Error,
     sessions::{CheckoutCatalog, ProjectCheckouts, ProjectId, RemoteRequest, RemoteResponse},
@@ -20,7 +22,7 @@ pub(in crate::app) struct ProjectCatalog {
 
 struct MachineCatalog {
     device: DeviceId,
-    address: Ipv4Addr,
+    address: Option<Ipv4Addr>,
     catalog: Option<CheckoutCatalog>,
     online: bool,
 }
@@ -126,7 +128,12 @@ impl ProjectCatalog {
             .filter(|machine| !machine.online && !self.refreshes.contains_key(&machine.device))
             .map(|machine| {
                 machine.catalog.as_ref().map_or_else(
-                    || machine.address.to_string(),
+                    || {
+                        machine.address.map_or_else(
+                            || machine.device.to_string(),
+                            |address| address.to_string(),
+                        )
+                    },
                     |catalog| catalog.machine_name.clone(),
                 )
             })
@@ -186,7 +193,7 @@ fn cached_machines() -> Vec<MachineCatalog> {
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok());
             MachineCatalog {
                 device,
-                address: peer.addresses[0],
+                address: peer.addresses.first().copied(),
                 catalog,
                 online: false,
             }
@@ -194,17 +201,15 @@ fn cached_machines() -> Vec<MachineCatalog> {
         .collect()
 }
 
-fn cache_machine(device: DeviceId, catalog: &CheckoutCatalog) -> Result<(), String> {
-    let base = directory().map_err(|error| error.to_string())?;
-    let mut file = tempfile::NamedTempFile::new_in(&base).map_err(|error| error.to_string())?;
-    serde_json::to_writer(&mut file, catalog).map_err(|error| error.to_string())?;
-    file.persist(base.join(format!("checkouts-{device}.json")))
-        .map_err(|error| error.to_string())?;
-    Ok(())
+fn cache_machine(device: DeviceId, catalog: &CheckoutCatalog) -> Result<(), Error> {
+    cache_machine_data(device, format!("checkouts-{device}.json"), catalog)
 }
 
-async fn remote_checkout_catalog(device: DeviceId) -> Result<(Ipv4Addr, CheckoutCatalog), Error> {
-    match request_machine(device, RemoteRequest::ProjectCheckouts, None).await? {
+async fn remote_checkout_catalog(
+    device: DeviceId,
+    relay: RelayAccess,
+) -> Result<(Option<Ipv4Addr>, CheckoutCatalog), Error> {
+    match request_machine(device, RemoteRequest::ProjectCheckouts, None, relay).await? {
         (address, RemoteResponse::ProjectCheckouts(catalog)) => Ok((address, catalog)),
         _ => Err(Error::Protocol),
     }
@@ -281,12 +286,15 @@ impl FarcasterApp {
     }
 
     fn refresh_paired_project_catalogs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let relay = self.relay_access();
         let catalog = &mut self.project.catalog;
         for machine in &catalog.machines {
             let device = machine.device;
             catalog.refreshes.entry(device).or_insert_with(|| {
+                let relay = relay.clone();
                 cx.spawn_in(window, async move |weak, cx| {
-                    let result = farcaster_pairing::run(remote_checkout_catalog(device)).await;
+                    let result =
+                        farcaster_pairing::run(remote_checkout_catalog(device, relay)).await;
                     let _ = weak.update_in(cx, |app, window, cx| {
                         let catalog = &mut app.project.catalog;
                         catalog.refreshes.remove(&device);
@@ -312,7 +320,7 @@ impl FarcasterApp {
     pub(in crate::app) fn apply_paired_project_catalog(
         &mut self,
         device: DeviceId,
-        address: Ipv4Addr,
+        address: Option<Ipv4Addr>,
         feed: CheckoutCatalog,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -365,7 +373,7 @@ impl FarcasterApp {
         if let Some(machine) = catalog
             .machines
             .iter_mut()
-            .find(|machine| machine.device == device && machine.address == address)
+            .find(|machine| machine.device == device && machine.address == Some(address))
         {
             machine.online = false;
         }

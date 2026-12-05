@@ -20,7 +20,7 @@ use crate::app::{
     mobile_sessions::{
         directory, forget_machine, forget_peer, lan_address, machine_name, machines_revision,
         peer_name, request_machine, save_device_name, save_machine, save_peer, saved_machines,
-        saved_peers, set_machine_address,
+        saved_peers, saved_relay_url, set_machine_address,
     },
     ui::{
         primitives::ButtonPressExt as _,
@@ -157,7 +157,7 @@ impl PairingUiState {
         cx.notify();
     }
 
-    fn join(&mut self, uri: &str, cx: &mut Context<Self>) {
+    fn join(&mut self, uri: &str, app: gpui::WeakEntity<FarcasterApp>, cx: &mut Context<Self>) {
         let invite = match Invite::from_uri(uri.trim()) {
             Ok(invite) => invite,
             Err(error) => {
@@ -199,6 +199,7 @@ impl PairingUiState {
                 state.phase = match result {
                     Ok(Some(peer)) => match save_machine(&peer) {
                         Ok(()) => {
+                            let _ = app.update(cx, |app, cx| app.refresh_session_relay(cx));
                             state.reload_machines(machines_revision());
                             Phase::Joined
                         }
@@ -242,11 +243,16 @@ impl PairingUiState {
             return;
         }
         self.forget_error = None;
+        let relay = app
+            .upgrade()
+            .map(|app| app.read(cx).relay_access())
+            .unwrap_or_default();
         let task = cx.spawn_in(window, async move |weak, cx| {
             let result = farcaster_pairing::run(request_machine(
                 device,
                 RemoteRequest::ProjectCheckouts,
                 Some(address),
+                relay,
             ))
             .await;
             let _ = weak.update_in(cx, |state, window, cx| {
@@ -254,11 +260,10 @@ impl PairingUiState {
                 state.forget_error = result.as_ref().err().map(ToString::to_string);
                 if let Ok((address, RemoteResponse::ProjectCheckouts(feed))) = result {
                     state.reload_machines(machines_revision());
-                    if state
-                        .machines
-                        .iter()
-                        .any(|(id, peer)| *id == device && peer.is_address_enabled(&address))
-                    {
+                    if state.machines.iter().any(|(id, peer)| {
+                        *id == device
+                            && address.is_none_or(|address| peer.is_address_enabled(&address))
+                    }) {
                         let _ = app.update(cx, |app, cx| {
                             app.apply_paired_project_catalog(device, address, feed, window, cx)
                         });
@@ -302,10 +307,24 @@ impl RenderOnce for MobilePairingSection {
         });
         let edit_name = name_input.clone();
         let name_state = state.clone();
+        let relay_input = window.use_keyed_state("pairing-relay-url", cx, |window, cx| {
+            let saved = saved_relay_url()
+                .ok()
+                .flatten()
+                .map(|url| url.to_string())
+                .unwrap_or_default();
+            gpui_component::input::InputState::new(window, cx)
+                .default_value(saved)
+                .placeholder("https://relay.example.com")
+        });
+        let edit_relay = relay_input.clone();
+        let relay_app = self.app.clone();
+        let relay_state = state.clone();
         let model = state.read(cx);
         let expanded = !matches!(model.phase, Phase::Closed);
         let toggle_state = state.clone();
         let invite_app = self.app.clone();
+        let join_app = self.app.clone();
         let join_state = state.clone();
 
         div()
@@ -340,7 +359,7 @@ impl RenderOnce for MobilePairingSection {
                             .when(!expanded, |buttons| {
                                 buttons.child(pairing_button("join-machine", "Join from clipboard").on_press(true, move |_, cx| {
                                     let uri = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
-                                    join_state.update(cx, |state, cx| state.join(&uri, cx));
+                                    join_state.update(cx, |state, cx| state.join(&uri, join_app.clone(), cx));
                                 }))
                             }),
                     ),
@@ -353,6 +372,19 @@ impl RenderOnce for MobilePairingSection {
                             let result = save_device_name("machine-name", &edit_name.read(cx).value());
                             name_state.update(cx, |state, cx| {
                                 state.forget_error = result.err().map(|e| e.to_string());
+                                cx.notify();
+                            });
+                        })))
+            )
+            .child(
+                setting_row("Relay URL", "Use the same URL on each paired device for connections away from your local network.")
+                    .child(div().flex().items_center().gap(theme().space.sm)
+                        .child(gpui_component::input::Input::new(&relay_input))
+                        .child(pairing_button("save-relay-url", "Save").on_press(true, move |_, cx| {
+                            let url = edit_relay.read(cx).value();
+                            let result = relay_app.update(cx, |app, cx| app.set_session_relay(url.as_ref(), cx));
+                            relay_state.update(cx, |state, cx| {
+                                state.forget_error = result.ok().and_then(Result::err).map(|error| error.to_string());
                                 cx.notify();
                             });
                         })))
