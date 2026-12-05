@@ -254,12 +254,6 @@ internal fun Farcaster(model: ChatModel) {
                                         projectTabs.any { it.id.contentEquals(draft.id) }
                                 },
                                 busyChanged = { draftBusy = it },
-                                promoted = { previous, next ->
-                                    if (selected?.machine?.id == draft.machine && selected?.session == previous) {
-                                        selected = Selection(choice.machine, next.id, next)
-                                    }
-                                    refresh++
-                                },
                                 opened = { next, retired ->
                                     activeDraft = null
                                     selected = Selection(choice.machine, next.id, next)
@@ -276,12 +270,6 @@ internal fun Farcaster(model: ChatModel) {
                             Conversation(
                                 model, chatKey, transcript, connectionProblem, connecting,
                                 reconnect = { openSheet(Sheet.Connection) },
-                                started = { next ->
-                                    if (selected?.machine?.id == chatKey.machine && selected?.session == chatKey.id) {
-                                        select(current.machine, next.id, next)
-                                    }
-                                    refresh++
-                                },
                             )
                         }
                     } else {

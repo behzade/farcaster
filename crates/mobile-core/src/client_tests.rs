@@ -724,6 +724,8 @@ fn transcript_confirms_only_the_matching_send_and_keeps_a_new_draft() {
         voice_source: None,
         detached_draft: false,
         waiting_for_connection: false,
+        failed: false,
+        failure_reason: None,
     };
     drafts::write(&path, &original).unwrap();
     let replacement = Draft {
@@ -1167,6 +1169,34 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
             Some(SendResult::Unconfirmed { .. })
         ));
         assert!(client.waiting_messages().unwrap().is_empty());
+        let reopened = MobileClient::open(directory.path().display().to_string()).unwrap();
+        let pending = reopened.pending_messages(machine.clone(), -9).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(!pending[0].waiting_for_connection);
+        assert_eq!(
+            pending[0].failure_reason.as_deref(),
+            Some(sessions::DESKTOP_REQUEST_TIMEOUT),
+        );
+        reopened
+            .set_lan_network(LanNetwork {
+                generation: 1,
+                routes: vec![],
+            })
+            .await;
+        assert!(matches!(
+            reopened
+                .deliver_message(machine.clone(), -9, submission.clone())
+                .await
+                .unwrap(),
+            SendResult::Unconfirmed { .. }
+        ));
+        let retried = reopened.pending_messages(machine.clone(), -9).unwrap();
+        assert_eq!(retried[0].failed, pending[0].failed);
+        assert!(!retried[0].waiting_for_connection);
+        assert_eq!(
+            retried[0].failure_reason.as_deref(),
+            Some("The paired desktop is unavailable."),
+        );
         assert!(Path::new(&capture.path).is_file());
         assert_eq!(
             client

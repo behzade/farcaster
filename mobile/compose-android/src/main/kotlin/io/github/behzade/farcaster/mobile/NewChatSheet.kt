@@ -144,7 +144,6 @@ internal fun ColumnScope.ProjectDraftSession(
     reloadProjects: () -> Unit,
     canSaveDraft: () -> Boolean,
     busyChanged: (Boolean) -> Unit,
-    promoted: (Long, Chat) -> Unit,
     opened: (Chat, Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -268,7 +267,7 @@ internal fun ColumnScope.ProjectDraftSession(
                     launchDone = true
                     opened(result.chat, result.tabRetired)
                     result.firstMessage?.let { staged ->
-                        model.sendProjectMessage(key, staged, result.attachment, attachmentImage) { promoted(key.id, it) }
+                        model.sendProjectMessage(key, staged, result.attachment, attachmentImage)
                     }
                 }
                 if (!launchDone) handling({ problem = it }) {
@@ -442,7 +441,6 @@ internal fun ColumnScope.ProjectDraftSession(
                         val dictated = try {
                             model.call { dictateProject(machine.id, draftMachine, draftProject) }
                         } catch (_: MobileException.DesktopUnavailable) {
-                            problem = "Recording saved. Reconnect to the desktop to transcribe it."
                             return@RecordingButton
                         }
                         val selection = text.selection

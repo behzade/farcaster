@@ -385,6 +385,25 @@ struct PendingSend {
     detached_draft: bool,
     #[serde(default)]
     waiting_for_connection: bool,
+    #[serde(default)]
+    failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failure_reason: Option<String>,
+}
+
+impl PendingSend {
+    fn unconfirmed(
+        &mut self,
+        path: &Path,
+        reason: String,
+        failed: bool,
+    ) -> Result<SendResult, MobileError> {
+        self.waiting_for_connection = false;
+        self.failed = failed;
+        self.failure_reason = Some(reason.clone());
+        drafts::write(path, self)?;
+        Ok(SendResult::Unconfirmed { reason })
+    }
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
@@ -408,6 +427,9 @@ pub struct PendingMessage {
     pub text: String,
     pub attachment: Option<String>,
     pub waiting_for_connection: bool,
+    pub voice: bool,
+    pub failed: bool,
+    pub failure_reason: Option<String>,
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
@@ -1015,14 +1037,22 @@ impl MobileClient {
     ) -> Result<(), MobileError> {
         let owner = self.machine_id(&machine)?;
         let _guard = self.send_gate(owner, session)?.lock_owned().await;
-        let Some((path, _)) = self.pending_by_key(owner, session, &key)? else {
+        let Some((path, pending)) = self.pending_by_key(owner, session, &key)? else {
             return Ok(());
         };
         match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
         }
+        if pending.voice {
+            self.finish_voice_delivery(
+                &machine,
+                pending.voice_source.unwrap_or(session),
+                pending.id,
+            )?;
+        }
+        Ok(())
     }
 
     pub async fn submit(
@@ -1056,6 +1086,8 @@ impl MobileClient {
             voice_source: None,
             detached_draft: false,
             waiting_for_connection: true,
+            failed: false,
+            failure_reason: None,
         };
         fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
         drafts::write(&path, &pending)?;
@@ -1094,6 +1126,8 @@ impl MobileClient {
                 voice_source: None,
                 detached_draft: true,
                 waiting_for_connection: true,
+                failed: false,
+                failure_reason: None,
             };
             fs::create_dir_all(&folder)?;
             drafts::write(&path, &pending)?;
@@ -1586,6 +1620,9 @@ impl MobileClient {
                 messages.push(PendingMessage {
                     key: sessions::submission_key(send.id),
                     waiting_for_connection: send.waiting_for_connection,
+                    voice: send.voice,
+                    failed: send.failed,
+                    failure_reason: send.failure_reason,
                     attachment: send.attachment.as_ref().map(features::upload_label),
                     text: if send.voice && send.text.is_empty() {
                         "Voice message".into()
@@ -1626,17 +1663,21 @@ impl MobileClient {
         retry: bool,
     ) -> Result<SendResult, MobileError> {
         let may_resume = pending.waiting_for_connection;
+        let already_uncertain = !may_resume && !pending.failed;
         let client = match self.connected(machine).await {
             Ok(client) => client,
             Err(MobileError::DesktopUnavailable) if may_resume => {
                 return Ok(SendResult::WaitingForConnection);
             }
+            Err(MobileError::DesktopUnavailable) => {
+                return pending.unconfirmed(
+                    path,
+                    "The paired desktop is unavailable.".into(),
+                    pending.failed,
+                );
+            }
             Err(error) if may_resume => {
-                pending.waiting_for_connection = false;
-                drafts::write(path, &pending)?;
-                return Ok(SendResult::Unconfirmed {
-                    reason: error.to_string(),
-                });
+                return pending.unconfirmed(path, error.to_string(), true);
             }
             Err(error) => return Err(error),
         };
@@ -1650,17 +1691,15 @@ impl MobileClient {
                     return Ok(SendResult::WaitingForConnection);
                 }
                 Err(error) => {
-                    pending.waiting_for_connection = false;
-                    drafts::write(path, &pending)?;
-                    return Ok(SendResult::Unconfirmed {
-                        reason: error.to_string(),
-                    });
+                    return pending.unconfirmed(path, error.to_string(), !already_uncertain);
                 }
             }
         }
-        if may_resume || pending.voice {
+        if may_resume || pending.voice || pending.failed {
             // After a restart, automatically resume only work that could not have reached the desktop.
             pending.waiting_for_connection = false;
+            pending.failed = false;
+            pending.failure_reason = None;
             drafts::write(path, &pending)?;
         }
         let session = MachineSessionId::new(client.machine(), local);
@@ -1738,25 +1777,20 @@ impl MobileClient {
                 (SendResult::Submitted, None)
             }
             Ok(Response::ApprovalRequired(reason)) => {
-                return Ok(SendResult::Unconfirmed { reason });
+                return pending.unconfirmed(path, reason, false);
             }
-            Ok(Response::Rejected(reason))
-                if retry
-                    || pending.voice
-                    || pending.detached_draft
-                    || delivery_unknown(&reason) =>
-            {
-                return Ok(SendResult::Unconfirmed { reason });
+            Ok(Response::Rejected(reason)) if delivery_unknown(&reason) => {
+                return pending.unconfirmed(path, reason, false);
+            }
+            Ok(Response::Rejected(reason)) if retry || pending.voice || pending.detached_draft => {
+                return pending.unconfirmed(path, reason, !already_uncertain);
             }
             Ok(Response::Rejected(reason)) => {
                 fs::remove_file(path)?;
                 return Ok(SendResult::Rejected { reason });
             }
             _ => {
-                return Ok(SendResult::Unconfirmed {
-                    reason: "Delivery could not be confirmed. Retry uses the same message ID."
-                        .into(),
-                });
+                return pending.unconfirmed(path, "Delivery could not be confirmed.".into(), false);
             }
         };
         self.settle_send(machine, local, path, &pending, promoted)?;

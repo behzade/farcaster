@@ -197,6 +197,8 @@ impl MobileClient {
                     LegacyDelivery::Sending | LegacyDelivery::Unknown
                 )
             }),
+            failed: false,
+            failure_reason: None,
         };
         if let Some(transcript) = saved.transcript {
             set_transcript(&mut pending, transcript)?;

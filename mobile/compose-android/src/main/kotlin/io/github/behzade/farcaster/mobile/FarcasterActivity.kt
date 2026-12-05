@@ -30,7 +30,9 @@ import io.github.behzade.farcaster.mobile.core.SendResult
 import io.github.behzade.farcaster.mobile.core.WaitingMessage
 import io.github.behzade.farcaster.mobile.core.openClient
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
@@ -84,6 +86,7 @@ internal class Editor {
     var removingAttachment by mutableStateOf(false)
     val attachmentBusy get() = loadingAttachment.value || removingAttachment
     var pending by mutableStateOf(emptyList<PendingMessage>())
+    var savedVoice by mutableStateOf(false)
     val unconfirmedEchoes = mutableStateMapOf<String, ULong>()
     var savingError by mutableStateOf<String?>(null)
     var outgoing by mutableStateOf<SendingMessage?>(null)
@@ -105,20 +108,69 @@ private class ProjectDraftWriter {
     var pending: Job? = null
 }
 
-internal class ChatModel(application: Application) : AndroidViewModel(application) {
-    private val outboxWake = Channel<Unit>(Channel.CONFLATED)
+private data class OutboxUpdate(val key: ChatKey, val result: SendResult?, val problem: String?)
+
+private object AndroidConnection {
     val promotedChats = MutableSharedFlow<Pair<ChatKey, Chat>>()
-    private val native = lazy {
-        runCatching { openClient(application.filesDir.absolutePath) }
-    }
-    private val lanNetwork = lazy {
-        AndroidLanNetwork(
+    val outboxUpdates = MutableSharedFlow<OutboxUpdate>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val outboxWake = Channel<Unit>(Channel.CONFLATED)
+    private var connection: Pair<MobileClient, AndroidLanNetwork>? = null
+
+    @Synchronized
+    fun open(application: Application): Pair<MobileClient, AndroidLanNetwork> {
+        connection?.let { return it }
+        val client = openClient(application.filesDir.absolutePath)
+        val network = AndroidLanNetwork(
             application.getSystemService(ConnectivityManager::class.java),
-            native.value.getOrThrow(),
-            viewModelScope,
+            client,
+            scope,
             ::wakeOutbox,
         )
+        return (client to network).also {
+            connection = it
+            scope.launch { deliverOutbox(client, network) }
+        }
     }
+
+    private suspend fun deliverOutbox(client: MobileClient, network: AndroidLanNetwork) {
+        while (true) {
+            var waiting = false
+            handling({ android.util.Log.w("Farcaster", "Could not read the message outbox.") }) {
+                network.apply()
+                val messages = client.waitingMessages()
+                waiting = messages.isNotEmpty()
+                coroutineScope {
+                    for (machineMessages in messages.groupBy { it.machine }.values) launch {
+                        for (message in machineMessages) {
+                            val key = ChatKey(message.machine, message.session)
+                            var result: SendResult? = null
+                            var problem: String? = null
+                            handling({ problem = it }) {
+                                network.apply()
+                                result = client.resumeWaitingMessage(message)
+                            }
+                            val completed = result
+                            if (completed == SendResult.WaitingForConnection) break
+                            if (completed is SendResult.Started) promotedChats.emit(key to completed.chat)
+                            outboxUpdates.emit(OutboxUpdate(key, completed, problem))
+                        }
+                    }
+                }
+            }
+            if (waiting) withTimeoutOrNull(15_000) { outboxWake.receive() }
+            else outboxWake.receive()
+        }
+    }
+
+    fun wakeOutbox() {
+        outboxWake.trySend(Unit)
+    }
+}
+
+internal class ChatModel(application: Application) : AndroidViewModel(application) {
+    val promotedChats get() = AndroidConnection.promotedChats
+    private val connection by lazy { AndroidConnection.open(application) }
     private val editors = mutableMapOf<ChatKey, Editor>()
     private val projectDrafts = mutableMapOf<Pair<String, List<Byte>>, ProjectDraftWriter>()
     // The old Android app kept the active transcript plus four parked transcripts.
@@ -130,48 +182,34 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         viewModelScope.launch {
-            while (true) {
-                var waiting = false
-                handling({ android.util.Log.w("Farcaster", "Could not read the message outbox.") }) {
-                    val messages = call { waitingMessages() }
-                    waiting = messages.isNotEmpty()
-                    coroutineScope {
-                        for (machineMessages in messages.groupBy { it.machine }.values) launch {
-                            for (message in machineMessages) {
-                                val key = ChatKey(message.machine, message.session)
-                                var unreachable = false
-                                handling({ editors[key]?.savingError = it }) {
-                                    when (val result = call { resumeWaitingMessage(message) }) {
-                                        SendResult.WaitingForConnection -> unreachable = true
-                                        SendResult.Submitted -> editors[key]?.let { it.receipts++ }
-                                        is SendResult.Started -> promotedChats.emit(key to result.chat)
-                                        is SendResult.Rejected -> editors[key]?.savingError = result.reason
-                                        is SendResult.Unconfirmed -> editors[key]?.savingError = result.reason
-                                        null -> Unit
-                                    }
-                                    val editor = editors[key]
-                                    if (!unreachable && editor != null && !editor.sending) {
-                                        editor.pending = call { pendingMessages(key.machine, key.id) }
-                                    }
-                                }
-                                if (unreachable) break
-                            }
-                        }
+            AndroidConnection.outboxUpdates.collect { (key, result, problem) ->
+                val editor = editors[key] ?: return@collect
+                if (result == SendResult.Submitted) editor.receipts++
+                val error = problem ?: (result as? SendResult.Rejected)?.reason
+                if (error != null) editor.savingError = error
+                if (!editor.sending) {
+                    handling({ editor.savingError = it }) {
+                        editor.pending = call { pendingMessages(key.machine, key.id) }
                     }
                 }
-                if (waiting) withTimeoutOrNull(15_000) { outboxWake.receive() }
-                else outboxWake.receive()
             }
         }
     }
 
-    fun wakeOutbox() {
-        outboxWake.trySend(Unit)
+    fun wakeOutbox() = AndroidConnection.wakeOutbox()
+
+    suspend fun stageSavedVoice(key: ChatKey, running: Boolean) {
+        val editor = editor(key)
+        val waiting = call { stageVoice(key.machine, key.id) }
+        editor.pending = call { pendingMessages(key.machine, key.id) }
+        editor.savingError = null
+        if (waiting) wakeOutbox()
+        else editor.pending.firstOrNull()?.let { submit(key, running, retry = it) }
     }
 
     suspend fun <T> call(action: suspend MobileClient.() -> T): T = withContext(Dispatchers.IO) {
-        val client = native.value.getOrThrow()
-        lanNetwork.value.apply()
+        val (client, network) = connection
+        network.apply()
         client.action()
     }
 
@@ -334,7 +372,6 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         draft: Draft,
         attachment: String?,
         image: ByteArray?,
-        onStarted: (Chat) -> Unit,
     ) {
         val editor = editor(key)
         editor.text.restore(draft)
@@ -342,14 +379,13 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         editor.attachment = attachment
         editor.attachmentImage = image
         editor.loaded = true
-        submit(key, running = false, retry = null, onStarted = onStarted, staged = true)
+        submit(key, running = false, retry = null, staged = true)
     }
 
     fun submit(
         key: ChatKey,
         running: Boolean,
         retry: PendingMessage?,
-        onStarted: (Chat) -> Unit,
         staged: Boolean = false,
     ) {
         val editor = editor(key)
@@ -388,10 +424,10 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
                         SendResult.Submitted -> delivered = true
                         is SendResult.Started -> {
                             delivered = true
-                            onStarted(result.chat)
+                            AndroidConnection.promotedChats.emit(key to result.chat)
                         }
                         is SendResult.Rejected -> editor.savingError = result.reason
-                        is SendResult.Unconfirmed -> editor.savingError = result.reason
+                        is SendResult.Unconfirmed -> Unit
                         SendResult.WaitingForConnection -> wakeOutbox()
                     }
                 }
@@ -469,9 +505,10 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
                             SendResult.Submitted, is SendResult.Started -> {
                                 delivered = true
                                 editor.receipts++
+                                if (result is SendResult.Started) AndroidConnection.promotedChats.emit(key to result.chat)
                             }
                             is SendResult.Rejected -> editor.savingError = result.reason
-                            is SendResult.Unconfirmed -> editor.savingError = result.reason
+                            is SendResult.Unconfirmed -> Unit
                             SendResult.WaitingForConnection -> wakeOutbox()
                             null -> Unit
                         }
@@ -500,10 +537,6 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         editor.lastSaved = editor.text.toNativeDraft()
     }
 
-    override fun onCleared() {
-        if (lanNetwork.isInitialized()) lanNetwork.value.close()
-        if (native.isInitialized()) native.value.getOrNull()?.close()
-    }
 }
 
 internal fun TextFieldState.toNativeDraft() = Draft(text.toString(), selection.start.toUInt(), selection.end.toUInt())

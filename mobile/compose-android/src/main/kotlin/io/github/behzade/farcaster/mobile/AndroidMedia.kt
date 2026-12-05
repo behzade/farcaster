@@ -39,7 +39,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import io.github.behzade.farcaster.mobile.core.Chat
 import io.github.behzade.farcaster.mobile.core.VoicePart
 import kotlinx.coroutines.*
 import java.io.ByteArrayOutputStream
@@ -159,13 +158,13 @@ internal fun VoiceButton(
     enabled: Boolean,
     running: Boolean,
     problem: (String) -> Unit,
-    started: (Chat) -> Unit,
     onBusy: (Boolean) -> Unit,
 ) {
+    val editor = model.editor(chat)
     RecordingButton(
         key = chat,
-        refreshKey = model.editor(chat).pending,
-        enabled = enabled,
+        refreshKey = editor.pending,
+        enabled = enabled && !editor.savedVoice,
         problem = problem,
         start = { model.call { beginVoice(chat.machine, chat.id, running) }.path },
         uploadPart = { index -> model.call { uploadVoicePart(chat.machine, chat.id, index) } },
@@ -173,17 +172,8 @@ internal fun VoiceButton(
         discard = { model.call { discardVoice(chat.machine, chat.id) } },
         finishingLabel = "Send voice message",
         retryLabel = "Retry voice message",
-        finish = {
-            val editor = model.editor(chat)
-            val waiting = model.call { stageVoice(chat.machine, chat.id) }
-            editor.pending = model.call { pendingMessages(chat.machine, chat.id) }
-            if (waiting) {
-                editor.savingError = null
-                model.wakeOutbox()
-            } else {
-                editor.pending.firstOrNull()?.let { model.submit(chat, running, retry = it, started) }
-            }
-        },
+        finish = { model.stageSavedVoice(chat, running) },
+        reportSaved = { editor.savedVoice = it },
         onBusy = onBusy,
     )
 }
@@ -202,6 +192,7 @@ internal fun RecordingButton(
     finishingLabel: String,
     retryLabel: String,
     onBusy: (Boolean) -> Unit = {},
+    reportSaved: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -211,7 +202,10 @@ internal fun RecordingButton(
     var working by remember(key) { mutableStateOf(false) }
     var menu by remember(key) { mutableStateOf(false) }
 
-    suspend fun refresh() { saved = load() }
+    suspend fun refresh() {
+        saved = load()
+        reportSaved?.invoke(saved)
+    }
     fun capture() {
         if (working || recording) return
         recording = true
@@ -273,7 +267,7 @@ internal fun RecordingButton(
             onClick = {
                 when {
                     recording -> active.set(false)
-                    saved -> menu = true
+                    saved && reportSaved == null -> menu = true
                     context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> capture()
                     else -> permission.launch(Manifest.permission.RECORD_AUDIO)
                 }
@@ -281,9 +275,10 @@ internal fun RecordingButton(
         ) {
             if (working) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             else if (recording) Glyph(R.drawable.fc_stop, finishingLabel, tint = colors.accent)
-            else Microphone(if (saved) "Saved voice message" else "Record voice message")
+            else if (saved && reportSaved == null) Glyph(R.drawable.fc_hourglass, "Saved recording")
+            else Microphone("Record voice message")
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        DropdownMenu(expanded = menu && reportSaved == null, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(retryLabel) }, onClick = {
                 menu = false
                 working = true
