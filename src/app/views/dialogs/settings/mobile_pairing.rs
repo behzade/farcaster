@@ -1,7 +1,8 @@
 use std::{path::PathBuf, time::Duration};
 
 use farcaster_pairing::{
-    Error, Invite, PairingEndpoint, Peer, PendingApproval, QrMatrix, sessions::PAIRING_PORT,
+    ConfirmedPeer, DeviceId, Error, Invite, PairingEndpoint, Peer, PendingApproval, QrMatrix,
+    sessions::{PAIRING_PORT, RemoteRequest, RemoteResponse},
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
@@ -17,8 +18,9 @@ use super::setting_row;
 use crate::app::{
     FarcasterApp,
     mobile_sessions::{
-        directory, forget_machine, forget_peer, lan_address, machine_name, peer_name,
-        save_device_name, save_machine, save_peer, saved_machines, saved_peers,
+        directory, forget_machine, forget_peer, lan_address, machine_name, machines_revision,
+        peer_name, request_machine, save_device_name, save_machine, save_peer, saved_machines,
+        saved_peers, set_machine_address,
     },
     ui::{
         primitives::ButtonPressExt as _,
@@ -60,7 +62,9 @@ struct PairingUiState {
     copied: bool,
     copy_reset: Option<Task<()>>,
     peers: Vec<Peer>,
-    machines: Vec<Peer>,
+    machines: Vec<(DeviceId, ConfirmedPeer)>,
+    machines_revision: u64,
+    recovery: Option<(DeviceId, Task<()>)>,
     forget_error: Option<String>,
 }
 
@@ -195,7 +199,7 @@ impl PairingUiState {
                 state.phase = match result {
                     Ok(Some(peer)) => match save_machine(&peer) {
                         Ok(()) => {
-                            state.machines = saved_machines();
+                            state.reload_machines(machines_revision());
                             Phase::Joined
                         }
                         Err(error) => Phase::Failed(error.to_string()),
@@ -220,6 +224,52 @@ impl PairingUiState {
         }));
         cx.notify();
     }
+
+    fn reload_machines(&mut self, revision: u64) {
+        self.machines = saved_machines();
+        self.machines_revision = revision;
+    }
+
+    fn find_machine(
+        &mut self,
+        device: DeviceId,
+        address: String,
+        app: gpui::WeakEntity<FarcasterApp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.recovery.is_some() {
+            return;
+        }
+        self.forget_error = None;
+        let task = cx.spawn_in(window, async move |weak, cx| {
+            let result = farcaster_pairing::run(request_machine(
+                device,
+                RemoteRequest::ProjectCheckouts,
+                Some(address),
+            ))
+            .await;
+            let _ = weak.update_in(cx, |state, window, cx| {
+                state.recovery = None;
+                state.forget_error = result.as_ref().err().map(ToString::to_string);
+                if let Ok((address, RemoteResponse::ProjectCheckouts(feed))) = result {
+                    state.reload_machines(machines_revision());
+                    if state
+                        .machines
+                        .iter()
+                        .any(|(id, peer)| *id == device && peer.is_address_enabled(&address))
+                    {
+                        let _ = app.update(cx, |app, cx| {
+                            app.apply_paired_project_catalog(device, address, feed, window, cx)
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        });
+        self.recovery = Some((device, task));
+        cx.notify();
+    }
 }
 
 async fn open_invitation() -> Result<(PairingEndpoint, Invite, PathBuf), Error> {
@@ -237,11 +287,16 @@ struct MobilePairingSection {
 
 impl RenderOnce for MobilePairingSection {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let revision = machines_revision();
         let state = window.use_keyed_state("settings-mobile-pairing", cx, |_, _| PairingUiState {
             peers: saved_peers(),
             machines: saved_machines(),
+            machines_revision: revision,
             ..Default::default()
         });
+        if state.read(cx).machines_revision != revision {
+            state.update(cx, |state, _| state.reload_machines(revision));
+        }
         let name_input = window.use_keyed_state("pairing-machine-name", cx, |window, cx| {
             gpui_component::input::InputState::new(window, cx).default_value(machine_name())
         });
@@ -339,27 +394,129 @@ impl RenderOnce for MobilePairingSection {
                     });
                 }))
             }))
-            .children(model.machines.iter().map(|peer| {
-                let device = peer.id();
-                let entity = state.clone();
+            .children(model.machines.iter().map(|(device, peer)| {
+                LinkedMachine {
+                    device: *device,
+                    peer: peer.clone(),
+                    state: state.clone(),
+                    app: self.app.clone(),
+                    recovering: model.recovery.is_some(),
+                }
+            }))
+            .children(model.forget_error.iter().map(|error| div().child(error.clone())))
+    }
+}
+
+#[derive(gpui::IntoElement)]
+struct LinkedMachine {
+    device: DeviceId,
+    peer: ConfirmedPeer,
+    state: Entity<PairingUiState>,
+    app: gpui::WeakEntity<FarcasterApp>,
+    recovering: bool,
+}
+
+impl RenderOnce for LinkedMachine {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_component::input::{Input, InputState};
+
+        let device = self.device;
+        let address = window.use_keyed_state(format!("find-address-{device}"), cx, |window, cx| {
+            InputState::new(window, cx).placeholder("LAN IPv4 address")
+        });
+        let find_input = address.clone();
+        let find_state = self.state.clone();
+        let find_app = self.app.clone();
+        let forget_state = self.state.clone();
+        let forget_app = self.app.clone();
+        let can_find = !self.recovering;
+
+        div()
+            .id(format!("machine-{device}"))
+            .flex()
+            .flex_col()
+            .gap(theme().space.sm)
+            .child(
+                setting_row(self.peer.addresses[0].to_string(), "Linked project catalog").child(
+                    pairing_button("forget-linked-machine", "Forget").on_press(
+                        true,
+                        move |_, cx| {
+                            forget_state.update(cx, |state, cx| {
+                                match forget_machine(device) {
+                                    Ok(()) => {
+                                        if state
+                                            .recovery
+                                            .as_ref()
+                                            .is_some_and(|(id, _)| *id == device)
+                                        {
+                                            state.recovery = None;
+                                        }
+                                        state.machines.retain(|(id, _)| *id != device);
+                                        state.forget_error = None;
+                                        let _ = forget_app.update(cx, |app, _| {
+                                            app.remove_project_catalog_machine(device)
+                                        });
+                                    }
+                                    Err(error) => state.forget_error = Some(error.to_string()),
+                                }
+                                cx.notify();
+                            });
+                        },
+                    ),
+                ),
+            )
+            .children(self.peer.addresses.iter().map(|&ip| {
+                let enabled = self.peer.is_address_enabled(&ip);
+                let state = self.state.clone();
                 let app = self.app.clone();
-                setting_row(peer.address().ip().to_string(), "Linked project catalog")
-                    .id(format!("machine-{device}"))
-                    .child(pairing_button("forget-linked-machine", "Forget").on_press(true, move |_, cx| {
-                        entity.update(cx, |state, cx| {
-                            match forget_machine(device) {
+                setting_row(ip.to_string(), "").id(ip.to_string()).child(
+                    pairing_button(
+                        "toggle-lan-address",
+                        if enabled { "Disable" } else { "Enable" },
+                    )
+                    .debug_selector(move || format!("linked-address-{ip}"))
+                    .on_press(true, move |window, cx| {
+                        state.update(cx, |state, cx| {
+                            match set_machine_address(device, ip, !enabled) {
                                 Ok(()) => {
-                                    state.machines.retain(|peer| peer.id() != device);
+                                    state.reload_machines(machines_revision());
                                     state.forget_error = None;
-                                    let _ = app.update(cx, |app, _| app.remove_project_catalog_machine(device));
+                                    if enabled {
+                                        let _ = app.update(cx, |app, cx| {
+                                            app.linked_address_disabled(device, ip, window, cx)
+                                        });
+                                    }
                                 }
                                 Err(error) => state.forget_error = Some(error.to_string()),
                             }
                             cx.notify();
                         });
-                    }))
+                    }),
+                )
             }))
-            .children(model.forget_error.iter().map(|error| div().child(error.clone())))
+            .child(
+                div()
+                    .flex()
+                    .gap(theme().space.sm)
+                    .child(Input::new(&address))
+                    .child(
+                        pairing_button("find-linked-machine", "Find machine").on_press(
+                            can_find,
+                            move |window, cx| {
+                                let address = find_input.read(cx).value().to_string();
+                                find_state.update(cx, |state, cx| {
+                                    state.find_machine(
+                                        device,
+                                        address,
+                                        find_app.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            },
+                        ),
+                    ),
+            )
     }
 }
 

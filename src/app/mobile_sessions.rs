@@ -1,5 +1,10 @@
 mod checkout;
+mod machines;
 mod setup;
+pub(in crate::app) use machines::{
+    forget_machine, machines_revision, request_machine, save_machine, saved_machines,
+    set_machine_address,
+};
 use std::{
     collections::{HashMap, VecDeque},
     fs,
@@ -826,34 +831,14 @@ pub(in crate::app) fn save_device_name(key: &str, name: &str) -> io::Result<()> 
 }
 
 pub(in crate::app) fn save_peer(directory: &Path, peer: &Peer) -> io::Result<()> {
-    save_route(directory, "peer", peer)
-}
-
-pub(in crate::app) fn save_machine(peer: &Peer) -> Result<(), Error> {
-    let mut address = peer.address();
-    address.set_port(link::SESSION_PORT);
-    let peer = Peer::new(peer.id(), address)?;
-    save_route(&directory()?, "machine", &peer)?;
-    Ok(())
-}
-
-fn save_route(directory: &Path, prefix: &str, peer: &Peer) -> io::Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     writeln!(file, "{}", peer.address())?;
     file.as_file().sync_all()?;
-    file.persist(directory.join(format!("{prefix}-{}", peer.id())))?;
+    file.persist(directory.join(format!("peer-{}", peer.id())))?;
     Ok(())
 }
 
 pub(in crate::app) fn saved_peers() -> Vec<Peer> {
-    saved_routes("peer-")
-}
-
-pub(in crate::app) fn saved_machines() -> Vec<Peer> {
-    saved_routes("machine-")
-}
-
-fn saved_routes(prefix: &str) -> Vec<Peer> {
     let Ok(base) = crate::app::paths::data_dir() else {
         return Vec::new();
     };
@@ -869,7 +854,7 @@ fn saved_routes(prefix: &str) -> Vec<Peer> {
             let id = entry
                 .file_name()
                 .to_str()?
-                .strip_prefix(prefix)?
+                .strip_prefix("peer-")?
                 .parse()
                 .ok()?;
             let address = fs::read_to_string(entry.path()).ok()?.trim().parse().ok()?;
@@ -882,22 +867,6 @@ fn saved_routes(prefix: &str) -> Vec<Peer> {
 
 pub(in crate::app) fn forget_peer(device: DeviceId) -> io::Result<()> {
     remove_pairing_file(format!("peer-{device}"))
-}
-
-pub(in crate::app) fn forget_machine(device: DeviceId) -> io::Result<()> {
-    remove_pairing_file(format!("checkouts-{device}.json"))?;
-    remove_pairing_file(format!("machine-{device}"))?;
-    let prefix = format!("git-status-{device}-");
-    for entry in fs::read_dir(directory()?)?.filter_map(Result::ok) {
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json"))
-        {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-    Ok(())
 }
 
 fn remove_pairing_file(name: String) -> io::Result<()> {

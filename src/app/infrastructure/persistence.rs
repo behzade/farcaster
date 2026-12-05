@@ -1,6 +1,6 @@
 pub(crate) use farcaster_storage::*;
 
-use farcaster_chat_ui::history::TranscriptRead;
+use farcaster_conversation::transcript_loading::TranscriptRead;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::{MutexGuard, OnceLock};

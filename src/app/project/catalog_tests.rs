@@ -1,4 +1,5 @@
 use super::*;
+use farcaster_pairing::Peer;
 
 #[gpui::test]
 fn groups_checkouts_by_project_across_local_and_cached_machines(cx: &mut gpui::TestAppContext) {
@@ -43,7 +44,8 @@ fn groups_checkouts_by_project_across_local_and_cached_machines(cx: &mut gpui::T
                     });
                     settings.machines = cached_machines();
                     settings.machines.push(MachineCatalog {
-                        peer: studio.clone(),
+                        device: studio.id(),
+                        address: *studio.address().ip(),
                         catalog: Some(CheckoutCatalog {
                             machine_name: "Studio".into(),
                             projects: vec![project(1, "Shared", "/studio/shared")],

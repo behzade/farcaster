@@ -5,7 +5,10 @@ use std::{
     future::Future,
     hash::{DefaultHasher, Hash, Hasher},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -882,53 +885,127 @@ pub fn submission_key(id: [u8; 16]) -> String {
 pub struct Client {
     endpoint: iroh::Endpoint,
     machine: DeviceId,
-    connection: tokio::sync::Mutex<Connection>,
+    connection: tokio::sync::Mutex<Option<Connection>>,
+    transcript_connection: tokio::sync::Mutex<Option<Connection>>,
     address: SocketAddrV4,
+    retired: AtomicBool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Ipv4Subnet {
+    network: u32,
+    mask: u32,
+}
+
+impl Ipv4Subnet {
+    pub fn new(address: Ipv4Addr, prefix: u8) -> Option<Self> {
+        if !(1..=32).contains(&prefix) {
+            return None;
+        }
+        let mask = u32::MAX << (32 - prefix);
+        Some(Self {
+            network: u32::from(address) & mask,
+            mask,
+        })
+    }
+
+    fn contains(self, ip: Ipv4Addr) -> bool {
+        u32::from(ip) & self.mask == self.network
+    }
+}
+
+fn on_network(ip: Ipv4Addr, network: Option<&[Ipv4Subnet]>) -> bool {
+    network.is_none_or(|subnets| subnets.iter().any(|subnet| subnet.contains(ip)))
 }
 
 impl Client {
     pub async fn connect(identity: DeviceKey, peer: &Peer) -> Result<Self, Error> {
-        Self::dial(identity, peer, true).await
+        Self::connect_routes(identity, std::slice::from_ref(peer), &[], None).await
     }
 
     /// Dial only the supplied route, authenticating the paired device key.
     pub async fn connect_direct(identity: DeviceKey, peer: &Peer) -> Result<Self, Error> {
-        Self::dial(identity, peer, false).await
-    }
-
-    async fn dial(identity: DeviceKey, peer: &Peer, discover: bool) -> Result<Self, Error> {
-        let address = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
-        let endpoint = bind_endpoint(identity, address, None).await?;
-        let connect = |address: SocketAddrV4| {
-            let target = EndpointAddr::new(peer.id()).with_ip_addr(address.into());
-            timeout(IO_TIMEOUT, endpoint.connect(target, ALPN))
-        };
-        let mut address = peer.address();
-        let connection = match connect(address).await {
-            Ok(Ok(connection)) => connection,
-            _ if discover && address.port() == SESSION_PORT => {
-                address = discover_address(
-                    peer.id(),
-                    SocketAddrV4::new(Ipv4Addr::BROADCAST, DISCOVERY_PORT),
-                )
-                .await?;
-                connect(address)
-                    .await
-                    .map_err(|_| Error::Timeout)?
-                    .map_err(|_| Error::Connection)?
-            }
-            _ => return Err(Error::Connection),
-        };
+        let address = peer.address();
+        let target = EndpointAddr::new(peer.id()).with_ip_addr(address.into());
+        let endpoint =
+            bind_endpoint(identity, SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0), None).await?;
+        let connection = timeout(IO_TIMEOUT, endpoint.connect(target, ALPN))
+            .await
+            .map_err(|_| Error::Connection)?
+            .map_err(|_| Error::Connection)?;
         Ok(Self {
             endpoint,
             machine: connection.remote_id(),
-            connection: tokio::sync::Mutex::new(connection),
+            connection: tokio::sync::Mutex::new(Some(connection)),
+            transcript_connection: tokio::sync::Mutex::new(None),
             address,
+            retired: AtomicBool::new(false),
         })
+    }
+
+    /// Race eligible LAN addresses before broadcasting.
+    pub async fn connect_routes(
+        identity: DeviceKey,
+        routes: &[Peer],
+        disabled: &[Ipv4Addr],
+        network: Option<&[Ipv4Subnet]>,
+    ) -> Result<Self, Error> {
+        let machine = routes.first().ok_or(Error::InvalidAddress)?.id();
+        if routes.iter().any(|peer| peer.id() != machine) {
+            return Err(Error::InvalidAddress);
+        }
+        let eligible = routes.iter().filter(|peer| {
+            let ip = *peer.address().ip();
+            !disabled.contains(&ip) && on_network(ip, network)
+        });
+        let mut dials = tokio::task::JoinSet::new();
+        for peer in eligible.cloned() {
+            let identity = identity.clone();
+            dials.spawn(async move { Self::connect_direct(identity, &peer).await });
+        }
+        let mut failure = Error::Connection;
+        while let Some(dial) = dials.join_next().await {
+            match dial {
+                Ok(Ok(client)) => return Ok(client),
+                Ok(Err(error)) => failure = error,
+                Err(error) => failure = Error::Runtime(error.to_string()),
+            }
+        }
+        if routes
+            .iter()
+            .any(|peer| peer.address().port() == SESSION_PORT)
+        {
+            Self::discover(identity, machine, disabled, network).await
+        } else {
+            Err(failure)
+        }
+    }
+
+    pub async fn discover(
+        identity: DeviceKey,
+        machine: DeviceId,
+        disabled: &[Ipv4Addr],
+        network: Option<&[Ipv4Subnet]>,
+    ) -> Result<Self, Error> {
+        if network.is_some_and(<[Ipv4Subnet]>::is_empty) {
+            return Err(Error::Connection);
+        }
+        let address = discover_address(
+            machine,
+            SocketAddrV4::new(Ipv4Addr::BROADCAST, DISCOVERY_PORT),
+            disabled,
+            network,
+        )
+        .await?;
+        Self::connect_direct(identity, &Peer::new(machine, address)?).await
     }
 
     pub fn address(&self) -> SocketAddrV4 {
         self.address
+    }
+
+    pub fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
     }
 
     pub fn machine(&self) -> DeviceId {
@@ -945,10 +1022,10 @@ impl Client {
 
     async fn request_stream(
         &self,
-        stop: bool,
+        request: &Request,
     ) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), Error> {
         // Stop must be able to interrupt a prompt awaiting its receipt.
-        if stop {
+        if matches!(request, Request::Stop { .. }) {
             return self
                 .reconnect()
                 .await?
@@ -956,22 +1033,36 @@ impl Client {
                 .await
                 .map_err(|_| Error::Connection);
         }
-        let previous = self.connection.lock().await.clone();
-        if let Ok(stream) = previous.open_bi().await {
+        // The desktop handles ordinary requests in order on each connection.
+        // Keep history independent of catalog, session details, and prompt replies.
+        let lane = if matches!(request, Request::Transcript { .. }) {
+            &self.transcript_connection
+        } else {
+            &self.connection
+        };
+        let previous = lane.lock().await.clone();
+        if let Some(connection) = &previous
+            && let Ok(stream) = connection.open_bi().await
+        {
             return Ok(stream);
         }
         // The peer releases idle connections. Replace the closed connection
         // before writing any request bytes, sharing one reconnect across callers.
-        let mut current = self.connection.lock().await;
-        if current.stable_id() == previous.stable_id() {
-            *current = self.reconnect().await?;
+        let mut current = lane.lock().await;
+        if current.as_ref().map(Connection::stable_id)
+            == previous.as_ref().map(Connection::stable_id)
+        {
+            *current = Some(self.reconnect().await?);
         }
-        let connection = current.clone();
+        let connection = current.clone().ok_or(Error::Connection)?;
         drop(current);
         connection.open_bi().await.map_err(|_| Error::Connection)
     }
 
     pub async fn request(&self, request: RemoteRequest) -> Result<RemoteResponse, Error> {
+        if self.retired.load(Ordering::Acquire) {
+            return Err(Error::Connection);
+        }
         let machine = self.machine();
         let request = request.for_machine(machine)?;
         let dictation = request.transcribes();
@@ -985,9 +1076,10 @@ impl Client {
             if bytes.len() > request.wire_limit() {
                 return Err(Error::Protocol);
             }
-            let (mut send, mut receive) = self
-                .request_stream(matches!(&request, Request::Stop { .. }))
-                .await?;
+            let (mut send, mut receive) = self.request_stream(&request).await?;
+            if self.retired.load(Ordering::Acquire) {
+                return Err(Error::Connection);
+            }
             send.write_all(&bytes)
                 .await
                 .map_err(|_| Error::Connection)?;
@@ -1009,7 +1101,12 @@ impl Client {
 const DISCOVERY_PORT: u16 = 7435;
 const DISCOVERY_TAG: &[u8; 8] = b"FCASTv1?";
 
-async fn discover_address(id: DeviceId, destination: SocketAddrV4) -> Result<SocketAddrV4, Error> {
+async fn discover_address(
+    id: DeviceId,
+    destination: SocketAddrV4,
+    disabled: &[Ipv4Addr],
+    network: Option<&[Ipv4Subnet]>,
+) -> Result<SocketAddrV4, Error> {
     let socket = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
     socket.set_broadcast(true)?;
     let mut query = [0u8; 48];
@@ -1024,6 +1121,8 @@ async fn discover_address(id: DeviceId, destination: SocketAddrV4) -> Result<Soc
             if let SocketAddr::V4(from) = from
                 && from.port() == destination.port()
                 && is_lan((*from.ip()).into())
+                && !disabled.contains(from.ip())
+                && on_network(*from.ip(), network)
                 && packet[..len] == query
             {
                 return Ok(SocketAddrV4::new(*from.ip(), SESSION_PORT));

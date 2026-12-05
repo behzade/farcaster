@@ -4,6 +4,7 @@ mod identity;
 mod invite;
 mod join;
 mod offer;
+mod peer;
 mod qr;
 pub mod sessions;
 
@@ -25,6 +26,7 @@ pub use invite::Invite;
 pub use iroh::{EndpointId as DeviceId, SecretKey as DeviceKey};
 pub use join::PendingConfirmation;
 pub use offer::{PairingEndpoint, PendingApproval};
+pub use peer::ConfirmedPeer;
 pub use qr::QrMatrix;
 
 const ALPN: &[u8] = b"farcaster/pair/1";
@@ -139,7 +141,9 @@ async fn bind_endpoint(
 
 fn is_lan(ip: IpAddr) -> bool {
     let IpAddr::V4(ip) = ip else { return false };
-    ip.is_private() || ip.is_link_local() || (cfg!(test) && ip == Ipv4Addr::LOCALHOST)
+    ip.is_private()
+        || ip.is_link_local()
+        || (cfg!(any(test, feature = "test-support")) && ip == Ipv4Addr::LOCALHOST)
 }
 
 fn confirmation_code(connection: &Connection) -> Result<String, Error> {

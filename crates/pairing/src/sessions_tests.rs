@@ -1,6 +1,71 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[tokio::test]
+async fn dial_skips_off_network_addresses_and_races_eligible_routes() {
+    let phone = DeviceKey::generate();
+    let phone_id = phone.public();
+    let desktop = DeviceKey::generate();
+    let desktop_id = desktop.public();
+    let (ready, address) = tokio::sync::oneshot::channel();
+    let host = tokio::spawn(serve(
+        desktop,
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+        |address| {
+            let _ = ready.send(address);
+        },
+        move |device| device == phone_id,
+        |_, _| async { Response::Identified },
+    ));
+    let live = address.await.unwrap();
+    let silent = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let SocketAddr::V4(stale) = silent.local_addr().unwrap() else {
+        unreachable!()
+    };
+    let routes = [stale, live].map(|address| Peer::new(desktop_id, address).unwrap());
+    let other_network = [Ipv4Subnet::new(Ipv4Addr::new(192, 168, 250, 1), 24).unwrap()];
+    assert!(matches!(
+        Client::connect_routes(phone.clone(), &routes, &[], Some(&other_network)).await,
+        Err(Error::Connection)
+    ));
+
+    let subnet = [Ipv4Subnet::new(Ipv4Addr::LOCALHOST, 32).unwrap()];
+    let client = timeout(
+        Duration::from_secs(2),
+        Client::connect_routes(phone, &routes, &[], Some(&subnet)),
+    )
+    .await
+    .expect("the silent eligible address blocked a working address")
+    .unwrap();
+    assert_eq!(client.address(), live);
+    assert!(matches!(
+        client
+            .request(RemoteRequest::Identify {
+                name: "Phone".into()
+            })
+            .await
+            .unwrap(),
+        RemoteResponse::Identified
+    ));
+    client.retire();
+    assert!(matches!(
+        client.request(RemoteRequest::Projects).await,
+        Err(Error::Connection)
+    ));
+    host.abort();
+}
+
+#[test]
+fn subnet_matching_uses_the_actual_prefix_length() {
+    let subnet = Ipv4Subnet::new(Ipv4Addr::new(10, 22, 10, 41), 23).unwrap();
+    assert!(subnet.contains(Ipv4Addr::new(10, 22, 11, 99)));
+    assert!(!subnet.contains(Ipv4Addr::new(10, 22, 12, 1)));
+    assert!(!subnet.contains(Ipv4Addr::new(192, 168, 1, 166)));
+    assert!(Ipv4Subnet::new(Ipv4Addr::UNSPECIFIED, 0).is_none());
+}
+
 #[test]
 fn file_upload_preserves_binary_data_and_rejects_oversize_files() {
     let bytes = [0, 0xff, 0x81, 0x02];
@@ -463,13 +528,21 @@ async fn discovery_answers_only_for_its_own_machine_identity() {
     };
     let server = tokio::spawn(answer_discovery(socket, id));
     assert_eq!(
-        discover_address(id, address).await.unwrap(),
+        discover_address(id, address, &[], None).await.unwrap(),
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, SESSION_PORT)
     );
     assert!(
         timeout(
             Duration::from_millis(150),
-            discover_address(DeviceKey::generate().public(), address)
+            discover_address(id, address, &[Ipv4Addr::LOCALHOST], None)
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        timeout(
+            Duration::from_millis(150),
+            discover_address(DeviceKey::generate().public(), address, &[], None)
         )
         .await
         .is_err()
@@ -876,7 +949,13 @@ async fn first_submission_after_an_idle_close_reconnects_once_for_concurrent_req
         })
     };
     let _ = send(1).await.unwrap();
-    client.connection.lock().await.close(0u32.into(), b"idle");
+    client
+        .connection
+        .lock()
+        .await
+        .as_ref()
+        .expect("primary connection")
+        .close(0u32.into(), b"idle");
     let (second, third) = tokio::join!(send(2), send(3));
     assert!(matches!(second, Ok(RemoteResponse::Submitted)));
     assert!(matches!(third, Ok(RemoteResponse::Submitted)));

@@ -4,10 +4,10 @@ use std::{
 };
 
 use farcaster_pairing::{
-    DeviceId, Error, Peer, load_or_create_identity,
+    DeviceId, Error,
     sessions::{
-        CheckoutComparison, CheckoutGitStatus, Client, ProjectCheckouts, ProjectGitStatus,
-        ProjectId, RemoteRequest, RemoteResponse,
+        CheckoutComparison, CheckoutGitStatus, ProjectCheckouts, ProjectGitStatus, ProjectId,
+        RemoteRequest, RemoteResponse,
     },
 };
 
@@ -261,15 +261,15 @@ fn cache_peer_status(device: DeviceId, project: ProjectId, report: &ProjectGitSt
     }
 }
 
-async fn peer_status(peer: Peer, project: ProjectId) -> Result<ProjectGitStatus, Error> {
-    let key =
-        load_or_create_identity(&crate::app::mobile_sessions::directory()?.join("device.key"))?;
-    let client = Client::connect(key, &peer).await?;
-    match client
-        .request(RemoteRequest::ProjectGitStatus { project })
-        .await?
+async fn peer_status(device: DeviceId, project: ProjectId) -> Result<ProjectGitStatus, Error> {
+    match crate::app::mobile_sessions::request_machine(
+        device,
+        RemoteRequest::ProjectGitStatus { project },
+        None,
+    )
+    .await?
     {
-        RemoteResponse::ProjectGitStatus(status) => Ok(status),
+        (_, RemoteResponse::ProjectGitStatus(status)) => Ok(status),
         _ => Err(Error::Protocol),
     }
 }
@@ -359,9 +359,6 @@ impl FarcasterApp {
             }
             git.attempted.insert(key, Instant::now());
             let task = if let Some(device) = machine.machine {
-                let Some(peer) = self.project.catalog.peer(device) else {
-                    continue;
-                };
                 let load_cache = !git.reports.contains_key(&key);
                 cx.spawn_in(window, async move |weak, cx| {
                     if load_cache
@@ -386,7 +383,7 @@ impl FarcasterApp {
                         });
                         return;
                     }
-                    let result = farcaster_pairing::run(peer_status(peer, uid)).await;
+                    let result = farcaster_pairing::run(peer_status(device, uid)).await;
                     if let Ok(report) = &result {
                         let report = report.clone();
                         cx.background_spawn(async move { cache_peer_status(device, uid, &report) })

@@ -1,11 +1,10 @@
 use super::*;
-use crate::app::mobile_sessions::{directory, machine_name, saved_machines};
+use crate::app::mobile_sessions::{directory, machine_name, request_machine, saved_machines};
 use farcaster_pairing::{
-    DeviceId, Error, Peer, load_or_create_identity,
-    sessions::{
-        CheckoutCatalog, Client, ProjectCheckouts, ProjectId, RemoteRequest, RemoteResponse,
-    },
+    DeviceId, Error,
+    sessions::{CheckoutCatalog, ProjectCheckouts, ProjectId, RemoteRequest, RemoteResponse},
 };
+use std::net::Ipv4Addr;
 
 #[derive(Default)]
 pub(in crate::app) struct ProjectCatalog {
@@ -20,7 +19,8 @@ pub(in crate::app) struct ProjectCatalog {
 }
 
 struct MachineCatalog {
-    peer: Peer,
+    device: DeviceId,
+    address: Ipv4Addr,
     catalog: Option<CheckoutCatalog>,
     online: bool,
 }
@@ -80,7 +80,7 @@ impl ProjectCatalog {
         let local = self.local.iter().map(|catalog| (None, true, catalog));
         let remote = self.machines.iter().filter_map(|machine| {
             Some((
-                Some(machine.peer.id()),
+                Some(machine.device),
                 machine.online,
                 machine.catalog.as_ref()?,
             ))
@@ -113,13 +113,6 @@ impl ProjectCatalog {
         self.refreshes.contains_key(&device)
     }
 
-    pub(super) fn peer(&self, id: DeviceId) -> Option<Peer> {
-        self.machines
-            .iter()
-            .find(|machine| machine.peer.id() == id)
-            .map(|machine| machine.peer.clone())
-    }
-
     pub(in crate::app) fn local_checkout(&self, uid: ProjectId) -> Option<&ProjectCheckouts> {
         self.rows
             .iter()
@@ -130,10 +123,10 @@ impl ProjectCatalog {
     pub(in crate::app) fn unavailable_machines(&self) -> Vec<String> {
         self.machines
             .iter()
-            .filter(|machine| !machine.online && !self.refreshes.contains_key(&machine.peer.id()))
+            .filter(|machine| !machine.online && !self.refreshes.contains_key(&machine.device))
             .map(|machine| {
                 machine.catalog.as_ref().map_or_else(
-                    || machine.peer.address().ip().to_string(),
+                    || machine.address.to_string(),
                     |catalog| catalog.machine_name.clone(),
                 )
             })
@@ -186,15 +179,14 @@ fn cached_machines() -> Vec<MachineCatalog> {
     let base = directory().ok();
     saved_machines()
         .into_iter()
-        .map(|peer| {
+        .map(|(device, peer)| {
             let catalog = base
                 .as_ref()
-                .and_then(|base| {
-                    std::fs::read(base.join(format!("checkouts-{}.json", peer.id()))).ok()
-                })
+                .and_then(|base| std::fs::read(base.join(format!("checkouts-{device}.json"))).ok())
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok());
             MachineCatalog {
-                peer,
+                device,
+                address: peer.addresses[0],
                 catalog,
                 online: false,
             }
@@ -211,11 +203,9 @@ fn cache_machine(device: DeviceId, catalog: &CheckoutCatalog) -> Result<(), Stri
     Ok(())
 }
 
-async fn remote_checkout_catalog(peer: Peer) -> Result<CheckoutCatalog, Error> {
-    let key = load_or_create_identity(&directory()?.join("device.key"))?;
-    let client = Client::connect(key, &peer).await?;
-    match client.request(RemoteRequest::ProjectCheckouts).await? {
-        RemoteResponse::ProjectCheckouts(catalog) => Ok(catalog),
+async fn remote_checkout_catalog(device: DeviceId) -> Result<(Ipv4Addr, CheckoutCatalog), Error> {
+    match request_machine(device, RemoteRequest::ProjectCheckouts, None).await? {
+        (address, RemoteResponse::ProjectCheckouts(catalog)) => Ok((address, catalog)),
         _ => Err(Error::Protocol),
     }
 }
@@ -271,17 +261,12 @@ impl FarcasterApp {
                 catalog.machines = machines
                     .into_iter()
                     .map(|machine| {
-                        previous
-                            .iter()
-                            .position(|old| {
-                                old.peer.id() == machine.peer.id()
-                                    && old.peer.address() == machine.peer.address()
-                            })
-                            .map_or(machine, |index| previous.swap_remove(index))
+                        let index = previous.iter().position(|old| old.device == machine.device);
+                        index.map_or(machine, |index| previous.swap_remove(index))
                     })
                     .collect();
                 for machine in previous {
-                    catalog.refreshes.remove(&machine.peer.id());
+                    catalog.refreshes.remove(&machine.device);
                 }
                 catalog.rebuild_rows();
                 if std::mem::take(&mut catalog.refresh_machines_on_load) {
@@ -298,27 +283,24 @@ impl FarcasterApp {
     fn refresh_paired_project_catalogs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let catalog = &mut self.project.catalog;
         for machine in &catalog.machines {
-            let peer = machine.peer.clone();
-            let device = peer.id();
+            let device = machine.device;
             catalog.refreshes.entry(device).or_insert_with(|| {
                 cx.spawn_in(window, async move |weak, cx| {
-                    let result = farcaster_pairing::run(remote_checkout_catalog(peer)).await;
+                    let result = farcaster_pairing::run(remote_checkout_catalog(device)).await;
                     let _ = weak.update_in(cx, |app, window, cx| {
                         let catalog = &mut app.project.catalog;
                         catalog.refreshes.remove(&device);
                         if let Some(machine) =
-                            catalog.machines.iter_mut().find(|m| m.peer.id() == device)
+                            catalog.machines.iter_mut().find(|m| m.device == device)
                         {
                             machine.online = result.is_ok();
-                            if let Ok(feed) = result {
-                                if let Err(error) = cache_machine(device, &feed) {
-                                    zlog::warn!("Could not cache project checkouts: {error}");
-                                }
-                                machine.catalog = Some(feed);
+                            if let Ok((address, feed)) = result {
+                                app.apply_paired_project_catalog(device, address, feed, window, cx);
+                            } else {
+                                catalog.rebuild_rows();
+                                app.refresh_new_session_picker(window, cx);
+                                app.refresh_project_panel(window, cx);
                             }
-                            catalog.rebuild_rows();
-                            app.refresh_new_session_picker(window, cx);
-                            app.refresh_project_panel(window, cx);
                         }
                         cx.notify();
                     });
@@ -327,16 +309,70 @@ impl FarcasterApp {
         }
     }
 
+    pub(in crate::app) fn apply_paired_project_catalog(
+        &mut self,
+        device: DeviceId,
+        address: Ipv4Addr,
+        feed: CheckoutCatalog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = cache_machine(device, &feed) {
+            zlog::warn!("Could not cache project checkouts: {error}");
+        }
+        let catalog = &mut self.project.catalog;
+        catalog.refreshes.remove(&device);
+        if let Some(machine) = catalog
+            .machines
+            .iter_mut()
+            .find(|machine| machine.device == device)
+        {
+            machine.online = true;
+            machine.address = address;
+            machine.catalog = Some(feed);
+        } else {
+            catalog.machines.push(MachineCatalog {
+                device,
+                address,
+                catalog: Some(feed),
+                online: true,
+            });
+        }
+        catalog.rebuild_rows();
+        self.refresh_new_session_picker(window, cx);
+        self.refresh_project_panel(window, cx);
+    }
+
     pub(in crate::app) fn remove_project_catalog_machine(&mut self, device: DeviceId) {
         self.project.panel.git.remove_machine(device);
         let catalog = &mut self.project.catalog;
         // A load started before forgetting this machine may still contain its route.
         catalog.loading = None;
         catalog.refreshes.remove(&device);
-        catalog
-            .machines
-            .retain(|machine| machine.peer.id() != device);
+        catalog.machines.retain(|machine| machine.device != device);
         catalog.rebuild_rows();
+    }
+
+    pub(in crate::app) fn linked_address_disabled(
+        &mut self,
+        device: DeviceId,
+        address: Ipv4Addr,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let catalog = &mut self.project.catalog;
+        catalog.refreshes.remove(&device);
+        if let Some(machine) = catalog
+            .machines
+            .iter_mut()
+            .find(|machine| machine.device == device && machine.address == address)
+        {
+            machine.online = false;
+        }
+        catalog.rebuild_rows();
+        self.refresh_new_session_picker(window, cx);
+        self.refresh_project_panel(window, cx);
+        cx.notify();
     }
 }
 
