@@ -1,0 +1,160 @@
+plugins {
+    id 'com.android.application' version '8.13.0'
+    id 'org.jetbrains.kotlin.android' version '2.2.21'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.2.21'
+}
+
+def generated = layout.buildDirectory.dir('generated/farcaster')
+def scanner = tasks.register('copyPairingScanner', Sync) {
+    from('../android/src/main/java') {
+        include 'io/github/behzade/farcaster/mobile/PairingScannerActivity.java'
+    }
+    into generated.map { it.dir('scanner') }
+}
+
+def projectAssets = file('../../assets')
+def icons = [
+    'caret-down', 'arrow-left', 'arrow-up', 'arrow-down', 'gear-six', 'paperclip',
+    'plus', 'x', 'folder', 'magnifying-glass', 'git-branch',
+    'archive', 'stop', 'globe', 'warning-circle', 'check', 'hourglass', 'copy',
+    'code', 'check-circle', 'x-circle', 'spinner-gap', 'arrows-clockwise', 'repeat', 'question',
+]
+def harnesses = ['antigravity', 'claude', 'codex', 'cursor', 'opencode', 'pi']
+def svgFiles = icons.collectEntries { [(it): new File(projectAssets, "phosphor-icons/${it}.svg")] } +
+    harnesses.collectEntries { [("harness_${it}"): new File(projectAssets, "workbench-icons/${it}.svg")] }
+def artwork = tasks.register('generateFarcasterArtwork', Sync) {
+    from(new File(projectAssets, 'icons/app/icon_256x256.png')) {
+        into 'drawable-nodpi'
+        rename { 'farcaster_mark.png' }
+    }
+    from(new File(projectAssets, 'ibm-plex-sans')) {
+        into 'font'
+        include 'IBMPlexSans-Regular.ttf', 'IBMPlexSans-Medium.ttf', 'IBMPlexSans-SemiBold.ttf'
+        rename { name -> name.replace('IBMPlexSans-', 'plex_').toLowerCase() }
+    }
+    from(new File(projectAssets, 'lilex/Lilex-Regular.ttf')) {
+        into 'font'
+        rename { 'lilex_regular.ttf' }
+    }
+    from(new File(projectAssets, 'vazirmatn/Vazirmatn-Medium.ttf')) {
+        into 'font'
+        rename { 'vazirmatn_medium.ttf' }
+    }
+    inputs.files(svgFiles.values())
+    into generated.map { it.dir('resources') }
+    doLast {
+        def out = generated.get().dir('resources/drawable').asFile
+        out.mkdirs()
+        svgFiles.each { name, source ->
+            def svg = new groovy.xml.XmlSlurper().parse(source)
+            def (x, y, width, height) = svg.@viewBox.text().trim().split(/\s+/).collect { it.toDouble() }
+            def side = Math.max(width, height)
+            def dx = (side - width) / 2 - x
+            def dy = (side - height) / 2 - y
+            def paths = svg.children().findResults { part ->
+                def field = { key -> part["@${key}"].text() }
+                def fill = field('fill') == 'none' ? '#00000000' : '#ffffffff'
+                def stroke = field('stroke') == 'currentColor'
+                    ? " android:strokeColor=\"#ffffffff\" android:strokeWidth=\"${field('stroke-width')}\" android:strokeLineCap=\"round\" android:strokeLineJoin=\"round\"" : ''
+                if (field('fill') == 'none' && !stroke) return null
+                def path
+                switch (part.name()) {
+                    case 'path':
+                        path = field('d')
+                        break
+                    case 'line':
+                        path = "M${field('x1')},${field('y1')} L${field('x2')},${field('y2')}"
+                        break
+                    case 'polyline':
+                        path = "M${field('points')}"
+                        break
+                    case 'circle':
+                        def cx = field('cx').toDouble(), cy = field('cy').toDouble(), r = field('r').toDouble()
+                        path = "M${cx-r},${cy} a${r},${r} 0 1,0 ${2*r},0 a${r},${r} 0 1,0 ${-2*r},0 Z"
+                        break
+                    case 'rect':
+                        def left = field('x').toDouble(), top = field('y').toDouble()
+                        def w = field('width').toDouble(), h = field('height').toDouble()
+                        def r = field('rx') ? field('rx').toDouble() : 0
+                        path = "M${left+r},${top} h${w-2*r} q${r},0 ${r},${r} v${h-2*r} q0,${r} ${-r},${r} h${2*r-w} q${-r},0 ${-r},${-r} v${2*r-h} q0,${-r} ${r},${-r} Z"
+                        break
+                    case 'title':
+                        return null
+                    default:
+                        throw new GradleException("Unsupported element in ${name}.svg: ${part.name()}")
+                }
+                def fillRule = field('fill-rule') ?: svg.'@fill-rule'.text()
+                def fillType = fillRule == 'evenodd' ? ' android:fillType="evenOdd"' : ''
+                def opacity = field('opacity') ? " android:fillAlpha=\"${field('opacity')}\"" : ''
+                "<path android:pathData=\"${path}\" android:fillColor=\"${fill}\"${stroke}${fillType}${opacity} />"
+            }
+            def resource = "fc_${name.replace('-', '_')}.xml"
+            new File(out, resource).text = """<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="${side}" android:viewportHeight="${side}">
+  <group android:translateX="${dx}" android:translateY="${dy}">
+    ${paths.join('\n    ')}
+  </group>
+</vector>
+"""
+        }
+    }
+}
+def themeAssets = tasks.register('copyFarcasterThemes', Sync) {
+    from(new File(projectAssets, 'themes')) { include '*.css' }
+    ['ibm-plex-sans', 'lilex', 'vazirmatn'].each { family ->
+        from(new File(projectAssets, "${family}/OFL.txt")) { rename { "${family}-OFL.txt" } }
+    }
+    into generated.map { it.dir('assets') }
+}
+
+android {
+    namespace = 'io.github.behzade.farcaster.mobile'
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = 'io.github.behzade.farcaster.mobile'
+        minSdk = 26
+        targetSdk = 36
+        versionCode = providers.gradleProperty('apkVersionCode').map { it.toInteger() }.getOrElse(1)
+        versionName = providers.gradleProperty('apkVersionName').getOrElse('0.1.0')
+        ndk { abiFilters 'arm64-v8a' }
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            java.srcDir generated.map { it.dir('scanner') }
+            kotlin.srcDir providers.gradleProperty('rustBindings').orElse(generated.map { it.dir('kotlin').asFile.path })
+            jniLibs.srcDir providers.gradleProperty('nativeLibs').orElse(generated.map { it.dir('jniLibs').asFile.path })
+            res.srcDir '../android/src/main/res'
+            res.srcDir generated.map { it.dir('resources') }
+            assets.srcDir generated.map { it.dir('assets') }
+        }
+    }
+}
+
+tasks.named('preBuild').configure { dependsOn scanner, artwork, themeAssets }
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+dependencies {
+    implementation platform('androidx.compose:compose-bom:2025.10.01')
+    implementation 'androidx.activity:activity-compose:1.11.0'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.9.4'
+    implementation 'io.coil-kt.coil3:coil-compose:3.3.0'
+    implementation 'net.java.dev.jna:jna:5.17.0@aar'
+}

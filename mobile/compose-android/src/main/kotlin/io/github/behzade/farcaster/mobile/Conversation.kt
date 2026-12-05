@@ -1,0 +1,694 @@
+package io.github.behzade.farcaster.mobile
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import coil3.compose.AsyncImage
+import io.github.behzade.farcaster.mobile.core.*
+import io.github.behzade.farcaster.mobile.core.Row as TranscriptRow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+
+internal class ResidentHistory {
+    val list = LazyListState()
+    var details by mutableStateOf<ChatDetails?>(null)
+    var rows by mutableStateOf(emptyList<TranscriptRow>())
+    var page by mutableStateOf<HistoryPage?>(null)
+    var missing by mutableStateOf(false)
+    var answered by mutableStateOf<Questions?>(null)
+    var questionForm: QuestionForm? = null
+    val expandedActivity = mutableStateMapOf<ULong, Boolean>()
+    val first get() = rows.lastOrNull()?.index ?: page?.first ?: 0uL
+    val segments by derivedStateOf { groupRows(rows) }
+    val submissionIds by derivedStateOf {
+        rows.asSequence().filter { it.kind == RowKind.USER }.mapNotNull { it.submissionId }.toSet()
+    }
+}
+
+@Composable
+internal fun ColumnScope.Conversation(
+    model: ChatModel,
+    key: ChatKey,
+    transcript: ResidentHistory,
+    connectionProblem: String?,
+    connecting: Boolean,
+    reconnect: () -> Unit,
+    started: (Chat) -> Unit,
+) {
+    val details = transcript.details
+    val editor = remember(key) { model.editor(key) }
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val list = transcript.list
+    val page = transcript.page
+    val first = transcript.first
+    var problem by remember { mutableStateOf<String?>(null) }
+    var historyRetry by remember { mutableIntStateOf(0) }
+    var slowHistory by remember(historyRetry) { mutableStateOf(false) }
+    var earlierProblem by remember { mutableStateOf<String?>(null) }
+    var earlier by remember { mutableStateOf(false) }
+    var discard by remember { mutableStateOf<PendingMessage?>(null) }
+    val jump by remember { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 80 } }
+    val running = page?.running ?: (details?.chat?.running == true)
+
+    LaunchedEffect(model, key, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (!editor.loaded) {
+                handling({ editor.savingError = it }) {
+                    val draft = model.call { draft(key.machine, key.id) }
+                    editor.pending = model.call { pendingMessages(key.machine, key.id) }
+                    editor.attachment = model.call { attachment(key.machine, key.id) }
+                    editor.attachmentImage = model.loadAttachmentImage(key)
+                    editor.text.restore(draft)
+                    editor.lastSaved = draft
+                    editor.loaded = true
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(key, historyRetry, page == null, transcript.missing) {
+        if (key.id > 0 && page == null && !transcript.missing) {
+            delay(8_000)
+            slowHistory = true
+        } else {
+            slowHistory = false
+        }
+    }
+
+    LaunchedEffect(model, key, lifecycle, editor.receipts, historyRetry) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (key.id < 0) return@repeatOnLifecycle
+            while (true) {
+                handling({ problem = it }) {
+                    val previous = transcript.page
+                    when (val update = model.call { history(key.machine, key.id, null, previous?.revision) }) {
+                        HistoryUpdate.Unchanged -> Unit
+                        HistoryUpdate.Missing -> {
+                            transcript.missing = true
+                            transcript.page = null
+                            transcript.rows = emptyList()
+                        }
+                        is HistoryUpdate.Page -> {
+                            val current = update.page
+                            val follow = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 24
+                            val latest = transcript.rows.firstOrNull()?.index
+                            val overlap = previous != null && current.first <= previous.total && current.total >= previous.total
+                            transcript.rows = current.rows.asReversed() +
+                                if (overlap) transcript.rows.filter { it.index < current.first } else emptyList()
+                            transcript.page = current
+                            transcript.missing = false
+                            if (follow && transcript.rows.firstOrNull()?.index?.let { it != latest } == true) {
+                                list.requestScrollToItem(0)
+                            }
+                        }
+                    }
+                    problem = null
+                }
+                delay(if (transcript.page?.running == true) 300 else 1_500)
+            }
+        }
+    }
+
+    LaunchedEffect(model, key, lifecycle, transcript, editor) {
+        if (key.id < 0) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            snapshotFlow {
+                if (!editor.loaded || editor.sending) emptyList()
+                else editor.pending.mapNotNull { it.key.takeIf(transcript.submissionIds::contains) }
+            }.collectLatest { ids ->
+                if (ids.isNotEmpty()) while (true) {
+                    handling({ editor.savingError = it }) {
+                        model.confirmTranscript(key, editor, ids)
+                    }
+                    delay(1_500)
+                }
+            }
+        }
+    }
+
+    fun loadEarlier() {
+        val before = first
+        if (earlier || before == 0uL) return
+        earlier = true
+        earlierProblem = null
+        scope.launch {
+            try {
+                handling({ earlierProblem = it }) {
+                    val update = model.call { history(key.machine, key.id, before, null) }
+                    if (update !is HistoryUpdate.Page) {
+                        earlierProblem = "Earlier history could not be loaded."
+                    } else if (transcript.first == before) {
+                        val older = update.page.rows.filter { it.index < before }
+                        if (older.isEmpty() || older.last().index + 1uL != before) {
+                            earlierProblem = "Earlier history could not be joined to the current transcript."
+                        } else {
+                            if (transcript.rows.lastOrNull()?.isActivity() == true && older.last().isActivity()) {
+                                val previous = transcript.expandedActivity.remove(before)
+                                val merged = older.asReversed().takeWhile { it.isActivity() }
+                                if (previous == true) transcript.expandedActivity[merged.last().index] = true
+                                val anchor = list.firstVisibleItemIndex
+                                if (list.layoutInfo.visibleItemsInfo.any { it.index == anchor && it.key == before.toLong() }) {
+                                    val shift = if (previous == true) merged.size else 0
+                                    list.requestScrollToItem(anchor + shift, list.firstVisibleItemScrollOffset)
+                                }
+                            }
+                            transcript.rows = transcript.rows + older.asReversed()
+                        }
+                    }
+                }
+            } finally { earlier = false }
+        }
+    }
+
+    val questions = page?.questions?.takeUnless { it == transcript.answered }
+    val form = remember(transcript, questions) {
+        questions?.let { request ->
+            transcript.questionForm?.takeIf { it.request == request }
+                ?: QuestionForm(request).also { transcript.questionForm = it }
+        }
+    }
+    val segments = transcript.segments
+    LaunchedEffect(first, earlier, earlierProblem) {
+        if (first == 0uL || earlier || earlierProblem != null) return@LaunchedEffect
+        snapshotFlow {
+            val layout = list.layoutInfo
+            layout.visibleItemsInfo.lastOrNull()?.index?.let { it >= layout.totalItemsCount - 3 } == true
+        }.collect { nearEnd -> if (nearEnd) loadEarlier() }
+    }
+    val outgoing = editor.outgoing?.let { listOf(it) } ?: editor.queued.toList()
+    val pending = editor.pending.filter { message -> outgoing.none { it.submission == message.key } }
+    val visibleSubmissions = if (outgoing.isEmpty() && pending.isEmpty()) emptySet() else transcript.submissionIds
+    LaunchedEffect(outgoing.lastOrNull()?.sequence) {
+        if (outgoing.isNotEmpty()) list.requestScrollToItem(0)
+    }
+    Box(Modifier.weight(1f).fillMaxWidth()) {
+        if (segments.isEmpty() && page?.status == null && outgoing.isEmpty() && pending.isEmpty()) {
+            val message = when {
+                transcript.missing -> "This chat is no longer available."
+                page != null || key.id < 0 && editor.loaded -> "No messages yet"
+                problem != null || connectionProblem != null -> "Could not load session"
+                slowHistory -> "Still waiting for the desktop"
+                else -> "Loading history…"
+            }
+            val retry = !transcript.missing && page == null && key.id > 0 &&
+                (problem != null || connectionProblem != null || slowHistory)
+            EmptyChat(message, Modifier.fillMaxSize(), problem ?: connectionProblem, if (retry) "Retry" else null) {
+                problem = null
+                historyRetry++
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                Problem(problem, Modifier.padding(horizontal = 12.dp))
+                LazyColumn(
+                    state = list, reverseLayout = true, modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom),
+                ) {
+                    page?.status?.let { status ->
+                        item(key = "run-status") {
+                            Row(
+                                Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val color = when (status) {
+                                    "Failed" -> colors.error
+                                    "Needs input" -> colors.warning
+                                    else -> colors.indicator
+                                }
+                                Box(Modifier.size(7.dp).background(color, CircleShape))
+                                Text(status, color = colors.muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    items(outgoing.asReversed(), key = { "sending:${it.sequence}" }) { prompt ->
+                        val next = prompt === outgoing.first()
+                        val echoed = prompt.submission?.let(visibleSubmissions::contains) == true ||
+                            next && prompt.attachment == null && hasLegacyEcho(
+                                transcript.rows, prompt.firstNewRow, prompt.text,
+                            )
+                        Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (!echoed) {
+                                Message(TranscriptRow(
+                                    0uL, RowKind.USER, "", prompt.text, listOfNotNull(prompt.attachment),
+                                    "", false, null, null, tool = null, submissionId = null,
+                                ), prompt.image)
+                            }
+                            Text(
+                                if (next) "Sending…" else "Queued",
+                                Modifier.padding(start = 4.dp)
+                                    .semantics { liveRegion = LiveRegionMode.Polite },
+                                color = colors.muted, style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    items(pending.asReversed(), key = { "pending:${it.key}" }) { message ->
+                        if (message.key !in visibleSubmissions) {
+                            Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val echoed = message.attachment == null && hasLegacyEcho(
+                                    transcript.rows, editor.unconfirmedEchoes[message.key], message.text,
+                                )
+                                if (!echoed) {
+                                    Message(TranscriptRow(0uL, RowKind.USER, "", message.text,
+                                        listOfNotNull(message.attachment), "", false, null, null,
+                                        tool = null, submissionId = null))
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Message delivery is unconfirmed.", Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall, color = colors.error)
+                                    val ready = editor.loaded && !editor.sending && !editor.attachmentBusy && editor.queued.isEmpty()
+                                    TextButton(
+                                        onClick = { model.submit(key, running, retry = message, started) },
+                                        enabled = ready,
+                                    ) { Text("Retry") }
+                                    TextButton(onClick = { discard = message }, enabled = ready) { Text("Dismiss") }
+                                }
+                            }
+                        }
+                    }
+                    for (group in segments) {
+                        val id = group.last().index
+                        if (group.first().isActivity()) {
+                            val expanded = transcript.expandedActivity[id] == true
+                            if (expanded) {
+                                items(group, key = { "activity-detail:${it.index}" }, contentType = { "activity-detail" }) {
+                                    ActivityDetail(it)
+                                }
+                            }
+                            item(key = id.toLong(), contentType = "activity-heading") {
+                                ActivityHeading(group, expanded) {
+                                    val heading = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id.toLong() }
+                                    if (expanded) transcript.expandedActivity.remove(id)
+                                    else transcript.expandedActivity[id] = true
+                                    if (heading != null) {
+                                        // In the reversed list the details precede the heading in index order.
+                                        val shift = if (expanded) -group.size else group.size
+                                        list.requestScrollToItem(heading.index + shift, -heading.offset)
+                                    }
+                                }
+                            }
+                        } else item(key = id.toLong(), contentType = group.first().kind) {
+                            Box(Modifier.padding(top = 8.dp)) { Message(group.first()) }
+                        }
+                    }
+                    if (first > 0uL) item(key = "earlier") {
+                        Column {
+                            TextButton(onClick = ::loadEarlier, enabled = !earlier) {
+                                Text(if (earlier) "Loading earlier messages…" else "Load earlier messages")
+                            }
+                            Problem(earlierProblem)
+                        }
+                    }
+                }
+            }
+            if (jump) FilledTonalIconButton(
+                onClick = { scope.launch { list.animateScrollToItem(0) } },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(10.dp),
+            ) { Glyph(R.drawable.fc_arrow_down, "Jump to latest") }
+        }
+    }
+
+    if (questions != null && form != null) {
+        QuestionsCard(questions, form, !connecting && connectionProblem == null && problem == null) { answers, cancelled ->
+            model.call { answerQuestions(key.machine, key.id, questions.id, answers, cancelled) }
+            transcript.answered = questions
+        }
+    }
+    val queued = page?.queued.orEmpty().size
+    val steering = page?.steering.orEmpty().size
+    if (queued > 0 || steering > 0) {
+        Text(
+            listOfNotNull(steering.takeIf { it > 0 }?.let { "$it steering" }, queued.takeIf { it > 0 }?.let { "$it queued" }).joinToString(" · "),
+            Modifier.padding(start = 16.dp, bottom = 4.dp), color = colors.muted, style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    Problem(editor.savingError, Modifier.padding(horizontal = 14.dp, vertical = 2.dp))
+    Composer(model, key, editor, details?.controls, page?.contextPercent, running, transcript.missing, connecting,
+        connectionProblem != null, reconnect, { transcript.details = it }, started)
+
+    discard?.let { message ->
+        AlertDialog(
+            onDismissRequest = { discard = null },
+            title = { Text("Dismiss pending message?") },
+            text = { Text("Check the transcript first. The desktop may already have received this message.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    discard = null
+                    scope.launch {
+                        handling({ editor.savingError = it }) {
+                            model.call { discardPending(key.machine, key.id, message.key) }
+                            editor.pending = model.call { pendingMessages(key.machine, key.id) }
+                            editor.savingError = null
+                        }
+                    }
+                }) { Text("Dismiss") }
+            },
+            dismissButton = { TextButton(onClick = { discard = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Composer(
+    model: ChatModel,
+    key: ChatKey,
+    editor: Editor,
+    controls: ChatControls?,
+    contextPercent: UByte?,
+    running: Boolean,
+    missing: Boolean,
+    connecting: Boolean,
+    disconnected: Boolean,
+    reconnect: () -> Unit,
+    detailsChanged: (ChatDetails) -> Unit,
+    started: (Chat) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var updating by remember { mutableStateOf(false) }
+    var voiceBusy by remember { mutableStateOf(false) }
+    val enabled = editor.loaded && !editor.sending && !missing
+    val onError = { error: String -> editor.savingError = error }
+    val attachments = rememberAttachmentInput(
+        { editor.loaded && !editor.sending && !missing && !voiceBusy && !editor.removingAttachment },
+        onError, editor.loadingAttachment,
+    ) { media ->
+        model.updateAttachment(key, editor, media)
+    }
+    fun setModel(choice: ModelOption, effort: String?) {
+        if (updating) return
+        updating = true
+        scope.launch {
+            try {
+                handling(onError) {
+                    detailsChanged(model.call { setControls(key.machine, key.id, choice.provider, choice.id, effort) })
+                    editor.savingError = null
+                }
+            } finally { updating = false }
+        }
+    }
+    ComposerBox(
+        text = editor.text,
+        editable = editor.loaded && !missing,
+        readOnly = editor.sending,
+        receiver = attachments.receiver,
+        attachment = editor.attachment,
+        attachmentImage = editor.attachmentImage,
+        canRemoveAttachment = enabled && !editor.attachmentBusy,
+        removeAttachment = {
+            if (!editor.attachmentBusy && !editor.sending) {
+                editor.removingAttachment = true
+                scope.launch {
+                    try {
+                        handling(onError) { model.updateAttachment(key, editor, null) }
+                    } finally {
+                        editor.removingAttachment = false
+                    }
+                }
+            }
+        },
+        modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ComposerAttachButton(enabled && !editor.attachmentBusy, attachments.pick)
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                val selected = controls?.selected
+                if (disconnected && !connecting) {
+                    TextButton(onClick = reconnect) { Text("Find machine", maxLines = 1) }
+                } else {
+                    if (controls != null && (controls.models.isNotEmpty() || selected != null)) {
+                        ComposerMenu(
+                            selected?.label ?: "Model", "Choose model", controls.models, ModelOption::label,
+                            !running && !updating,
+                        ) { choice -> setModel(choice, controls.effort.takeIf { it in choice.efforts } ?: choice.efforts.firstOrNull()) }
+                    }
+                    if (selected != null && selected.efforts.size > 1) ComposerMenu(
+                        controls.effort ?: "Default", "Choose effort", selected.efforts, { it ?: "Default" },
+                        !running && !updating,
+                    ) { effort -> setModel(selected, effort) }
+                }
+                if (contextPercent != null) Text(
+                    "$contextPercent%", Modifier.padding(horizontal = 4.dp),
+                    color = colors.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                )
+            }
+            VoiceButton(
+                model, key, enabled && !editor.attachmentBusy && editor.pending.isEmpty() && editor.queued.isEmpty(),
+                running, onError, started,
+            ) { voiceBusy = it }
+            val populated = editor.text.text.isNotBlank() || editor.attachment != null
+            val canSend = enabled && !connecting && !disconnected && (key.id > 0 || editor.pending.isEmpty()) && !updating &&
+                !voiceBusy && !editor.attachmentBusy
+            val action = if (editor.loaded) primaryAction(populated, !connecting && !disconnected, running) else MobileAction.NONE
+            if (action == MobileAction.STOP && controls?.canStop != false && !voiceBusy) {
+                IconButton(onClick = {
+                    scope.launch { handling(onError) { model.call { stop(key.machine, key.id) } } }
+                }, modifier = Modifier.size(44.dp)) {
+                    Box(Modifier.size(30.dp).background(colors.highlight, CircleShape), contentAlignment = Alignment.Center) {
+                        Glyph(R.drawable.fc_stop, "Stop", 17.dp, colors.error)
+                    }
+                }
+            } else {
+                if (action == MobileAction.STEER) {
+                    val tooltipPosition = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above)
+                    TextButton(
+                        onClick = { model.submit(key, false, retry = null, started) },
+                        enabled = canSend,
+                    ) { Text("Queue") }
+                    TooltipBox(
+                        positionProvider = tooltipPosition,
+                        tooltip = { PlainTooltip { Text("Steer") } },
+                        state = rememberTooltipState(),
+                    ) {
+                        FilledTonalIconButton(
+                            onClick = { model.submit(key, true, retry = null, started) },
+                            enabled = canSend,
+                        ) {
+                            Glyph(R.drawable.fc_arrow_up, "Steer message", tint = LocalContentColor.current)
+                        }
+                    }
+                } else if (action == MobileAction.SEND) {
+                    ComposerSendButton(canSend) { model.submit(key, false, retry = null, started) }
+                }
+            }
+        }
+    }
+}
+
+private fun TranscriptRow.isActivity() = activity != null
+private fun groupRows(rows: List<TranscriptRow>): List<List<TranscriptRow>> {
+    val result = mutableListOf<MutableList<TranscriptRow>>()
+    for (row in rows) {
+        val group = result.lastOrNull()
+        if (group?.lastOrNull()?.isActivity() == true && row.isActivity()) group.add(row)
+        else result.add(mutableListOf(row))
+    }
+    return result
+}
+
+@Composable
+private fun ActivityHeading(group: List<TranscriptRow>, expanded: Boolean, toggle: () -> Unit) {
+    val parts = remember(group) { group.asReversed().mapNotNull(TranscriptRow::activity) }
+    val heading = remember(parts) { activityHeading(parts) }
+    val action = if (expanded) "Collapse" else "Expand"
+    Text(
+        heading,
+        Modifier.fillMaxWidth()
+            .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+            .clickable(onClickLabel = "$action activity details", role = Role.Button, onClick = toggle)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.labelLarge,
+    )
+}
+
+@Composable
+private fun ActivityDetail(row: TranscriptRow) {
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp)) {
+        if (row.label.isNotBlank()) Text(row.label, color = colors.muted, style = MaterialTheme.typography.labelLarge)
+        val tool = row.tool
+        val status = when (tool?.status) {
+            ActivityToolStatus.AWAITING_APPROVAL -> "Awaiting approval" to colors.warning
+            ActivityToolStatus.REJECTED -> "Rejected" to colors.warning
+            ActivityToolStatus.RUNNING -> "Running" to colors.indicator
+            ActivityToolStatus.SUCCEEDED -> "Succeeded" to colors.success
+            ActivityToolStatus.FAILED -> "Failed" to colors.error
+            null -> null
+        }
+        if (status != null) Text(status.first, color = status.second, style = MaterialTheme.typography.labelSmall)
+        if (tool != null) {
+            val details = remember(row) {
+                (listOfNotNull(tool.command) + tool.targets + listOfNotNull(tool.reviewDetail))
+                    .distinct().filter(String::isNotBlank)
+            }
+            if (details.isNotEmpty()) SelectionContainer {
+                Text(details.joinToString("\n"), fontFamily = lilex, fontSize = 12.sp)
+            }
+        }
+        Message(row)
+        if (row.output.isNotBlank()) {
+            SelectionContainer { Text(row.output, fontFamily = lilex, fontSize = 12.sp) }
+        }
+    }
+}
+
+@Composable
+private fun Message(row: TranscriptRow, image: ByteArray? = null) {
+    val user = row.kind == RowKind.USER
+    var imageReady by remember(image) { mutableStateOf(false) }
+    val tint = when (row.kind) {
+        RowKind.ERROR -> colors.error
+        RowKind.NOTICE, RowKind.THINKING -> colors.muted
+        else -> colors.text
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
+        val shape = RoundedCornerShape(12.dp)
+        Column(
+            if (user) Modifier.fillMaxWidth()
+                .clip(shape).background(colors.highlight).border(1.dp, colors.border.copy(alpha = 0.35f), shape)
+                .padding(horizontal = 14.dp, vertical = 11.dp)
+            else Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (row.label.isNotBlank() && row.label != row.text &&
+                (row.kind == RowKind.ERROR || row.kind == RowKind.NOTICE || user && row.text.isBlank())
+            ) Text(row.label, color = tint, style = MaterialTheme.typography.labelLarge)
+            if (row.text.isNotBlank()) SelectionContainer {
+                val style = MaterialTheme.typography.bodyLarge
+                MarkdownMessage(row.text, row.html, tint, if (user) style.copy(fontWeight = FontWeight.Medium) else style)
+            }
+            if (image != null) {
+                AsyncImage(
+                    image, "Attached image",
+                    Modifier.widthIn(max = 220.dp).heightIn(max = 152.dp),
+                    onSuccess = { imageReady = true },
+                    onError = { imageReady = false },
+                )
+            }
+            for (file in row.attachments.takeUnless { imageReady }.orEmpty()) Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Glyph(R.drawable.fc_paperclip, size = 14.dp, tint = colors.file)
+                Text(file, color = colors.file, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+internal class QuestionForm(val request: Questions) {
+    val values = mutableStateMapOf<String, String>()
+    var index by mutableIntStateOf(0)
+    var sending by mutableStateOf(false)
+    var failure by mutableStateOf<String?>(null)
+}
+
+@Composable
+private fun QuestionsCard(
+    questions: Questions,
+    form: QuestionForm,
+    connected: Boolean,
+    answer: suspend (Map<String, List<String>>, Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val values = form.values
+    val question = questions.items.getOrNull(form.index) ?: return
+    val enabled = connected && !form.sending
+    fun finish(cancelled: Boolean) {
+        if (!connected || form.sending) return
+        form.sending = true
+        form.failure = null
+        scope.launch {
+            try {
+                handling({ form.failure = it }) {
+                    answer(if (cancelled) emptyMap() else values.mapValues { listOf(it.value) }, cancelled)
+                }
+            } finally { form.sending = false }
+        }
+    }
+    fun choose(value: String) {
+        if (!connected || form.sending || value.isBlank() || questions.items.getOrNull(form.index)?.id != question.id) return
+        values[question.id] = value
+        if (form.index == questions.items.lastIndex) finish(false)
+        else form.index++
+    }
+    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.4f).dp
+    val scroll = key(form, question.id) { rememberScrollState() }
+    Column(
+        Modifier.fillMaxWidth().heightIn(max = maxHeight)
+            .background(colors.panel).verticalScroll(scroll).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        key(question.id) {
+            val counter = "${form.index + 1}/${questions.items.size}"
+            val heading = if (questions.items.size == 1) question.header.ifBlank { "Question" }
+                else if (question.header.isBlank()) counter else "${question.header} · $counter"
+            Text(
+                heading,
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(question.prompt)
+            for (choice in question.options) OutlinedButton(
+                onClick = { choose(choice.label) }, enabled = enabled, modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(choice.label)
+                    if (choice.description.isNotBlank()) {
+                        Text(choice.description, color = colors.muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            if (question.freeText) {
+                val entered = values[question.id].orEmpty()
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        entered, { values[question.id] = it }, Modifier.weight(1f),
+                        enabled = enabled, label = { Text("Your answer") },
+                        visualTransformation = if (question.secret) PasswordVisualTransformation() else VisualTransformation.None,
+                    )
+                    Button(enabled = enabled && entered.isNotBlank(), onClick = { choose(entered) }) { Text("Submit") }
+                }
+            }
+        }
+        Problem(form.failure)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (form.index > 0) TextButton(enabled = enabled, onClick = { form.index-- }) { Text("Back") }
+            TextButton(enabled = enabled, onClick = { finish(true) }) { Text("Cancel") }
+        }
+    }
+}
+
+internal suspend fun ChatModel.loadAttachmentImage(key: ChatKey) = call {
+    attachmentImage(key.machine, key.id)
+}

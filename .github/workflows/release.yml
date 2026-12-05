@@ -90,12 +90,8 @@ jobs:
         with:
           gradle-version: "8.13"
 
-      - name: Test Android text edit ranges
-        run: |
-          classes=$(mktemp -d "$RUNNER_TEMP/farcaster-ime.XXXXXX")
-          javac --release 17 -encoding UTF-8 -d "$classes" \
-            mobile/android/src/{main,test}/java/dev/gpui/mobile/ImeTextEdit*.java
-          java -cp "$classes" dev.gpui.mobile.ImeTextEditTest
+      - name: Test mobile Rust core
+        run: cargo test --locked -p farcaster-mobile-core
 
       - name: Install Android build tools
         run: |
@@ -140,7 +136,7 @@ jobs:
           apksigner="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/apksigner"
           mkdir -p dist
           apk="dist/Farcaster-${GITHUB_REF_NAME}-android-arm64.apk"
-          unsigned=(mobile/android/build/outputs/apk/release/*-unsigned.apk)
+          unsigned=(mobile/compose-android/build/outputs/apk/release/*-unsigned.apk)
           if [ "${#unsigned[@]}" -ne 1 ] || [ ! -f "${unsigned[0]}" ]; then
             echo 'Expected exactly one unsigned Android release APK.' >&2
             exit 1
