@@ -1,0 +1,37 @@
+[package]
+name = "farcaster-mobile-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+license = "GPL-3.0-or-later"
+
+[features]
+bindings = ["dep:uniffi"]
+bindgen = ["bindings", "uniffi/cli"]
+
+[[bin]]
+name = "farcaster-mobile-bindgen"
+path = "src/bin/bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+async-channel = "2.5"
+farcaster-conversation = { path = "../conversation" }
+farcaster-pairing = { path = "../pairing" }
+farcaster-sessions = { path = "../sessions" }
+futures-lite = "2"
+log = "0.4"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+tempfile = "3.27.0"
+thiserror = "2.0.19"
+tokio = { version = "1", features = ["sync"] }
+uniffi = { version = "=0.31.0", optional = true }
+
+[dev-dependencies]
+farcaster-pairing = { path = "../pairing", features = ["test-support"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.4"
+quircs = "0.10.3"

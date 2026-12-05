@@ -3,7 +3,7 @@ use super::{
     remote::{Remote, SavedPrompt},
 };
 use farcaster_pairing::sessions::{
-    Client, RemoteRequest as Request, RemoteResponse as Response, RemoteSession as Session,
+    RemoteRequest as Request, RemoteResponse as Response, RemoteSession as Session,
 };
 use gpui::{App, Context, Task, Window};
 use serde::{Deserialize, Serialize};
@@ -179,9 +179,9 @@ impl SessionScreen {
         self.machine_name.update(cx, |input, cx| {
             input.set_value(next.saved.peer.label(), window, cx)
         });
-        if let Some(route) = next.saved.peer.route() {
+        if let Some(address) = next.saved.peer.addresses.first() {
             self.machine_address.update(cx, |input, cx| {
-                input.set_value(route.address().ip().to_string(), window, cx)
+                input.set_value(address.to_string(), window, cx)
             });
         }
         self.pairing = PairingStatus::Paired(next.saved.peer);
@@ -299,9 +299,7 @@ impl SessionScreen {
                 machine.more = false;
                 0
             };
-            let Some(peer) = machine.saved.peer.route() else {
-                continue;
-            };
+            let peer = machine.saved.peer.clone();
             let id = machine.saved.peer.peer_id.clone();
             let path = path.clone();
             let query = query.clone();
@@ -313,7 +311,7 @@ impl SessionScreen {
                 }
                 let result = farcaster_pairing::run(async move {
                     let key = farcaster_pairing::load_or_create_identity(&path)?;
-                    let client = Client::connect(key, &peer).await?;
+                    let client = peer.connect(key).await?;
                     let response = client.request(Request::Catalog { query, offset }).await?;
                     Ok((client.address(), response))
                 })
@@ -335,7 +333,7 @@ impl SessionScreen {
                         },
                     )) = result
                     {
-                        machine.saved.peer.remember_address(addr);
+                        machine.saved.peer.add_address(*addr.ip());
                         machine.saved.peer.name = machine_name;
                         if append {
                             Arc::make_mut(&mut machine.sessions).extend(sessions);

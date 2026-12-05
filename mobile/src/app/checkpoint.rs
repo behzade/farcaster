@@ -23,14 +23,6 @@ impl SavedSession {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-pub(super) struct LegacyDraft {
-    pub(super) peer_id: Option<String>,
-    pub(super) session: i64,
-    pub(super) text: String,
-    pub(super) upload: Option<Upload>,
-}
-
 /// Persisted non-secret mobile UI checkpoint.
 ///
 /// Pairing invite secrets (`key=...`) are intentionally excluded and must never
@@ -99,3 +91,9 @@ impl Checkpoint {
         super::drafts::write(path, self)
     }
 }
+
+pub(super) use farcaster_mobile_core::LegacyDraft;
+
+#[cfg(test)]
+#[path = "checkpoint_tests.rs"]
+mod tests;

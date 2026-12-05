@@ -1,0 +1,1702 @@
+mod features;
+mod voice;
+pub use features::*;
+pub use voice::*;
+
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use farcaster_conversation::{
+    RunStatus, ToolExecutionState, ToolReviewState, TranscriptItem, TranscriptKind,
+    activity::{ActivityPart, activity_header_for_parts},
+    transcript_loading::TranscriptRead,
+};
+use farcaster_pairing::{
+    DeviceId, Error, Invite, PairingEndpoint, PendingConfirmation, load_or_create_identity,
+    sessions::{
+        self, Client, Delivery, Ipv4Subnet, MachineProjectId, MachineSessionId,
+        RemoteRequest as Request, RemoteResponse as Response, RemoteSession,
+    },
+};
+use farcaster_sessions::ComposerSnapshot;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    ConfirmedPeer, LegacyDraft, Upload,
+    drafts::{self, Drafts},
+    remote::{self, RemoteFailure},
+};
+
+#[derive(Debug, thiserror::Error)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Error))]
+pub enum MobileError {
+    #[error("{reason}")]
+    Failed { reason: String },
+}
+
+impl MobileError {
+    fn message(reason: impl Into<String>) -> Self {
+        Self::Failed {
+            reason: reason.into(),
+        }
+    }
+
+    fn from_response(response: Response) -> Self {
+        match response {
+            Response::Rejected(reason) => Self::message(reason),
+            Response::ApprovalRequired(reason) => Self::message(reason),
+            _ => Self::message("Unexpected response from the paired desktop."),
+        }
+    }
+}
+
+impl From<Error> for MobileError {
+    fn from(error: Error) -> Self {
+        Self::message(error.to_string())
+    }
+}
+
+impl From<io::Error> for MobileError {
+    fn from(error: io::Error) -> Self {
+        Self::message(error.to_string())
+    }
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+#[derive(Debug)]
+pub struct Machine {
+    pub id: String,
+    pub label: String,
+    pub addresses: Vec<MachineAddress>,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+#[derive(Debug, Eq, PartialEq)]
+pub struct MachineAddress {
+    pub address: String,
+    pub enabled: bool,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+#[derive(Clone)]
+pub struct LanNetwork {
+    pub generation: u64,
+    pub routes: Vec<LanRoute>,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+#[derive(Clone)]
+pub struct LanRoute {
+    pub address: u32,
+    pub prefix_length: u8,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct Chat {
+    pub id: i64,
+    pub title: String,
+    pub project: String,
+    pub backend: String,
+    pub drawer: crate::catalog::DrawerSession,
+    pub preview: String,
+    pub draft: bool,
+    pub running: bool,
+    pub status: Option<String>,
+}
+
+impl From<RemoteSession> for Chat {
+    fn from(chat: RemoteSession) -> Self {
+        Self {
+            id: chat.id.local,
+            drawer: crate::catalog::DrawerSession::from(&chat),
+            title: chat.title,
+            project: chat.project,
+            backend: chat.backend,
+            preview: chat.preview,
+            draft: chat.draft,
+            running: chat.running,
+            status: chat.status.map(|status| status.label().to_owned()),
+        }
+    }
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct CatalogPage {
+    pub chats: Vec<Chat>,
+    pub next_offset: Option<u32>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct Project {
+    pub id: Vec<u8>,
+    pub name: String,
+    pub locations: Option<ProjectLocations>,
+    pub legacy: bool,
+    pub recent_session: Option<i64>,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum RowKind {
+    User,
+    Assistant,
+    Thinking,
+    Tool,
+    Error,
+    Notice,
+}
+
+impl From<TranscriptKind> for RowKind {
+    fn from(kind: TranscriptKind) -> Self {
+        match kind {
+            TranscriptKind::User => Self::User,
+            TranscriptKind::Assistant => Self::Assistant,
+            TranscriptKind::Thinking => Self::Thinking,
+            TranscriptKind::Tool => Self::Tool,
+            TranscriptKind::Error => Self::Error,
+            TranscriptKind::Notice
+            | TranscriptKind::Compaction(_)
+            | TranscriptKind::Custom
+            | TranscriptKind::AgentResult
+            | TranscriptKind::PeerMessage => Self::Notice,
+        }
+    }
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct Row {
+    pub index: u64,
+    pub kind: RowKind,
+    pub label: String,
+    pub text: String,
+    pub attachments: Vec<String>,
+    pub output: String,
+    pub streaming: bool,
+    pub html: Option<String>,
+    pub activity: Option<ActivityPart>,
+    pub tool: Option<ActivityTool>,
+    pub submission_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum ActivityToolStatus {
+    AwaitingApproval,
+    Rejected,
+    Running,
+    Succeeded,
+    Failed,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct ActivityTool {
+    pub status: Option<ActivityToolStatus>,
+    pub command: Option<String>,
+    pub targets: Vec<String>,
+    pub review_detail: Option<String>,
+}
+
+impl ActivityTool {
+    fn from_item(item: &TranscriptItem, text: &mut String) -> Option<Self> {
+        if item.kind != TranscriptKind::Tool {
+            return None;
+        }
+        let review = item.tool_review.as_ref();
+        let status = match review.map(|review| review.state) {
+            Some(ToolReviewState::Reviewing) => Some(ActivityToolStatus::AwaitingApproval),
+            Some(ToolReviewState::Blocked) => Some(ActivityToolStatus::Rejected),
+            _ => match item.tool_execution_state() {
+                Some(ToolExecutionState::Running) => Some(ActivityToolStatus::Running),
+                Some(ToolExecutionState::Succeeded) => Some(ActivityToolStatus::Succeeded),
+                Some(ToolExecutionState::Failed) => Some(ActivityToolStatus::Failed),
+                _ => None,
+            },
+        };
+        let details = item.tool_details.as_deref();
+        let command = details
+            .and_then(|details| details.display_command())
+            .map(|command| command.into_owned());
+        let path = item.tool_presentation.as_ref().map(|tool| tool.path());
+        let mut targets = Vec::new();
+        for target in details
+            .into_iter()
+            .flat_map(|details| details.metadata.targets.iter().map(String::as_str))
+            .chain(path)
+            .filter(|target| !target.trim().is_empty())
+        {
+            if !targets.iter().any(|seen| seen == target) {
+                targets.push(target.to_owned());
+            }
+        }
+        if let Some(remaining) = details.and_then(|details| {
+            details.remaining_arguments(text, |field, value| {
+                (field == "command" && command.is_some())
+                    || (matches!(field, "path" | "file_path" | "filePath" | "target")
+                        && value
+                            .as_str()
+                            .is_some_and(|path| targets.iter().any(|target| target == path)))
+            })
+        }) {
+            *text = remaining;
+        }
+        Some(Self {
+            status,
+            command,
+            targets,
+            review_detail: review.and_then(|review| review.detail.clone()),
+        })
+    }
+}
+
+#[cfg(feature = "bindings")]
+mod activity_binding {
+    use farcaster_conversation::activity::{ActivityPart, ToolCategory};
+
+    #[uniffi::remote(Enum)]
+    enum ToolCategory {
+        Read,
+        Search,
+        List,
+        Change,
+        Execute,
+        Fetch,
+        Delegate,
+        Other,
+    }
+
+    #[uniffi::remote(Record)]
+    struct ActivityPart {
+        category: Option<ToolCategory>,
+        custom_title: Option<String>,
+        live: bool,
+    }
+}
+
+#[cfg_attr(feature = "bindings", uniffi::export)]
+pub fn activity_heading(parts: Vec<ActivityPart>) -> String {
+    activity_header_for_parts(parts.into_iter())
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct HistoryPage {
+    pub revision: u64,
+    pub first: u64,
+    pub total: u64,
+    pub rows: Vec<Row>,
+    pub running: bool,
+    pub status: Option<String>,
+    pub questions: Option<Questions>,
+    pub context_percent: Option<u8>,
+    pub queued: Vec<String>,
+    pub steering: Vec<String>,
+    pub submission_ids: Vec<String>,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum HistoryUpdate {
+    Unchanged,
+    Missing,
+    Page { page: HistoryPage },
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct Draft {
+    pub text: String,
+    pub selection_start: u32,
+    pub selection_end: u32,
+}
+
+impl From<ComposerSnapshot> for Draft {
+    fn from(snapshot: ComposerSnapshot) -> Self {
+        let selection = snapshot.restore_range();
+        let as_utf16 = |byte: usize| {
+            snapshot.text[..snapshot.text.floor_char_boundary(byte)]
+                .encode_utf16()
+                .count() as u32
+        };
+        Self {
+            selection_start: as_utf16(selection.start),
+            selection_end: as_utf16(selection.end),
+            text: snapshot.text,
+        }
+    }
+}
+
+impl From<Draft> for ComposerSnapshot {
+    fn from(draft: Draft) -> Self {
+        let as_byte = |units: u32| {
+            let mut used = 0;
+            for (byte, ch) in draft.text.char_indices() {
+                used += ch.len_utf16() as u32;
+                if used > units {
+                    return byte;
+                }
+            }
+            draft.text.len()
+        };
+        let start = as_byte(draft.selection_start);
+        let end = as_byte(draft.selection_end);
+        Self::new(draft.text, end, start..end)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct PendingSend {
+    id: [u8; 16],
+    text: String,
+    steer: bool,
+    #[serde(default)]
+    attachment: Option<Upload>,
+    #[serde(default)]
+    voice: bool,
+    #[serde(default)]
+    voice_source: Option<i64>,
+    #[serde(default)]
+    detached_draft: bool,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum SendResult {
+    Submitted,
+    Started { chat: Chat },
+    Rejected { reason: String },
+    Unconfirmed { reason: String },
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct PendingReceipt {
+    pub cleared_draft: Option<String>,
+    pub pending: Vec<PendingMessage>,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct PendingMessage {
+    pub key: String,
+    pub text: String,
+    pub attachment: Option<String>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(untagged)]
+enum SavedSession {
+    Qualified(MachineSessionId),
+    Local(i64),
+}
+
+impl SavedSession {
+    fn resolve(self, owner: DeviceId) -> Option<i64> {
+        match self {
+            Self::Local(id) => Some(id),
+            Self::Qualified(id) => (id.machine == owner).then_some(id.local),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct LegacyCheckpoint {
+    authenticated_peer: Option<ConfirmedPeer>,
+    machines: Vec<LegacyMachine>,
+    legacy_draft: Option<LegacyDraft>,
+    remote_session_id: Option<SavedSession>,
+    desktop_draft: bool,
+    draft: String,
+    #[serde(alias = "draft_image")]
+    draft_attachment: Option<Upload>,
+    theme: String,
+    group_sessions_by_project: bool,
+    device_name: String,
+    pending_prompts: Vec<LegacyPrompt>,
+    project_preferences: HashMap<String, LegacyProjectDraft>,
+}
+
+#[derive(Deserialize)]
+struct LegacyMachine {
+    peer: ConfirmedPeer,
+    #[serde(default)]
+    selected: Option<SavedSession>,
+    #[serde(default)]
+    desktop_draft: bool,
+    #[serde(default)]
+    pending: Vec<LegacyPrompt>,
+}
+
+#[derive(Deserialize)]
+struct LegacyPrompt {
+    session: SavedSession,
+    id: [u8; 16],
+    text: String,
+    #[serde(default, alias = "image")]
+    attachment: Option<Upload>,
+}
+
+struct Store {
+    peers: Vec<ConfirmedPeer>,
+    drafts: HashMap<DeviceId, Drafts>,
+    legacy: LegacyCheckpoint,
+    appearance: Appearance,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Object))]
+pub struct MobileClient {
+    directory: PathBuf,
+    store: Mutex<Store>,
+    clients: tokio::sync::Mutex<HashMap<DeviceId, Arc<Client>>>,
+    network: tokio::sync::watch::Sender<Option<LanNetwork>>,
+    dials: Mutex<HashMap<DeviceId, Arc<tokio::sync::Mutex<()>>>>,
+    sends: Mutex<HashMap<(DeviceId, i64), Arc<tokio::sync::Mutex<()>>>>,
+    launch: tokio::sync::Mutex<()>,
+    markdown: Mutex<HashMap<String, Option<String>>>,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Object))]
+pub struct PairingConfirmation {
+    code: String,
+    pending: Mutex<Option<(PairingEndpoint, PendingConfirmation)>>,
+}
+
+#[cfg_attr(feature = "bindings", uniffi::export)]
+impl PairingConfirmation {
+    pub fn code(&self) -> String {
+        self.code.clone()
+    }
+}
+
+impl MobileClient {
+    pub fn open(directory: String) -> Result<Self, MobileError> {
+        let directory = PathBuf::from(directory);
+        let legacy: LegacyCheckpoint =
+            read_json(&directory.join("replay.json"))?.unwrap_or_default();
+        let machines_path = directory.join("compose-machines.json");
+        let saved = read_json::<Vec<serde_json::Value>>(&machines_path)?;
+        let migrate = saved.as_ref().is_none_or(|peers| {
+            peers
+                .iter()
+                .any(|peer| peer.get("host").is_some() || peer.get("previous_addresses").is_some())
+        });
+        let peers = match saved {
+            Some(peers) => serde_json::from_value::<Vec<ConfirmedPeer>>(peers.into())
+                .map_err(io::Error::from)?,
+            None => legacy
+                .authenticated_peer
+                .iter()
+                .cloned()
+                .chain(legacy.machines.iter().map(|machine| machine.peer.clone()))
+                .collect(),
+        };
+        let mut valid = Vec::<ConfirmedPeer>::new();
+        for peer in peers.into_iter().filter_map(ConfirmedPeer::validate) {
+            if let Some(entry) = valid.iter_mut().find(|entry| entry.peer_id == peer.peer_id) {
+                for address in peer.addresses {
+                    entry.add_address(address);
+                }
+                for address in peer.disabled_addresses {
+                    entry.set_address_enabled(address, false);
+                }
+            } else {
+                valid.push(peer);
+            }
+        }
+        let appearance = read_json(&directory.join("compose-settings.json"))?
+            .unwrap_or_else(|| Appearance::legacy(&legacy, &valid));
+        features::import_pending(&directory, &legacy, &valid)?;
+        if migrate && !valid.is_empty() {
+            drafts::write(&machines_path, &valid)?;
+        }
+        let client = Self {
+            directory,
+            store: Mutex::new(Store {
+                peers: valid,
+                drafts: HashMap::new(),
+                legacy,
+                appearance,
+            }),
+            clients: Default::default(),
+            network: tokio::sync::watch::channel(None).0,
+            dials: Default::default(),
+            sends: Default::default(),
+            launch: Default::default(),
+            markdown: Default::default(),
+        };
+        client.import_synthetic_drafts()?;
+        Ok(client)
+    }
+}
+
+#[cfg(feature = "bindings")]
+#[uniffi::export]
+fn open_client(directory: String) -> Result<Arc<MobileClient>, MobileError> {
+    MobileClient::open(directory).map(Arc::new)
+}
+
+#[cfg_attr(feature = "bindings", uniffi::export)]
+impl MobileClient {
+    pub async fn set_lan_network(&self, network: LanNetwork) {
+        let mut clients = self.clients.lock().await;
+        let changed = self.network.send_if_modified(|current| {
+            if current
+                .as_ref()
+                .is_some_and(|seen| seen.generation >= network.generation)
+            {
+                return false;
+            }
+            *current = Some(network);
+            true
+        });
+        if changed {
+            for (_, client) in clients.drain() {
+                client.retire();
+            }
+        }
+    }
+
+    fn import_synthetic_drafts(&self) -> Result<(), MobileError> {
+        let root = self.directory.join("compose-legacy-drafts");
+        let imported = root.join("imported");
+        if imported.is_file() {
+            return Ok(());
+        }
+        let store = self.store()?;
+        let legacy = &store.legacy;
+        for peer in &store.peers {
+            let Some(owner) = peer.device_id() else {
+                continue;
+            };
+            let selected = if legacy
+                .authenticated_peer
+                .as_ref()
+                .is_some_and(|active| active.peer_id == peer.peer_id)
+                && legacy.remote_session_id.is_some()
+            {
+                (!legacy.desktop_draft)
+                    .then_some(legacy.remote_session_id)
+                    .flatten()
+            } else {
+                legacy
+                    .machines
+                    .iter()
+                    .find(|saved| saved.peer.peer_id == peer.peer_id && !saved.desktop_draft)
+                    .and_then(|saved| saved.selected)
+            };
+            if let Some(session) = selected
+                .and_then(|selected| selected.resolve(owner))
+                .filter(|&session| session < 0)
+            {
+                self.mark_legacy_draft(MachineSessionId::new(owner, session))?;
+            }
+        }
+        fs::create_dir_all(&root)?;
+        drafts::write(&imported, &true)?;
+        Ok(())
+    }
+
+    pub fn machines(&self) -> Result<Vec<Machine>, MobileError> {
+        Ok(self.store()?.peers.iter().map(machine).collect())
+    }
+
+    pub async fn begin_pairing(
+        &self,
+        uri: String,
+    ) -> Result<Arc<PairingConfirmation>, MobileError> {
+        let path = self.directory.join("pairing.key");
+        let invite = Invite::from_uri(uri.trim())?;
+        let (endpoint, pending) = farcaster_pairing::run(async move {
+            let endpoint = PairingEndpoint::bind_outbound(load_or_create_identity(&path)?).await?;
+            let pending = endpoint.begin_pairing(&invite).await?;
+            Ok((endpoint, pending))
+        })
+        .await?;
+        Ok(Arc::new(PairingConfirmation {
+            code: pending.code().into(),
+            pending: Mutex::new(Some((endpoint, pending))),
+        }))
+    }
+
+    pub async fn confirm_pairing(
+        &self,
+        confirmation: Arc<PairingConfirmation>,
+    ) -> Result<Machine, MobileError> {
+        let (endpoint, pending) = confirmation
+            .pending
+            .lock()
+            .map_err(|_| state_error())?
+            .take()
+            .ok_or_else(|| MobileError::message("This pairing request has already finished."))?;
+        let peer = farcaster_pairing::run(async move {
+            let result = pending.finish().await;
+            drop(endpoint);
+            result
+        })
+        .await?;
+        let _dial = self.connection_gate(peer.id()).await?;
+        let mut clients = self.clients.lock().await;
+        let mut store = self.store()?;
+        let mut peers = store.peers.clone();
+        let confirmed = if let Some(saved) = peers
+            .iter_mut()
+            .find(|saved| saved.device_id() == Some(peer.id()))
+        {
+            saved.add_address(*peer.address().ip());
+            saved.clone()
+        } else {
+            let confirmed = ConfirmedPeer::from_peer(&peer);
+            peers.push(confirmed.clone());
+            confirmed
+        };
+        self.save_peers(&peers)?;
+        store.peers = peers;
+        if let Some(client) = clients.remove(&peer.id()) {
+            client.retire();
+        }
+        Ok(machine(&confirmed))
+    }
+
+    pub async fn catalog(
+        &self,
+        machine: String,
+        query: String,
+        offset: u32,
+    ) -> Result<CatalogPage, MobileError> {
+        let client = self.identified(&machine).await?;
+        match self
+            .rpc(
+                client,
+                Request::Catalog {
+                    query,
+                    offset: offset as usize,
+                },
+            )
+            .await?
+        {
+            Response::Catalog {
+                sessions,
+                more,
+                machine_name,
+            } => {
+                if !machine_name.is_empty() {
+                    let mut store = self.store()?;
+                    let mut peers = store.peers.clone();
+                    if let Some(peer) = peers.iter_mut().find(|peer| peer.peer_id == machine)
+                        && peer.name != machine_name
+                    {
+                        peer.name = machine_name;
+                        self.save_peers(&peers)?;
+                        store.peers = peers;
+                    }
+                }
+                let count = sessions.len() as u32;
+                Ok(CatalogPage {
+                    chats: sessions.into_iter().map(Chat::from).collect(),
+                    next_offset: (more && count > 0).then(|| offset.saturating_add(count)),
+                })
+            }
+            other => Err(MobileError::from_response(other)),
+        }
+    }
+
+    pub async fn projects(&self, machine: String) -> Result<Vec<Project>, MobileError> {
+        let client = self.connected(&machine).await?;
+        match self.rpc(client.clone(), Request::Projects).await? {
+            Response::Projects { projects } => Ok(projects
+                .into_iter()
+                .map(|project| Project {
+                    id: project.id.local.0.to_vec(),
+                    name: project.label,
+                    locations: project.locations.map(ProjectLocations::from),
+                    legacy: false,
+                    recent_session: None,
+                })
+                .collect()),
+            Response::Rejected(reason) if reason == "Invalid request." => {
+                match self
+                    .rpc(
+                        client,
+                        Request::Catalog {
+                            query: String::new(),
+                            offset: 0,
+                        },
+                    )
+                    .await?
+                {
+                    Response::Catalog { sessions, .. } => {
+                        let mut seen = std::collections::HashSet::new();
+                        let mut projects = sessions
+                            .into_iter()
+                            .filter(|session| {
+                                session.id.local > 0 && seen.insert(session.project.clone())
+                            })
+                            .map(|session| Project {
+                                id: vec![],
+                                name: session.project,
+                                locations: None,
+                                legacy: true,
+                                recent_session: Some(session.id.local),
+                            })
+                            .collect::<Vec<_>>();
+                        if projects.is_empty() {
+                            projects.push(Project {
+                                id: vec![],
+                                name: "Current project".into(),
+                                locations: None,
+                                legacy: true,
+                                recent_session: None,
+                            });
+                        }
+                        Ok(projects)
+                    }
+                    other => Err(MobileError::from_response(other)),
+                }
+            }
+            other => Err(MobileError::from_response(other)),
+        }
+    }
+
+    pub async fn new_legacy_project_chat(
+        &self,
+        machine: String,
+        recent_session: Option<i64>,
+    ) -> Result<Chat, MobileError> {
+        let client = self.connected(&machine).await?;
+        let from = recent_session.map(|id| MachineSessionId::new(client.machine(), id));
+        let session = match self.rpc(client.clone(), Request::NewDraft { from }).await? {
+            Response::SessionInfo { session, .. } => {
+                self.clear_legacy_draft(session.id)?;
+                session
+            }
+            Response::Rejected(reason)
+                if reason == "Invalid request." && recent_session.is_some() =>
+            {
+                self.legacy_draft(client, recent_session.ok_or_else(state_error)?)
+                    .await?
+            }
+            other => return Err(MobileError::from_response(other)),
+        };
+        self.select_chat(Some(machine), Some(session.id.local))?;
+        Ok(session.into())
+    }
+
+    pub async fn new_chat(
+        &self,
+        machine: String,
+        project: Option<Vec<u8>>,
+    ) -> Result<Chat, MobileError> {
+        let client = self.connected(&machine).await?;
+        let request = match project {
+            Some(project) => Request::NewProjectDraft {
+                project: MachineProjectId {
+                    machine: client.machine(),
+                    local: sessions::ProjectId(
+                        project
+                            .try_into()
+                            .map_err(|_| MobileError::message("Invalid project."))?,
+                    ),
+                },
+            },
+            None => Request::NewDraft { from: None },
+        };
+        match self.rpc(client, request).await? {
+            Response::SessionInfo { session, .. } => {
+                self.clear_legacy_draft(session.id)?;
+                Ok(session.into())
+            }
+            other => Err(MobileError::from_response(other)),
+        }
+    }
+
+    pub async fn history(
+        &self,
+        machine: String,
+        session: i64,
+        before: Option<u64>,
+        revision: Option<u64>,
+    ) -> Result<HistoryUpdate, MobileError> {
+        let client = self.connected(&machine).await?;
+        let session = MachineSessionId::new(client.machine(), session);
+        match remote::read(
+            &client,
+            session,
+            before.map(|start| start as usize),
+            revision,
+        )
+        .await
+        {
+            Ok(TranscriptRead::Resident(_)) => Ok(HistoryUpdate::Unchanged),
+            Ok(TranscriptRead::Missing) => Ok(HistoryUpdate::Missing),
+            Ok(TranscriptRead::Page(revision, page)) => Ok(HistoryUpdate::Page {
+                page: HistoryPage {
+                    revision,
+                    first: page.first as u64,
+                    total: page.total as u64,
+                    running: page.running,
+                    status: match page.status {
+                        None | Some(RunStatus::Draft | RunStatus::Done | RunStatus::Invalid) => {
+                            page.running.then_some(RunStatus::Working)
+                        }
+                        status => status,
+                    }
+                    .map(|status| status.label().to_owned()),
+                    questions: page.question.map(Questions::from),
+                    context_percent: page.context_percent,
+                    queued: page.queued,
+                    steering: page.steering,
+                    submission_ids: page
+                        .rows
+                        .iter()
+                        .filter(|row| row.kind == TranscriptKind::User)
+                        .filter_map(|row| row.submission_id.clone())
+                        .collect(),
+                    rows: page
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .map(|(index, row)| {
+                            let mut text = row.complete_text();
+                            let output_in_original_body = row.tool_output == text;
+                            let tool = ActivityTool::from_item(row, &mut text);
+                            let output = if output_in_original_body && row.tool_output == text {
+                                String::new()
+                            } else {
+                                row.tool_output.clone()
+                            };
+                            let html = matches!(
+                                row.kind,
+                                TranscriptKind::Assistant | TranscriptKind::User
+                            )
+                            .then(|| self.history_markdown(&text))
+                            .flatten();
+                            let image = row.kind == TranscriptKind::User
+                                && (!row.images.is_empty()
+                                    || row.label == sessions::ATTACHED_IMAGE_LABEL);
+                            Row {
+                                index: (page.first + index) as u64,
+                                kind: row.kind.into(),
+                                label: if image && row.label == sessions::ATTACHED_IMAGE_LABEL {
+                                    String::new()
+                                } else {
+                                    row.label.clone()
+                                },
+                                text,
+                                attachments: row
+                                    .files
+                                    .iter()
+                                    .map(|file| file.name.clone())
+                                    .chain(image.then(|| sessions::ATTACHED_IMAGE_LABEL.to_owned()))
+                                    .collect(),
+                                output,
+                                streaming: row.streaming,
+                                html,
+                                activity: ActivityPart::from_item(row),
+                                tool,
+                                submission_id: row.submission_id.clone(),
+                            }
+                        })
+                        .collect(),
+                },
+            }),
+            Err(RemoteFailure::Connection(error)) => {
+                self.forget_connection(&client).await;
+                Err(error.into())
+            }
+            Err(RemoteFailure::Rejected(reason)) => Err(MobileError::message(reason)),
+            Err(RemoteFailure::Unexpected) => {
+                Err(MobileError::message("Unexpected transcript response."))
+            }
+        }
+    }
+
+    pub fn draft(&self, machine: String, session: i64) -> Result<Draft, MobileError> {
+        self.with_draft(&machine, session, |drafts| Ok(drafts.current().into()))
+    }
+
+    pub fn save_draft(
+        &self,
+        machine: String,
+        session: i64,
+        draft: Draft,
+    ) -> Result<(), MobileError> {
+        self.with_draft(&machine, session, |drafts| {
+            drafts.capture_current(draft.into());
+            futures_lite::future::block_on(drafts.flush()).map_err(MobileError::message)
+        })
+    }
+
+    pub fn pending_messages(
+        &self,
+        machine: String,
+        session: i64,
+    ) -> Result<Vec<PendingMessage>, MobileError> {
+        self.pending_messages_for(self.machine_id(&machine)?, session)
+    }
+
+    pub fn confirm_pending(
+        &self,
+        machine: String,
+        session: i64,
+        submission_ids: Vec<String>,
+    ) -> Result<Option<PendingReceipt>, MobileError> {
+        if submission_ids.is_empty() {
+            return Ok(None);
+        }
+        let owner = self.machine_id(&machine)?;
+        let Ok(_guard) = self.send_gate(owner, session)?.try_lock_owned() else {
+            return Ok(None);
+        };
+        let matches = |key: &str| submission_ids.iter().any(|id| id == key);
+        let mut confirmed = false;
+        let mut cleared_draft = None;
+        for path in self.pending_paths(owner, session)? {
+            if staged_key(&path).is_some_and(|key| !matches(key)) {
+                continue;
+            }
+            if let Some(pending) = read_json::<PendingSend>(&path)?
+                && matches(&sessions::submission_key(pending.id))
+            {
+                if self.settle_send(&machine, session, &path, &pending, None)? {
+                    cleared_draft = Some(pending.text);
+                }
+                confirmed = true;
+            }
+        }
+        if !confirmed {
+            return Ok(None);
+        }
+        Ok(Some(PendingReceipt {
+            cleared_draft,
+            pending: self.pending_messages_for(owner, session)?,
+        }))
+    }
+
+    pub async fn discard_pending(
+        &self,
+        machine: String,
+        session: i64,
+        key: String,
+    ) -> Result<(), MobileError> {
+        let owner = self.machine_id(&machine)?;
+        let _guard = self.send_gate(owner, session)?.lock_owned().await;
+        let Some((path, _)) = self.pending_by_key(owner, session, &key)? else {
+            return Ok(());
+        };
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub async fn submit(
+        &self,
+        machine: String,
+        session: i64,
+        text: String,
+        steer: bool,
+    ) -> Result<SendResult, MobileError> {
+        let owner = self.machine_id(&machine)?;
+        let _guard = self.send_gate(owner, session)?.lock_owned().await;
+        let path = self.pending_path(owner, session);
+        if self.pending_send(owner, session)?.is_some() {
+            return Err(MobileError::message(
+                "Resolve the previous send before sending another message.",
+            ));
+        }
+        let attachment =
+            self.with_draft(&machine, session, |drafts| Ok(drafts.current_upload()))?;
+        if (text.trim().is_empty() && attachment.is_none())
+            || text.len() > sessions::MAX_PROMPT_BYTES
+        {
+            return Err(MobileError::message("Enter a message of up to 32 KB."));
+        }
+        let pending = PendingSend {
+            id: sessions::submission_id()?,
+            text,
+            steer,
+            attachment,
+            voice: false,
+            voice_source: None,
+            detached_draft: false,
+        };
+        let client = self.connected(&machine).await?;
+        fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
+        drafts::write(&path, &pending)?;
+        self.deliver(client, &machine, session, &path, pending, false)
+            .await
+    }
+
+    pub fn stage_message(
+        &self,
+        machine: String,
+        session: i64,
+        draft: Draft,
+        steer: bool,
+    ) -> Result<String, MobileError> {
+        let owner = self.machine_id(&machine)?;
+        let id = sessions::submission_id()?;
+        let key = sessions::submission_key(id);
+        let folder = self.pending_folder(owner, session);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = folder.join(format!("q-{stamp:039}-{key}.json"));
+        self.with_draft(&machine, session, |drafts| {
+            let attachment = drafts.current_upload();
+            if (draft.text.trim().is_empty() && attachment.is_none())
+                || draft.text.len() > sessions::MAX_PROMPT_BYTES
+            {
+                return Err(MobileError::message("Enter a message of up to 32 KB."));
+            }
+            let pending = PendingSend {
+                id,
+                text: draft.text.clone(),
+                steer,
+                attachment: attachment.clone(),
+                voice: false,
+                voice_source: None,
+                detached_draft: true,
+            };
+            fs::create_dir_all(&folder)?;
+            drafts::write(&path, &pending)?;
+            drafts.capture_current(ComposerSnapshot::default());
+            drafts.set_upload(None);
+            if let Err(error) = futures_lite::future::block_on(drafts.flush()) {
+                if fs::remove_file(&path).is_ok() {
+                    drafts.capture_current(draft.into());
+                    drafts.set_upload(attachment);
+                    return Err(MobileError::message(error));
+                }
+            }
+            Ok(key)
+        })
+    }
+
+    pub async fn deliver_message(
+        &self,
+        machine: String,
+        session: i64,
+        key: String,
+    ) -> Result<SendResult, MobileError> {
+        let owner = self.machine_id(&machine)?;
+        let _guard = self.send_gate(owner, session)?.lock_owned().await;
+        let Some((path, pending)) = self.pending_by_key(owner, session, &key)? else {
+            return Ok(SendResult::Submitted);
+        };
+        let client = self.connected(&machine).await?;
+        self.deliver(client, &machine, session, &path, pending, true)
+            .await
+    }
+
+    pub async fn deliver_staged(
+        &self,
+        machine: String,
+        session: i64,
+    ) -> Result<SendResult, MobileError> {
+        self.deliver_pending(machine, session, false).await
+    }
+
+    pub async fn stop(&self, machine: String, session: i64) -> Result<(), MobileError> {
+        let client = self.connected(&machine).await?;
+        let session = MachineSessionId::new(client.machine(), session);
+        match self.rpc(client, Request::Stop { session }).await? {
+            Response::StopRequested => Ok(()),
+            other => Err(MobileError::from_response(other)),
+        }
+    }
+}
+
+impl MobileClient {
+    fn legacy_draft_marker(&self, draft: MachineSessionId) -> PathBuf {
+        self.directory
+            .join("compose-legacy-drafts")
+            .join(draft.machine.to_string())
+            .join(format!("{}.json", draft.local))
+    }
+
+    fn clear_legacy_draft(&self, draft: MachineSessionId) -> Result<(), MobileError> {
+        if draft.local < 0 {
+            match fs::remove_file(self.legacy_draft_marker(draft)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn mark_legacy_draft(&self, draft: MachineSessionId) -> Result<(), MobileError> {
+        let marker = self.legacy_draft_marker(draft);
+        fs::create_dir_all(marker.parent().ok_or_else(state_error)?)?;
+        drafts::write(&marker, &true)?;
+        Ok(())
+    }
+
+    async fn legacy_draft(
+        &self,
+        client: Arc<Client>,
+        source: i64,
+    ) -> Result<RemoteSession, MobileError> {
+        let response = self
+            .rpc(
+                client,
+                Request::Catalog {
+                    query: String::new(),
+                    offset: 0,
+                },
+            )
+            .await?;
+        let Response::Catalog { sessions, .. } = response else {
+            return Err(MobileError::from_response(response));
+        };
+        let Some(mut chat) = sessions.into_iter().find(|chat| chat.id.local == source) else {
+            return Err(MobileError::message("This session is no longer available."));
+        };
+        chat.id = chat.id.with_local(-source);
+        chat.title = "New chat".into();
+        chat.preview.clear();
+        chat.running = false;
+        chat.draft = true;
+        chat.status = None;
+        self.mark_legacy_draft(chat.id)?;
+        Ok(chat)
+    }
+
+    fn history_markdown(&self, text: &str) -> Option<String> {
+        const MAX_ENTRY_BYTES: usize = 16 * 1024;
+        const MAX_ENTRIES: usize = 128;
+        if let Ok(cache) = self.markdown.lock()
+            && let Some(html) = cache.get(text)
+        {
+            return html.clone();
+        }
+        let html = farcaster_conversation::markdown_structure::markdown_html(text);
+        if text.len() + html.as_ref().map_or(0, String::len) <= MAX_ENTRY_BYTES
+            && let Ok(mut cache) = self.markdown.lock()
+        {
+            if cache.len() >= MAX_ENTRIES {
+                cache.clear();
+            }
+            cache.insert(text.to_string(), html.clone());
+        }
+        html
+    }
+
+    async fn deliver_pending(
+        &self,
+        machine: String,
+        session: i64,
+        retry: bool,
+    ) -> Result<SendResult, MobileError> {
+        let owner = self.machine_id(&machine)?;
+        let _guard = self.send_gate(owner, session)?.lock_owned().await;
+        let (path, pending) = self
+            .pending_send(owner, session)?
+            .ok_or_else(|| MobileError::message("There is no send to retry."))?;
+        let client = self.connected(&machine).await?;
+        self.deliver(client, &machine, session, &path, pending, retry)
+            .await
+    }
+    fn store(&self) -> Result<std::sync::MutexGuard<'_, Store>, MobileError> {
+        self.store.lock().map_err(|_| state_error())
+    }
+
+    fn send_gate(
+        &self,
+        owner: DeviceId,
+        session: i64,
+    ) -> Result<Arc<tokio::sync::Mutex<()>>, MobileError> {
+        Ok(self
+            .sends
+            .lock()
+            .map_err(|_| state_error())?
+            .entry((owner, session))
+            .or_default()
+            .clone())
+    }
+
+    fn machine_id(&self, id: &str) -> Result<DeviceId, MobileError> {
+        self.store()?
+            .peers
+            .iter()
+            .find(|peer| peer.peer_id == id)
+            .and_then(ConfirmedPeer::device_id)
+            .ok_or_else(|| MobileError::message("This desktop is no longer paired."))
+    }
+
+    fn save_peers(&self, peers: &[ConfirmedPeer]) -> Result<(), MobileError> {
+        Ok(drafts::write(
+            &self.directory.join("compose-machines.json"),
+            peers,
+        )?)
+    }
+
+    async fn connected(&self, id: &str) -> Result<Arc<Client>, MobileError> {
+        let owner = self.machine_id(id)?;
+        let _dial = self.connection_gate(owner).await?;
+        if let Some(client) = self.clients.lock().await.get(&owner) {
+            return Ok(client.clone());
+        }
+        self.dial_peer(id, owner, false).await
+    }
+
+    async fn connection_gate(
+        &self,
+        owner: DeviceId,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, MobileError> {
+        let gate = self
+            .dials
+            .lock()
+            .map_err(|_| state_error())?
+            .entry(owner)
+            .or_default()
+            .clone();
+        Ok(gate.lock_owned().await)
+    }
+
+    async fn dial_peer(
+        &self,
+        id: &str,
+        owner: DeviceId,
+        find_machine: bool,
+    ) -> Result<Arc<Client>, MobileError> {
+        let mut changes = self.network.subscribe();
+        let network = changes.borrow_and_update().clone();
+        let peer = self
+            .store()?
+            .peers
+            .iter()
+            .find(|peer| peer.peer_id == id)
+            .cloned()
+            .ok_or_else(state_error)?;
+        let generation = network.as_ref().map(|network| network.generation);
+        let no_enabled_routes = peer.addresses.iter().all(|ip| !peer.is_address_enabled(ip));
+        if no_enabled_routes && !find_machine {
+            return Err(MobileError::message("Enable a LAN address in Settings."));
+        }
+        let key = self.directory.join("pairing.key");
+        let dial = farcaster_pairing::run(async move {
+            let identity = load_or_create_identity(&key)?;
+            let subnets: Option<Vec<_>> = network.map(|network| {
+                network
+                    .routes
+                    .into_iter()
+                    .filter_map(|route| Ipv4Subnet::new(route.address.into(), route.prefix_length))
+                    .collect()
+            });
+            if no_enabled_routes {
+                Client::discover(
+                    identity,
+                    owner,
+                    &peer.disabled_addresses,
+                    subnets.as_deref(),
+                )
+                .await
+            } else {
+                peer.connect_on(identity, subnets.as_deref()).await
+            }
+        });
+        let client = Arc::new(tokio::select! {
+            _ = changes.changed() => return Err(network_changed()),
+            result = dial => result?,
+        });
+        self.replace_client(client.clone(), generation).await?;
+        Ok(client)
+    }
+
+    async fn replace_client(
+        &self,
+        client: Arc<Client>,
+        generation: Option<u64>,
+    ) -> Result<(), MobileError> {
+        let mut clients = self.clients.lock().await;
+        if self
+            .network
+            .borrow()
+            .as_ref()
+            .map(|network| network.generation)
+            != generation
+        {
+            client.retire();
+            return Err(network_changed());
+        }
+        let mut store = self.store()?;
+        let mut peers = store.peers.clone();
+        let peer = peers
+            .iter_mut()
+            .find(|peer| peer.device_id() == Some(client.machine()))
+            .ok_or_else(state_error)?;
+        if peer.add_address(*client.address().ip()) {
+            self.save_peers(&peers)?;
+            store.peers = peers;
+        }
+        if let Some(previous) = clients.insert(client.machine(), client) {
+            previous.retire();
+        }
+        Ok(())
+    }
+
+    async fn forget_connection(&self, client: &Arc<Client>) {
+        let mut clients = self.clients.lock().await;
+        let owner = client.machine();
+        if clients
+            .get(&owner)
+            .is_some_and(|cached| Arc::ptr_eq(cached, client))
+        {
+            client.retire();
+            clients.remove(&owner);
+        }
+    }
+
+    async fn rpc(&self, client: Arc<Client>, request: Request) -> Result<Response, Error> {
+        let response = remote::request(client.clone(), request).await;
+        if matches!(response, Err(Error::Connection | Error::Timeout)) {
+            self.forget_connection(&client).await;
+        }
+        response
+    }
+
+    fn with_draft<T>(
+        &self,
+        id: &str,
+        session: i64,
+        f: impl FnOnce(&mut Drafts) -> Result<T, MobileError>,
+    ) -> Result<T, MobileError> {
+        let mut store = self.store()?;
+        let peer = store
+            .peers
+            .iter()
+            .find(|peer| peer.peer_id == id)
+            .cloned()
+            .ok_or_else(state_error)?;
+        let owner = peer.device_id().ok_or_else(state_error)?;
+        let Store {
+            drafts: by_machine,
+            legacy,
+            ..
+        } = &mut *store;
+        let drafts = by_machine.entry(owner).or_insert_with(|| {
+            let marker = self
+                .directory
+                .join("compose-draft-imports")
+                .join(owner.to_string());
+            let mut old = if marker.is_file() {
+                None
+            } else {
+                legacy
+                    .legacy_draft
+                    .clone()
+                    .filter(|draft| draft.peer_id.as_deref() == Some(id))
+                    .or_else(|| {
+                        let peer = legacy
+                            .authenticated_peer
+                            .as_ref()
+                            .filter(|peer| peer.peer_id == id)?;
+                        let session = match legacy.remote_session_id.as_ref()? {
+                            SavedSession::Qualified(key) if key.machine == owner => key.local,
+                            SavedSession::Local(id) => *id,
+                            _ => return None,
+                        };
+                        Some(LegacyDraft {
+                            peer_id: Some(peer.peer_id.clone()),
+                            session,
+                            text: legacy.draft.clone(),
+                            upload: legacy.draft_attachment.clone(),
+                        })
+                        .filter(|draft| !draft.text.is_empty() || draft.upload.is_some())
+                    })
+            };
+            let importing = old.is_some();
+            let drafts = drafts::open(
+                Some(&self.directory.join("replay.json")),
+                Some(&peer),
+                Some(MachineSessionId::new(owner, session)),
+                &mut old,
+            );
+            if importing
+                && old.is_none()
+                && let Some(folder) = marker.parent()
+                && let Err(error) =
+                    fs::create_dir_all(folder).and_then(|()| drafts::write(&marker, &true))
+            {
+                log::warn!("Could not record mobile draft migration: {error}");
+            }
+            drafts
+        });
+        if drafts.current_buffer() != session.to_string() {
+            drafts.switch_to(session.to_string(), drafts.current());
+        }
+        f(drafts)
+    }
+
+    fn pending_path(&self, owner: DeviceId, session: i64) -> PathBuf {
+        self.directory
+            .join("compose-outbox")
+            .join(owner.to_string())
+            .join(format!("{session}.json"))
+    }
+
+    fn pending_folder(&self, owner: DeviceId, session: i64) -> PathBuf {
+        features::legacy_pending_folder(&self.directory.join("compose-outbox"), owner, session)
+    }
+
+    fn pending_send(
+        &self,
+        owner: DeviceId,
+        session: i64,
+    ) -> Result<Option<(PathBuf, PendingSend)>, MobileError> {
+        for path in self.pending_paths(owner, session)? {
+            if let Some(send) = read_json(&path)? {
+                return Ok(Some((path, send)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn pending_by_key(
+        &self,
+        owner: DeviceId,
+        session: i64,
+        key: &str,
+    ) -> Result<Option<(PathBuf, PendingSend)>, MobileError> {
+        for path in self.pending_paths(owner, session)? {
+            if staged_key(&path).is_none_or(|entry| entry == key)
+                && let Some(pending) = read_json::<PendingSend>(&path)?
+                && sessions::submission_key(pending.id) == key
+            {
+                return Ok(Some((path, pending)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn pending_messages_for(
+        &self,
+        owner: DeviceId,
+        session: i64,
+    ) -> Result<Vec<PendingMessage>, MobileError> {
+        let mut messages = Vec::new();
+        for path in self.pending_paths(owner, session)? {
+            if let Some(send) = read_json::<PendingSend>(&path)? {
+                messages.push(PendingMessage {
+                    key: sessions::submission_key(send.id),
+                    attachment: send.attachment.as_ref().map(features::upload_label),
+                    text: if send.voice && send.text.is_empty() {
+                        "Voice message".into()
+                    } else {
+                        send.text
+                    },
+                });
+            }
+        }
+        Ok(messages)
+    }
+
+    fn pending_paths(&self, owner: DeviceId, session: i64) -> Result<Vec<PathBuf>, MobileError> {
+        let mut pending = vec![self.pending_path(owner, session)];
+        let entries = match fs::read_dir(self.pending_folder(owner, session)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(pending),
+            Err(error) => return Err(error.into()),
+        };
+        let mut files = entries
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<Result<Vec<_>, _>>()?;
+        files.sort();
+        pending.extend(
+            files
+                .into_iter()
+                .filter(|path| path.extension().is_some_and(|ext| ext == "json")),
+        );
+        Ok(pending)
+    }
+
+    async fn deliver(
+        &self,
+        client: Arc<Client>,
+        machine: &str,
+        local: i64,
+        path: &Path,
+        pending: PendingSend,
+        retry: bool,
+    ) -> Result<SendResult, MobileError> {
+        let session = MachineSessionId::new(client.machine(), local);
+        let id = pending.id;
+        let text = &pending.text;
+        let mode = if pending.steer {
+            Delivery::Steer
+        } else {
+            Delivery::Queue
+        };
+        let target = if local < 0 && self.legacy_draft_marker(session).exists() {
+            session.with_local(local.saturating_abs())
+        } else {
+            session
+        };
+        let request = match pending.attachment.clone() {
+            Some(Upload::Image(image)) => Request::ImagePrompt {
+                session: target,
+                id,
+                mode,
+                text: text.clone(),
+                new_chat: local < 0,
+                image,
+            },
+            Some(Upload::File(file)) => Request::FilePrompt {
+                session: target,
+                id,
+                mode,
+                text: text.clone(),
+                new_chat: local < 0,
+                file,
+            },
+            None if local < 0 => Request::StartChat {
+                from: target,
+                id,
+                text: text.clone(),
+            },
+            None => Request::Prompt {
+                session,
+                id,
+                mode,
+                text: text.clone(),
+            },
+        };
+        let (result, promoted) = match self.rpc(client.clone(), request).await {
+            Ok(Response::Submitted) => (SendResult::Submitted, None),
+            Ok(Response::ChatStarted { session }) => {
+                let id = session.id.local;
+                (
+                    SendResult::Started {
+                        chat: session.into(),
+                    },
+                    Some(id),
+                )
+            }
+            Ok(Response::Rejected(reason))
+                if reason == "This message has already been submitted."
+                    && local > 0
+                    && transcript_contains(&client, session, id).await =>
+            {
+                (SendResult::Submitted, None)
+            }
+            Ok(Response::ApprovalRequired(reason)) => {
+                return Ok(SendResult::Unconfirmed { reason });
+            }
+            Ok(Response::Rejected(reason)) if retry || delivery_unknown(&reason) => {
+                return Ok(SendResult::Unconfirmed { reason });
+            }
+            Ok(Response::Rejected(reason)) => {
+                fs::remove_file(path)?;
+                return Ok(SendResult::Rejected { reason });
+            }
+            _ => {
+                return Ok(SendResult::Unconfirmed {
+                    reason: "Delivery could not be confirmed. Retry uses the same message ID."
+                        .into(),
+                });
+            }
+        };
+        self.settle_send(machine, local, path, &pending, promoted)?;
+        Ok(result)
+    }
+
+    fn settle_send(
+        &self,
+        machine: &str,
+        local: i64,
+        path: &Path,
+        pending: &PendingSend,
+        promoted: Option<i64>,
+    ) -> Result<bool, MobileError> {
+        let cleared = self.with_draft(machine, local, |drafts| {
+            let cleared = !pending.voice
+                && !pending.detached_draft
+                && drafts.current().text == pending.text
+                && drafts.current_upload() == pending.attachment;
+            if cleared {
+                drafts.capture_current(ComposerSnapshot::default());
+                drafts.set_upload(None);
+            }
+            if let Some(id) = promoted {
+                drafts.promote(&local.to_string(), id.to_string());
+            }
+            futures_lite::future::block_on(drafts.flush()).map_err(MobileError::message)?;
+            Ok(cleared)
+        })?;
+        if let Some(id) = promoted {
+            self.select_promoted(machine, local, id)?;
+        }
+        if pending.voice {
+            self.finish_voice_delivery(machine, pending.voice_source.unwrap_or(local), pending.id)?;
+        }
+        fs::remove_file(path)?;
+        Ok(cleared)
+    }
+}
+
+fn staged_key(path: &Path) -> Option<&str> {
+    let stem = path.file_stem()?.to_str()?.strip_prefix("q-")?;
+    let (_, key) = stem.split_once('-')?;
+    Some(key)
+}
+
+async fn transcript_contains(
+    client: &Arc<Client>,
+    session: MachineSessionId,
+    id: [u8; 16],
+) -> bool {
+    let submission = sessions::submission_key(id);
+    match remote::read(client, session, None, None).await {
+        Ok(TranscriptRead::Page(_, page)) => page.rows.iter().any(|row| {
+            row.kind == TranscriptKind::User && row.submission_id.as_deref() == Some(&submission)
+        }),
+        _ => false,
+    }
+}
+
+fn delivery_unknown(reason: &str) -> bool {
+    matches!(
+        reason,
+        sessions::DESKTOP_REQUEST_TIMEOUT
+            | "This message has already been submitted."
+            | "Delivery is unknown. Check the transcript before sending again."
+    )
+}
+
+fn state_error() -> MobileError {
+    MobileError::message("Could not access chat state.")
+}
+
+fn network_changed() -> MobileError {
+    MobileError::message("The network changed. Try again.")
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, io::Error> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn machine(peer: &ConfirmedPeer) -> Machine {
+    Machine {
+        id: peer.peer_id.clone(),
+        label: peer.label(),
+        addresses: peer
+            .addresses
+            .iter()
+            .map(|ip| MachineAddress {
+                address: ip.to_string(),
+                enabled: peer.is_address_enabled(ip),
+            })
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+#[path = "client_tests.rs"]
+mod tests;

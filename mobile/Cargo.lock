@@ -1924,6 +1924,7 @@ dependencies = [
  "farcaster-chat-ui",
  "farcaster-contracts",
  "farcaster-conversation",
+ "farcaster-mobile-core",
  "farcaster-pairing",
  "farcaster-reviews",
  "farcaster-sessions",
@@ -1931,10 +1932,28 @@ dependencies = [
  "gpui-pre-mobile",
  "jni 0.22.4",
  "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "farcaster-mobile-core"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "farcaster-conversation",
+ "farcaster-pairing",
+ "farcaster-sessions",
+ "futures-lite",
+ "jni 0.22.4",
+ "log",
  "quircs",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

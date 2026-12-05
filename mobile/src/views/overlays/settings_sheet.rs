@@ -506,8 +506,9 @@ fn address_recovery(
             },
         ))
         .children(
-            peer.previous_addresses
+            peer.addresses
                 .iter()
+                .filter(|ip| peer.is_address_enabled(ip))
                 .enumerate()
                 .map(|(index, ip)| {
                     let address = ip.to_string();
@@ -612,7 +613,7 @@ fn render_connection_tab(
                                 .text_size(px(12.))
                                 .text_color(colors.link)
                                 .child(icon(MobileIcon::Globe, px(13.)))
-                                .child(peer.host.clone()),
+                                .child(peer.addresses.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")),
                         )
                         .child(
                             div()

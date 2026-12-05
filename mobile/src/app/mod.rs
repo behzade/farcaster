@@ -486,9 +486,9 @@ impl SessionScreen {
         if let Some(peer) = self.pairing.confirmed_peer() {
             self.machine_name
                 .update(cx, |input, cx| input.set_value(peer.label(), window, cx));
-            if let Some(route) = peer.route() {
+            if let Some(address) = peer.addresses.first() {
                 self.machine_address.update(cx, |input, cx| {
-                    input.set_value(route.address().ip().to_string(), window, cx)
+                    input.set_value(address.to_string(), window, cx)
                 });
             }
         }
@@ -659,7 +659,7 @@ impl SessionScreen {
                             .iter_mut()
                             .find(|m| m.saved.peer.peer_id == key)
                         {
-                            saved.saved.peer.remember_address(peer.address());
+                            saved.saved.peer.add_address(*peer.address().ip());
                         } else {
                             screen.machines.push(machines::Machine::new(confirmed));
                         }

@@ -1,5 +1,5 @@
 use super::*;
-use farcaster_pairing::DeviceKey;
+use farcaster_pairing::{DeviceKey, Peer};
 
 #[test]
 fn restores_only_a_valid_lan_peer() {
@@ -9,7 +9,7 @@ fn restores_only_a_valid_lan_peer() {
     assert_eq!(saved.clone().validate(), Some(saved.clone()));
     assert!(
         ConfirmedPeer {
-            host: "8.8.8.8:7433".to_owned(),
+            addresses: vec!["8.8.8.8".parse().unwrap()],
             ..saved.clone()
         }
         .validate()
@@ -32,11 +32,11 @@ fn legacy_peer_keeps_its_public_id_when_the_name_and_route_change() {
         serde_json::json!({"host":"192.168.1.2:7433","peer_id":id.to_string()}),
     )
     .unwrap();
-    saved.host = "10.0.1.8:7434".into();
+    saved.add_address("10.0.1.8".parse().unwrap());
     saved.name = "Office".into();
     saved.alias = "Work".into();
     assert_eq!(saved.label(), "Work");
-    assert_eq!(saved.route().unwrap().id(), id);
+    assert_eq!(saved.manual_route("10.0.1.8").unwrap().id(), id);
     assert_eq!(saved.clone().validate(), Some(saved));
 }
 
@@ -59,7 +59,7 @@ fn manual_recovery_uses_the_paired_key_and_session_port() {
     ] {
         assert!(saved.manual_route(invalid).is_none());
     }
-    assert_eq!(saved.host, "192.168.1.42:7433");
+    assert_eq!(saved.addresses[0].to_string(), "192.168.1.42");
 }
 
 #[test]
@@ -68,15 +68,11 @@ fn returning_to_a_network_keeps_other_verified_addresses_across_restart() {
     let mut saved =
         ConfirmedPeer::from_peer(&Peer::new(id, "192.168.1.42:7433".parse().unwrap()).unwrap());
     for last in 1..=5 {
-        saved.remember_address(format!("10.0.0.{last}:7434").parse().unwrap());
+        assert!(saved.add_address(format!("10.0.0.{last}").parse().unwrap()));
     }
-    saved.remember_address("10.0.0.3:7434".parse().unwrap());
-    saved.remember_address("10.0.0.3:7434".parse().unwrap());
+    assert!(!saved.add_address("10.0.0.3".parse().unwrap()));
     let restored: ConfirmedPeer =
         serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
-    assert_eq!(restored.host, "10.0.0.3:7434");
-    assert_eq!(
-        restored.previous_addresses,
-        [5, 4, 2, 1].map(|n| std::net::Ipv4Addr::new(10, 0, 0, n))
-    );
+    assert_eq!(restored, saved);
+    assert_eq!(restored.addresses.len(), 6);
 }

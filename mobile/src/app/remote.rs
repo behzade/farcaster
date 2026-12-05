@@ -6,8 +6,8 @@ use std::{
 
 mod history;
 
-use farcaster_chat_ui::history::TranscriptRead;
 use farcaster_chat_ui::{list::TranscriptListState, resident::ResidentLayouts};
+use farcaster_conversation::transcript_loading::TranscriptRead;
 use farcaster_conversation::{
     ConversationState, EncodedImage, FileAttachment, RunStatus, TranscriptItem, TranscriptKind,
 };
@@ -23,7 +23,7 @@ use history::RemoteFailure;
 use serde::{Deserialize, Serialize};
 
 use super::checkpoint::SavedSession;
-use super::{Disclosure, DraftAttachment, PairingStatus, SessionScreen};
+use super::{ConfirmedPeer, Disclosure, DraftAttachment, PairingStatus, SessionScreen};
 use super::{attachment::Upload, row_swipe::RowSwipe, transcript::TranscriptRows};
 
 struct ResidentTranscript {
@@ -261,17 +261,13 @@ impl Remote {
 
 impl SessionScreen {
     pub(crate) fn connect_paired(&mut self, cx: &mut Context<Self>) {
-        if let Some(peer) = self
-            .pairing
-            .confirmed_peer()
-            .and_then(|saved| saved.route())
-        {
-            self.connect_peer(peer, false, cx);
+        if let Some(peer) = self.pairing.confirmed_peer() {
+            self.connect_peer(peer.clone(), None, cx);
         }
     }
 
     pub(crate) fn connect_at_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(saved) = self.pairing.confirmed_peer() else {
+        let Some(saved) = self.pairing.confirmed_peer().cloned() else {
             return;
         };
         let address = self.machine_address.read(cx).value();
@@ -281,13 +277,13 @@ impl SessionScreen {
             return;
         };
         self.dismiss_keyboard(window, cx);
-        self.connect_peer(peer, true, cx);
+        self.connect_peer(saved, Some(peer), cx);
     }
 
     fn connect_peer(
         &mut self,
-        peer: farcaster_pairing::Peer,
-        direct: bool,
+        saved: ConfirmedPeer,
+        route: Option<farcaster_pairing::Peer>,
         cx: &mut Context<Self>,
     ) {
         if !self.foreground || self.remote.connecting || self.remote.connected() {
@@ -296,23 +292,26 @@ impl SessionScreen {
         let Some(path) = self.pairing_key_path() else {
             return;
         };
-        let owner = peer.id();
+        let Some(owner) = saved.device_id() else {
+            return;
+        };
         let name = self.device_name.clone();
+        let direct = route.is_some();
         self.remote.connecting = true;
         self.remote.error = None;
         self.remote.history_failed_at = None;
         self.remote.connect = Some(cx.spawn(async move |weak, cx| {
             let result = farcaster_pairing::run(async move {
                 let key = farcaster_pairing::load_or_create_identity(&path)?;
-                if direct {
-                    let client = Client::connect_direct(key, &peer).await?;
+                if let Some(route) = route {
+                    let client = Client::connect_direct(key, &route).await?;
                     match client.request(Request::Identify { name }).await? {
                         Response::Identified => Ok(client),
                         Response::Rejected(message) if message == "Invalid request." => Ok(client),
                         _ => Err(Error::Denied),
                     }
                 } else {
-                    Client::connect(key, &peer).await
+                    saved.connect(key).await
                 }
             })
             .await;
@@ -324,7 +323,7 @@ impl SessionScreen {
                 match result {
                     Ok(client) => {
                         if let PairingStatus::Paired(saved) = &mut screen.pairing {
-                            saved.remember_address(client.address());
+                            saved.add_address(*client.address().ip());
                             screen.save();
                         }
                         screen.remote.client = Some(Arc::new(client));
@@ -477,10 +476,7 @@ impl SessionScreen {
     }
 
     pub(crate) fn archive_drawer_session(&mut self, id: MachineSessionId, cx: &mut Context<Self>) {
-        let Some(peer) = self
-            .paired_machine(id.machine)
-            .and_then(|peer| peer.route())
-        else {
+        let Some(peer) = self.paired_machine(id.machine).cloned() else {
             return;
         };
         let Some(path) = self.pairing_key_path() else {
@@ -498,7 +494,7 @@ impl SessionScreen {
                 let client = match existing {
                     Some(client) => client,
                     None => Arc::new(
-                        Client::connect(farcaster_pairing::load_or_create_identity(&path)?, &peer)
+                        peer.connect(farcaster_pairing::load_or_create_identity(&path)?)
                             .await?,
                     ),
                 };
@@ -613,7 +609,7 @@ impl SessionScreen {
             self.remote.connect = None;
             self.remote.connecting = false;
             if let PairingStatus::Paired(peer) = &mut self.pairing {
-                peer.remember_address(client.address());
+                peer.add_address(*client.address().ip());
             }
             self.remote.client = Some(client);
             self.identify(cx);
@@ -1385,9 +1381,7 @@ pub(super) fn new_chat(mut source: Session) -> Session {
     source
 }
 
-pub(super) async fn request(client: Arc<Client>, message: Request) -> Result<Response, Error> {
-    farcaster_pairing::run(async move { client.request(message).await }).await
-}
+pub(super) use farcaster_mobile_core::remote::request;
 
 #[cfg(test)]
 #[path = "remote_tests.rs"]

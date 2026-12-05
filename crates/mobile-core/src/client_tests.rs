@@ -1,0 +1,1159 @@
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::{
+    future::{Future, poll_fn},
+    task::Poll,
+    time::Duration,
+};
+
+use farcaster_pairing::{DeviceKey, Peer, sessions::Request as HostRequest};
+
+use super::*;
+
+#[test]
+fn draft_offsets_round_trip_persian_and_supplementary_characters() {
+    let draft = Draft {
+        text: "آ😀ب".into(),
+        selection_start: 4,
+        selection_end: 1,
+    };
+    let snapshot = ComposerSnapshot::from(draft);
+    assert_eq!(snapshot.restore_range(), 8..2);
+    let restored = Draft::from(snapshot);
+    assert_eq!((restored.selection_start, restored.selection_end), (4, 1));
+}
+
+#[test]
+fn activity_tool_projects_review_state_and_the_presented_path() {
+    let mut conversation = farcaster_conversation::ConversationState::default();
+    conversation.reduce(&serde_json::json!({
+        "type": "tool_execution_start", "toolCallId": "edit", "toolName": "edit",
+        "args": {"file_path": "src/main.rs"},
+    }));
+    conversation.reduce(&serde_json::json!({
+        "type": "tool_review_changed", "toolCallId": "edit", "state": "reviewing",
+    }));
+    let mut body = conversation.items[0].complete_text();
+    let tool = ActivityTool::from_item(&conversation.items[0], &mut body).unwrap();
+    assert_eq!(tool.status, Some(ActivityToolStatus::AwaitingApproval));
+    assert_eq!(tool.targets, ["src/main.rs"]);
+    assert!(body.is_empty());
+    conversation.reduce(&serde_json::json!({
+        "type": "tool_review_changed", "toolCallId": "edit", "state": "blocked",
+        "detail": "Approval declined.",
+    }));
+    let mut body = conversation.items[0].complete_text();
+    let tool = ActivityTool::from_item(&conversation.items[0], &mut body).unwrap();
+    assert_eq!(tool.status, Some(ActivityToolStatus::Rejected));
+    assert_eq!(tool.review_detail.as_deref(), Some("Approval declined."));
+}
+
+#[test]
+fn loads_existing_pairing_and_drafts_without_overwriting_checkpoint() {
+    let directory = tempfile::tempdir().unwrap();
+    let owner = DeviceKey::generate().public();
+    let peer =
+        ConfirmedPeer::from_peer(&Peer::new(owner, "192.168.1.3:7433".parse().unwrap()).unwrap());
+    let path = directory.path().join("replay.json");
+    drafts::write(
+        &path,
+        &serde_json::json!({
+            "authenticated_peer": peer,
+            "remote_session_id": 9,
+            "draft": "Saved on the old app",
+        }),
+    )
+    .unwrap();
+    let checkpoint = fs::read(&path).unwrap();
+    let mobile = MobileClient::open(directory.path().display().to_string()).unwrap();
+    assert_eq!(mobile.machines().unwrap()[0].id, owner.to_string());
+    assert_eq!(
+        mobile.draft(owner.to_string(), 9).unwrap().text,
+        "Saved on the old app"
+    );
+    assert_eq!(fs::read(path).unwrap(), checkpoint);
+}
+
+#[tokio::test]
+async fn project_tabs_park_and_restore_without_contacting_the_host() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = DeviceKey::generate().public().to_string();
+    let other_machine = DeviceKey::generate().public().to_string();
+    drafts::write(
+        &directory.path().join("compose-machines.json"),
+        &serde_json::json!([
+            {"peer_id": machine, "addresses": ["192.168.10.2"]},
+            {"peer_id": other_machine, "addresses": ["192.168.10.3"]},
+        ]),
+    )
+    .unwrap();
+    let open = || MobileClient::open(directory.path().display().to_string()).unwrap();
+    let project = |id, uid| Project {
+        id: vec![id; 16],
+        name: "Test project".into(),
+        locations: Some(ProjectLocations {
+            uid: vec![uid; 16],
+            new_directory: false,
+            revision: 1,
+            directories: Vec::new(),
+        }),
+        legacy: false,
+        recent_session: None,
+    };
+    let client = open();
+    let first_state = client
+        .open_project_tab(machine.clone(), project(1, 4), None)
+        .await
+        .unwrap();
+    let first = first_state.project_tabs[0].clone();
+    let saved = Draft {
+        text: "First draft".into(),
+        selection_start: 11,
+        selection_end: 11,
+    };
+    client
+        .save_project_draft(machine.clone(), first.draft_buffer.clone(), saved)
+        .unwrap();
+    client
+        .set_project_attachment(
+            machine.clone(),
+            first.draft_buffer.clone(),
+            "note.txt".into(),
+            b"draft attachment".to_vec(),
+            false,
+        )
+        .unwrap();
+    client.select_chat(Some(machine.clone()), Some(9)).unwrap();
+    drop(client);
+
+    let client = open();
+    let state = client.appearance().unwrap();
+    assert_eq!(state.session, Some(9));
+    assert_eq!(state.active_project_tab, None);
+    assert_eq!(state.project_tabs.len(), 1);
+    assert_eq!(state.project_tabs[0].project.id, vec![1; 16]);
+    let state = client
+        .open_project_tab(machine.clone(), project(1, 4), None)
+        .await
+        .unwrap();
+    let second = state.project_tabs.last().unwrap().clone();
+    assert_ne!(first.id, second.id);
+    assert_ne!(first.draft_buffer, second.draft_buffer);
+    assert_ne!(first.launch_buffer, second.launch_buffer);
+    assert_eq!(
+        client
+            .project_draft(machine.clone(), second.draft_buffer)
+            .unwrap()
+            .text,
+        ""
+    );
+    client
+        .open_project_tab(other_machine.clone(), project(3, 4), Some(first.id.clone()))
+        .await
+        .unwrap();
+    drop(client);
+
+    let client = open();
+    let state = client.appearance().unwrap();
+    assert_eq!(state.machine.as_deref(), Some(other_machine.as_str()));
+    assert_eq!(state.session, None);
+    assert_eq!(state.active_project_tab.as_ref(), Some(&first.id));
+    assert_eq!(state.project_tabs.len(), 2);
+    assert_eq!(state.project_tabs[0].id, second.id);
+    let active = state.project_tabs.last().unwrap();
+    assert_eq!(active.machine, other_machine);
+    assert_eq!(active.draft_machine, machine);
+    assert_eq!(active.draft_buffer, first.draft_buffer);
+    assert_eq!(
+        client
+            .project_attachment(active.draft_machine.clone(), active.draft_buffer.clone())
+            .unwrap()
+            .as_deref(),
+        Some("note.txt"),
+    );
+    let state = client
+        .open_project_tab(machine.clone(), project(1, 4), Some(first.id.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        state.project_tabs.last().unwrap().draft_buffer,
+        first.draft_buffer
+    );
+    assert_eq!(
+        client
+            .project_draft(machine.clone(), first.draft_buffer)
+            .unwrap()
+            .text,
+        "First draft"
+    );
+    client
+        .open_project_tab(other_machine.clone(), project(3, 4), Some(first.id))
+        .await
+        .unwrap();
+    client.forget_machine(other_machine).await.unwrap();
+    let state = client.appearance().unwrap();
+    assert_eq!(state.machine.as_deref(), Some(machine.as_str()));
+    assert_eq!(state.active_project_tab, None);
+    assert_eq!(state.project_tabs.len(), 1);
+    client.discard_project_tab(second.id).await.unwrap();
+    assert!(open().appearance().unwrap().project_tabs.is_empty());
+}
+
+#[test]
+fn sending_a_project_tab_stages_its_message_and_retires_only_that_tab() {
+    let directory = tempfile::tempdir().unwrap();
+    farcaster_pairing::runtime().unwrap().block_on(async {
+        let host = DeviceKey::generate();
+        let owner = host.public();
+        let phone = DeviceKey::generate();
+        let phone_id = phone.public();
+        let project_id = sessions::ProjectId([4; 16]);
+        let (ready, address) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(sessions::serve(
+            host,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            move |address| {
+                let _ = ready.send(address);
+            },
+            move |peer| peer == phone_id,
+            move |_, request| async move {
+                let HostRequest::NewProjectDraft { project } = request else {
+                    panic!("unexpected request");
+                };
+                assert!(project == project_id);
+                sessions::Response::SessionInfo {
+                    session: sessions::Session {
+                        id: 12,
+                        title: "Test draft".into(),
+                        project: "Test project".into(),
+                        backend: "test".into(),
+                        preview: String::new(),
+                        draft: true,
+                        project_uid: None,
+                        running: false,
+                        status: None,
+                        updated_ms: None,
+                    },
+                    controls: sessions::Controls::default(),
+                }
+            },
+        ));
+        let peer = Peer::new(owner, address.await.unwrap()).unwrap();
+        drafts::write(
+            &directory.path().join("compose-machines.json"),
+            &[ConfirmedPeer::from_peer(&peer)],
+        )
+        .unwrap();
+        let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+        client.clients.lock().await.insert(
+            owner,
+            Arc::new(Client::connect_direct(phone, &peer).await.unwrap()),
+        );
+        let machine = owner.to_string();
+        let project = Project {
+            id: project_id.0.to_vec(),
+            name: "Test project".into(),
+            locations: None,
+            legacy: false,
+            recent_session: None,
+        };
+        let parked = client
+            .open_project_tab(machine.clone(), project.clone(), None)
+            .await
+            .unwrap()
+            .project_tabs
+            .pop()
+            .unwrap();
+        let sending = client
+            .open_project_tab(machine.clone(), project, None)
+            .await
+            .unwrap()
+            .project_tabs
+            .pop()
+            .unwrap();
+        let result = client
+            .start_project_chat(
+                machine,
+                sending.project.id,
+                sending.draft_buffer,
+                Some(sending.id),
+                None,
+                Draft {
+                    text: "First message".into(),
+                    selection_start: 13,
+                    selection_end: 13,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(result.tab_retired);
+        assert_eq!(result.first_message.unwrap().text, "First message");
+        let state = client.appearance().unwrap();
+        assert_eq!(state.session, Some(12));
+        assert_eq!(state.active_project_tab, None);
+        assert_eq!(state.project_tabs.len(), 1);
+        assert_eq!(state.project_tabs[0].id, parked.id);
+        assert_eq!(
+            client.pending_send(owner, 12).unwrap().unwrap().1.text,
+            "First message"
+        );
+        server.abort();
+    });
+}
+
+#[test]
+fn upgrades_saved_machine_routes_to_current_addresses() {
+    let directory = tempfile::tempdir().unwrap();
+    let id = DeviceKey::generate().public().to_string();
+    let path = directory.path().join("compose-machines.json");
+    drafts::write(
+        &path,
+        &serde_json::json!([
+            {
+                "peer_id": id,
+                "alias": "My Mac",
+                "host": "192.168.1.166:7434",
+                "previous_addresses": ["10.22.10.81", "8.8.8.8", "192.168.1.166"],
+            },
+            { "peer_id": id, "host": "172.20.1.8:7434" },
+        ]),
+    )
+    .unwrap();
+    let expected = ["192.168.1.166", "10.22.10.81", "172.20.1.8"];
+    for _ in 0..2 {
+        let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+        let machines = client.machines().unwrap();
+        assert_eq!(machines.len(), 1);
+        assert_eq!(machines[0].id, id);
+        assert_eq!(machines[0].label, "My Mac");
+        assert_eq!(
+            machines[0].addresses,
+            expected.map(|address| MachineAddress {
+                address: address.to_owned(),
+                enabled: true,
+            })
+        );
+    }
+    let saved: serde_json::Value = read_json(&path).unwrap().unwrap();
+    assert_eq!(saved[0]["addresses"], serde_json::json!(expected));
+    assert!(saved[0].get("host").is_none());
+    assert!(saved[0].get("previous_addresses").is_none());
+}
+
+#[tokio::test]
+async fn disabling_an_address_survives_restart_and_requires_explicit_reenable() {
+    let directory = tempfile::tempdir().unwrap();
+    let location = directory.path().display().to_string();
+    let id = DeviceKey::generate().public().to_string();
+    let address = "10.22.10.81".to_owned();
+    let path = directory.path().join("compose-machines.json");
+    drafts::write(
+        &path,
+        &serde_json::json!([{"peer_id": id, "addresses": [address]}]),
+    )
+    .unwrap();
+    let client = MobileClient::open(location.clone()).unwrap();
+    client
+        .set_address_enabled(id.clone(), address.clone(), false)
+        .await
+        .unwrap();
+    let client = MobileClient::open(location.clone()).unwrap();
+    assert!(!client.machines().unwrap()[0].addresses[0].enabled);
+    assert!(
+        client
+            .connected(&id)
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("Enable a LAN address")
+    );
+    assert!(
+        client
+            .reconnect(id.clone(), Some(address.clone()))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Enable this LAN address")
+    );
+    client.set_address_enabled(id, address, true).await.unwrap();
+    assert!(MobileClient::open(location).unwrap().machines().unwrap()[0].addresses[0].enabled);
+}
+
+#[test]
+fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = farcaster_pairing::runtime().unwrap();
+    runtime.block_on(async {
+        let host_key = DeviceKey::generate();
+        let host_id = host_key.public();
+        let phone = DeviceKey::generate();
+        let phone_id = phone.public();
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let requests = observed.clone();
+        let received = Arc::new(tokio::sync::Notify::new());
+        let release_receipt = Arc::new(tokio::sync::Notify::new());
+        let host_received = received.clone();
+        let host_release = release_receipt.clone();
+        let catalog_entered = Arc::new(tokio::sync::Notify::new());
+        let catalog_release = Arc::new(tokio::sync::Notify::new());
+        let host_catalog_entered = catalog_entered.clone();
+        let host_catalog_release = catalog_release.clone();
+        let (ready, address) = tokio::sync::oneshot::channel();
+        let host = tokio::spawn(sessions::serve(
+            host_key,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            move |address| {
+                let _ = ready.send(address);
+            },
+            move |peer| peer == phone_id,
+            move |_, request| {
+                let requests = requests.clone();
+                let received = host_received.clone();
+                let release_receipt = host_release.clone();
+                let catalog_entered = host_catalog_entered.clone();
+                let catalog_release = host_catalog_release.clone();
+                async move {
+                    match request {
+                        HostRequest::Catalog { query, .. } => {
+                            if query == "hold catalog" {
+                                catalog_entered.notify_one();
+                                catalog_release.notified().await;
+                            }
+                            sessions::Response::Catalog {
+                                sessions: vec![],
+                                more: false,
+                                machine_name: "Test desk".into(),
+                            }
+                        }
+                        HostRequest::Transcript {
+                            session: 9,
+                            revision: None,
+                            before: None,
+                        } => {
+                            let mut conversation =
+                                farcaster_conversation::ConversationState::default();
+                            conversation.push_extension_notice("History from the desktop".into());
+                            conversation.reduce(&serde_json::json!({
+                                "type": "tool_execution_start", "toolCallId": "command",
+                                "toolName": "bash",
+                                "args": {"command": "/bin/sh -lc \"echo hello\"", "timeout": 30},
+                            }));
+                            conversation.reduce(&serde_json::json!({
+                                "type": "tool_execution_end", "toolCallId": "command",
+                                "isError": true, "result": {"content": [{"type": "text", "text": "Timeout: 30"}]},
+                            }));
+                            conversation.reduce(&serde_json::json!({
+                                "type": "tool_execution_start", "toolCallId": "read",
+                                "toolName": "read", "args": {"path": "main.rs"},
+                            }));
+                            conversation.reduce(&serde_json::json!({
+                                "type": "tool_execution_update", "toolCallId": "read",
+                                "partialResult": {"content": [{"type": "text", "text": "Path: main.rs"}]},
+                            }));
+                            sessions::Response::Transcript {
+                                revision: 31,
+                                page: sessions::Transcript {
+                                    first: 0,
+                                    total: conversation.items.len(),
+                                    rows: conversation.items.iter().cloned().collect(),
+                                    question: None,
+                                    context_percent: None,
+                                    running: false,
+                                    status: None,
+                                    steering: vec![],
+                                    queued: vec![],
+                                },
+                            }
+                        }
+                        HostRequest::Prompt {
+                            session: 9,
+                            id,
+                            text,
+                            ..
+                        } => {
+                            let first = {
+                                let mut requests = requests.lock().unwrap();
+                                requests.push((id, text));
+                                requests.len() == 1
+                            };
+                            if first {
+                                received.notify_one();
+                                release_receipt.notified().await;
+                                sessions::Response::Rejected(
+                                    sessions::DESKTOP_REQUEST_TIMEOUT.into(),
+                                )
+                            } else {
+                                sessions::Response::Submitted
+                            }
+                        }
+                        _ => panic!("unexpected request"),
+                    }
+                }
+            },
+        ));
+        let address = address.await.unwrap();
+        let peer = Peer::new(host_id, address).unwrap();
+        let link = Arc::new(Client::connect_direct(phone, &peer).await.unwrap());
+        let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+        let confirmed = ConfirmedPeer::from_peer(&peer);
+        client.save_peers(std::slice::from_ref(&confirmed)).unwrap();
+        client.store().unwrap().peers.push(confirmed);
+        client.clients.lock().await.insert(host_id, link.clone());
+        let machine = host_id.to_string();
+
+        // Keep a route open without answering its handshake. The cached host
+        // must still serve both its drawer and its transcript during that dial.
+        let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let std::net::SocketAddr::V4(address) = silent.local_addr().unwrap() else {
+            unreachable!();
+        };
+        let offline = DeviceKey::generate().public();
+        let offline_peer = Peer::new(offline, address).unwrap();
+        client
+            .store()
+            .unwrap()
+            .peers
+            .push(ConfirmedPeer::from_peer(&offline_peer));
+        let offline = offline.to_string();
+        let mut offline_dial = Box::pin(client.connected(&offline));
+        poll_fn(|cx| {
+            assert!(offline_dial.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                client.catalog(machine.clone(), String::new(), 0),
+            )
+            .await
+            .expect("offline desktop blocked the catalog")
+            .unwrap()
+            .chats
+            .is_empty()
+        );
+        let (catalog, history) = tokio::join!(
+            client.catalog(machine.clone(), "hold catalog".into(), 0),
+            async {
+                tokio::time::timeout(Duration::from_secs(2), catalog_entered.notified())
+                    .await
+                    .expect("desktop did not start the catalog request");
+                let history = tokio::time::timeout(
+                    Duration::from_secs(2),
+                    client.history(machine.clone(), 9, None, None),
+                )
+                .await;
+                catalog_release.notify_one();
+                history
+            }
+        );
+        catalog.unwrap();
+        let HistoryUpdate::Page { page } = history
+            .expect("the desktop's held catalog request blocked transcript history")
+            .unwrap()
+        else {
+            panic!("expected history");
+        };
+        drop(offline_dial);
+        assert_eq!(page.rows[0].text, "History from the desktop");
+        assert!(page.rows[0].activity.is_none());
+        assert!(page.rows[0].tool.is_none());
+        let command = page.rows[1].tool.as_ref().unwrap();
+        assert_eq!(command.status, Some(ActivityToolStatus::Failed));
+        assert_eq!(command.command.as_deref(), Some("echo hello"));
+        assert_eq!(page.rows[1].text, "Timeout: 30");
+        assert_eq!(page.rows[1].output, "Timeout: 30");
+        let read = page.rows[2].tool.as_ref().unwrap();
+        assert_eq!(read.status, Some(ActivityToolStatus::Running));
+        assert_eq!(read.targets, ["main.rs"]);
+        assert!(page.rows[2].text.is_empty());
+        assert_eq!(page.rows[2].output, "Path: main.rs");
+        assert_eq!(
+            activity_heading(
+                page.rows
+                    .into_iter()
+                    .filter_map(|row| row.activity)
+                    .collect()
+            ),
+            "1 read · 1 command · Reading…",
+        );
+        client
+            .save_draft(
+                machine.clone(),
+                9,
+                Draft {
+                    text: "First prompt".into(),
+                    selection_start: 12,
+                    selection_end: 12,
+                },
+            )
+            .unwrap();
+        let submission = client.submit(machine.clone(), 9, "First prompt".into(), false);
+        let check_before_receipt = async {
+            tokio::time::timeout(Duration::from_secs(2), received.notified())
+                .await
+                .expect("desktop did not receive the prompt");
+            assert_eq!(
+                client.pending_messages(machine.clone(), 9).unwrap()[0].text,
+                "First prompt"
+            );
+            assert_eq!(
+                client.draft(machine.clone(), 9).unwrap().text,
+                "First prompt"
+            );
+            release_receipt.notify_one();
+        };
+        let (result, ()) = tokio::join!(submission, check_before_receipt);
+        assert!(matches!(result.unwrap(), SendResult::Unconfirmed { .. }));
+        drop(client);
+
+        let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+        client.clients.lock().await.insert(host_id, link.clone());
+        let pending = client
+            .pending_messages(machine.clone(), 9)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(pending.text, "First prompt");
+        assert!(matches!(
+            client
+                .deliver_message(machine.clone(), 9, pending.key)
+                .await
+                .unwrap(),
+            SendResult::Submitted
+        ));
+        assert!(
+            client
+                .pending_messages(machine.clone(), 9)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(client.draft(machine, 9).unwrap().text.is_empty());
+        client
+            .set_lan_network(LanNetwork {
+                generation: 2,
+                routes: vec![],
+            })
+            .await;
+        client
+            .set_lan_network(LanNetwork {
+                generation: 1,
+                routes: vec![],
+            })
+            .await;
+        assert_eq!(client.network.borrow().as_ref().unwrap().generation, 2);
+        assert!(matches!(
+            link.request(Request::Projects).await,
+            Err(Error::Connection)
+        ));
+        assert!(client.replace_client(link, Some(1)).await.is_err());
+        assert!(client.clients.lock().await.is_empty());
+        let observed = observed.lock().unwrap();
+        assert_eq!(observed.len(), 2);
+        assert_eq!(observed[0], observed[1]);
+        host.abort();
+    });
+}
+
+#[test]
+fn restores_qualified_legacy_selection_and_each_queued_prompt_once() {
+    let directory = tempfile::tempdir().unwrap();
+    let desktop = DeviceKey::generate().public();
+    let machine = desktop.to_string();
+    let peer =
+        ConfirmedPeer::from_peer(&Peer::new(desktop, "192.168.1.3:7433".parse().unwrap()).unwrap());
+    let path = directory.path().join("replay.json");
+    let session = MachineSessionId::new(desktop, 9);
+    let first = serde_json::json!({ "id": vec![1u8; 16], "session": session, "text": "first" });
+    let second = serde_json::json!({ "id": vec![2u8; 16], "session": session, "text": "second" });
+    drafts::write(
+        &path,
+        &serde_json::json!({
+            "authenticated_peer": peer,
+            "remote_session_id": session,
+            "theme": "Rosé Pine",
+            "device_name": "Original phone",
+            "group_sessions_by_project": true,
+            "pending_prompts": [first.clone(), second],
+            "machines": [{ "peer": peer, "selected": session, "pending": [first] }],
+        }),
+    )
+    .unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let open = || MobileClient::open(directory.path().display().to_string()).unwrap();
+    let mobile = open();
+    let state = mobile.appearance().unwrap();
+    assert_eq!(state.machine.as_deref(), Some(machine.as_str()));
+    assert_eq!(state.session, Some(9));
+    assert_eq!(state.theme, "Rosé Pine");
+    assert_eq!(state.device_name, "Original phone");
+    assert!(state.group_by_project);
+    for expected in ["first", "second"] {
+        let mobile = open();
+        let mut pending = mobile
+            .pending_messages(machine.clone(), 9)
+            .unwrap()
+            .into_iter();
+        let message = pending.next().unwrap();
+        assert_eq!(message.text, expected);
+        futures_lite::future::block_on(mobile.discard_pending(machine.clone(), 9, message.key))
+            .unwrap();
+    }
+    assert!(open().pending_messages(machine, 9).unwrap().is_empty());
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn transcript_confirms_only_the_matching_send_and_keeps_a_new_draft() {
+    let directory = tempfile::tempdir().unwrap();
+    let owner = DeviceKey::generate().public();
+    let machine = owner.to_string();
+    let peer =
+        ConfirmedPeer::from_peer(&Peer::new(owner, "192.168.1.3:7434".parse().unwrap()).unwrap());
+    drafts::write(&directory.path().join("compose-machines.json"), &[peer]).unwrap();
+    let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+    let path = client.pending_path(owner, 9);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let original = PendingSend {
+        id: [4; 16],
+        text: "Earlier prompt".into(),
+        steer: false,
+        attachment: None,
+        voice: false,
+        voice_source: None,
+        detached_draft: false,
+    };
+    drafts::write(&path, &original).unwrap();
+    let replacement = Draft {
+        text: "New draft".into(),
+        selection_start: 9,
+        selection_end: 9,
+    };
+    client.save_draft(machine.clone(), 9, replacement).unwrap();
+
+    assert!(
+        client
+            .confirm_pending(machine.clone(), 9, vec![sessions::submission_key([5; 16])])
+            .unwrap()
+            .is_none()
+    );
+    assert!(path.exists());
+    let receipt = client
+        .confirm_pending(
+            machine.clone(),
+            9,
+            vec![sessions::submission_key(original.id)],
+        )
+        .unwrap()
+        .unwrap();
+    assert!(receipt.cleared_draft.is_none());
+    assert!(receipt.pending.is_empty());
+    assert!(!path.exists());
+    assert_eq!(client.draft(machine, 9).unwrap().text, "New draft");
+}
+
+#[test]
+fn identical_staged_messages_reconcile_and_dismiss_by_id() {
+    let directory = tempfile::tempdir().unwrap();
+    let owner = DeviceKey::generate().public();
+    let machine = owner.to_string();
+    let peer =
+        ConfirmedPeer::from_peer(&Peer::new(owner, "192.168.1.3:7434".parse().unwrap()).unwrap());
+    drafts::write(&directory.path().join("compose-machines.json"), &[peer]).unwrap();
+    let open = || MobileClient::open(directory.path().display().to_string()).unwrap();
+    let client = open();
+    let draft = |text: &str| Draft {
+        text: text.into(),
+        selection_start: 0,
+        selection_end: 0,
+    };
+    let first = client
+        .stage_message(machine.clone(), 9, draft("same"), false)
+        .unwrap();
+    let second = client
+        .stage_message(machine.clone(), 9, draft("same"), true)
+        .unwrap();
+    assert_ne!(first, second);
+    client
+        .save_draft(machine.clone(), 9, draft("next draft"))
+        .unwrap();
+    drop(client);
+
+    let client = open();
+    let messages = client.pending_messages(machine.clone(), 9).unwrap();
+    assert_eq!(
+        messages
+            .iter()
+            .map(|message| &message.key)
+            .collect::<Vec<_>>(),
+        vec![&first, &second]
+    );
+    let receipt = client
+        .confirm_pending(machine.clone(), 9, vec![second.clone()])
+        .unwrap()
+        .unwrap();
+    assert!(receipt.cleared_draft.is_none());
+    assert_eq!(receipt.pending[0].key, first);
+    futures_lite::future::block_on(client.discard_pending(machine.clone(), 9, second)).unwrap();
+    assert_eq!(
+        client.pending_messages(machine.clone(), 9).unwrap()[0].key,
+        first
+    );
+    assert_eq!(client.draft(machine, 9).unwrap().text, "next draft");
+}
+
+#[test]
+fn retrying_a_project_launch_reuses_the_id_saved_by_gpui() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = farcaster_pairing::runtime().unwrap();
+    runtime.block_on(async {
+        let host = DeviceKey::generate();
+        let owner = host.public();
+        let phone = DeviceKey::generate();
+        let phone_id = phone.public();
+        let project = [4; 16];
+        let resume_id = [8; 16];
+        let (ready, address) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(sessions::serve(
+            host,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            move |address| {
+                let _ = ready.send(address);
+            },
+            move |peer| peer == phone_id,
+            move |_, request| async move {
+                match request {
+                    HostRequest::SetupChat {
+                        setup: sessions::ChatSetup::Launch { key, .. },
+                        ..
+                    } => {
+                        assert_eq!(key, resume_id);
+                        sessions::Response::Rejected(
+                            "Fixture stopped after checking the ID.".into(),
+                        )
+                    }
+                    _ => panic!("unexpected request"),
+                }
+            },
+        ));
+        let peer = Peer::new(owner, address.await.unwrap()).unwrap();
+        let replay = directory.path().join("replay.json");
+        let setup = sessions::ChatSetup::Launch {
+            expected_project: Some(sessions::ProjectId(project)),
+            mode_revision: 3,
+            new_directory: false,
+            key: resume_id,
+            directory: None,
+            backend: "test".into(),
+            profile: None,
+            provider: "test".into(),
+            model: "test".into(),
+            effort: None,
+        };
+        drafts::write(
+            &replay,
+            &serde_json::json!({
+                "authenticated_peer": ConfirmedPeer::from_peer(&peer),
+                "project_preferences": {
+                    (sessions::submission_key(project)): {
+                        "draft": "Saved first message",
+                        "attempt": resume_id,
+                        "launch": { "machine": owner, "setup": setup },
+                    },
+                },
+            }),
+        )
+        .unwrap();
+        let before = fs::read(&replay).unwrap();
+        let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+        client.clients.lock().await.insert(
+            owner,
+            Arc::new(Client::connect_direct(phone, &peer).await.unwrap()),
+        );
+        let machine = owner.to_string();
+        assert!(
+            client
+                .pending_project_launch(machine.clone(), vec![7; 16], project.to_vec(), false)
+                .unwrap()
+                .is_none()
+        );
+        let recovered = client
+            .pending_project_launch(machine.clone(), project.to_vec(), project.to_vec(), true)
+            .unwrap()
+            .unwrap();
+        let draft = recovered.draft.unwrap();
+        assert_eq!(draft.text, "Saved first message");
+        let error = client
+            .start_project_chat(
+                machine.clone(),
+                project.to_vec(),
+                project.to_vec(),
+                None,
+                recovered.options,
+                draft,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "Fixture stopped after checking the ID.");
+        client
+            .edit_project_launch(machine.clone(), project.to_vec())
+            .await
+            .unwrap();
+        assert!(
+            client
+                .pending_project_launch(machine, project.to_vec(), project.to_vec(), true)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(fs::read(replay).unwrap(), before);
+        server.abort();
+    });
+}
+
+#[test]
+fn old_host_synthetic_draft_sends_to_the_positive_source_after_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = farcaster_pairing::runtime().unwrap();
+    runtime.block_on(async {
+        let host = DeviceKey::generate();
+        let owner = host.public();
+        let phone = DeviceKey::generate();
+        let phone_id = phone.public();
+        let session = sessions::Session {
+            id: 9,
+            title: "Existing chat".into(),
+            project: "Test project".into(),
+            backend: "test".into(),
+            preview: String::new(),
+            draft: false,
+            project_uid: None,
+            status: None,
+            running: false,
+            updated_ms: None,
+        };
+        let (ready, address) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(sessions::serve(
+            host,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            move |address| {
+                let _ = ready.send(address);
+            },
+            move |peer| peer == phone_id,
+            move |_, request| {
+                let session = session.clone();
+                async move {
+                    match request {
+                        HostRequest::Catalog { .. } => sessions::Response::Catalog {
+                            sessions: vec![session],
+                            more: false,
+                            machine_name: "Old host".into(),
+                        },
+                        HostRequest::NewDraft { from: Some(9) } => {
+                            sessions::Response::Rejected("Invalid request.".into())
+                        }
+                        HostRequest::SessionInfo { session: -9 } => sessions::Response::Rejected(
+                            "This session is no longer available.".into(),
+                        ),
+                        HostRequest::StartChat { from, text, .. } => {
+                            assert_eq!(from, 9);
+                            assert_eq!(text, "First message");
+                            sessions::Response::ChatStarted {
+                                session: sessions::Session { id: 22, ..session },
+                            }
+                        }
+                        _ => panic!("unexpected request"),
+                    }
+                }
+            },
+        ));
+        let peer = Peer::new(owner, address.await.unwrap()).unwrap();
+        drafts::write(
+            &directory.path().join("compose-machines.json"),
+            &[ConfirmedPeer::from_peer(&peer)],
+        )
+        .unwrap();
+        let open = || MobileClient::open(directory.path().display().to_string()).unwrap();
+        let link = Arc::new(Client::connect_direct(phone, &peer).await.unwrap());
+        let client = open();
+        client.clients.lock().await.insert(owner, link.clone());
+        let machine = owner.to_string();
+        let draft = client
+            .new_legacy_project_chat(machine.clone(), Some(9))
+            .await
+            .unwrap();
+        assert_eq!(draft.id, -9);
+        assert_eq!(client.appearance().unwrap().session, Some(-9));
+        drop(client);
+
+        let client = open();
+        client.clients.lock().await.insert(owner, link.clone());
+        assert_eq!(
+            client
+                .restore_chat_details(machine.clone(), -9)
+                .await
+                .unwrap()
+                .chat
+                .id,
+            -9
+        );
+        assert!(
+            matches!(client.submit(machine, -9, "First message".into(), false).await.unwrap(),
+            SendResult::Started { chat } if chat.id == 22)
+        );
+        assert_eq!(client.appearance().unwrap().session, Some(22));
+        let migrated_directory = tempfile::tempdir().unwrap();
+        let migration_checkpoint = migrated_directory.path().join("replay.json");
+        drafts::write(
+            &migration_checkpoint,
+            &serde_json::json!({
+                "authenticated_peer": ConfirmedPeer::from_peer(&peer),
+                "remote_session_id": MachineSessionId::new(owner, -9),
+                "desktop_draft": false,
+            }),
+        )
+        .unwrap();
+        let migrated = MobileClient::open(migrated_directory.path().display().to_string()).unwrap();
+        migrated.clients.lock().await.insert(owner, link);
+        let restored = migrated
+            .restore_chat_details(owner.to_string(), -9)
+            .await
+            .unwrap();
+        assert_eq!(restored.chat.id, -9);
+        assert_eq!(migrated.appearance().unwrap().session, Some(-9));
+        server.abort();
+    });
+}
+
+#[test]
+fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = farcaster_pairing::runtime().unwrap();
+    runtime.block_on(async {
+        let host = DeviceKey::generate();
+        let owner = host.public();
+        let phone = DeviceKey::generate();
+        let phone_id = phone.public();
+        let seen = Arc::new(Mutex::new(None));
+        let requests = seen.clone();
+        let (ready, address) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(sessions::serve(
+            host,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            move |address| {
+                let _ = ready.send(address);
+            },
+            move |peer| peer == phone_id,
+            move |_, request| {
+                let requests = requests.clone();
+                async move {
+                    match request {
+                        HostRequest::SaveVoicePart { id, index: 0, pcm } => {
+                            assert_eq!(pcm.len(), sessions::VOICE_PART_BYTES.div_ceil(3) * 4);
+                            assert!(requests.lock().unwrap().replace(id).is_none());
+                            sessions::Response::VoicePartSaved
+                        }
+                        HostRequest::TranscribeVoicePart { id, index: 0 } => {
+                            assert_eq!(Some(id), *requests.lock().unwrap());
+                            sessions::Response::Dictated {
+                                text: "Test transcript".into(),
+                            }
+                        }
+                        HostRequest::StartChat { from: -9, id, text } => {
+                            assert_eq!(Some(id), *requests.lock().unwrap());
+                            assert_eq!(text, "Test transcript");
+                            sessions::Response::Rejected(sessions::DESKTOP_REQUEST_TIMEOUT.into())
+                        }
+                        HostRequest::SessionInfo { session: -9 } => sessions::Response::Rejected(
+                            "This session is no longer available.".into(),
+                        ),
+                        HostRequest::SessionInfo { session: 9 } => {
+                            sessions::Response::SessionInfo {
+                                session: sessions::Session {
+                                    id: 9,
+                                    title: "Test voice chat".into(),
+                                    project: "Test".into(),
+                                    backend: "test".into(),
+                                    preview: String::new(),
+                                    draft: false,
+                                    project_uid: None,
+                                    status: None,
+                                    running: false,
+                                    updated_ms: None,
+                                },
+                                controls: sessions::Controls::default(),
+                            }
+                        }
+                        HostRequest::Transcript { session: 9, .. } => {
+                            sessions::Response::Transcript {
+                                revision: 1,
+                                page: sessions::Transcript {
+                                    first: 0,
+                                    total: 0,
+                                    rows: vec![],
+                                    question: None,
+                                    context_percent: None,
+                                    running: false,
+                                    status: None,
+                                    queued: vec![],
+                                    steering: vec![],
+                                },
+                            }
+                        }
+                        _ => panic!("unexpected request"),
+                    }
+                }
+            },
+        ));
+        let peer = Peer::new(owner, address.await.unwrap()).unwrap();
+        drafts::write(
+            &directory.path().join("compose-machines.json"),
+            &[ConfirmedPeer::from_peer(&peer)],
+        )
+        .unwrap();
+        let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+        let link = Arc::new(Client::connect_direct(phone, &peer).await.unwrap());
+        client.clients.lock().await.insert(owner, link);
+        let machine = owner.to_string();
+        let capture = client.begin_voice(machine.clone(), -9, false).unwrap();
+        assert!(matches!(
+            client
+                .upload_voice_part(machine.clone(), -9, 0)
+                .await
+                .unwrap(),
+            VoicePart::Recording
+        ));
+        fs::write(&capture.path, vec![0; sessions::VOICE_PART_BYTES]).unwrap();
+        assert!(matches!(
+            client
+                .upload_voice_part(machine.clone(), -9, 0)
+                .await
+                .unwrap(),
+            VoicePart::Uploaded
+        ));
+        assert!(matches!(
+            client.send_voice(machine.clone(), -9).await.unwrap(),
+            SendResult::Unconfirmed { .. }
+        ));
+        assert!(Path::new(&capture.path).is_file());
+        assert_eq!(
+            client
+                .restore_chat_details(machine.clone(), -9)
+                .await
+                .unwrap()
+                .chat
+                .id,
+            9
+        );
+        assert!(Path::new(&capture.path).is_file());
+        let key = sessions::submission_key(seen.lock().unwrap().unwrap());
+        let receipt = client
+            .confirm_pending(machine.clone(), 9, vec![key])
+            .unwrap()
+            .unwrap();
+        assert!(receipt.pending.is_empty());
+        assert!(!client.voice_saved(machine, -9).unwrap());
+        server.abort();
+    });
+}

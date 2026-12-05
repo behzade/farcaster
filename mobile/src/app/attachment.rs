@@ -1,18 +1,12 @@
 use std::sync::Arc;
 
+pub(super) use farcaster_mobile_core::Upload;
+#[cfg(target_os = "android")]
 use farcaster_pairing::sessions::{FileUpload, ImageAttachment};
 use gpui::{Context, Image, ImageFormat};
-use serde::{Deserialize, Serialize};
 
 use super::SessionScreen;
 use farcaster_pairing::sessions::MachineSessionId;
-
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
-pub(super) enum Upload {
-    Image(ImageAttachment),
-    File(FileUpload),
-}
 
 pub(crate) struct DraftAttachment {
     pub(super) upload: Upload,

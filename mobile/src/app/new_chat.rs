@@ -228,7 +228,7 @@ impl SessionScreen {
             .into_iter()
             .filter_map(|g| {
                 let id = g.key.parse().ok()?;
-                Some((id, self.paired_machine(id)?.route()?))
+                Some((id, self.paired_machine(id)?.clone()))
             })
             .collect();
         self.dismiss_keyboard(window, cx);
@@ -293,12 +293,9 @@ impl SessionScreen {
                     let client = match existing {
                         Some(c) => c,
                         None => farcaster_pairing::run(async move {
-                            Client::connect(
-                                farcaster_pairing::load_or_create_identity(&identity)?,
-                                &peer,
-                            )
-                            .await
-                            .map(Arc::new)
+                            peer.connect(farcaster_pairing::load_or_create_identity(&identity)?)
+                                .await
+                                .map(Arc::new)
                         })
                         .await
                         .map_err(connection_error)?,

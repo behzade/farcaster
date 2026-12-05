@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, collections::HashMap};
+use farcaster_mobile_core::catalog::{DrawerCatalog, DrawerEntry, DrawerSession, drawer_order};
 
 use farcaster_conversation::RunStatus;
 use gpui::component::button::{Button, ButtonVariants as _};
@@ -27,62 +27,27 @@ enum Entry {
 }
 
 fn drawer_entries(groups: &[MachineGroup], grouped: bool) -> Vec<Entry> {
-    if !grouped {
-        let mut sessions = groups
-            .iter()
-            .enumerate()
-            .flat_map(|(g, group)| {
-                group
-                    .sessions
-                    .iter()
-                    .enumerate()
-                    .map(move |(i, session)| (Reverse(session.updated_ms), i, g))
-            })
-            .collect::<Vec<_>>();
-        sessions.sort_unstable();
-        let mut entries = sessions
-            .into_iter()
-            .map(|(_, i, g)| Entry::Session(g, i))
-            .collect::<Vec<_>>();
-        if entries.is_empty() && !groups.is_empty() {
-            entries.push(Entry::Empty);
-        }
-        if groups.iter().any(|group| group.more) {
-            entries.push(Entry::More);
-        }
-        return entries;
-    }
-
-    let mut entries = Vec::new();
-    let mut by_project = HashMap::new();
-    let mut projects: Vec<Vec<(usize, usize)>> = Vec::new();
-    for entry in drawer_entries(groups, false) {
-        if let Entry::Session(g, i) = entry {
-            let session = &groups[g].sessions[i];
-            // Older hosts only send a display name. Scope such names to their host.
-            let key = (
-                session.project_uid,
-                session
-                    .project_uid
-                    .is_none()
-                    .then_some((g, session.project.as_str())),
-            );
-            let bucket = *by_project.entry(key).or_insert_with(|| {
-                projects.push(Vec::new());
-                projects.len() - 1
-            });
-            projects[bucket].push((g, i));
-        }
-    }
-    for project in projects {
-        let (g, i) = project[0];
-        entries.push(Entry::Project(g, i));
-        entries.extend(project.into_iter().map(|(g, i)| Entry::Session(g, i)));
-    }
+    let catalogs = groups
+        .iter()
+        .map(|group| DrawerCatalog {
+            sessions: group.sessions.iter().map(DrawerSession::from).collect(),
+        })
+        .collect();
+    let mut entries = drawer_order(catalogs, grouped)
+        .into_iter()
+        .map(|entry| match entry {
+            DrawerEntry::Project { machine, index } => {
+                Entry::Project(machine as usize, index as usize)
+            }
+            DrawerEntry::Session { machine, index } => {
+                Entry::Session(machine as usize, index as usize)
+            }
+        })
+        .collect::<Vec<_>>();
     if entries.is_empty() && !groups.is_empty() {
         entries.push(Entry::Empty);
     }
-    if groups.iter().any(|g| g.more) {
+    if groups.iter().any(|group| group.more) {
         entries.push(Entry::More);
     }
     entries
