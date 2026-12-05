@@ -1465,7 +1465,10 @@ impl MobileClient {
             .iter_mut()
             .find(|peer| peer.device_id() == Some(client.machine()))
             .ok_or_else(state_error)?;
-        if peer.add_address(*client.address().ip()) {
+        if client
+            .lan_address()
+            .is_some_and(|address| peer.add_address(*address.ip()))
+        {
             self.save_peers(&peers)?;
             store.peers = peers;
         }

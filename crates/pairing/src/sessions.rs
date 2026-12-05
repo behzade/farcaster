@@ -22,7 +22,10 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use tokio::{sync::Semaphore, time::timeout};
 
-use crate::{DeviceId, DeviceKey, Error, IO_TIMEOUT, Peer, bind_endpoint, is_lan};
+use crate::{
+    DeviceId, DeviceKey, Error, IO_TIMEOUT, Peer, RelayUrl, bind_endpoint, bind_session_endpoint,
+    is_lan,
+};
 
 pub const PAIRING_PORT: u16 = 7433;
 pub const SESSION_PORT: u16 = 7434;
@@ -891,7 +894,7 @@ pub struct Client {
     machine: DeviceId,
     connection: tokio::sync::Mutex<Option<Connection>>,
     transcript_connection: tokio::sync::Mutex<Option<Connection>>,
-    address: SocketAddrV4,
+    target: EndpointAddr,
     retired: AtomicBool,
 }
 
@@ -933,7 +936,11 @@ impl Client {
         let target = EndpointAddr::new(peer.id()).with_ip_addr(address.into());
         let endpoint =
             bind_endpoint(identity, SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0), None).await?;
-        let connection = timeout(IO_TIMEOUT, endpoint.connect(target, ALPN))
+        Self::connect_target(endpoint, target).await
+    }
+
+    async fn connect_target(endpoint: iroh::Endpoint, target: EndpointAddr) -> Result<Self, Error> {
+        let connection = timeout(IO_TIMEOUT, endpoint.connect(target.clone(), ALPN))
             .await
             .map_err(|_| Error::Connection)?
             .map_err(|_| Error::Connection)?;
@@ -942,7 +949,7 @@ impl Client {
             machine: connection.remote_id(),
             connection: tokio::sync::Mutex::new(Some(connection)),
             transcript_connection: tokio::sync::Mutex::new(None),
-            address,
+            target,
             retired: AtomicBool::new(false),
         })
     }
@@ -1004,8 +1011,15 @@ impl Client {
         Self::connect_direct(identity, &Peer::new(machine, address)?).await
     }
 
-    pub fn address(&self) -> SocketAddrV4 {
-        self.address
+    pub fn lan_address(&self) -> Option<SocketAddrV4> {
+        self.target.ip_addrs().find_map(|address| match address {
+            std::net::SocketAddr::V4(address) => Some(*address),
+            std::net::SocketAddr::V6(_) => None,
+        })
+    }
+
+    pub fn relay_url(&self) -> Option<&RelayUrl> {
+        self.target.relay_urls().next()
     }
 
     pub fn retire(&self) {
@@ -1017,8 +1031,7 @@ impl Client {
     }
 
     async fn reconnect(&self) -> Result<Connection, Error> {
-        let target = EndpointAddr::new(self.machine).with_ip_addr(self.address.into());
-        timeout(IO_TIMEOUT, self.endpoint.connect(target, ALPN))
+        timeout(IO_TIMEOUT, self.endpoint.connect(self.target.clone(), ALPN))
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::Connection)
@@ -1196,6 +1209,20 @@ where
         None
     };
     ready(bound);
+    serve_endpoint(&endpoint, None, authorize, handle).await
+}
+
+async fn serve_endpoint<F, Reply, Authorize>(
+    endpoint: &iroh::Endpoint,
+    relay: Option<&RelayUrl>,
+    authorize: Authorize,
+    handle: F,
+) -> Result<(), Error>
+where
+    F: Fn(DeviceId, Request) -> Reply + Clone + Send + 'static,
+    Reply: Future<Output = Response> + Send,
+    Authorize: Fn(DeviceId) -> bool + Clone + Send + 'static,
+{
     let limit = Arc::new(Semaphore::new(16));
     let mut connections = tokio::task::JoinSet::new();
     loop {
@@ -1203,11 +1230,17 @@ where
             incoming = endpoint.accept() => incoming.ok_or(Error::Connection)?,
             _ = connections.join_next(), if !connections.is_empty() => continue,
         };
-        let IncomingAddr::Ip(SocketAddr::V4(address)) = incoming.remote_addr() else {
-            incoming.ignore();
-            continue;
+        let allowed = match incoming.remote_addr() {
+            IncomingAddr::Ip(SocketAddr::V4(address)) => {
+                relay.is_none() && is_lan((*address.ip()).into())
+            }
+            // This ID comes from the relay. The authenticated key is checked after TLS.
+            IncomingAddr::Relay { url, endpoint_id } => {
+                relay == Some(&url) && authorize(endpoint_id)
+            }
+            _ => false,
         };
-        if !is_lan((*address.ip()).into()) {
+        if !allowed {
             incoming.ignore();
             continue;
         }
@@ -1227,6 +1260,107 @@ where
                 serve_connection(connection, authorize, handle).await;
             }
         });
+    }
+}
+
+/// One endpoint per device and relay. The same endpoint can dial and accept sessions.
+#[derive(Clone)]
+pub struct RelaySession {
+    transport: Arc<RelayTransport>,
+    url: RelayUrl,
+}
+
+struct RelayTransport {
+    endpoint: iroh::Endpoint,
+    runtime: tokio::runtime::Handle,
+}
+
+impl RelayTransport {
+    fn start_close(&self) -> tokio::task::JoinHandle<()> {
+        let endpoint = self.endpoint.clone();
+        self.runtime.spawn(async move { endpoint.close().await })
+    }
+}
+
+impl Drop for RelayTransport {
+    fn drop(&mut self) {
+        if !self.endpoint.is_closed() {
+            // Let the endpoint finish closing even if the caller was cancelled.
+            drop(self.start_close());
+        }
+    }
+}
+
+impl RelaySession {
+    pub async fn bind(identity: DeviceKey, url: RelayUrl, listen: bool) -> Result<Self, Error> {
+        let endpoint =
+            bind_session_endpoint(identity, None, listen.then_some(ALPN), Some(url.clone()))
+                .await?;
+        let transport = Arc::new(RelayTransport {
+            endpoint,
+            runtime: tokio::runtime::Handle::current(),
+        });
+        Ok(Self { transport, url })
+    }
+
+    pub async fn connect(&self, machine: DeviceId) -> Result<Client, Error> {
+        let target = EndpointAddr::new(machine).with_relay_url(self.url.clone());
+        Client::connect_target(self.transport.endpoint.clone(), target).await
+    }
+
+    pub async fn serve<F, Reply, Authorize>(
+        &self,
+        authorize: Authorize,
+        handle: F,
+    ) -> Result<(), Error>
+    where
+        F: Fn(DeviceId, Request) -> Reply + Clone + Send + 'static,
+        Reply: Future<Output = Response> + Send,
+        Authorize: Fn(DeviceId) -> bool + Clone + Send + 'static,
+    {
+        serve_endpoint(&self.transport.endpoint, Some(&self.url), authorize, handle).await
+    }
+
+    pub async fn close(&self) {
+        // A dropped JoinHandle leaves the close task running.
+        let _ = self.transport.start_close().await;
+    }
+}
+
+pub fn parse_relay_url(input: &str) -> Result<Option<RelayUrl>, Error> {
+    if input.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut url = input
+        .trim()
+        .parse::<url::Url>()
+        .map_err(|_| Error::InvalidRelayUrl)?;
+    let local_test_relay = cfg!(any(test, feature = "test-support"))
+        && url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1");
+    if (url.scheme() != "https" && !local_test_relay)
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(Error::InvalidRelayUrl);
+    }
+    if !url.path().ends_with('/') {
+        url.set_path(&format!("{}/", url.path()));
+    }
+    Ok(Some(RelayUrl::from(url)))
+}
+
+/// Poll the relay only after the direct attempt fails.
+pub async fn with_relay_fallback<E>(
+    direct: impl Future<Output = Result<Client, E>>,
+    relay: impl Future<Output = Result<Option<Client>, E>>,
+) -> Result<Client, E> {
+    match direct.await {
+        Ok(client) => Ok(client),
+        Err(error) => relay.await?.ok_or(error),
     }
 }
 

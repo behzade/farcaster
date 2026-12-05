@@ -698,7 +698,7 @@ impl MobileClient {
         if !enabled
             && let Some(client) = clients
                 .get(&owner)
-                .filter(|client| *client.address().ip() == address)
+                .filter(|client| client.lan_address().is_some_and(|route| *route.ip() == address))
         {
             client.retire();
             clients.remove(&owner);

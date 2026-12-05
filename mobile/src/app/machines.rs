@@ -313,7 +313,7 @@ impl SessionScreen {
                     let key = farcaster_pairing::load_or_create_identity(&path)?;
                     let client = peer.connect(key).await?;
                     let response = client.request(Request::Catalog { query, offset }).await?;
-                    Ok((client.address(), response))
+                    Ok((client.lan_address(), response))
                 })
                 .await;
                 let _ = weak.update(cx, |this, cx| {
@@ -333,7 +333,9 @@ impl SessionScreen {
                         },
                     )) = result
                     {
-                        machine.saved.peer.add_address(*addr.ip());
+                        if let Some(addr) = addr {
+                            machine.saved.peer.add_address(*addr.ip());
+                        }
                         machine.saved.peer.name = machine_name;
                         if append {
                             Arc::make_mut(&mut machine.sessions).extend(sessions);

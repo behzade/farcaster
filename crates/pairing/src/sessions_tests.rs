@@ -34,12 +34,15 @@ async fn dial_skips_off_network_addresses_and_races_eligible_routes() {
     let subnet = [Ipv4Subnet::new(Ipv4Addr::LOCALHOST, 32).unwrap()];
     let client = timeout(
         Duration::from_secs(2),
-        Client::connect_routes(phone, &routes, &[], Some(&subnet)),
+        with_relay_fallback(
+            Client::connect_routes(phone, &routes, &[], Some(&subnet)),
+            async { panic!("relay tried while a direct LAN address was reachable") },
+        ),
     )
     .await
     .expect("the silent eligible address blocked a working address")
     .unwrap();
-    assert_eq!(client.address(), live);
+    assert_eq!(client.lan_address(), Some(live));
     assert!(matches!(
         client
             .request(RemoteRequest::Identify {
@@ -974,4 +977,124 @@ async fn first_submission_after_an_idle_close_reconnects_once_for_concurrent_req
     ids.sort();
     assert_eq!(ids, [1, 2, 3]);
     server.abort();
+}
+#[tokio::test]
+#[ignore = "requires a local iroh relay at FARCASTER_TEST_RELAY_URL"]
+async fn configured_relay_keeps_device_authorization_in_both_directions() {
+    let url = parse_relay_url(&std::env::var("FARCASTER_TEST_RELAY_URL").unwrap())
+        .unwrap()
+        .unwrap();
+    let first = DeviceKey::generate();
+    let second = DeviceKey::generate();
+    let first_id = first.public();
+    let second_id = second.public();
+    let a = RelaySession::bind(first, url.clone(), true).await.unwrap();
+    let b = RelaySession::bind(second, url.clone(), true).await.unwrap();
+    let other = RelaySession::bind(DeviceKey::generate(), url, false)
+        .await
+        .unwrap();
+    for session in [&a, &b, &other] {
+        assert!(session.transport.endpoint.bound_sockets().is_empty());
+        timeout(Duration::from_secs(8), session.transport.endpoint.online())
+            .await
+            .unwrap();
+    }
+
+    let serve_a = tokio::spawn({
+        let a = a.clone();
+        async move {
+            a.serve(
+                move |device| device == second_id,
+                move |device, request| async move {
+                    assert_eq!(device, second_id);
+                    assert!(matches!(request, Request::Projects));
+                    Response::Rejected("from first".into())
+                },
+            )
+            .await
+        }
+    });
+    let serve_b = tokio::spawn({
+        let b = b.clone();
+        async move {
+            b.serve(
+                move |device| device == first_id,
+                move |device, request| async move {
+                    assert_eq!(device, first_id);
+                    assert!(matches!(request, Request::Projects));
+                    Response::Rejected("from second".into())
+                },
+            )
+            .await
+        }
+    });
+    let a_to_b = with_relay_fallback(async { Err(Error::Connection) }, async {
+        a.connect(second_id).await.map(Some)
+    })
+    .await
+    .unwrap();
+    let b_to_a = b.connect(first_id).await.unwrap();
+    for (client, expected) in [(a_to_b, "from second"), (b_to_a, "from first")] {
+        let connection = client.connection.lock().await.clone().unwrap();
+        assert!(connection.paths().iter().any(|path| !path.is_ip()));
+        assert!(matches!(
+            client.request(RemoteRequest::Projects).await.unwrap(),
+            RemoteResponse::Rejected(reason) if reason == expected
+        ));
+    }
+    assert!(matches!(
+        other.connect(first_id).await,
+        Err(Error::Connection)
+    ));
+    assert!(matches!(
+        other.connect(DeviceKey::generate().public()).await,
+        Err(Error::Connection)
+    ));
+    serve_a.abort();
+    serve_b.abort();
+    let _ = serve_a.await;
+    let _ = serve_b.await;
+    // Dropping the relay owner closes the endpoint even if a caller holds an iroh handle.
+    let held_endpoint = a.transport.endpoint.clone();
+    drop(a);
+    timeout(Duration::from_secs(8), async {
+        while !held_endpoint.is_closed() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::join!(b.close(), other.close());
+}
+
+#[test]
+fn relay_url_parses_without_changing_lan_defaults() {
+    assert!(parse_relay_url("  ").unwrap().is_none());
+    assert_eq!(
+        parse_relay_url(" https://relay.example.com ")
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        "https://relay.example.com/",
+    );
+    assert_eq!(
+        parse_relay_url("https://relay.example.com/prefix")
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        "https://relay.example.com/prefix/",
+    );
+    for invalid in [
+        "relay.example.com",
+        "file:///tmp/relay",
+        "http://relay.example.com",
+        "https://name:password@relay.example.com/prefix",
+        "https://relay.example.com/prefix?token=example",
+        "https://relay.example.com/prefix#fragment",
+    ] {
+        assert!(matches!(
+            parse_relay_url(invalid),
+            Err(Error::InvalidRelayUrl)
+        ));
+    }
 }

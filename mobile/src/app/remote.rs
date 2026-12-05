@@ -322,8 +322,10 @@ impl SessionScreen {
                 screen.remote.connecting = false;
                 match result {
                     Ok(client) => {
-                        if let PairingStatus::Paired(saved) = &mut screen.pairing {
-                            saved.add_address(*client.address().ip());
+                        if let PairingStatus::Paired(saved) = &mut screen.pairing
+                            && let Some(address) = client.lan_address()
+                        {
+                            saved.add_address(*address.ip());
                             screen.save();
                         }
                         screen.remote.client = Some(Arc::new(client));
@@ -608,8 +610,10 @@ impl SessionScreen {
         if !self.remote.connected() {
             self.remote.connect = None;
             self.remote.connecting = false;
-            if let PairingStatus::Paired(peer) = &mut self.pairing {
-                peer.add_address(*client.address().ip());
+            if let PairingStatus::Paired(peer) = &mut self.pairing
+                && let Some(address) = client.lan_address()
+            {
+                peer.add_address(*address.ip());
             }
             self.remote.client = Some(client);
             self.identify(cx);

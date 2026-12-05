@@ -163,7 +163,7 @@ pub(in crate::app) async fn request_machine(
         | (false, RemoteResponse::ProjectGitStatus(_)) => {}
         _ => return Err(Error::Protocol),
     }
-    let address = *client.address().ip();
+    let address = *client.lan_address().ok_or(Error::Protocol)?.ip();
     edit_machine(|| remember_address(&base, id, address))?;
     Ok((address, response))
 }

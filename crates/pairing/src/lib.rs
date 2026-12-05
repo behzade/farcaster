@@ -23,6 +23,9 @@ use iroh::{
 
 pub use identity::load_or_create_identity;
 pub use invite::Invite;
+pub use iroh::RelayUrl;
+#[cfg(target_os = "android")]
+pub use iroh::dns::install_android_jni_context;
 pub use iroh::{EndpointId as DeviceId, SecretKey as DeviceKey};
 pub use join::PendingConfirmation;
 pub use offer::{PairingEndpoint, PendingApproval};
@@ -58,6 +61,8 @@ pub enum Error {
     Timeout,
     #[error("The pairing connection closed")]
     Connection,
+    #[error("Enter an HTTPS relay URL without credentials, a query, or a fragment")]
+    InvalidRelayUrl,
     #[error("The peer sent an invalid pairing message")]
     Protocol,
     #[error("Pairing could not access local state: {0}")]
@@ -117,6 +122,15 @@ async fn bind_endpoint(
     address: SocketAddrV4,
     alpn: Option<&[u8]>,
 ) -> Result<Endpoint, Error> {
+    bind_session_endpoint(identity, Some(address), alpn, None).await
+}
+
+async fn bind_session_endpoint(
+    identity: DeviceKey,
+    address: Option<SocketAddrV4>,
+    alpn: Option<&[u8]>,
+    relay: Option<RelayUrl>,
+) -> Result<Endpoint, Error> {
     let alpns = alpn.into_iter().map(<[u8]>::to_vec).collect();
     let transport = QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(u32::from(alpn.is_some()).into())
@@ -124,13 +138,23 @@ async fn bind_endpoint(
         .datagram_receive_buffer_size(None)
         .keep_alive_interval(Duration::from_secs(10))
         .build();
-    Endpoint::builder(presets::Minimal)
+    let mut net_report = NetReportConfig::minimal();
+    net_report.https_probes = relay.is_some();
+    let builder = Endpoint::builder(presets::Minimal)
+        .relay_mode(relay.map_or(iroh::RelayMode::Disabled, |url| {
+            iroh::RelayMode::custom([url])
+        }))
         .portmapper_config(PortmapperConfig::Disabled)
-        .net_report_config(NetReportConfig::minimal())
+        .net_report_config(net_report)
         .max_tls_tickets(0)
-        .clear_ip_transports()
-        .bind_addr(address)
-        .map_err(|err| Error::Bind(err.to_string()))?
+        .clear_ip_transports();
+    let builder = match address {
+        Some(address) => builder
+            .bind_addr(address)
+            .map_err(|err| Error::Bind(err.to_string()))?,
+        None => builder,
+    };
+    builder
         .secret_key(identity)
         .alpns(alpns)
         .transport_config(transport)
