@@ -439,7 +439,12 @@ internal fun ColumnScope.ProjectDraftSession(
                     load = { model.call { projectVoiceSaved(draftMachine, draftProject) } },
                     discard = { model.call { discardProjectVoice(draftMachine, draftProject) } },
                     finish = {
-                        val dictated = model.call { dictateProject(machine.id, draftMachine, draftProject) }
+                        val dictated = try {
+                            model.call { dictateProject(machine.id, draftMachine, draftProject) }
+                        } catch (_: MobileException.DesktopUnavailable) {
+                            problem = "Recording saved. Reconnect to the desktop to transcribe it."
+                            return@RecordingButton
+                        }
                         val selection = text.selection
                         val next = text.text.toString().replaceRange(selection.min, selection.max, dictated)
                         val cursor = (selection.min + dictated.length).toUInt()

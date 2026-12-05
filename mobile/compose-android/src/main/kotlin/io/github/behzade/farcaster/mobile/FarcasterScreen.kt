@@ -118,6 +118,16 @@ internal fun Farcaster(model: ChatModel) {
         }
     }
 
+    LaunchedEffect(model) {
+        model.promotedChats.collect { (previous, next) ->
+            val current = selected
+            if (current?.machine?.id == previous.machine && current.session == previous.id) {
+                select(current.machine, next.id, next)
+            }
+            refresh++
+        }
+    }
+
     LaunchedEffect(model, machineId) {
         if (machineId != null && model.catalogs[machineId].online == null && !model.catalogs[machineId].loading) {
             model.catalogs.refresh(machineId, "")

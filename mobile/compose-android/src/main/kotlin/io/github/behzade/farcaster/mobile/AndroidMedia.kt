@@ -40,7 +40,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.behzade.farcaster.mobile.core.Chat
-import io.github.behzade.farcaster.mobile.core.SendResult
 import io.github.behzade.farcaster.mobile.core.VoicePart
 import kotlinx.coroutines.*
 import java.io.ByteArrayOutputStream
@@ -175,14 +174,15 @@ internal fun VoiceButton(
         finishingLabel = "Send voice message",
         retryLabel = "Retry voice message",
         finish = {
-            when (val result = model.call { sendVoice(chat.machine, chat.id) }) {
-                SendResult.Submitted -> Unit
-                is SendResult.Started -> started(result.chat)
-                is SendResult.Unconfirmed -> problem(result.reason)
-                is SendResult.Rejected -> problem(result.reason)
-            }
             val editor = model.editor(chat)
+            val waiting = model.call { stageVoice(chat.machine, chat.id) }
             editor.pending = model.call { pendingMessages(chat.machine, chat.id) }
+            if (waiting) {
+                editor.savingError = null
+                model.wakeOutbox()
+            } else {
+                editor.pending.firstOrNull()?.let { model.submit(chat, running, retry = it, started) }
+            }
         },
         onBusy = onBusy,
     )

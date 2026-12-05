@@ -27,17 +27,22 @@ import io.github.behzade.farcaster.mobile.core.ProjectTab
 import io.github.behzade.farcaster.mobile.core.MobileException
 import io.github.behzade.farcaster.mobile.core.PendingMessage
 import io.github.behzade.farcaster.mobile.core.SendResult
+import io.github.behzade.farcaster.mobile.core.WaitingMessage
 import io.github.behzade.farcaster.mobile.core.openClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class FarcasterActivity : ComponentActivity() {
     private lateinit var model: ChatModel
@@ -101,6 +106,8 @@ private class ProjectDraftWriter {
 }
 
 internal class ChatModel(application: Application) : AndroidViewModel(application) {
+    private val outboxWake = Channel<Unit>(Channel.CONFLATED)
+    val promotedChats = MutableSharedFlow<Pair<ChatKey, Chat>>()
     private val native = lazy {
         runCatching { openClient(application.filesDir.absolutePath) }
     }
@@ -109,6 +116,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
             application.getSystemService(ConnectivityManager::class.java),
             native.value.getOrThrow(),
             viewModelScope,
+            ::wakeOutbox,
         )
     }
     private val editors = mutableMapOf<ChatKey, Editor>()
@@ -119,6 +127,47 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     }
 
     val catalogs = SessionCatalogs(this, viewModelScope)
+
+    init {
+        viewModelScope.launch {
+            while (true) {
+                var waiting = false
+                handling({ android.util.Log.w("Farcaster", "Could not read the message outbox.") }) {
+                    val messages = call { waitingMessages() }
+                    waiting = messages.isNotEmpty()
+                    coroutineScope {
+                        for (machineMessages in messages.groupBy { it.machine }.values) launch {
+                            for (message in machineMessages) {
+                                val key = ChatKey(message.machine, message.session)
+                                var unreachable = false
+                                handling({ editors[key]?.savingError = it }) {
+                                    when (val result = call { resumeWaitingMessage(message) }) {
+                                        SendResult.WaitingForConnection -> unreachable = true
+                                        SendResult.Submitted -> editors[key]?.let { it.receipts++ }
+                                        is SendResult.Started -> promotedChats.emit(key to result.chat)
+                                        is SendResult.Rejected -> editors[key]?.savingError = result.reason
+                                        is SendResult.Unconfirmed -> editors[key]?.savingError = result.reason
+                                        null -> Unit
+                                    }
+                                    val editor = editors[key]
+                                    if (!unreachable && editor != null && !editor.sending) {
+                                        editor.pending = call { pendingMessages(key.machine, key.id) }
+                                    }
+                                }
+                                if (unreachable) break
+                            }
+                        }
+                    }
+                }
+                if (waiting) withTimeoutOrNull(15_000) { outboxWake.receive() }
+                else outboxWake.receive()
+            }
+        }
+    }
+
+    fun wakeOutbox() {
+        outboxWake.trySend(Unit)
+    }
 
     suspend fun <T> call(action: suspend MobileClient.() -> T): T = withContext(Dispatchers.IO) {
         val client = native.value.getOrThrow()
@@ -343,6 +392,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
                         }
                         is SendResult.Rejected -> editor.savingError = result.reason
                         is SendResult.Unconfirmed -> editor.savingError = result.reason
+                        SendResult.WaitingForConnection -> wakeOutbox()
                     }
                 }
             } finally {
@@ -415,13 +465,15 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
                 var delivered = false
                 try {
                     handling({ editor.savingError = it }) {
-                        when (val result = call { deliverMessage(key.machine, key.id, submission) }) {
+                        when (val result = call { resumeWaitingMessage(WaitingMessage(key.machine, key.id, submission)) }) {
                             SendResult.Submitted, is SendResult.Started -> {
                                 delivered = true
                                 editor.receipts++
                             }
                             is SendResult.Rejected -> editor.savingError = result.reason
                             is SendResult.Unconfirmed -> editor.savingError = result.reason
+                            SendResult.WaitingForConnection -> wakeOutbox()
+                            null -> Unit
                         }
                     }
                 } finally {
@@ -471,6 +523,8 @@ internal suspend fun handling(onError: (String) -> Unit, work: suspend () -> Uni
         throw cancelled
     } catch (error: MobileException.Failed) {
         onError(error.reason)
+    } catch (error: MobileException.DesktopUnavailable) {
+        onError("The paired desktop is unavailable.")
     } catch (error: Exception) {
         onError(error.message ?: "Farcaster could not finish that action.")
     }

@@ -285,8 +285,13 @@ internal fun ColumnScope.Conversation(
                                         tool = null, submissionId = null))
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Message delivery is unconfirmed.", Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodySmall, color = colors.error)
+                                    Text(
+                                        if (message.waitingForConnection) "Saved · Waiting for desktop"
+                                        else "Message delivery is unconfirmed.",
+                                        Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (message.waitingForConnection) colors.muted else colors.error,
+                                    )
                                     val ready = editor.loaded && !editor.sending && !editor.attachmentBusy && editor.queued.isEmpty()
                                     TextButton(
                                         onClick = { model.submit(key, running, retry = message, started) },
@@ -361,7 +366,10 @@ internal fun ColumnScope.Conversation(
         AlertDialog(
             onDismissRequest = { discard = null },
             title = { Text("Dismiss pending message?") },
-            text = { Text("Check the transcript first. The desktop may already have received this message.") },
+            text = {
+                Text(if (message.waitingForConnection) "Remove this message from the send queue?"
+                    else "Check the transcript first. The desktop may already have received this message.")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     discard = null
@@ -468,9 +476,11 @@ private fun Composer(
                 running, onError, started,
             ) { voiceBusy = it }
             val populated = editor.text.text.isNotBlank() || editor.attachment != null
-            val canSend = enabled && !connecting && !disconnected && (key.id > 0 || editor.pending.isEmpty()) && !updating &&
+            val canSend = enabled && (key.id > 0 || editor.pending.isEmpty()) && !updating &&
                 !voiceBusy && !editor.attachmentBusy
-            val action = if (editor.loaded) primaryAction(populated, !connecting && !disconnected, running) else MobileAction.NONE
+            val connected = !connecting && !disconnected
+            val action = if (editor.loaded) primaryAction(populated, populated || connected, connected && running)
+                else MobileAction.NONE
             if (action == MobileAction.STOP && controls?.canStop != false && !voiceBusy) {
                 IconButton(onClick = {
                     scope.launch { handling(onError) { model.call { stop(key.machine, key.id) } } }

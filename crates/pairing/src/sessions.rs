@@ -1064,6 +1064,15 @@ impl Client {
     }
 
     pub async fn request(&self, request: RemoteRequest) -> Result<RemoteResponse, Error> {
+        self.request_tracked(request, &AtomicBool::new(false)).await
+    }
+
+    /// Marks the point after which the desktop might receive request bytes.
+    pub async fn request_tracked(
+        &self,
+        request: RemoteRequest,
+        started: &AtomicBool,
+    ) -> Result<RemoteResponse, Error> {
         if self.retired.load(Ordering::Acquire) {
             return Err(Error::Connection);
         }
@@ -1084,6 +1093,7 @@ impl Client {
             if self.retired.load(Ordering::Acquire) {
                 return Err(Error::Connection);
             }
+            started.store(true, Ordering::Release);
             send.write_all(&bytes)
                 .await
                 .map_err(|_| Error::Connection)?;

@@ -34,8 +34,20 @@ pub async fn transcribe_recording<F: Future<Output = Result<Response, String>>>(
     id: VoiceId,
     path: &Path,
     bytes: u64,
-    mut request: impl FnMut(Request) -> F,
+    request: impl FnMut(Request) -> F,
 ) -> Result<String, String> {
+    transcribe_recording_with(id, path, bytes, request).await
+}
+
+pub(crate) async fn transcribe_recording_with<
+    E: From<String>,
+    F: Future<Output = Result<Response, E>>,
+>(
+    id: VoiceId,
+    path: &Path,
+    bytes: u64,
+    mut request: impl FnMut(Request) -> F,
+) -> Result<String, E> {
     let bytes = if bytes == 0 && path.is_file() {
         std::fs::metadata(path)
             .map_err(|e| e.to_string())?
@@ -60,7 +72,7 @@ pub async fn transcribe_recording<F: Future<Output = Result<Response, String>>>(
         if legacy || matches!(response, Response::VoicePartMissing) {
             let audio = read_part(path, index).map_err(|e| e.to_string())?;
             if audio.len() as u64 != (bytes - index * part_size).min(part_size) {
-                return Err("A saved voice part is incomplete.".into());
+                return Err("A saved voice part is incomplete.".to_owned().into());
             }
             if legacy {
                 response = request(Request::dictation(&audio).map_err(|e| e.to_string())?).await?;
@@ -69,8 +81,12 @@ pub async fn transcribe_recording<F: Future<Output = Result<Response, String>>>(
                     .await?
                 {
                     Response::VoicePartSaved => response = request(query()).await?,
-                    Response::Rejected(e) => return Err(e),
-                    _ => return Err("The desktop could not save this voice part.".into()),
+                    Response::Rejected(e) => return Err(e.into()),
+                    _ => {
+                        return Err("The desktop could not save this voice part."
+                            .to_owned()
+                            .into());
+                    }
                 }
             }
         }
@@ -84,12 +100,16 @@ pub async fn transcribe_recording<F: Future<Output = Result<Response, String>>>(
                     transcript.push_str(words);
                 }
             }
-            Response::Rejected(reason) => return Err(reason),
-            _ => return Err("The desktop could not transcribe this voice message.".into()),
+            Response::Rejected(reason) => return Err(reason.into()),
+            _ => {
+                return Err("The desktop could not transcribe this voice message."
+                    .to_owned()
+                    .into());
+            }
         }
     }
     if transcript.is_empty() {
-        Err("No speech detected in this recording.".into())
+        Err("No speech detected in this recording.".to_owned().into())
     } else {
         Ok(transcript)
     }

@@ -20,6 +20,7 @@ internal class AndroidLanNetwork(
     private val manager: ConnectivityManager,
     private val client: MobileClient,
     scope: CoroutineScope,
+    private val networkChanged: () -> Unit,
 ) : AutoCloseable {
     private var active = manager.activeNetwork
     private val snapshots = MutableStateFlow(
@@ -59,6 +60,7 @@ internal class AndroidLanNetwork(
             if (current.generation != applied) {
                 client.setLanNetwork(current)
                 applied = current.generation
+                networkChanged()
             }
         }
     }

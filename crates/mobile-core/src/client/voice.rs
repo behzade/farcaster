@@ -154,11 +154,7 @@ impl MobileClient {
         self.transcribe(client, id, &path, length).await
     }
 
-    pub async fn send_voice(
-        &self,
-        machine: String,
-        session: i64,
-    ) -> Result<SendResult, MobileError> {
+    pub async fn stage_voice(&self, machine: String, session: i64) -> Result<bool, MobileError> {
         let owner = self.machine_id(&machine)?;
         let _guard = self.send_gate(owner, session)?.lock_owned().await;
         let folder = self.voice_directory(&machine, session)?;
@@ -169,7 +165,7 @@ impl MobileClient {
         } else {
             None
         };
-        let mut saved = current
+        let saved = current
             .or_else(|| {
                 legacy.as_ref().map(|recording| SavedVoice {
                     id: recording.id,
@@ -179,71 +175,35 @@ impl MobileClient {
             })
             .ok_or_else(|| MobileError::message("No voice recording is saved."))?;
         let pending_path = self.pending_path(owner, session);
-        if let Some((path, pending)) = self.pending_send(owner, session)? {
+        if let Some((_, pending)) = self.pending_send(owner, session)? {
             if pending.voice && pending.id == saved.id {
-                let client = self.connected(&machine).await?;
-                return self
-                    .deliver(client, &machine, session, &path, pending, true)
-                    .await;
+                return Ok(pending.waiting_for_connection);
             }
             return Err(MobileError::message(
                 "Resolve the previous send before sending this recording.",
             ));
         }
-        let client = self.connected(&machine).await?;
-        if saved.transcript.is_none() {
-            let (audio, bytes) = if let Some(recording) = &legacy {
-                let audio = crate::recordings::recording_path(
-                    &self.directory.join("replay.json"),
-                    recording.id,
-                    recording.parted,
-                );
-                let bytes = if recording.parted && recording.audio_bytes == 0 {
-                    crate::recordings::finish_parts(&audio)?
-                } else {
-                    recording.audio_bytes
-                };
-                (audio, bytes)
-            } else {
-                (folder.clone(), prepare_parts(&folder)?)
-            };
-            saved.transcript = Some(
-                self.transcribe(client.clone(), saved.id, &audio, bytes)
-                    .await?,
-            );
-            if legacy.is_none() {
-                drafts::write(&path, &saved)?;
-            }
-        }
-        let transcript = saved.transcript.unwrap_or_default();
-        let (text, attachment) = if transcript.len() > sessions::MAX_PROMPT_BYTES {
-            let upload = sessions::FileUpload::new("Voice transcript.txt", transcript.as_bytes())
-                .map(Upload::File)
-                .ok_or_else(|| MobileError::message("Voice transcript exceeds 4 MB."))?;
-            (String::new(), Some(upload))
-        } else {
-            (transcript, None)
-        };
-        let pending = PendingSend {
+        let mut pending = PendingSend {
             id: saved.id,
-            text,
+            text: String::new(),
             steer: saved.steer,
-            attachment,
+            attachment: None,
             voice: true,
             voice_source: Some(session),
             detached_draft: false,
+            waiting_for_connection: legacy.as_ref().is_none_or(|recording| {
+                !matches!(
+                    recording.delivery,
+                    LegacyDelivery::Sending | LegacyDelivery::Unknown
+                )
+            }),
         };
+        if let Some(transcript) = saved.transcript {
+            set_transcript(&mut pending, transcript)?;
+        }
         fs::create_dir_all(pending_path.parent().ok_or_else(state_error)?)?;
         drafts::write(&pending_path, &pending)?;
-        self.deliver(
-            client,
-            &machine,
-            session,
-            &pending_path,
-            pending,
-            legacy.is_some(),
-        )
-        .await
+        Ok(pending.waiting_for_connection)
     }
 }
 
@@ -301,6 +261,42 @@ impl MobileClient {
         Ok(())
     }
 
+    pub(super) async fn transcribe_pending_voice(
+        &self,
+        client: Arc<Client>,
+        machine: &str,
+        session: i64,
+        pending: &mut PendingSend,
+    ) -> Result<(), MobileError> {
+        let session = pending.voice_source.unwrap_or(session);
+        let folder = self.voice_directory(machine, session)?;
+        let (path, length) = if read_json::<SavedVoice>(&folder.join("recording.json"))?
+            .is_some_and(|capture| capture.id == pending.id)
+        {
+            let length = prepare_parts(&folder)?;
+            (folder, length)
+        } else {
+            let owner = self.machine_id(machine)?;
+            let capture = self
+                .legacy_voice(owner, session, &folder)?
+                .filter(|capture| capture.id == pending.id)
+                .ok_or_else(|| MobileError::message("No voice recording is saved."))?;
+            let path = crate::recordings::recording_path(
+                &self.directory.join("replay.json"),
+                capture.id,
+                capture.parted,
+            );
+            let length = if capture.parted && capture.audio_bytes == 0 {
+                crate::recordings::finish_parts(&path)?
+            } else {
+                capture.audio_bytes
+            };
+            (path, length)
+        };
+        let transcript = self.transcribe(client, pending.id, &path, length).await?;
+        set_transcript(pending, transcript)
+    }
+
     async fn transcribe(
         &self,
         client: Arc<Client>,
@@ -308,16 +304,11 @@ impl MobileClient {
         path: &Path,
         length: u64,
     ) -> Result<String, MobileError> {
-        crate::recordings::transcribe_recording(id, path, length, |request| {
+        crate::recordings::transcribe_recording_with(id, path, length, |request| {
             let client = client.clone();
-            async move {
-                self.rpc(client, request)
-                    .await
-                    .map_err(|error| error.to_string())
-            }
+            async move { self.rpc(client, request).await.map_err(MobileError::from) }
         })
         .await
-        .map_err(MobileError::message)
     }
 
     fn legacy_project_audio(
@@ -374,6 +365,18 @@ impl MobileClient {
             .join(self.machine_id(machine)?.to_string())
             .join(session.to_string()))
     }
+}
+
+fn set_transcript(pending: &mut PendingSend, transcript: String) -> Result<(), MobileError> {
+    if transcript.len() > sessions::MAX_PROMPT_BYTES {
+        pending.attachment = Some(Upload::File(
+            sessions::FileUpload::new("Voice transcript.txt", transcript.as_bytes())
+                .ok_or_else(|| MobileError::message("Voice transcript exceeds 4 MB."))?,
+        ));
+    } else {
+        pending.text = transcript;
+    }
+    Ok(())
 }
 
 fn begin(path: &Path, steer: bool) -> Result<VoiceCapture, MobileError> {

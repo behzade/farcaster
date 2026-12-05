@@ -135,6 +135,7 @@ pub(super) fn import_pending(
                     voice: false,
                     voice_source: None,
                     detached_draft: false,
+                    waiting_for_connection: false,
                 },
             )?;
         }
@@ -1219,6 +1220,7 @@ impl MobileClient {
                     voice: false,
                     voice_source: None,
                     detached_draft: false,
+                    waiting_for_connection: true,
                 };
                 fs::create_dir_all(pending_path.parent().ok_or_else(state_error)?)?;
                 drafts::write(&pending_path, &pending)?;

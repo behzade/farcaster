@@ -723,6 +723,7 @@ fn transcript_confirms_only_the_matching_send_and_keeps_a_new_draft() {
         voice: false,
         voice_source: None,
         detached_draft: false,
+        waiting_for_connection: false,
     };
     drafts::write(&path, &original).unwrap();
     let replacement = Draft {
@@ -781,6 +782,15 @@ fn identical_staged_messages_reconcile_and_dismiss_by_id() {
     drop(client);
 
     let client = open();
+    assert_eq!(
+        client
+            .waiting_messages()
+            .unwrap()
+            .into_iter()
+            .map(|message| message.key)
+            .collect::<Vec<_>>(),
+        [first.as_str(), second.as_str()],
+    );
     let messages = client.pending_messages(machine.clone(), 9).unwrap();
     assert_eq!(
         messages
@@ -1113,7 +1123,7 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
         )
         .unwrap();
         let client = MobileClient::open(directory.path().display().to_string()).unwrap();
-        let link = Arc::new(Client::connect_direct(phone, &peer).await.unwrap());
+        let link = Arc::new(Client::connect_direct(phone.clone(), &peer).await.unwrap());
         client.clients.lock().await.insert(owner, link);
         let machine = owner.to_string();
         let capture = client.begin_voice(machine.clone(), -9, false).unwrap();
@@ -1132,10 +1142,31 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
                 .unwrap(),
             VoicePart::Uploaded
         ));
+        client
+            .set_lan_network(LanNetwork {
+                generation: 1,
+                routes: vec![],
+            })
+            .await;
+        assert!(client.stage_voice(machine.clone(), -9).await.unwrap());
+        let pending = client.waiting_messages().unwrap().pop().unwrap();
+        let submission = pending.key.clone();
         assert!(matches!(
-            client.send_voice(machine.clone(), -9).await.unwrap(),
-            SendResult::Unconfirmed { .. }
+            client.resume_waiting_message(pending).await.unwrap(),
+            Some(SendResult::WaitingForConnection)
         ));
+        drop(client);
+
+        let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+        let pending = client.waiting_messages().unwrap().pop().unwrap();
+        assert_eq!(pending.key, submission);
+        let link = Arc::new(Client::connect_direct(phone, &peer).await.unwrap());
+        client.clients.lock().await.insert(owner, link);
+        assert!(matches!(
+            client.resume_waiting_message(pending).await.unwrap(),
+            Some(SendResult::Unconfirmed { .. })
+        ));
+        assert!(client.waiting_messages().unwrap().is_empty());
         assert!(Path::new(&capture.path).is_file());
         assert_eq!(
             client

@@ -4,10 +4,13 @@ pub use features::*;
 pub use voice::*;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use farcaster_conversation::{
@@ -36,6 +39,8 @@ use crate::{
 pub enum MobileError {
     #[error("{reason}")]
     Failed { reason: String },
+    #[error("The paired desktop is unavailable.")]
+    DesktopUnavailable,
 }
 
 impl MobileError {
@@ -56,7 +61,27 @@ impl MobileError {
 
 impl From<Error> for MobileError {
     fn from(error: Error) -> Self {
-        Self::message(error.to_string())
+        match error {
+            Error::Connection | Error::Timeout => Self::DesktopUnavailable,
+            Error::Io(ref error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NetworkDown
+                        | io::ErrorKind::NetworkUnreachable
+                        | io::ErrorKind::HostUnreachable
+                        | io::ErrorKind::NotConnected
+                ) =>
+            {
+                Self::DesktopUnavailable
+            }
+            _ => Self::message(error.to_string()),
+        }
+    }
+}
+
+impl From<String> for MobileError {
+    fn from(reason: String) -> Self {
+        Self::message(reason)
     }
 }
 
@@ -358,12 +383,15 @@ struct PendingSend {
     voice_source: Option<i64>,
     #[serde(default)]
     detached_draft: bool,
+    #[serde(default)]
+    waiting_for_connection: bool,
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
 pub enum SendResult {
     Submitted,
     Started { chat: Chat },
+    WaitingForConnection,
     Rejected { reason: String },
     Unconfirmed { reason: String },
 }
@@ -379,6 +407,14 @@ pub struct PendingMessage {
     pub key: String,
     pub text: String,
     pub attachment: Option<String>,
+    pub waiting_for_connection: bool,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct WaitingMessage {
+    pub machine: String,
+    pub session: i64,
+    pub key: String,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -1019,12 +1055,11 @@ impl MobileClient {
             voice: false,
             voice_source: None,
             detached_draft: false,
+            waiting_for_connection: true,
         };
-        let client = self.connected(&machine).await?;
         fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
         drafts::write(&path, &pending)?;
-        self.deliver(client, &machine, session, &path, pending, false)
-            .await
+        self.deliver(&machine, session, &path, pending, false).await
     }
 
     pub fn stage_message(
@@ -1058,6 +1093,7 @@ impl MobileClient {
                 voice: false,
                 voice_source: None,
                 detached_draft: true,
+                waiting_for_connection: true,
             };
             fs::create_dir_all(&folder)?;
             drafts::write(&path, &pending)?;
@@ -1085,9 +1121,81 @@ impl MobileClient {
         let Some((path, pending)) = self.pending_by_key(owner, session, &key)? else {
             return Ok(SendResult::Submitted);
         };
-        let client = self.connected(&machine).await?;
-        self.deliver(client, &machine, session, &path, pending, true)
+        self.deliver(&machine, session, &path, pending, true).await
+    }
+
+    pub fn waiting_messages(&self) -> Result<Vec<WaitingMessage>, MobileError> {
+        // Staging publishes the outbox entry and clears the draft under the store lock.
+        // Don't read an entry that staging can still roll back.
+        let store = self.store()?;
+        let mut waiting = Vec::new();
+        for peer in &store.peers {
+            let Some(owner) = peer.device_id() else {
+                continue;
+            };
+            let root = self
+                .directory
+                .join("compose-outbox")
+                .join(owner.to_string());
+            let entries = match fs::read_dir(root) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let mut sessions = BTreeSet::new();
+            for entry in entries {
+                let entry = entry?;
+                let path = entry.path();
+                if let Some(session) = path
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| name.parse::<i64>().ok())
+                {
+                    sessions.insert(session);
+                }
+            }
+            for session in sessions {
+                for path in self.pending_paths(owner, session)? {
+                    if let Some(send) = read_json::<PendingSend>(&path)?
+                        && send.waiting_for_connection
+                    {
+                        waiting.push(WaitingMessage {
+                            machine: peer.peer_id.clone(),
+                            session,
+                            key: sessions::submission_key(send.id),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(waiting)
+    }
+
+    pub async fn resume_waiting_message(
+        &self,
+        message: WaitingMessage,
+    ) -> Result<Option<SendResult>, MobileError> {
+        let machine = message.machine;
+        let session = message.session;
+        let owner = self.machine_id(&machine)?;
+        let _guard = self.send_gate(owner, session)?.lock_owned().await;
+        let Some((path, pending)) = self.pending_by_key(owner, session, &message.key)? else {
+            return Ok(None);
+        };
+        if !pending.waiting_for_connection {
+            return Ok(None);
+        }
+        for earlier in self.pending_paths(owner, session)? {
+            if earlier == path {
+                break;
+            }
+            if read_json::<PendingSend>(&earlier)?.is_some_and(|send| send.waiting_for_connection) {
+                return Ok(Some(SendResult::WaitingForConnection));
+            }
+        }
+        self.deliver(&machine, session, &path, pending, true)
             .await
+            .map(Some)
     }
 
     pub async fn deliver_staged(
@@ -1095,7 +1203,17 @@ impl MobileClient {
         machine: String,
         session: i64,
     ) -> Result<SendResult, MobileError> {
-        self.deliver_pending(machine, session, false).await
+        let owner = self.machine_id(&machine)?;
+        let _guard = self.send_gate(owner, session)?.lock_owned().await;
+        let Some((path, pending)) = self.pending_send(owner, session)? else {
+            return Ok(SendResult::Submitted);
+        };
+        if !pending.waiting_for_connection {
+            return Ok(SendResult::Unconfirmed {
+                reason: "Message delivery is unconfirmed.".into(),
+            });
+        }
+        self.deliver(&machine, session, &path, pending, false).await
     }
 
     pub async fn stop(&self, machine: String, session: i64) -> Result<(), MobileError> {
@@ -1184,21 +1302,6 @@ impl MobileClient {
         html
     }
 
-    async fn deliver_pending(
-        &self,
-        machine: String,
-        session: i64,
-        retry: bool,
-    ) -> Result<SendResult, MobileError> {
-        let owner = self.machine_id(&machine)?;
-        let _guard = self.send_gate(owner, session)?.lock_owned().await;
-        let (path, pending) = self
-            .pending_send(owner, session)?
-            .ok_or_else(|| MobileError::message("There is no send to retry."))?;
-        let client = self.connected(&machine).await?;
-        self.deliver(client, &machine, session, &path, pending, retry)
-            .await
-    }
     fn store(&self) -> Result<std::sync::MutexGuard<'_, Store>, MobileError> {
         self.store.lock().map_err(|_| state_error())
     }
@@ -1482,6 +1585,7 @@ impl MobileClient {
             if let Some(send) = read_json::<PendingSend>(&path)? {
                 messages.push(PendingMessage {
                     key: sessions::submission_key(send.id),
+                    waiting_for_connection: send.waiting_for_connection,
                     attachment: send.attachment.as_ref().map(features::upload_label),
                     text: if send.voice && send.text.is_empty() {
                         "Voice message".into()
@@ -1515,13 +1619,50 @@ impl MobileClient {
 
     async fn deliver(
         &self,
-        client: Arc<Client>,
         machine: &str,
         local: i64,
         path: &Path,
-        pending: PendingSend,
+        mut pending: PendingSend,
         retry: bool,
     ) -> Result<SendResult, MobileError> {
+        let may_resume = pending.waiting_for_connection;
+        let client = match self.connected(machine).await {
+            Ok(client) => client,
+            Err(MobileError::DesktopUnavailable) if may_resume => {
+                return Ok(SendResult::WaitingForConnection);
+            }
+            Err(error) if may_resume => {
+                pending.waiting_for_connection = false;
+                drafts::write(path, &pending)?;
+                return Ok(SendResult::Unconfirmed {
+                    reason: error.to_string(),
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        if pending.voice && pending.text.is_empty() && pending.attachment.is_none() {
+            match self
+                .transcribe_pending_voice(client.clone(), machine, local, &mut pending)
+                .await
+            {
+                Ok(()) => {}
+                Err(MobileError::DesktopUnavailable) if may_resume => {
+                    return Ok(SendResult::WaitingForConnection);
+                }
+                Err(error) => {
+                    pending.waiting_for_connection = false;
+                    drafts::write(path, &pending)?;
+                    return Ok(SendResult::Unconfirmed {
+                        reason: error.to_string(),
+                    });
+                }
+            }
+        }
+        if may_resume || pending.voice {
+            // After a restart, automatically resume only work that could not have reached the desktop.
+            pending.waiting_for_connection = false;
+            drafts::write(path, &pending)?;
+        }
         let session = MachineSessionId::new(client.machine(), local);
         let id = pending.id;
         let text = &pending.text;
@@ -1564,7 +1705,21 @@ impl MobileClient {
                 text: text.clone(),
             },
         };
-        let (result, promoted) = match self.rpc(client.clone(), request).await {
+        let started = Arc::new(AtomicBool::new(false));
+        let response = farcaster_pairing::run({
+            let (client, started) = (client.clone(), started.clone());
+            async move { client.request_tracked(request, &started).await }
+        })
+        .await;
+        if matches!(response, Err(Error::Connection | Error::Timeout)) {
+            self.forget_connection(&client).await;
+            if may_resume && !started.load(Ordering::Acquire) {
+                pending.waiting_for_connection = true;
+                drafts::write(path, &pending)?;
+                return Ok(SendResult::WaitingForConnection);
+            }
+        }
+        let (result, promoted) = match response {
             Ok(Response::Submitted) => (SendResult::Submitted, None),
             Ok(Response::ChatStarted { session }) => {
                 let id = session.id.local;
@@ -1585,7 +1740,12 @@ impl MobileClient {
             Ok(Response::ApprovalRequired(reason)) => {
                 return Ok(SendResult::Unconfirmed { reason });
             }
-            Ok(Response::Rejected(reason)) if retry || delivery_unknown(&reason) => {
+            Ok(Response::Rejected(reason))
+                if retry
+                    || pending.voice
+                    || pending.detached_draft
+                    || delivery_unknown(&reason) =>
+            {
                 return Ok(SendResult::Unconfirmed { reason });
             }
             Ok(Response::Rejected(reason)) => {
@@ -1671,7 +1831,7 @@ fn state_error() -> MobileError {
 }
 
 fn network_changed() -> MobileError {
-    MobileError::message("The network changed. Try again.")
+    MobileError::DesktopUnavailable
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, io::Error> {
