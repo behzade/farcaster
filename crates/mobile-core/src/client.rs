@@ -21,8 +21,9 @@ use farcaster_conversation::{
 use farcaster_pairing::{
     DeviceId, Error, Invite, PairingEndpoint, PendingConfirmation, load_or_create_identity,
     sessions::{
-        self, Client, Delivery, Ipv4Subnet, MachineProjectId, MachineSessionId,
-        RemoteRequest as Request, RemoteResponse as Response, RemoteSession,
+        self, Client, Delivery, Ipv4Subnet, MachineProjectId, MachineSessionId, RelaySession,
+        RemoteRequest as Request, RemoteResponse as Response, RemoteSession, parse_relay_url,
+        with_relay_fallback,
     },
 };
 use farcaster_sessions::ComposerSnapshot;
@@ -505,6 +506,7 @@ pub struct MobileClient {
     directory: PathBuf,
     store: Mutex<Store>,
     clients: tokio::sync::Mutex<HashMap<DeviceId, Arc<Client>>>,
+    relay: tokio::sync::Mutex<Option<RelaySession>>,
     network: tokio::sync::watch::Sender<Option<LanNetwork>>,
     dials: Mutex<HashMap<DeviceId, Arc<tokio::sync::Mutex<()>>>>,
     sends: Mutex<HashMap<(DeviceId, i64), Arc<tokio::sync::Mutex<()>>>>,
@@ -575,6 +577,7 @@ impl MobileClient {
                 appearance,
             }),
             clients: Default::default(),
+            relay: Default::default(),
             network: tokio::sync::watch::channel(None).0,
             dials: Default::default(),
             sends: Default::default(),
@@ -595,21 +598,25 @@ fn open_client(directory: String) -> Result<Arc<MobileClient>, MobileError> {
 #[cfg_attr(feature = "bindings", uniffi::export)]
 impl MobileClient {
     pub async fn set_lan_network(&self, network: LanNetwork) {
+        let mut relay = self.relay.lock().await;
         let mut clients = self.clients.lock().await;
-        let changed = self.network.send_if_modified(|current| {
-            if current
-                .as_ref()
-                .is_some_and(|seen| seen.generation >= network.generation)
-            {
-                return false;
-            }
-            *current = Some(network);
-            true
-        });
-        if changed {
-            for (_, client) in clients.drain() {
-                client.retire();
-            }
+        if self
+            .network
+            .borrow()
+            .as_ref()
+            .is_some_and(|seen| seen.generation >= network.generation)
+        {
+            return;
+        }
+        let previous = relay.take();
+        for (_, client) in clients.drain() {
+            client.retire();
+        }
+        self.network.send_replace(Some(network));
+        drop(clients);
+        drop(relay);
+        if let Some(previous) = previous {
+            previous.close().await;
         }
     }
 
@@ -1410,34 +1417,49 @@ impl MobileClient {
             .ok_or_else(state_error)?;
         let generation = network.as_ref().map(|network| network.generation);
         let no_enabled_routes = peer.addresses.iter().all(|ip| !peer.is_address_enabled(ip));
-        if no_enabled_routes && !find_machine {
-            return Err(MobileError::message("Enable a LAN address in Settings."));
-        }
         let key = self.directory.join("pairing.key");
-        let dial = farcaster_pairing::run(async move {
-            let identity = load_or_create_identity(&key)?;
-            let subnets: Option<Vec<_>> = network.map(|network| {
-                network
-                    .routes
-                    .into_iter()
-                    .filter_map(|route| Ipv4Subnet::new(route.address.into(), route.prefix_length))
-                    .collect()
-            });
-            if no_enabled_routes {
-                Client::discover(
-                    identity,
-                    owner,
-                    &peer.disabled_addresses,
-                    subnets.as_deref(),
-                )
-                .await
-            } else {
-                peer.connect_on(identity, subnets.as_deref()).await
+        let direct = async {
+            if no_enabled_routes && !find_machine {
+                return Err(MobileError::message("Enable a LAN address in Settings."));
             }
-        });
+            farcaster_pairing::run(async move {
+                let identity = load_or_create_identity(&key)?;
+                let subnets: Option<Vec<_>> = network.map(|network| {
+                    network
+                        .routes
+                        .into_iter()
+                        .filter_map(|route| {
+                            Ipv4Subnet::new(route.address.into(), route.prefix_length)
+                        })
+                        .collect()
+                });
+                if no_enabled_routes {
+                    Client::discover(
+                        identity,
+                        owner,
+                        &peer.disabled_addresses,
+                        subnets.as_deref(),
+                    )
+                    .await
+                } else {
+                    peer.connect_on(identity, subnets.as_deref()).await
+                }
+            })
+            .await
+            .map_err(MobileError::from)
+        };
+        let relay = async {
+            let Some(relay) = self.configured_relay().await? else {
+                return Ok(None);
+            };
+            farcaster_pairing::run(async move { relay.connect(owner).await })
+                .await
+                .map(Some)
+                .map_err(MobileError::from)
+        };
         let client = Arc::new(tokio::select! {
             _ = changes.changed() => return Err(network_changed()),
-            result = dial => result?,
+            result = with_relay_fallback(direct, relay) => result?,
         });
         self.replace_client(client.clone(), generation).await?;
         Ok(client)
@@ -1460,6 +1482,12 @@ impl MobileClient {
             return Err(network_changed());
         }
         let mut store = self.store()?;
+        if let Some(relay) = client.relay_url()
+            && store.appearance.relay_url.as_deref() != Some(relay.as_str())
+        {
+            client.retire();
+            return Err(network_changed());
+        }
         let mut peers = store.peers.clone();
         let peer = peers
             .iter_mut()
@@ -1476,6 +1504,24 @@ impl MobileClient {
             previous.retire();
         }
         Ok(())
+    }
+
+    async fn configured_relay(&self) -> Result<Option<RelaySession>, MobileError> {
+        let mut endpoint = self.relay.lock().await;
+        if let Some(endpoint) = &*endpoint {
+            return Ok(Some(endpoint.clone()));
+        }
+        let configured = self.store()?.appearance.relay_url.clone();
+        let Some(url) = parse_relay_url(configured.as_deref().unwrap_or_default())? else {
+            return Ok(None);
+        };
+        let key = self.directory.join("pairing.key");
+        let opened = farcaster_pairing::run(async move {
+            RelaySession::bind(load_or_create_identity(&key)?, url, false).await
+        })
+        .await?;
+        *endpoint = Some(opened.clone());
+        Ok(Some(opened))
     }
 
     async fn forget_connection(&self, client: &Arc<Client>) {

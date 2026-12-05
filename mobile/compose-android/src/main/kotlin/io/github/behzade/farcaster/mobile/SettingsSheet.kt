@@ -72,6 +72,7 @@ internal fun SettingsSheet(
     var selected by rememberSaveable { mutableStateOf(active?.id ?: machines.firstOrNull()?.id) }
     val machine = machines.firstOrNull { it.id == selected } ?: machines.firstOrNull()
     var name by rememberSaveable(settings?.deviceName) { mutableStateOf(settings?.deviceName.orEmpty()) }
+    var relay by rememberSaveable(settings?.relayUrl) { mutableStateOf(settings?.relayUrl.orEmpty()) }
     var alias by rememberSaveable(machine?.id, machine?.label) { mutableStateOf(machine?.label.orEmpty()) }
     var address by rememberSaveable(machine?.id) { mutableStateOf("") }
     var link by rememberSaveable { mutableStateOf("") }
@@ -216,6 +217,22 @@ internal fun SettingsSheet(
                     TextButton(enabled = !connecting, onClick = { connect(machine, null) }) { Text("Find machine") }
                     HorizontalDivider()
                 }
+                OutlinedTextField(
+                    relay, { relay = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Relay URL") },
+                    supportingText = { Text("Use the same URL on your paired devices.") },
+                )
+                TextButton(enabled = relay.trim() != settings?.relayUrl.orEmpty(), onClick = {
+                    change {
+                        changed(model.call { setRelayUrl(relay); appearance() })
+                        model.wakeOutbox()
+                        if (machine != null) {
+                            model.catalogs.refresh(machine.id, "")
+                            reconnected(machine)
+                        }
+                    }
+                }) { Text("Save relay") }
+                HorizontalDivider()
                 Text("Scan the QR code in Farcaster Desktop → Settings → Connections to pair over your network.",
                     color = colors.muted, style = MaterialTheme.typography.bodyMedium)
                 Button(enabled = !pairing, onClick = {

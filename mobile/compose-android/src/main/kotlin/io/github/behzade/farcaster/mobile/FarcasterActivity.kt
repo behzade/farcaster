@@ -110,6 +110,10 @@ private class ProjectDraftWriter {
 
 private data class OutboxUpdate(val key: ChatKey, val result: SendResult?, val problem: String?)
 
+internal object AndroidDns {
+    @JvmStatic external fun initialize(application: Application): Boolean
+}
+
 private object AndroidConnection {
     val promotedChats = MutableSharedFlow<Pair<ChatKey, Chat>>()
     val outboxUpdates = MutableSharedFlow<OutboxUpdate>()
@@ -120,6 +124,8 @@ private object AndroidConnection {
     @Synchronized
     fun open(application: Application): Pair<MobileClient, AndroidLanNetwork> {
         connection?.let { return it }
+        System.loadLibrary("farcaster_mobile_core")
+        check(AndroidDns.initialize(application)) { "Could not initialize Android networking." }
         val client = openClient(application.filesDir.absolutePath)
         val network = AndroidLanNetwork(
             application.getSystemService(ConnectivityManager::class.java),

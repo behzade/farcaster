@@ -15,6 +15,8 @@ pub struct Appearance {
     pub theme: String,
     pub group_by_project: bool,
     pub device_name: String,
+    #[serde(default)]
+    pub relay_url: Option<String>,
     pub machine: Option<String>,
     pub session: Option<i64>,
     #[serde(default)]
@@ -75,6 +77,7 @@ impl Appearance {
             theme: legacy.theme.clone(),
             group_by_project: legacy.group_sessions_by_project,
             device_name: legacy.device_name.clone(),
+            relay_url: None,
             machine: active.map(|peer| peer.peer_id.clone()),
             session,
             project_tabs: Vec::new(),
@@ -405,6 +408,31 @@ impl MobileClient {
         Ok(self.store()?.appearance.clone())
     }
 
+    pub async fn set_relay_url(&self, url: String) -> Result<(), MobileError> {
+        let value = parse_relay_url(&url)?.map(|url| url.to_string());
+        let mut relay = self.relay.lock().await;
+        let mut clients = self.clients.lock().await;
+        if self.store()?.appearance.relay_url == value {
+            return Ok(());
+        }
+        self.update_appearance(|state| state.relay_url = value)?;
+        clients.retain(|_, client| {
+            if client.relay_url().is_some() {
+                client.retire();
+                false
+            } else {
+                true
+            }
+        });
+        drop(clients);
+        let previous = relay.take();
+        drop(relay);
+        if let Some(previous) = previous {
+            previous.close().await;
+        }
+        Ok(())
+    }
+
     pub fn set_theme(&self, theme: String) -> Result<(), MobileError> {
         self.update_appearance(|state| state.theme = theme)
     }
@@ -691,15 +719,22 @@ impl MobileClient {
                 .iter_mut()
                 .find(|peer| peer.peer_id == id && peer.addresses.contains(&address))
                 .ok_or_else(state_error)?;
+            if peer.is_address_enabled(&address) == enabled {
+                return Ok(());
+            }
             peer.set_address_enabled(address, enabled);
             self.save_peers(&peers)?;
             store.peers = peers;
         }
-        if !enabled
-            && let Some(client) = clients
-                .get(&owner)
-                .filter(|client| client.lan_address().is_some_and(|route| *route.ip() == address))
-        {
+        if let Some(client) = clients.get(&owner).filter(|client| {
+            if enabled {
+                client.relay_url().is_some()
+            } else {
+                client
+                    .lan_address()
+                    .is_some_and(|route| *route.ip() == address)
+            }
+        }) {
             client.retire();
             clients.remove(&owner);
         }

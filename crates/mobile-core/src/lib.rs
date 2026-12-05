@@ -30,3 +30,5 @@ uniffi::setup_scaffolding!();
 
 #[cfg(target_os = "android")]
 pub mod android_qr;
+#[cfg(all(target_os = "android", feature = "bindings"))]
+mod android_dns;
