@@ -61,6 +61,130 @@ fn locally_stored_suffix_retains_its_loading_boundary() {
     }
 }
 
+#[test]
+fn compact_viewport_with_review_cards_projects_and_hydrates_for_handoff() {
+    use crate::{
+        agents::HistoryCoverage,
+        conversation::ConversationState,
+        reviews::{artifact, presentation::TranscriptPresentation},
+        storage::{StoredViewport, TranscriptStamp},
+    };
+    let project = Path::new("/project");
+    let native_review = serde_json::json!({
+        "farcaster_review": {
+            "version": 1,
+            "id": "native-review",
+            "project": project,
+            "review": {
+                "title": "Native review",
+                "items": [{"path": "src/main.rs", "note": "Check native"}]
+            }
+        }
+    });
+    let hydrated_args = serde_json::json!({
+        "title": "Hydrated review",
+        "items": [{"path": "src/lib.rs", "start_line": 1, "end_line": 3, "note": "Check hydrated"}]
+    });
+    let suffix_messages = vec![
+        serde_json::json!({"role": "user", "content": "please review"}),
+        serde_json::json!({"role": "assistant", "content": [{"type": "toolCall", "name": "bash", "id": "t1", "arguments": {"command": "ls"}, "toolMetadata": {"category": "execute"}}]}),
+        serde_json::json!({"role": "toolResult", "toolCallId": "t1", "content": [{"type": "text", "text": "output 1"}]}),
+        serde_json::json!({"role": "assistant", "content": [{"type": "toolCall", "name": "bash", "id": "t2", "arguments": {"command": "pwd"}, "toolMetadata": {"category": "execute"}}]}),
+        serde_json::json!({"role": "toolResult", "toolCallId": "t2", "content": [{"type": "text", "text": "output 2"}]}),
+        serde_json::json!({"role": "assistant", "content": [{"type": "toolCall", "name": "mcp__farcaster__submit_review", "id": "r1", "arguments": {}}]}),
+        serde_json::json!({"role": "toolResult", "toolCallId": "r1", "content": [{"type": "text", "text": native_review.to_string()}]}),
+        serde_json::json!({"role": "assistant", "content": [{"type": "toolCall", "name": "mcp__farcaster__submit_review", "id": "r2", "arguments": hydrated_args}]}),
+        serde_json::json!({"role": "toolResult", "toolCallId": "r2", "content": [{"type": "text", "text": "submitted"}]}),
+        serde_json::json!({"role": "assistant", "content": [{"type": "text", "text": "All done."}]}),
+    ];
+
+    let mut suffix_source = ConversationState::default();
+    suffix_source.replace_history(&suffix_messages);
+    let mut compact_content = ConversationState::default();
+    compact_content.items = suffix_source
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            if matches!(index, 1 | 2) {
+                Arc::new(item.for_collapsed_viewport())
+            } else {
+                item.clone()
+            }
+        })
+        .collect();
+
+    let page = super::super::PreparedPage::from_store(
+        StoredViewport {
+            full_document: false,
+            coverage: HistoryCoverage::Suffix,
+            content: compact_content,
+            markdown: Default::default(),
+            revision: 7,
+            stamp: TranscriptStamp {
+                session_id: 1,
+                revision: 7,
+                prompt_event_seq: 0,
+            },
+        },
+        project,
+    )
+    .expect("compact viewport with review cards should prepare");
+    assert!(!page.full);
+    assert_eq!(page.coverage, HistoryCoverage::Suffix);
+    let review_positions: Vec<_> = page
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(pos, row)| matches!(row, TranscriptRow::Review { .. }).then_some(pos))
+        .collect();
+    assert_eq!(review_positions.len(), 2);
+    let assistant_pos = page
+        .rows
+        .position(|row| {
+            page.presentation.items[row.key()].kind == crate::conversation::TranscriptKind::Assistant
+        })
+        .expect("assistant reply row");
+    assert!(review_positions.iter().all(|&pos| pos > assistant_pos));
+    assert!(
+        page.presentation
+            .items
+            .iter()
+            .filter(|item| artifact::from_item(item).is_some())
+            .count()
+            == 2
+    );
+
+    let mut full_messages = vec![
+        serde_json::json!({"role": "user", "content": "earlier turn"}),
+        serde_json::json!({"role": "assistant", "content": [{"type": "text", "text": "earlier reply"}]}),
+    ];
+    full_messages.extend(suffix_messages);
+    let mut full_conversation = ConversationState::default();
+    full_conversation.replace_history(&full_messages);
+    let mut full_presentation = TranscriptPresentation::from(&full_conversation);
+    for (index, item) in full_conversation.items.iter().enumerate() {
+        let hydrated = artifact::hydrated_row(item, project);
+        if !Arc::ptr_eq(item, &hydrated) {
+            full_presentation.items.set(index, hydrated);
+        }
+    }
+    let full_rows = crate::app::views::transcript::project_presentation_rows(&full_presentation);
+    let tail = super::super::HistoryTail::from_prepared(page);
+    let matched = tail.matching_suffix_top(
+        ListOffset {
+            item_ix: assistant_pos,
+            offset_in_item: px(4.0),
+        },
+        &full_rows,
+        &full_presentation.items,
+    );
+    assert!(
+        matched.is_some(),
+        "compact review viewport should hand off cleanly to full hydrated transcript"
+    );
+}
+
 #[gpui::test]
 fn transcript_reading_paints_mid_turn_reply_while_earlier_messages_load(
     cx: &mut gpui::TestAppContext,

@@ -428,6 +428,128 @@ fn migration_backfills_existing_transcript_and_late_receipt_invalidates_its_view
 }
 
 #[test]
+fn review_cards_stay_on_compact_viewport_and_v32_upgrade_rebuilds_null_rows()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let db = tmp.path().join("state.sqlite");
+    let path = tmp.path().join("thread");
+    let project = tmp.path();
+    let session = TranscriptSession {
+        harness: Backend::Codex,
+        path: &path,
+        project,
+        profile_id: None,
+    };
+    let large_output = "hidden grouped output ".repeat(2_000);
+    let solo_output = "solo tool output";
+    let native_review = json!({
+        "farcaster_review": {
+            "version": 1,
+            "id": "review-1",
+            "project": project,
+            "review": {
+                "title": "Review title",
+                "items": [{"path": "src/main.rs", "note": "Check this"}]
+            }
+        }
+    });
+    let hydrated_args = json!({
+        "title": "Hydrated review",
+        "items": [{"path": "src/lib.rs", "note": "Check hydrated"}]
+    });
+
+    let mut messages: Vec<Value> = (0..80)
+        .map(|index| {
+            json!({
+                "role": if index % 2 == 0 { "user" } else { "assistant" },
+                "content": [{"type": "text", "text": format!("earlier {index}")}],
+            })
+        })
+        .collect();
+    messages.push(json!({"role": "user", "content": "review my changes"}));
+    for id in ["g1", "g2"] {
+        messages.push(json!({"role": "assistant", "content": [{"type": "toolCall", "name": "bash", "id": id, "arguments": {"command": "ls"}, "toolMetadata": {"category": "execute"}}]}));
+        messages.push(json!({"role": "toolResult", "toolCallId": id, "content": [{"type": "text", "text": large_output}]}));
+    }
+    messages.push(json!({"role": "assistant", "content": [{"type": "toolCall", "name": "mcp__farcaster__submit_review", "id": "rev-native", "arguments": {}}]}));
+    messages.push(json!({"role": "toolResult", "toolCallId": "rev-native", "content": [{"type": "text", "text": native_review.to_string()}]}));
+    messages.push(json!({"role": "assistant", "content": [{"type": "toolCall", "name": "bash", "id": "solo", "arguments": {"command": "pwd"}, "toolMetadata": {"category": "execute"}}]}));
+    messages.push(json!({"role": "toolResult", "toolCallId": "solo", "content": [{"type": "text", "text": solo_output}]}));
+    messages.push(json!({"role": "assistant", "content": [{"type": "toolCall", "name": "mcp__farcaster__submit_review", "id": "rev-hydrated", "arguments": hydrated_args}]}));
+    messages.push(json!({"role": "toolResult", "toolCallId": "rev-hydrated", "content": [{"type": "text", "text": "ok"}]}));
+    messages.push(
+        json!({"role": "assistant", "content": [{"type": "text", "text": "Done reviewing."}]}),
+    );
+
+    let repo = SharedStateStore::open_at(&db)?;
+    assert!(repo.replace_transcript(session, 0, &messages, &json!({}))?);
+    let check_compact = |store: &StateStore| -> Result<(), Box<dyn std::error::Error>> {
+        let compact = store.read_display(session, false)?.unwrap();
+        let full = store.read_display(session, true)?.unwrap();
+        assert!(!compact.full_document);
+        assert_eq!(compact.coverage, agents::HistoryCoverage::Suffix);
+        let offset = full.content.items.len() - compact.content.items.len();
+        assert!(offset > 0);
+        for (i, preview) in compact.content.items.iter().enumerate() {
+            assert!(viewport_item_matches(preview, &full.content.items[offset + i]));
+        }
+        let by_call = |call_id: &str| {
+            compact
+                .content
+                .items
+                .iter()
+                .find(|item| item.tool_call_id.as_deref() == Some(call_id))
+                .expect("tool item in compact viewport")
+        };
+        assert!(by_call("g1").tool_output.is_empty());
+        assert!(by_call("g2").tool_output.is_empty());
+        assert!(farcaster_reviews::artifact::from_item(by_call("rev-native")).is_some());
+        assert_eq!(by_call("solo").tool_output, solo_output);
+        assert!(
+            farcaster_reviews::artifact::hydration_result(by_call("rev-hydrated"), project)
+                .is_some()
+        );
+        Ok(())
+    };
+    {
+        let store = repo.lock()?;
+        let stored_size: usize = store.connection.query_row(
+            "SELECT octet_length(items) FROM transcript_viewports",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(
+            stored_size > 0 && stored_size < large_output.len(),
+            "expected collapsed viewport smaller than one raw tool output ({}), got {stored_size}",
+            large_output.len()
+        );
+        check_compact(&store)?;
+        store.connection.execute_batch(
+            "UPDATE transcript_viewports SET items=NULL;
+             UPDATE meta SET value='32' WHERE key='schema_version';",
+        )?;
+    }
+    drop(repo);
+
+    let upgraded = StateStore::open_at(&db)?;
+    let id = session.find(&upgraded.connection)?.unwrap();
+    check_compact(&upgraded)?;
+    upgraded.prepare_viewport(id)?;
+    let rebuilt_size: usize = upgraded.connection.query_row(
+        "SELECT octet_length(items) FROM transcript_viewports WHERE session_id=?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    assert!(
+        rebuilt_size > 0 && rebuilt_size < large_output.len(),
+        "expected rebuilt viewport smaller than one raw tool output ({}), got {rebuilt_size}",
+        large_output.len()
+    );
+    check_compact(&upgraded)?;
+    Ok(())
+}
+
+#[test]
 #[ignore = "measures existing isolated transcripts from FARCASTER_TRANSCRIPT_BENCH_DB"]
 fn measure_stored_viewport_decode_on_isolated_transcripts() -> Result<(), Box<dyn std::error::Error>>
 {

@@ -575,25 +575,24 @@ impl StateStore {
             return Ok(None);
         }
         for item in source.items.iter() {
-            if (!item.images.is_empty() && item.kind == TranscriptKind::Tool)
-                || farcaster_reviews::artifact::from_item(item).is_some()
-                || farcaster_reviews::artifact::hydration_result(item, project).is_some()
-            {
+            if !item.images.is_empty() && item.kind == TranscriptKind::Tool {
                 return Ok(None);
             }
         }
-        let groupable = |item: &TranscriptItem| {
-            matches!(item.kind, TranscriptKind::Tool | TranscriptKind::Thinking)
-        };
+        let groupable: Vec<bool> = source
+            .items
+            .iter()
+            .map(|item| {
+                farcaster_reviews::artifact::is_groupable_activity(item)
+                    && farcaster_reviews::artifact::hydration_result(item, project).is_none()
+            })
+            .collect();
         let mut images = Vec::new();
         let mut items = Vec::with_capacity(source.items.len());
         for (index, item) in source.items.iter().enumerate() {
-            let grouped = groupable(item)
-                && (index
-                    .checked_sub(1)
-                    .and_then(|i| source.items.get(i))
-                    .is_some_and(|i| groupable(i))
-                    || source.items.get(index + 1).is_some_and(|i| groupable(i)));
+            let grouped = groupable[index]
+                && (index.checked_sub(1).is_some_and(|i| groupable[i])
+                    || groupable.get(index + 1).copied().unwrap_or(false));
             for image in item.images.iter() {
                 images.push(self.viewport_image(index, image)?);
             }

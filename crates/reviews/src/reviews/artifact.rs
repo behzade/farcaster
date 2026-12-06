@@ -61,7 +61,7 @@ fn find(value: &Value, depth: usize, budget: &mut usize) -> Option<Artifact> {
         return None;
     }
     match value {
-        Value::String(text) if text.len() <= 1024 * 1024 => {
+        Value::String(text) if text.len() <= 1024 * 1024 && text.contains("farcaster_review") => {
             let parsed = serde_json::from_str::<Value>(text).ok()?;
             find(&parsed, depth + 1, budget)
         }

@@ -74,22 +74,31 @@ fn suffix_boundary(
         };
     }
     usize::from(
-        presentation.items.first().is_some_and(|item| {
-            matches!(item.kind, TranscriptKind::Tool | TranscriptKind::Thinking)
-        }),
+        presentation
+            .items
+            .first()
+            .is_some_and(|item| crate::reviews::artifact::is_groupable_activity(item)),
     )
+}
+
+fn hydrated_presentation(
+    source: &ConversationState,
+    project: &Path,
+) -> Arc<TranscriptPresentation> {
+    let mut presentation = TranscriptPresentation::from(source);
+    for (index, item) in source.items.iter().enumerate() {
+        let hydrated = crate::reviews::artifact::hydrated_row(item, project);
+        if !Arc::ptr_eq(item, &hydrated) {
+            presentation.items.set(index, hydrated);
+        }
+    }
+    Arc::new(presentation)
 }
 
 impl PreparedPage {
     fn from_store(stored: crate::storage::StoredViewport, project: &Path) -> Option<Self> {
         if stored.full_document {
-            let mut presentation = TranscriptPresentation::from(&stored.content);
-            for (index, item) in stored.content.items.iter().enumerate() {
-                let hydrated = crate::reviews::artifact::hydrated_row(item, project);
-                if !Arc::ptr_eq(item, &hydrated) {
-                    presentation.items.set(index, hydrated);
-                }
-            }
+            let presentation = hydrated_presentation(&stored.content, project);
             let rows = transcript::project_presentation_rows(&presentation);
             let loading_boundary = (stored.coverage == HistoryCoverage::Suffix)
                 .then(|| suffix_boundary(&presentation, &rows));
@@ -97,7 +106,7 @@ impl PreparedPage {
                 full: true,
                 coverage: stored.coverage,
                 rows,
-                presentation: Arc::new(presentation),
+                presentation,
                 markdown: Arc::default(),
                 loading_boundary,
             });
@@ -117,18 +126,9 @@ impl PreparedPage {
         project: &Path,
         markdown: MarkdownIndex,
     ) -> Option<Self> {
-        let source = &page.content;
-        let presentation = Arc::new(TranscriptPresentation::from(source));
+        let presentation = hydrated_presentation(&page.content, project);
         let projected = transcript::project_indexed_rows(&presentation, Some(&markdown));
-        if projected.is_empty()
-            || projected
-                .iter()
-                .any(|row| matches!(row, transcript::TranscriptRow::Review { .. }))
-            || source
-                .items
-                .iter()
-                .any(|item| crate::reviews::artifact::hydration_result(item, project).is_some())
-        {
+        if projected.is_empty() {
             return None;
         }
         let loading_boundary = (page.coverage == HistoryCoverage::Suffix)
