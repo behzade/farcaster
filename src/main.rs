@@ -18,6 +18,13 @@ pub(crate) use farcaster_storage as storage;
 pub(crate) use farcaster_utility as utility;
 
 fn main() -> std::process::ExitCode {
+    if let Some(result) = app::agent_tasks::print_resource(std::env::args_os().skip(1)) {
+        return match result {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => fail(error),
+        };
+    }
+
     #[cfg(target_os = "linux")]
     if let Err(error) = linux_graphics::relaunch() {
         return fail(error);

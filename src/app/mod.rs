@@ -1,4 +1,5 @@
 use crate::agents::Backend;
+pub(crate) mod agent_tasks;
 mod attachment;
 mod bootstrap;
 mod change_detection;

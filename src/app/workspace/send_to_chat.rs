@@ -273,7 +273,7 @@ impl FarcasterApp {
             let _ = self.submit_to_chat(destination, project, prompt, window, cx);
         } else {
             let settings = dialog.settings.clone();
-            self.submit_code_task(settings, prompt, window, cx);
+            self.submit_agent_task(settings, prompt, window, cx);
         }
     }
 

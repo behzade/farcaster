@@ -141,7 +141,7 @@ impl FarcasterApp {
         Some(submission_id)
     }
 
-    pub(in crate::app) fn submit_code_task(
+    pub(in crate::app) fn submit_agent_task(
         &mut self,
         settings: TaskSettings,
         message: String,
@@ -152,7 +152,10 @@ impl FarcasterApp {
             !self.ensure_backend_trust(harness, &settings.project, window, cx)
         }) {
             self.project.pending_trust_action = Some(
-                crate::app::project::trust::PendingTrustAction::StartCodeTask { settings, message },
+                crate::app::project::trust::PendingTrustAction::StartAgentTask {
+                    settings,
+                    message,
+                },
             );
             return;
         }

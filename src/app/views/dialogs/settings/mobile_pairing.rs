@@ -1,4 +1,8 @@
-use std::{collections::HashSet, path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::PathBuf,
+    time::Duration,
+};
 
 use farcaster_pairing::{
     ConfirmedPeer, DeviceId, Error, Invite, PairingEndpoint, Peer, PendingApproval, QrMatrix,
@@ -17,6 +21,7 @@ use gpui_component::{
 use super::setting_row;
 use crate::app::{
     FarcasterApp,
+    agent_tasks::SETUP_RELAY,
     mobile_sessions::{
         DevicePairing, directory, fetch_relay_offer, forget_machine, forget_peer, lan_address,
         machine_name, machines_revision, offered_relay, peer_name, request_machine,
@@ -28,6 +33,23 @@ use crate::app::{
         theme::{MONO_FONT_FAMILY, theme},
     },
 };
+
+fn relay_setup_inputs() -> Result<serde_json::Value, Error> {
+    let local = farcaster_pairing::load_or_create_identity(&directory()?.join("device.key"))?;
+    let mut peers = BTreeMap::new();
+    for (device, machine) in saved_machines() {
+        peers.insert(device.to_string(), machine.label());
+    }
+    for peer in saved_peers() {
+        let id = peer.id().to_string();
+        if let Some(name) = peer_name(peer.id()) {
+            peers.insert(id, name);
+        } else {
+            peers.entry(id).or_insert_with(|| "Paired device".into());
+        }
+    }
+    Ok(serde_json::json!({"local_device_id": local.public().to_string(), "paired_devices": peers}))
+}
 
 pub(super) fn render(app: gpui::WeakEntity<FarcasterApp>) -> AnyElement {
     MobilePairingSection { app }.into_any_element()
@@ -397,6 +419,8 @@ impl RenderOnce for MobilePairingSection {
         let edit_relay = relay_input.clone();
         let relay_app = self.app.clone();
         let relay_state = state.clone();
+        let setup_app = self.app.clone();
+        let setup_state = state.clone();
         let model = state.read(cx);
         let relay_busy = model.relay_operation.is_some();
         let offered = model
@@ -465,6 +489,20 @@ impl RenderOnce for MobilePairingSection {
                             relay_state.update(cx, |state, cx| {
                                 state.save_relay(url, relay_app.clone(), cx);
                             });
+                        }))
+                        .child(pairing_button("setup-relay", "Set up relay…").on_press(true, move |window, cx| {
+                            let result = relay_setup_inputs().and_then(|inputs| {
+                                setup_app.update(cx, |app, cx| {
+                                    app.start_agent_task(&SETUP_RELAY, inputs, window, cx)
+                                }).map_err(|error| Error::Runtime(error.to_string()))??;
+                                Ok(())
+                            });
+                            if let Err(error) = result {
+                                setup_state.update(cx, |state, cx| {
+                                    state.forget_error = Some(error.to_string());
+                                    cx.notify();
+                                });
+                            }
                         })))
             )
             .when(expanded, |section| {

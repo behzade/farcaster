@@ -22,7 +22,7 @@ pub(in crate::app) enum PendingTrustAction {
         project: PathBuf,
         message: String,
     },
-    StartCodeTask {
+    StartAgentTask {
         settings: TaskSettings,
         message: String,
     },
@@ -37,7 +37,7 @@ impl PendingTrustAction {
             Self::Editor(EditorRequest::Project(project))
             | Self::Editor(EditorRequest::File { project, .. })
             | Self::Editor(EditorRequest::Review { project, .. }) => project,
-            Self::StartCodeTask { settings, .. } => &settings.project,
+            Self::StartAgentTask { settings, .. } => &settings.project,
         }
     }
 }
@@ -119,8 +119,8 @@ impl FarcasterApp {
             } => {
                 let _ = self.submit_to_chat(destination, project, message, window, cx);
             }
-            PendingTrustAction::StartCodeTask { settings, message } => {
-                self.submit_code_task(settings, message, window, cx);
+            PendingTrustAction::StartAgentTask { settings, message } => {
+                self.submit_agent_task(settings, message, window, cx);
             }
         }
     }
