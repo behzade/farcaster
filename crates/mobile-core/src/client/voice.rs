@@ -1,4 +1,4 @@
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 
 use super::*;
 
@@ -7,6 +7,10 @@ struct SavedVoice {
     id: [u8; 16],
     steer: bool,
     transcript: Option<String>,
+    #[serde(default)]
+    local_transcript: Option<String>,
+    #[serde(default)]
+    preview_base: Option<Draft>,
 }
 
 #[derive(Deserialize)]
@@ -21,6 +25,11 @@ struct LegacyVoice {
     mode: Delivery,
     text: Option<String>,
     delivery: LegacyDelivery,
+}
+
+enum UnqueuedVoice {
+    Pcm(PathBuf, SavedVoice),
+    Legacy(LegacyVoice),
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -46,57 +55,94 @@ pub enum VoicePart {
 
 #[cfg_attr(feature = "bindings", uniffi::export)]
 impl MobileClient {
-    pub fn voice_saved(&self, machine: String, session: i64) -> Result<bool, MobileError> {
-        let path = self.voice_directory(&machine, session)?;
-        Ok(
-            (path.join("recording.json").is_file() && path.join("capture.pcm").is_file())
-                || self
-                    .legacy_voice(self.machine_id(&machine)?, session, &path)?
-                    .is_some(),
-        )
+    pub async fn has_unqueued_voice(
+        &self,
+        machine: String,
+        session: i64,
+    ) -> Result<bool, MobileError> {
+        let owner = self.machine_id(&machine)?;
+        let queue = self.send_queue(owner, session)?;
+        let _state = queue.state.lock().await;
+        Ok(self.unqueued_voice(owner, session)?.is_some())
     }
 
-    pub fn begin_voice(
+    pub async fn begin_voice(
         &self,
         machine: String,
         session: i64,
         steer: bool,
     ) -> Result<VoiceCapture, MobileError> {
-        let path = self.voice_directory(&machine, session)?;
-        begin(&path, steer)
+        let owner = self.machine_id(&machine)?;
+        let queue = self.send_queue(owner, session)?;
+        let _state = queue.state.lock().await;
+        let target = self.promoted_session(owner, session)?.unwrap_or(session);
+        let target_queue = self.send_queue(owner, target)?;
+        let _target = if Arc::ptr_eq(&queue, &target_queue) {
+            None
+        } else {
+            Some(target_queue.state.lock().await)
+        };
+        if self.unqueued_voice(owner, session)?.is_some() {
+            return Err(MobileError::message(
+                "Send or discard the saved recording first.",
+            ));
+        }
+        let folder = self.voice_session_directory(owner, target);
+        let id = sessions::submission_id()?;
+        let path = capture_directory(&folder, id);
+        let capture = begin(&path, id, steer)?;
+        if let Err(error) = drafts::write(&folder.join("current.json"), &id) {
+            let _ = clear(&path);
+            return Err(error.into());
+        }
+        Ok(capture)
     }
 
     pub async fn discard_voice(&self, machine: String, session: i64) -> Result<(), MobileError> {
         let owner = self.machine_id(&machine)?;
-        let _guard = self.send_gate(owner, session)?.lock_owned().await;
-        let folder = self.voice_directory(&machine, session)?;
-        if folder.join("recording.json").is_file() {
-            return clear_capture(&folder);
+        let queue = self.send_queue(owner, session)?;
+        let _state = queue.state.lock().await;
+        let target = self.promoted_session(owner, session)?.unwrap_or(session);
+        let target_queue = self.send_queue(owner, target)?;
+        let _target = if Arc::ptr_eq(&queue, &target_queue) {
+            None
+        } else {
+            Some(target_queue.state.lock().await)
+        };
+        let Some((source, voice)) = self.unqueued_voice(owner, session)? else {
+            return Ok(());
+        };
+        let folder = self.voice_session_directory(owner, source);
+        match voice {
+            UnqueuedVoice::Pcm(path, _) => remove_capture(&folder, &path),
+            UnqueuedVoice::Legacy(recording) => mark_legacy(&folder, recording.id),
         }
-        if let Some(legacy) = self.legacy_voice(owner, session, &folder)? {
-            mark_legacy(&folder, legacy.id)?;
-        }
-        Ok(())
     }
 
-    pub fn project_voice_saved(
+    pub async fn project_voice_saved(
         &self,
         machine: String,
         project: Vec<u8>,
     ) -> Result<bool, MobileError> {
+        let _guard = self.launch.lock().await;
         let project = features::project_id(project)?;
+        self.archive_applied_project_preview(&machine, project)?;
         let folder = self.project_path(&machine, project, "recording")?;
         Ok(folder.join("recording.json").is_file()
             || self.legacy_project_audio(&machine, project)?.is_some())
     }
 
-    pub fn begin_project_voice(
+    pub async fn begin_project_voice(
         &self,
         machine: String,
         project: Vec<u8>,
     ) -> Result<VoiceCapture, MobileError> {
+        let _guard = self.launch.lock().await;
+        let project = features::project_id(project)?;
+        self.archive_applied_project_preview(&machine, project)?;
         begin(
-            &self.project_path(&machine, features::project_id(project)?, "recording")?,
+            &self.project_path(&machine, project, "recording")?,
+            sessions::submission_id()?,
             false,
         )
     }
@@ -107,7 +153,10 @@ impl MobileClient {
         session: i64,
         index: u64,
     ) -> Result<VoicePart, MobileError> {
-        let folder = self.voice_directory(&machine, session)?;
+        let session = self.voice_session_directory(self.machine_id(&machine)?, session);
+        let Some((folder, _)) = current_capture(&session)? else {
+            return Err(MobileError::message("No voice recording is saved."));
+        };
         self.upload_captured_voice(&machine, &folder, index).await
     }
 
@@ -129,7 +178,7 @@ impl MobileClient {
         project: Vec<u8>,
     ) -> Result<(), MobileError> {
         let _guard = self.launch.lock().await;
-        self.clear_project_voice(&machine, features::project_id(project)?)
+        self.clear_active_project_voice(&machine, features::project_id(project)?)
     }
 
     pub async fn dictate_project(
@@ -137,79 +186,273 @@ impl MobileClient {
         machine: String,
         draft_machine: String,
         project: Vec<u8>,
-    ) -> Result<String, MobileError> {
-        let _guard = self.launch.lock().await;
-        let project = features::project_id(project)?;
-        let folder = self.project_path(&draft_machine, project, "recording")?;
-        let (id, path, length) =
-            if let Some(recording) = read_json::<SavedVoice>(&folder.join("recording.json"))? {
-                (recording.id, folder.clone(), prepare_parts(&folder)?)
-            } else if let Some((id, path)) = self.legacy_project_audio(&draft_machine, project)? {
-                let bytes = crate::recordings::finish_parts(&path)?;
-                (id, path, bytes)
-            } else {
-                return Err(MobileError::message("No voice recording is saved."));
-            };
-        let client = self.connected(&machine).await?;
-        self.transcribe(client, id, &path, length).await
+        draft: Draft,
+        preview: Option<String>,
+    ) -> Result<Option<Draft>, MobileError> {
+        self.transcribe_project(machine, draft_machine, project, draft, preview, false)
+            .await
     }
 
-    pub async fn stage_voice(&self, machine: String, session: i64) -> Result<bool, MobileError> {
+    pub async fn correct_project_preview(
+        &self,
+        machine: String,
+        draft_machine: String,
+        project: Vec<u8>,
+        draft: Draft,
+    ) -> Result<Option<Draft>, MobileError> {
+        self.transcribe_project(machine, draft_machine, project, draft, None, true)
+            .await
+    }
+
+    pub async fn stage_voice(
+        &self,
+        machine: String,
+        session: i64,
+        preview: Option<String>,
+    ) -> Result<(), MobileError> {
         let owner = self.machine_id(&machine)?;
-        let _guard = self.send_gate(owner, session)?.lock_owned().await;
-        let folder = self.voice_directory(&machine, session)?;
-        let path = folder.join("recording.json");
-        let current = read_json::<SavedVoice>(&path)?;
-        let legacy = if current.is_none() {
-            self.legacy_voice(owner, session, &folder)?
-        } else {
+        let queue = self.send_queue(owner, session)?;
+        let _state = queue.state.lock().await;
+        let target = self.promoted_session(owner, session)?.unwrap_or(session);
+        let target_queue = self.send_queue(owner, target)?;
+        let _target = if Arc::ptr_eq(&queue, &target_queue) {
             None
+        } else {
+            Some(target_queue.state.lock().await)
         };
-        let saved = current
-            .or_else(|| {
-                legacy.as_ref().map(|recording| SavedVoice {
-                    id: recording.id,
-                    steer: matches!(recording.mode, Delivery::Steer),
-                    transcript: recording.text.clone(),
-                })
-            })
-            .ok_or_else(|| MobileError::message("No voice recording is saved."))?;
-        let pending_path = self.pending_path(owner, session);
-        if let Some((_, pending)) = self.pending_send(owner, session)? {
-            if pending.voice && pending.id == saved.id {
-                return Ok(pending.waiting_for_connection);
+        let Some((source, voice)) = self.unqueued_voice(owner, session)? else {
+            return Err(MobileError::message("No voice recording is saved."));
+        };
+        let (id, steer, transcript, waiting_for_connection) = match voice {
+            UnqueuedVoice::Pcm(path, mut saved) => {
+                if let Some(preview) = preview.filter(|text| !text.trim().is_empty()) {
+                    saved.local_transcript = Some(preview);
+                    drafts::write(&path.join("recording.json"), &saved)?;
+                }
+                (saved.id, saved.steer, saved.transcript, true)
             }
-            return Err(MobileError::message(
-                "Resolve the previous send before sending this recording.",
-            ));
-        }
-        let mut pending = PendingSend {
-            id: saved.id,
-            text: String::new(),
-            steer: saved.steer,
-            attachment: None,
-            voice: true,
-            voice_source: Some(session),
-            detached_draft: false,
-            waiting_for_connection: legacy.as_ref().is_none_or(|recording| {
+            UnqueuedVoice::Legacy(recording) => (
+                recording.id,
+                matches!(recording.mode, Delivery::Steer),
+                recording.text,
                 !matches!(
                     recording.delivery,
                     LegacyDelivery::Sending | LegacyDelivery::Unknown
-                )
-            }),
+                ),
+            ),
+        };
+        let key = sessions::submission_key(id);
+        let pending_path = self.next_pending_path(owner, target, &key)?;
+        let mut pending = PendingSend {
+            id,
+            text: String::new(),
+            steer,
+            attachment: None,
+            voice: true,
+            voice_source: Some(source),
+            detached_draft: false,
+            waiting_for_connection,
+            retry_requested: !waiting_for_connection,
             failed: false,
             failure_reason: None,
         };
-        if let Some(transcript) = saved.transcript {
+        if let Some(transcript) = transcript {
             set_transcript(&mut pending, transcript)?;
         }
         fs::create_dir_all(pending_path.parent().ok_or_else(state_error)?)?;
         drafts::write(&pending_path, &pending)?;
-        Ok(pending.waiting_for_connection)
+        Ok(())
+    }
+
+    pub async fn use_pending_voice_preview(
+        &self,
+        machine: String,
+        session: i64,
+        key: String,
+    ) -> Result<(), MobileError> {
+        let owner = self.machine_id(&machine)?;
+        let queue = self.send_queue(owner, session)?;
+        let state = queue.state.lock().await;
+        if let Some(promoted) = self.promoted_session(owner, session)? {
+            drop(state);
+            return Box::pin(self.use_pending_voice_preview(machine, promoted, key)).await;
+        }
+        let Some((path, mut pending)) = self.pending_by_key(owner, session, &key)? else {
+            return Err(MobileError::message("This message is no longer pending."));
+        };
+        if !pending.failed
+            || pending.queued()
+            || state.upgrade().is_some_and(|active| active.key == key)
+        {
+            return Err(MobileError::message(
+                "This message cannot be changed while delivery is pending.",
+            ));
+        }
+        let transcript = self
+            .voice_preview(owner, session, &pending)?
+            .ok_or_else(|| MobileError::message("No phone transcript is saved."))?;
+        set_transcript(&mut pending, transcript)?;
+        pending.waiting_for_connection = true;
+        pending.failed = false;
+        pending.failure_reason = None;
+        drafts::write(&path, &pending)?;
+        Ok(())
     }
 }
 
 impl MobileClient {
+    async fn transcribe_project(
+        &self,
+        machine: String,
+        draft_machine: String,
+        buffer: Vec<u8>,
+        draft: Draft,
+        preview: Option<String>,
+        correction_only: bool,
+    ) -> Result<Option<Draft>, MobileError> {
+        let project = features::project_id(buffer.clone())?;
+        let active = self.project_path(&draft_machine, project, "recording")?;
+        let previews = self.project_path(&draft_machine, project, "recording-previews")?;
+        let (source, original) = {
+            let _guard = self.launch.lock().await;
+            let source = if correction_only {
+                find_project_preview(&previews, &draft)?.map(ProjectVoice::Pcm)
+            } else if let Some(mut recording) =
+                read_json::<SavedVoice>(&active.join("recording.json"))?
+            {
+                if let Some(preview) = preview.filter(|text| !text.trim().is_empty()) {
+                    recording.local_transcript = Some(preview);
+                    drafts::write(&active.join("recording.json"), &recording)?;
+                }
+                Some(ProjectVoice::Pcm((active.clone(), recording)))
+            } else if let Some(source) = self.legacy_project_audio(&draft_machine, project)? {
+                Some(ProjectVoice::Legacy(source))
+            } else {
+                find_project_preview(&previews, &draft)?.map(ProjectVoice::Pcm)
+            };
+            (
+                source,
+                self.project_draft(draft_machine.clone(), buffer.clone())?,
+            )
+        };
+        let Some(source) = source else {
+            return Ok(None);
+        };
+        let (path, id, local_preview, base, remote) = match source {
+            ProjectVoice::Pcm((path, recording)) => {
+                let base = recording
+                    .preview_base
+                    .clone()
+                    .unwrap_or_else(|| draft.clone());
+                let local = recording.local_transcript.as_deref();
+                if recording.preview_base.is_some() && !can_replace_preview(&base, &draft, local) {
+                    return Ok(None);
+                }
+                let mut pcm = fs::File::open(path.join("capture.pcm"))?;
+                let length = pcm.metadata()?.len() & !1;
+                let remote = async {
+                    let client = self.connected(&machine).await?;
+                    if local.is_some() && !self.hex_ready(&client).await? {
+                        return Ok(None);
+                    }
+                    self.transcribe_pcm(client, recording.id, &mut pcm, length)
+                        .await
+                        .map(Some)
+                }
+                .await;
+                (path, recording.id, recording.local_transcript, base, remote)
+            }
+            ProjectVoice::Legacy((id, path)) => {
+                let client = self.connected(&machine).await?;
+                let bytes = crate::recordings::finish_parts(&path)?;
+                let transcript = self.transcribe(client, id, &path, bytes).await?;
+                let _guard = self.launch.lock().await;
+                if self
+                    .legacy_project_audio(&draft_machine, project)?
+                    .map(|(id, _)| id)
+                    != Some(id)
+                    || self.project_draft(draft_machine.clone(), buffer.clone())? != original
+                {
+                    return Ok(None);
+                }
+                let next = insert_dictation(draft, &transcript);
+                self.save_project_draft(draft_machine.clone(), buffer, next.clone())?;
+                self.clear_active_project_voice(&draft_machine, project)?;
+                return Ok(Some(next));
+            }
+        };
+        let transcript = match remote {
+            Ok(Some(text)) => Some(text),
+            Ok(None) | Err(MobileError::DesktopUnavailable) if local_preview.is_some() => None,
+            Ok(None) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if correction_only && transcript.is_none() {
+            return Ok(None);
+        }
+        let _guard = self.launch.lock().await;
+        let metadata = path.join("recording.json");
+        let Some(mut recording) =
+            read_json::<SavedVoice>(&metadata)?.filter(|recording| recording.id == id)
+        else {
+            return Ok(None);
+        };
+        if self.project_draft(draft_machine.clone(), buffer.clone())? != original {
+            return Ok(None);
+        }
+        let text = transcript
+            .as_deref()
+            .or(local_preview.as_deref())
+            .ok_or(MobileError::DesktopUnavailable)?;
+        let next = insert_dictation(base.clone(), text);
+        if transcript.is_some() {
+            self.save_project_draft(draft_machine, buffer, next.clone())?;
+            clear(&path)?;
+        } else if path == active {
+            // An Android preview has already been inserted into the draft. Keep its audio for Hex
+            // under the capture ID, so the active recording slot is ready for the next dictation.
+            recording.preview_base = Some(base);
+            drafts::write(&metadata, &recording)?;
+            self.save_project_draft(draft_machine, buffer, next.clone())?;
+            fs::create_dir_all(&previews)?;
+            fs::rename(&active, previews.join(sessions::submission_key(id)))?;
+        }
+        Ok((next != draft).then_some(next))
+    }
+
+    async fn transcribe_pcm(
+        &self,
+        client: Arc<Client>,
+        id: [u8; 16],
+        pcm: &mut fs::File,
+        length: u64,
+    ) -> Result<String, MobileError> {
+        let _turn = self.transcription_turn(client.machine()).await?;
+        crate::recordings::transcribe_parts_with(
+            id,
+            length,
+            |index| crate::recordings::read_pcm_at(pcm, index * sessions::VOICE_PART_BYTES as u64),
+            |request| {
+                let client = client.clone();
+                async move { self.rpc(client, request).await.map_err(MobileError::from) }
+            },
+        )
+        .await
+    }
+
+    pub(super) fn voice_preview(
+        &self,
+        owner: DeviceId,
+        session: i64,
+        pending: &PendingSend,
+    ) -> Result<Option<String>, MobileError> {
+        if !pending.voice || !pending.text.is_empty() || pending.attachment.is_some() {
+            return Ok(None);
+        }
+        let folder = self.voice_session_directory(owner, pending.voice_source.unwrap_or(session));
+        Ok(saved_capture(&folder, pending.id)?.and_then(|(_, capture)| capture.local_transcript))
+    }
+
     async fn upload_captured_voice(
         &self,
         machine: &str,
@@ -249,14 +492,13 @@ impl MobileClient {
         session: i64,
         id: [u8; 16],
     ) -> Result<(), MobileError> {
-        let folder = self.voice_directory(machine, session)?;
-        if read_json::<SavedVoice>(&folder.join("recording.json"))?
-            .is_some_and(|capture| capture.id == id)
-        {
-            clear_capture(&folder)?;
+        let owner = self.machine_id(machine)?;
+        let folder = self.voice_session_directory(owner, session);
+        if let Some((path, _)) = saved_capture(&folder, id)? {
+            remove_capture(&folder, &path)?;
         } else if self
-            .legacy_voice(self.machine_id(machine)?, session, &folder)?
-            .is_some_and(|capture| capture.id == id)
+            .legacy_voice(owner, session, &folder, Some(id))?
+            .is_some()
         {
             mark_legacy(&folder, id)?;
         }
@@ -271,17 +513,28 @@ impl MobileClient {
         pending: &mut PendingSend,
     ) -> Result<(), MobileError> {
         let session = pending.voice_source.unwrap_or(session);
-        let folder = self.voice_directory(machine, session)?;
-        let (path, length) = if read_json::<SavedVoice>(&folder.join("recording.json"))?
-            .is_some_and(|capture| capture.id == pending.id)
-        {
-            let length = prepare_parts(&folder)?;
-            (folder, length)
+        let owner = self.machine_id(machine)?;
+        let folder = self.voice_session_directory(owner, session);
+        let transcript = if let Some((path, capture)) = saved_capture(&folder, pending.id)? {
+            // Hold the original file open across remote awaits. Dismiss can unlink
+            // it immediately, and a new recording can safely reuse the path.
+            let mut pcm = fs::File::open(path.join("capture.pcm"))?;
+            if !read_json::<SavedVoice>(&path.join("recording.json"))?
+                .is_some_and(|saved| saved.id == pending.id)
+            {
+                return Err(MobileError::message("No voice recording is saved."));
+            }
+            if let Some(local) = capture.local_transcript
+                && !self.hex_ready(&client).await?
+            {
+                return set_transcript(pending, local);
+            }
+            let length = pcm.metadata()?.len() & !1;
+            self.transcribe_pcm(client, pending.id, &mut pcm, length)
+                .await?
         } else {
-            let owner = self.machine_id(machine)?;
             let capture = self
-                .legacy_voice(owner, session, &folder)?
-                .filter(|capture| capture.id == pending.id)
+                .legacy_voice(owner, session, &folder, Some(pending.id))?
                 .ok_or_else(|| MobileError::message("No voice recording is saved."))?;
             let path = crate::recordings::recording_path(
                 &self.directory.join("replay.json"),
@@ -293,10 +546,17 @@ impl MobileClient {
             } else {
                 capture.audio_bytes
             };
-            (path, length)
+            self.transcribe(client, pending.id, &path, length).await?
         };
-        let transcript = self.transcribe(client, pending.id, &path, length).await?;
         set_transcript(pending, transcript)
+    }
+
+    async fn hex_ready(&self, client: &Arc<Client>) -> Result<bool, MobileError> {
+        match self.rpc(client.clone(), Request::dictation_probe()).await? {
+            Response::DictationReady => Ok(true),
+            Response::Rejected(_) => Ok(false),
+            other => Err(MobileError::from_response(other)),
+        }
     }
 
     async fn transcribe(
@@ -306,11 +566,26 @@ impl MobileClient {
         path: &Path,
         length: u64,
     ) -> Result<String, MobileError> {
+        let _turn = self.transcription_turn(client.machine()).await?;
         crate::recordings::transcribe_recording_with(id, path, length, |request| {
             let client = client.clone();
             async move { self.rpc(client, request).await.map_err(MobileError::from) }
         })
         .await
+    }
+
+    async fn transcription_turn(
+        &self,
+        owner: DeviceId,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, MobileError> {
+        let turn = self
+            .transcriptions
+            .lock()
+            .map_err(|_| state_error())?
+            .entry(owner)
+            .or_default()
+            .clone();
+        Ok(turn.lock_owned().await)
     }
 
     fn legacy_project_audio(
@@ -332,10 +607,111 @@ impl MobileClient {
         machine: &str,
         project: sessions::ProjectId,
     ) -> Result<(), MobileError> {
+        self.clear_active_project_voice(machine, project)?;
+        clear(&self.project_path(machine, project, "recording-previews")?)
+    }
+
+    fn clear_active_project_voice(
+        &self,
+        machine: &str,
+        project: sessions::ProjectId,
+    ) -> Result<(), MobileError> {
         let marker = self.project_path(machine, project, "recording-imported")?;
         fs::create_dir_all(marker.parent().ok_or_else(state_error)?)?;
         drafts::write(&marker, &true)?;
         clear(&self.project_path(machine, project, "recording")?)
+    }
+
+    fn archive_applied_project_preview(
+        &self,
+        machine: &str,
+        project: sessions::ProjectId,
+    ) -> Result<(), MobileError> {
+        let active = self.project_path(machine, project, "recording")?;
+        if let Some(recording) = read_json::<SavedVoice>(&active.join("recording.json"))?
+            && let Some(base) = recording.preview_base
+            && self
+                .project_draft(machine.to_owned(), project.0.to_vec())?
+                .text
+                != base.text
+        {
+            let previews = self.project_path(machine, project, "recording-previews")?;
+            fs::create_dir_all(&previews)?;
+            fs::rename(
+                &active,
+                previews.join(sessions::submission_key(recording.id)),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn unqueued_voice(
+        &self,
+        owner: DeviceId,
+        session: i64,
+    ) -> Result<Option<(i64, UnqueuedVoice)>, MobileError> {
+        if let Some(voice) = self.unqueued_voice_in(owner, session)? {
+            return Ok(Some((session, voice)));
+        }
+        let target = self.promoted_session(owner, session)?.unwrap_or(session);
+        if target != session
+            && let Some(voice) = self.unqueued_voice_in(owner, target)?
+        {
+            return Ok(Some((target, voice)));
+        }
+        let mut current = target;
+        for _ in 0..2 {
+            let Some(previous) = read_json(&self.promoted_voice_path(owner, current))? else {
+                break;
+            };
+            if previous == current || previous == session {
+                break;
+            }
+            if let Some(voice) = self.unqueued_voice_in(owner, previous)? {
+                return Ok(Some((previous, voice)));
+            }
+            current = previous;
+        }
+        Ok(None)
+    }
+
+    fn unqueued_voice_in(
+        &self,
+        owner: DeviceId,
+        session: i64,
+    ) -> Result<Option<UnqueuedVoice>, MobileError> {
+        let folder = self.voice_session_directory(owner, session);
+        if let Some((path, recording)) = current_capture(&folder)?
+            && path.join("capture.pcm").is_file()
+            && !self.voice_is_queued(owner, session, recording.id)?
+        {
+            return Ok(Some(UnqueuedVoice::Pcm(path, recording)));
+        }
+        Ok(self
+            .legacy_voice(owner, session, &folder, None)?
+            .map(UnqueuedVoice::Legacy))
+    }
+
+    fn voice_is_queued(
+        &self,
+        owner: DeviceId,
+        source: i64,
+        id: [u8; 16],
+    ) -> Result<bool, MobileError> {
+        let key = sessions::submission_key(id);
+        if self.pending_by_key(owner, source, &key)?.is_some() {
+            return Ok(true);
+        }
+        // A restored desktop draft can move the queue item while its audio stays here.
+        let promoted = self.promoted_session(owner, source)?;
+        Ok(source < 0
+            && self
+                .pending_by_key(
+                    owner,
+                    promoted.unwrap_or_else(|| source.saturating_abs()),
+                    &key,
+                )?
+                .is_some_and(|(_, pending)| pending.voice_source == Some(source)))
     }
 
     fn legacy_voice(
@@ -343,11 +719,13 @@ impl MobileClient {
         owner: DeviceId,
         session: i64,
         folder: &Path,
+        id: Option<[u8; 16]>,
     ) -> Result<Option<LegacyVoice>, MobileError> {
         let messages: Vec<LegacyVoice> =
             read_json(&self.directory.join("voice-messages.json"))?.unwrap_or_default();
-        Ok(messages.into_iter().find(|recording| {
+        for recording in messages.into_iter().filter(|recording| {
             recording.session == MachineSessionId::new(owner, session)
+                && id.is_none_or(|id| recording.id == id)
                 && recording.delivery != LegacyDelivery::Sent
                 && !legacy_marker(folder, recording.id).is_file()
                 && (recording.text.is_some()
@@ -357,16 +735,73 @@ impl MobileClient {
                         recording.parted,
                     )
                     .exists())
-        }))
+        }) {
+            if id.is_some() || !self.voice_is_queued(owner, session, recording.id)? {
+                return Ok(Some(recording));
+            }
+        }
+        Ok(None)
     }
 
-    fn voice_directory(&self, machine: &str, session: i64) -> Result<PathBuf, MobileError> {
-        Ok(self
-            .directory
+    pub(super) fn voice_session_directory(&self, owner: DeviceId, session: i64) -> PathBuf {
+        self.directory
             .join("compose-recordings")
-            .join(self.machine_id(machine)?.to_string())
-            .join(session.to_string()))
+            .join(owner.to_string())
+            .join(session.to_string())
     }
+}
+
+fn capture_directory(folder: &Path, id: [u8; 16]) -> PathBuf {
+    folder.join("captures").join(sessions::submission_key(id))
+}
+
+fn current_capture(folder: &Path) -> Result<Option<(PathBuf, SavedVoice)>, MobileError> {
+    if let Some(id) = read_json::<[u8; 16]>(&folder.join("current.json"))? {
+        let path = capture_directory(folder, id);
+        if let Some(recording) = read_json::<SavedVoice>(&path.join("recording.json"))?
+            && recording.id == id
+        {
+            return Ok(Some((path, recording)));
+        }
+    }
+    Ok(read_json(&folder.join("recording.json"))?
+        .map(|recording| (folder.to_path_buf(), recording)))
+}
+
+fn saved_capture(
+    folder: &Path,
+    id: [u8; 16],
+) -> Result<Option<(PathBuf, SavedVoice)>, MobileError> {
+    let path = capture_directory(folder, id);
+    for path in [path.as_path(), folder] {
+        if let Some(recording) = read_json::<SavedVoice>(&path.join("recording.json"))?
+            && recording.id == id
+        {
+            return Ok(Some((path.to_path_buf(), recording)));
+        }
+    }
+    Ok(None)
+}
+
+fn remove_capture(session: &Path, path: &Path) -> Result<(), MobileError> {
+    if session == path {
+        clear_capture(path)
+    } else {
+        clear(path)
+    }
+}
+
+fn can_replace_preview(base: &Draft, current: &Draft, preview: Option<&str>) -> bool {
+    current.text == base.text
+        || preview
+            .is_some_and(|preview| current.text == insert_dictation(base.clone(), preview).text)
+}
+
+fn insert_dictation(draft: Draft, text: &str) -> Draft {
+    let mut composer = ComposerSnapshot::from(draft);
+    let cursor = composer.selection.start + text.len();
+    composer.text.replace_range(composer.selection, text);
+    ComposerSnapshot::new(composer.text, cursor, cursor..cursor).into()
 }
 
 fn set_transcript(pending: &mut PendingSend, transcript: String) -> Result<(), MobileError> {
@@ -381,7 +816,7 @@ fn set_transcript(pending: &mut PendingSend, transcript: String) -> Result<(), M
     Ok(())
 }
 
-fn begin(path: &Path, steer: bool) -> Result<VoiceCapture, MobileError> {
+fn begin(path: &Path, id: [u8; 16], steer: bool) -> Result<VoiceCapture, MobileError> {
     let metadata = path.join("recording.json");
     if metadata.is_file() {
         return Err(MobileError::message(
@@ -394,9 +829,11 @@ fn begin(path: &Path, steer: bool) -> Result<VoiceCapture, MobileError> {
     drafts::write(
         &metadata,
         &SavedVoice {
-            id: sessions::submission_id()?,
+            id,
             steer,
             transcript: None,
+            local_transcript: None,
+            preview_base: None,
         },
     )?;
     Ok(VoiceCapture {
@@ -404,25 +841,39 @@ fn begin(path: &Path, steer: bool) -> Result<VoiceCapture, MobileError> {
     })
 }
 
-fn prepare_parts(folder: &Path) -> Result<u64, MobileError> {
-    let source = fs::File::open(folder.join("capture.pcm"))?;
-    let len = source.metadata()?.len() & !1;
-    let mut source = BufReader::new(source);
-    let mut remaining = len;
-    let mut part = vec![0; sessions::VOICE_PART_BYTES];
-    for index in 0..len.div_ceil(part.len() as u64) {
-        let count = remaining.min(part.len() as u64) as usize;
-        source.read_exact(&mut part[..count])?;
-        let file = tempfile::NamedTempFile::new_in(folder)?;
-        (&*file.as_file()).write_all(&sessions::pcm_wav(&part[..count]))?;
-        file.persist(folder.join(format!("{index}.wav")))
-            .map_err(|error| error.error)?;
-        remaining -= count as u64;
-    }
-    Ok(len)
+enum ProjectVoice {
+    Pcm((PathBuf, SavedVoice)),
+    Legacy(([u8; 16], PathBuf)),
 }
 
-fn clear(folder: &Path) -> Result<(), MobileError> {
+fn find_project_preview(
+    folder: &Path,
+    draft: &Draft,
+) -> Result<Option<(PathBuf, SavedVoice)>, MobileError> {
+    let paths = match fs::read_dir(folder) {
+        Ok(paths) => paths,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    for path in paths {
+        let path = path?.path();
+        if let Some(recording) = read_json::<SavedVoice>(&path.join("recording.json"))?
+            && recording.preview_base.as_ref().is_some_and(|base| {
+                recording
+                    .local_transcript
+                    .as_deref()
+                    .is_some_and(|preview| {
+                        draft.text == insert_dictation(base.clone(), preview).text
+                    })
+            })
+        {
+            return Ok(Some((path, recording)));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn clear(folder: &Path) -> Result<(), MobileError> {
     match fs::remove_dir_all(folder) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -445,7 +896,7 @@ fn clear_capture(folder: &Path) -> Result<(), MobileError> {
         Ok(entries) => {
             for entry in entries {
                 let path = entry?.path();
-                if path.is_file() {
+                if path.is_file() && entry_name_is_capture(&path) {
                     fs::remove_file(path)?;
                 }
             }
@@ -454,4 +905,12 @@ fn clear_capture(folder: &Path) -> Result<(), MobileError> {
         Err(error) => return Err(error.into()),
     }
     Ok(())
+}
+
+fn entry_name_is_capture(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name == "recording.json" || name == "capture.pcm" || name.ends_with(".wav")
+        })
 }

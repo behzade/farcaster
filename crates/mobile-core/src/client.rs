@@ -8,7 +8,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -329,7 +329,7 @@ pub enum HistoryUpdate {
     Page { page: HistoryPage },
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct Draft {
     pub text: String,
@@ -386,6 +386,8 @@ struct PendingSend {
     detached_draft: bool,
     #[serde(default)]
     waiting_for_connection: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retry_requested: bool,
     #[serde(default)]
     failed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -393,6 +395,10 @@ struct PendingSend {
 }
 
 impl PendingSend {
+    fn queued(&self) -> bool {
+        self.waiting_for_connection || self.retry_requested
+    }
+
     fn unconfirmed(
         &mut self,
         path: &Path,
@@ -400,6 +406,7 @@ impl PendingSend {
         failed: bool,
     ) -> Result<SendResult, MobileError> {
         self.waiting_for_connection = false;
+        self.retry_requested = false;
         self.failed = failed;
         self.failure_reason = Some(reason.clone());
         drafts::write(path, self)?;
@@ -409,10 +416,9 @@ impl PendingSend {
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
 pub enum SendResult {
-    Submitted,
+    Submitted { cleared_draft: Option<String> },
     Started { chat: Chat },
     WaitingForConnection,
-    Rejected { reason: String },
     Unconfirmed { reason: String },
 }
 
@@ -429,7 +435,9 @@ pub struct PendingMessage {
     pub attachment: Option<String>,
     pub waiting_for_connection: bool,
     pub voice: bool,
+    pub provisional: bool,
     pub failed: bool,
+    pub can_retry: bool,
     pub failure_reason: Option<String>,
 }
 
@@ -501,6 +509,27 @@ struct Store {
     appearance: Appearance,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeliveryPhase {
+    Preparing,
+    Sending,
+    Dismissed,
+}
+
+struct DeliveryAttempt {
+    key: String,
+    path: PathBuf,
+    phase: tokio::sync::watch::Sender<DeliveryPhase>,
+    prior_uncertain: bool,
+}
+
+#[derive(Default)]
+struct SendQueue {
+    // Local mutations can proceed while the delivery owner waits on the desktop.
+    state: tokio::sync::Mutex<Weak<DeliveryAttempt>>,
+    delivery: tokio::sync::Mutex<()>,
+}
+
 #[cfg_attr(feature = "bindings", derive(uniffi::Object))]
 pub struct MobileClient {
     directory: PathBuf,
@@ -509,7 +538,8 @@ pub struct MobileClient {
     relay: tokio::sync::Mutex<Option<RelaySession>>,
     network: tokio::sync::watch::Sender<Option<LanNetwork>>,
     dials: Mutex<HashMap<DeviceId, Arc<tokio::sync::Mutex<()>>>>,
-    sends: Mutex<HashMap<(DeviceId, i64), Arc<tokio::sync::Mutex<()>>>>,
+    transcriptions: Mutex<HashMap<DeviceId, Arc<tokio::sync::Mutex<()>>>>,
+    sends: Mutex<HashMap<(DeviceId, i64), Arc<SendQueue>>>,
     launch: tokio::sync::Mutex<()>,
     markdown: Mutex<HashMap<String, Option<String>>>,
 }
@@ -585,6 +615,7 @@ impl MobileClient {
             relay: Default::default(),
             network: tokio::sync::watch::channel(None).0,
             dials: Default::default(),
+            transcriptions: Default::default(),
             sends: Default::default(),
             launch: Default::default(),
             markdown: Default::default(),
@@ -770,8 +801,9 @@ impl MobileClient {
     }
 
     pub async fn projects(&self, machine: String) -> Result<Vec<Project>, MobileError> {
+        let owner = self.machine_id(&machine)?;
         let client = self.connected(&machine).await?;
-        match self.rpc(client.clone(), Request::Projects).await? {
+        let projects = match self.rpc(client.clone(), Request::Projects).await? {
             Response::Projects { projects } => Ok(projects
                 .into_iter()
                 .map(|project| Project {
@@ -823,7 +855,16 @@ impl MobileClient {
                 }
             }
             other => Err(MobileError::from_response(other)),
+        }?;
+        if let Err(error) = drafts::write(&self.project_catalog_path(owner), &projects) {
+            log::warn!("Could not cache the mobile project list: {error}");
         }
+        Ok(projects)
+    }
+
+    pub fn cached_projects(&self, machine: String) -> Result<Vec<Project>, MobileError> {
+        let owner = self.machine_id(&machine)?;
+        Ok(read_json(&self.project_catalog_path(owner))?.unwrap_or_default())
     }
 
     pub async fn new_legacy_project_chat(
@@ -1000,7 +1041,11 @@ impl MobileClient {
         machine: String,
         session: i64,
     ) -> Result<Vec<PendingMessage>, MobileError> {
-        self.pending_messages_for(self.machine_id(&machine)?, session)
+        let owner = self.machine_id(&machine)?;
+        self.pending_messages_for(
+            owner,
+            self.promoted_session(owner, session)?.unwrap_or(session),
+        )
     }
 
     pub fn confirm_pending(
@@ -1013,9 +1058,11 @@ impl MobileClient {
             return Ok(None);
         }
         let owner = self.machine_id(&machine)?;
-        let Ok(_guard) = self.send_gate(owner, session)?.try_lock_owned() else {
+        let queue = self.send_queue(owner, session)?;
+        let Ok(state) = queue.state.try_lock() else {
             return Ok(None);
         };
+        let active = state.upgrade();
         let matches = |key: &str| submission_ids.iter().any(|id| id == key);
         let mut confirmed = false;
         let mut cleared_draft = None;
@@ -1023,8 +1070,11 @@ impl MobileClient {
             if staged_key(&path).is_some_and(|key| !matches(key)) {
                 continue;
             }
-            if let Some(pending) = read_json::<PendingSend>(&path)?
+            if let Some(pending) = read_pending(&path).ok().flatten()
                 && matches(&sessions::submission_key(pending.id))
+                && active
+                    .as_ref()
+                    .is_none_or(|attempt| attempt.key != sessions::submission_key(pending.id))
             {
                 if self.settle_send(&machine, session, &path, &pending, None)? {
                     cleared_draft = Some(pending.text);
@@ -1048,10 +1098,30 @@ impl MobileClient {
         key: String,
     ) -> Result<(), MobileError> {
         let owner = self.machine_id(&machine)?;
-        let _guard = self.send_gate(owner, session)?.lock_owned().await;
+        let queue = self.send_queue(owner, session)?;
+        let state = queue.state.lock().await;
+        if let Some(promoted) = self.promoted_session(owner, session)? {
+            drop(state);
+            return Box::pin(self.discard_pending(machine, promoted, key)).await;
+        }
+        if key.starts_with("unreadable:") {
+            for path in self.pending_paths(owner, session)? {
+                if unreadable_pending_key(&path) == key && read_pending(&path).is_err() {
+                    fs::remove_file(path)?;
+                    break;
+                }
+            }
+            return Ok(());
+        }
         let Some((path, pending)) = self.pending_by_key(owner, session, &key)? else {
             return Ok(());
         };
+        if let Some(active) = state.upgrade().filter(|attempt| attempt.key == key) {
+            if *active.phase.borrow() == DeliveryPhase::Sending {
+                return Err(MobileError::message("This message is being sent."));
+            }
+            active.phase.send_replace(DeliveryPhase::Dismissed);
+        }
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -1064,49 +1134,19 @@ impl MobileClient {
                 pending.id,
             )?;
         }
+        drop(state);
+        if pending.failed
+            && let Some(tab) = self.project_outbox_tab(owner, session)?
+            && let Some((_, next)) = self.pending_send(owner, session)?
+            && next.queued()
+        {
+            self.retry_local_project(owner, session, tab, &sessions::submission_key(next.id))
+                .await?;
+        }
         Ok(())
     }
 
-    pub async fn submit(
-        &self,
-        machine: String,
-        session: i64,
-        text: String,
-        steer: bool,
-    ) -> Result<SendResult, MobileError> {
-        let owner = self.machine_id(&machine)?;
-        let _guard = self.send_gate(owner, session)?.lock_owned().await;
-        let path = self.pending_path(owner, session);
-        if self.pending_send(owner, session)?.is_some() {
-            return Err(MobileError::message(
-                "Resolve the previous send before sending another message.",
-            ));
-        }
-        let attachment =
-            self.with_draft(&machine, session, |drafts| Ok(drafts.current_upload()))?;
-        if (text.trim().is_empty() && attachment.is_none())
-            || text.len() > sessions::MAX_PROMPT_BYTES
-        {
-            return Err(MobileError::message("Enter a message of up to 32 KB."));
-        }
-        let pending = PendingSend {
-            id: sessions::submission_id()?,
-            text,
-            steer,
-            attachment,
-            voice: false,
-            voice_source: None,
-            detached_draft: false,
-            waiting_for_connection: true,
-            failed: false,
-            failure_reason: None,
-        };
-        fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
-        drafts::write(&path, &pending)?;
-        self.deliver(&machine, session, &path, pending, false).await
-    }
-
-    pub fn stage_message(
+    pub async fn stage_message(
         &self,
         machine: String,
         session: i64,
@@ -1114,14 +1154,18 @@ impl MobileClient {
         steer: bool,
     ) -> Result<String, MobileError> {
         let owner = self.machine_id(&machine)?;
+        let queue = self.send_queue(owner, session)?;
+        let _state = queue.state.lock().await;
+        let session = self.promoted_session(owner, session)?.unwrap_or(session);
+        let target = self.send_queue(owner, session)?;
+        let _target = if Arc::ptr_eq(&queue, &target) {
+            None
+        } else {
+            Some(target.state.lock().await)
+        };
         let id = sessions::submission_id()?;
         let key = sessions::submission_key(id);
-        let folder = self.pending_folder(owner, session);
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = folder.join(format!("q-{stamp:039}-{key}.json"));
+        let path = self.next_pending_path(owner, session, &key)?;
         self.with_draft(&machine, session, |drafts| {
             let attachment = drafts.current_upload();
             if (draft.text.trim().is_empty() && attachment.is_none())
@@ -1138,10 +1182,11 @@ impl MobileClient {
                 voice_source: None,
                 detached_draft: true,
                 waiting_for_connection: true,
+                retry_requested: false,
                 failed: false,
                 failure_reason: None,
             };
-            fs::create_dir_all(&folder)?;
+            fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
             drafts::write(&path, &pending)?;
             drafts.capture_current(ComposerSnapshot::default());
             drafts.set_upload(None);
@@ -1156,18 +1201,32 @@ impl MobileClient {
         })
     }
 
-    pub async fn deliver_message(
+    pub async fn request_retry(
         &self,
         machine: String,
         session: i64,
         key: String,
-    ) -> Result<SendResult, MobileError> {
+    ) -> Result<(), MobileError> {
         let owner = self.machine_id(&machine)?;
-        let _guard = self.send_gate(owner, session)?.lock_owned().await;
-        let Some((path, pending)) = self.pending_by_key(owner, session, &key)? else {
-            return Ok(SendResult::Submitted);
+        if let Some(tab) = self.project_outbox_tab(owner, session)?
+            && self.retry_local_project(owner, session, tab, &key).await?
+        {
+            return Ok(());
+        }
+        let queue = self.send_queue(owner, session)?;
+        let state = queue.state.lock().await;
+        if let Some(promoted) = self.promoted_session(owner, session)? {
+            drop(state);
+            return Box::pin(self.request_retry(machine, promoted, key)).await;
+        }
+        let Some((path, mut pending)) = self.pending_by_key(owner, session, &key)? else {
+            return Ok(());
         };
-        self.deliver(&machine, session, &path, pending, true).await
+        if !pending.queued() && state.upgrade().is_none_or(|attempt| attempt.key != key) {
+            pending.retry_requested = true;
+            drafts::write(&path, &pending)?;
+        }
+        Ok(())
     }
 
     pub fn waiting_messages(&self) -> Result<Vec<WaitingMessage>, MobileError> {
@@ -1201,15 +1260,24 @@ impl MobileClient {
                 }
             }
             for session in sessions {
+                if self.promoted_session(owner, session)?.is_some()
+                    || self.project_outbox_tab(owner, session)?.is_some()
+                {
+                    continue;
+                }
                 for path in self.pending_paths(owner, session)? {
-                    if let Some(send) = read_json::<PendingSend>(&path)?
-                        && send.waiting_for_connection
-                    {
+                    let Some(send) = read_pending(&path).ok().flatten() else {
+                        continue;
+                    };
+                    if send.queued() {
                         waiting.push(WaitingMessage {
                             machine: peer.peer_id.clone(),
                             session,
                             key: sessions::submission_key(send.id),
                         });
+                    }
+                    if session < 0 {
+                        break;
                     }
                 }
             }
@@ -1221,45 +1289,80 @@ impl MobileClient {
         &self,
         message: WaitingMessage,
     ) -> Result<Option<SendResult>, MobileError> {
-        let machine = message.machine;
-        let session = message.session;
+        let WaitingMessage {
+            machine,
+            session,
+            key,
+        } = message;
         let owner = self.machine_id(&machine)?;
-        let _guard = self.send_gate(owner, session)?.lock_owned().await;
-        let Some((path, pending)) = self.pending_by_key(owner, session, &message.key)? else {
-            return Ok(None);
+        let queue = self.send_queue(owner, session)?;
+        let _owner = queue.delivery.lock().await;
+        let (mut pending, attempt) = {
+            let mut state = queue.state.lock().await;
+            if self.promoted_session(owner, session)?.is_some() {
+                return Ok(None);
+            }
+            let Some((path, pending)) = self.pending_by_key(owner, session, &key)? else {
+                return Ok(None);
+            };
+            if !pending.queued() {
+                return Ok(None);
+            }
+            for earlier in self.pending_paths(owner, session)? {
+                if earlier == path {
+                    break;
+                }
+                if read_pending(&earlier)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|send| session < 0 || send.queued())
+                {
+                    return Ok(Some(SendResult::WaitingForConnection));
+                }
+            }
+            let attempt = Arc::new(DeliveryAttempt {
+                key,
+                path,
+                phase: tokio::sync::watch::Sender::new(DeliveryPhase::Preparing),
+                prior_uncertain: !pending.waiting_for_connection && !pending.failed,
+            });
+            *state = Arc::downgrade(&attempt);
+            (pending, attempt)
         };
-        if !pending.waiting_for_connection {
-            return Ok(None);
-        }
-        for earlier in self.pending_paths(owner, session)? {
-            if earlier == path {
-                break;
+        let mut phase = attempt.phase.subscribe();
+        let prepared = tokio::select! {
+            biased;
+            _ = phase.wait_for(|phase| *phase == DeliveryPhase::Dismissed) => return Ok(None),
+            prepared = self.prepare_delivery(&machine, session, &mut pending) => prepared,
+        };
+        let client = {
+            let _state = queue.state.lock().await;
+            if *attempt.phase.borrow() == DeliveryPhase::Dismissed {
+                return Ok(None);
             }
-            if read_json::<PendingSend>(&earlier)?.is_some_and(|send| send.waiting_for_connection) {
-                return Ok(Some(SendResult::WaitingForConnection));
-            }
-        }
-        self.deliver(&machine, session, &path, pending, true)
+            let client = match prepared {
+                Ok(client) => client,
+                Err(MobileError::DesktopUnavailable) => {
+                    return Ok(Some(SendResult::WaitingForConnection));
+                }
+                Err(error) => {
+                    return pending
+                        .unconfirmed(&attempt.path, error.to_string(), !attempt.prior_uncertain)
+                        .map(Some);
+                }
+            };
+            // Only work that could not have reached the desktop may resume automatically.
+            pending.waiting_for_connection = false;
+            pending.retry_requested = false;
+            pending.failed = false;
+            pending.failure_reason = None;
+            drafts::write(&attempt.path, &pending)?;
+            attempt.phase.send_replace(DeliveryPhase::Sending);
+            client
+        };
+        self.deliver_prepared(client, &machine, session, &attempt, pending, &queue)
             .await
             .map(Some)
-    }
-
-    pub async fn deliver_staged(
-        &self,
-        machine: String,
-        session: i64,
-    ) -> Result<SendResult, MobileError> {
-        let owner = self.machine_id(&machine)?;
-        let _guard = self.send_gate(owner, session)?.lock_owned().await;
-        let Some((path, pending)) = self.pending_send(owner, session)? else {
-            return Ok(SendResult::Submitted);
-        };
-        if !pending.waiting_for_connection {
-            return Ok(SendResult::Unconfirmed {
-                reason: "Message delivery is unconfirmed.".into(),
-            });
-        }
-        self.deliver(&machine, session, &path, pending, false).await
     }
 
     pub async fn stop(&self, machine: String, session: i64) -> Result<(), MobileError> {
@@ -1273,6 +1376,11 @@ impl MobileClient {
 }
 
 impl MobileClient {
+    fn project_catalog_path(&self, owner: DeviceId) -> PathBuf {
+        self.directory
+            .join(format!("compose-projects-{owner}.json"))
+    }
+
     fn legacy_draft_marker(&self, draft: MachineSessionId) -> PathBuf {
         self.directory
             .join("compose-legacy-drafts")
@@ -1352,11 +1460,7 @@ impl MobileClient {
         self.store.lock().map_err(|_| state_error())
     }
 
-    fn send_gate(
-        &self,
-        owner: DeviceId,
-        session: i64,
-    ) -> Result<Arc<tokio::sync::Mutex<()>>, MobileError> {
+    fn send_queue(&self, owner: DeviceId, session: i64) -> Result<Arc<SendQueue>, MobileError> {
         Ok(self
             .sends
             .lock()
@@ -1555,6 +1659,16 @@ impl MobileClient {
         session: i64,
         f: impl FnOnce(&mut Drafts) -> Result<T, MobileError>,
     ) -> Result<T, MobileError> {
+        self.with_draft_buffer(id, session, true, f)
+    }
+
+    fn with_draft_buffer<T>(
+        &self,
+        id: &str,
+        session: i64,
+        follow_promotion: bool,
+        f: impl FnOnce(&mut Drafts) -> Result<T, MobileError>,
+    ) -> Result<T, MobileError> {
         let mut store = self.store()?;
         let peer = store
             .peers
@@ -1563,6 +1677,11 @@ impl MobileClient {
             .cloned()
             .ok_or_else(state_error)?;
         let owner = peer.device_id().ok_or_else(state_error)?;
+        let session = if follow_promotion {
+            self.promoted_session(owner, session)?.unwrap_or(session)
+        } else {
+            session
+        };
         let Store {
             drafts: by_machine,
             legacy,
@@ -1633,13 +1752,42 @@ impl MobileClient {
         features::legacy_pending_folder(&self.directory.join("compose-outbox"), owner, session)
     }
 
+    fn next_pending_path(
+        &self,
+        owner: DeviceId,
+        session: i64,
+        key: &str,
+    ) -> Result<PathBuf, MobileError> {
+        let last = self
+            .pending_paths(owner, session)?
+            .iter()
+            .filter_map(|path| {
+                let (stamp, _) = path
+                    .file_stem()?
+                    .to_str()?
+                    .strip_prefix("q-")?
+                    .split_once('-')?;
+                stamp.parse::<u128>().ok()
+            })
+            .max()
+            .unwrap_or_default();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let stamp = now.max(last.saturating_add(1));
+        Ok(self
+            .pending_folder(owner, session)
+            .join(format!("q-{stamp:039}-{key}.json")))
+    }
+
     fn pending_send(
         &self,
         owner: DeviceId,
         session: i64,
     ) -> Result<Option<(PathBuf, PendingSend)>, MobileError> {
         for path in self.pending_paths(owner, session)? {
-            if let Some(send) = read_json(&path)? {
+            if let Some(send) = read_pending(&path).ok().flatten() {
                 return Ok(Some((path, send)));
             }
         }
@@ -1654,7 +1802,7 @@ impl MobileClient {
     ) -> Result<Option<(PathBuf, PendingSend)>, MobileError> {
         for path in self.pending_paths(owner, session)? {
             if staged_key(&path).is_none_or(|entry| entry == key)
-                && let Some(pending) = read_json::<PendingSend>(&path)?
+                && let Some(pending) = read_pending(&path).ok().flatten()
                 && sessions::submission_key(pending.id) == key
             {
                 return Ok(Some((path, pending)));
@@ -1670,20 +1818,43 @@ impl MobileClient {
     ) -> Result<Vec<PendingMessage>, MobileError> {
         let mut messages = Vec::new();
         for path in self.pending_paths(owner, session)? {
-            if let Some(send) = read_json::<PendingSend>(&path)? {
-                messages.push(PendingMessage {
-                    key: sessions::submission_key(send.id),
-                    waiting_for_connection: send.waiting_for_connection,
-                    voice: send.voice,
-                    failed: send.failed,
-                    failure_reason: send.failure_reason,
-                    attachment: send.attachment.as_ref().map(features::upload_label),
-                    text: if send.voice && send.text.is_empty() {
-                        "Voice message".into()
-                    } else {
-                        send.text
-                    },
-                });
+            match read_pending(&path) {
+                Ok(Some(send)) => {
+                    let preview = self.voice_preview(owner, session, &send).unwrap_or(None);
+                    let project_queued = send.failed
+                        && self
+                            .queued_project_submission(owner, session)
+                            .ok()
+                            .flatten()
+                            == Some(send.id);
+                    messages.push(PendingMessage {
+                        key: sessions::submission_key(send.id),
+                        waiting_for_connection: project_queued || send.queued(),
+                        voice: send.voice,
+                        provisional: preview.is_some(),
+                        failed: send.failed && !project_queued,
+                        can_retry: true,
+                        failure_reason: send.failure_reason.filter(|_| !project_queued),
+                        attachment: send.attachment.as_ref().map(features::upload_label),
+                        text: if send.voice && send.text.is_empty() {
+                            preview.unwrap_or_else(|| "Voice message".into())
+                        } else {
+                            send.text
+                        },
+                    });
+                }
+                Ok(None) => {}
+                Err(_) => messages.push(PendingMessage {
+                    key: unreadable_pending_key(&path),
+                    text: "Unreadable message".into(),
+                    attachment: None,
+                    waiting_for_connection: false,
+                    voice: false,
+                    provisional: false,
+                    failed: true,
+                    can_retry: false,
+                    failure_reason: Some("Farcaster could not read this saved message.".into()),
+                }),
             }
         }
         Ok(messages)
@@ -1699,7 +1870,10 @@ impl MobileClient {
         let mut files = entries
             .map(|entry| entry.map(|entry| entry.path()))
             .collect::<Result<Vec<_>, _>>()?;
-        files.sort();
+        files.sort_by(|left, right| {
+            let queued = |path: &Path| staged_key(path).is_some();
+            (queued(left), left).cmp(&(queued(right), right))
+        });
         pending.extend(
             files
                 .into_iter()
@@ -1708,54 +1882,29 @@ impl MobileClient {
         Ok(pending)
     }
 
-    async fn deliver(
+    async fn prepare_delivery(
         &self,
         machine: &str,
         local: i64,
-        path: &Path,
-        mut pending: PendingSend,
-        retry: bool,
-    ) -> Result<SendResult, MobileError> {
-        let may_resume = pending.waiting_for_connection;
-        let already_uncertain = !may_resume && !pending.failed;
-        let client = match self.connected(machine).await {
-            Ok(client) => client,
-            Err(MobileError::DesktopUnavailable) if may_resume => {
-                return Ok(SendResult::WaitingForConnection);
-            }
-            Err(MobileError::DesktopUnavailable) => {
-                return pending.unconfirmed(
-                    path,
-                    "The paired desktop is unavailable.".into(),
-                    pending.failed,
-                );
-            }
-            Err(error) if may_resume => {
-                return pending.unconfirmed(path, error.to_string(), true);
-            }
-            Err(error) => return Err(error),
-        };
+        pending: &mut PendingSend,
+    ) -> Result<Arc<Client>, MobileError> {
+        let client = self.connected(machine).await?;
         if pending.voice && pending.text.is_empty() && pending.attachment.is_none() {
-            match self
-                .transcribe_pending_voice(client.clone(), machine, local, &mut pending)
-                .await
-            {
-                Ok(()) => {}
-                Err(MobileError::DesktopUnavailable) if may_resume => {
-                    return Ok(SendResult::WaitingForConnection);
-                }
-                Err(error) => {
-                    return pending.unconfirmed(path, error.to_string(), !already_uncertain);
-                }
-            }
+            self.transcribe_pending_voice(client.clone(), machine, local, pending)
+                .await?;
         }
-        if may_resume || pending.voice || pending.failed {
-            // After a restart, automatically resume only work that could not have reached the desktop.
-            pending.waiting_for_connection = false;
-            pending.failed = false;
-            pending.failure_reason = None;
-            drafts::write(path, &pending)?;
-        }
+        Ok(client)
+    }
+
+    async fn deliver_prepared(
+        &self,
+        client: Arc<Client>,
+        machine: &str,
+        local: i64,
+        attempt: &DeliveryAttempt,
+        mut pending: PendingSend,
+        queue: &SendQueue,
+    ) -> Result<SendResult, MobileError> {
         let session = MachineSessionId::new(client.machine(), local);
         let id = pending.id;
         let text = &pending.text;
@@ -1804,51 +1953,57 @@ impl MobileClient {
             async move { client.request_tracked(request, &started).await }
         })
         .await;
-        if matches!(response, Err(Error::Connection | Error::Timeout)) {
+        let disconnected = matches!(response, Err(Error::Connection | Error::Timeout));
+        if disconnected {
             self.forget_connection(&client).await;
-            if may_resume && !started.load(Ordering::Acquire) {
-                pending.waiting_for_connection = true;
-                drafts::write(path, &pending)?;
-                return Ok(SendResult::WaitingForConnection);
-            }
         }
-        let (result, promoted) = match response {
-            Ok(Response::Submitted) => (SendResult::Submitted, None),
-            Ok(Response::ChatStarted { session }) => {
-                let id = session.id.local;
-                (
-                    SendResult::Started {
-                        chat: session.into(),
-                    },
-                    Some(id),
-                )
-            }
-            Ok(Response::Rejected(reason))
-                if reason == "This message has already been submitted."
-                    && local > 0
-                    && transcript_contains(&client, session, id).await =>
-            {
-                (SendResult::Submitted, None)
-            }
+        let already_submitted = matches!(&response, Ok(Response::Rejected(reason)) if reason == "This message has already been submitted.")
+            && local > 0
+            && transcript_contains(&client, session, id).await;
+        let _state = queue.state.lock().await;
+        let path = &attempt.path;
+        if disconnected && !started.load(Ordering::Acquire) {
+            pending.waiting_for_connection = !attempt.prior_uncertain;
+            pending.retry_requested = attempt.prior_uncertain;
+            pending.failed = false;
+            drafts::write(path, &pending)?;
+            return Ok(SendResult::WaitingForConnection);
+        }
+        let promoted = match response {
+            Ok(Response::Submitted) => None,
+            Ok(Response::ChatStarted { session }) => Some(session),
+            Ok(Response::Rejected(_)) if already_submitted => None,
             Ok(Response::ApprovalRequired(reason)) => {
                 return pending.unconfirmed(path, reason, false);
             }
             Ok(Response::Rejected(reason)) if delivery_unknown(&reason) => {
                 return pending.unconfirmed(path, reason, false);
             }
-            Ok(Response::Rejected(reason)) if retry || pending.voice || pending.detached_draft => {
-                return pending.unconfirmed(path, reason, !already_uncertain);
-            }
             Ok(Response::Rejected(reason)) => {
-                fs::remove_file(path)?;
-                return Ok(SendResult::Rejected { reason });
+                return pending.unconfirmed(path, reason, !attempt.prior_uncertain);
             }
             _ => {
                 return pending.unconfirmed(path, "Delivery could not be confirmed.".into(), false);
             }
         };
-        self.settle_send(machine, local, path, &pending, promoted)?;
-        Ok(result)
+        let promoted_id = promoted.as_ref().map(|session| session.id.local);
+        let target = promoted_id
+            .filter(|&id| id != local)
+            .map(|id| self.send_queue(client.machine(), id))
+            .transpose()?;
+        let _target = match &target {
+            Some(target) => Some(target.state.lock().await),
+            None => None,
+        };
+        let cleared = self.settle_send(machine, local, path, &pending, promoted_id)?;
+        Ok(match promoted {
+            Some(session) => SendResult::Started {
+                chat: session.into(),
+            },
+            None => SendResult::Submitted {
+                cleared_draft: cleared.then_some(pending.text),
+            },
+        })
     }
 
     fn settle_send(
@@ -1859,7 +2014,10 @@ impl MobileClient {
         pending: &PendingSend,
         promoted: Option<i64>,
     ) -> Result<bool, MobileError> {
-        let cleared = self.with_draft(machine, local, |drafts| {
+        let promotion = promoted
+            .map(|id| self.machine_id(machine).map(|owner| (owner, id)))
+            .transpose()?;
+        let cleared = self.with_draft_buffer(machine, local, false, |drafts| {
             let cleared = !pending.voice
                 && !pending.detached_draft
                 && drafts.current().text == pending.text
@@ -1872,6 +2030,9 @@ impl MobileClient {
                 drafts.promote(&local.to_string(), id.to_string());
             }
             futures_lite::future::block_on(drafts.flush()).map_err(MobileError::message)?;
+            if let Some((owner, id)) = promotion {
+                self.move_pending(owner, local, id, Some(path))?;
+            }
             Ok(cleared)
         })?;
         if let Some(id) = promoted {
@@ -1883,6 +2044,102 @@ impl MobileClient {
         fs::remove_file(path)?;
         Ok(cleared)
     }
+
+    fn promotion_path(&self, owner: DeviceId, session: i64) -> PathBuf {
+        self.directory
+            .join("compose-promoted-drafts")
+            .join(owner.to_string())
+            .join(format!("{session}.json"))
+    }
+
+    fn promoted_session(&self, owner: DeviceId, session: i64) -> Result<Option<i64>, MobileError> {
+        let mut current = session;
+        // A local project queue first becomes a desktop draft, then a started chat.
+        for _ in 0..3 {
+            if current >= 0 {
+                break;
+            }
+            let Some(target) = read_json(&self.promotion_path(owner, current))? else {
+                break;
+            };
+            if target == session || target == current {
+                return Err(state_error());
+            }
+            current = target;
+        }
+        Ok((current != session).then_some(current))
+    }
+
+    fn move_pending(
+        &self,
+        owner: DeviceId,
+        from: i64,
+        to: i64,
+        accepted: Option<&Path>,
+    ) -> Result<(), MobileError> {
+        if from == to || to == 0 {
+            return Ok(());
+        }
+        for path in self.pending_paths(owner, from)? {
+            if accepted == Some(path.as_path()) {
+                continue;
+            }
+            let mut pending = match read_pending(&path) {
+                Ok(Some(pending)) => pending,
+                Ok(None) => continue,
+                Err(_) => {
+                    let key = sessions::submission_key(sessions::submission_id()?);
+                    let destination = self.next_pending_path(owner, to, &key)?;
+                    fs::create_dir_all(destination.parent().ok_or_else(state_error)?)?;
+                    if let Err(error) = fs::rename(&path, destination) {
+                        log::warn!("Could not move an unreadable outbox entry: {error}");
+                    }
+                    continue;
+                }
+            };
+            let key = sessions::submission_key(pending.id);
+            if pending.voice && pending.voice_source.is_none() {
+                pending.voice_source = Some(from);
+                drafts::write(&path, &pending)?;
+            }
+            if self.pending_by_key(owner, to, &key)?.is_some() {
+                fs::remove_file(path)?;
+            } else {
+                let destination = self.next_pending_path(owner, to, &key)?;
+                fs::create_dir_all(destination.parent().ok_or_else(state_error)?)?;
+                fs::rename(path, destination)?;
+            }
+        }
+        let marker = self.promotion_path(owner, from);
+        fs::create_dir_all(marker.parent().ok_or_else(state_error)?)?;
+        drafts::write(&self.promoted_voice_path(owner, to), &from)?;
+        Ok(drafts::write(&marker, &to)?)
+    }
+
+    fn promoted_voice_path(&self, owner: DeviceId, session: i64) -> PathBuf {
+        self.directory
+            .join("compose-promoted-drafts")
+            .join(owner.to_string())
+            .join(format!("voice-{session}.json"))
+    }
+}
+
+fn read_pending(path: &Path) -> Result<Option<PendingSend>, io::Error> {
+    let result = read_json(path);
+    if let Err(error) = &result {
+        log::warn!(
+            "Could not read saved outbox entry at {}: {error}",
+            path.display()
+        );
+    }
+    result
+}
+
+fn unreadable_pending_key(path: &Path) -> String {
+    format!(
+        "unreadable:{}",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    )
 }
 
 fn staged_key(path: &Path) -> Option<&str> {

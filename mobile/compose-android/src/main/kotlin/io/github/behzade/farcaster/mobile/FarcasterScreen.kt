@@ -33,6 +33,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.behzade.farcaster.mobile.core.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -69,12 +70,16 @@ internal fun Farcaster(model: ChatModel) {
     val chatKey = if (machineId != null && id != null) ChatKey(machineId, id) else null
     val transcript = remember(model, chatKey) { chatKey?.let(model::transcript) }
     val chat = transcript?.details?.chat ?: current?.summary
+    val activeTabId = activeDraft?.id?.toList()
+    var setupRevision by remember { mutableIntStateOf(0) }
+    var failedSetup by remember(activeTabId, chatKey) { mutableStateOf<ProjectRecovery?>(null) }
+    var editingSetup by remember(activeTabId, chatKey) { mutableStateOf(false) }
     var connectionProblem by remember(chatKey) { mutableStateOf<String?>(null) }
     var connecting by remember(chatKey) { mutableStateOf(false) }
     var count by remember(chatKey) { mutableStateOf<UInt?>(null) }
 
     suspend fun reloadMachines() {
-        machines = model.call { machines() }
+        machines = model.local { machines() }
     }
 
     fun select(machine: Machine, session: Long?, summary: Chat? = null) {
@@ -82,47 +87,91 @@ internal fun Farcaster(model: ChatModel) {
         activeDraft = null
         selected = Selection(machine, session, summary)
         scope.launch { handling({ problem = it }) {
-            selectionWrites.withLock { model.call { selectChat(machine.id, session) } }
+            selectionWrites.withLock { model.local { selectChat(machine.id, session) } }
         } }
     }
 
     suspend fun openDraft(choice: ProjectChoice, tabId: ByteArray? = null) {
         val intent = ++navigationIntent.intValue
         selectionWrites.withLock {
-            val updated = model.call { openProjectTab(choice.machine.id, choice.project, tabId) }
+            val updated = model.local { openProjectTab(choice.machine.id, choice.project, tabId) }
             projectTabs = updated.projectTabs
             if (intent == navigationIntent.intValue) {
                 if (tabId == null || activeDraft?.id?.contentEquals(tabId) != true || activeDraft?.machine != choice.machine.id) {
                     activeDraft = updated.projectTabs.last()
                 }
-                selected = Selection(choice.machine, null)
+                selected = Selection(choice.machine, updated.session)
                 checkout = false
             }
         }
     }
 
     LaunchedEffect(model) {
-        handling({ problem = it }) {
-            val saved = model.call { appearance() }
-            settings = saved
-            projectTabs = saved.projectTabs
-            reloadMachines()
-            val active = machines.firstOrNull { it.id == saved.machine }
-            val projectId = saved.activeProjectTab
-            if (active != null && projectId != null) {
-                activeDraft = projectTabs.firstOrNull {
-                    it.machine == active.id && it.id.contentEquals(projectId)
+        // Register before reading the saved selection, so a promotion during the read
+        // is applied after the snapshot instead of being lost during startup.
+        model.projectOutboxUpdates.onSubscription {
+            handling({ problem = it }) {
+                reloadMachines()
+                val saved = model.local { appearance() }
+                settings = saved
+                projectTabs = saved.projectTabs
+                val active = machines.firstOrNull { it.id == saved.machine }
+                val projectId = saved.activeProjectTab
+                if (active != null && projectId != null) {
+                    activeDraft = projectTabs.firstOrNull {
+                        it.machine == active.id && it.id.contentEquals(projectId)
+                    }
                 }
+                selected = active?.let { Selection(it, saved.session) } ?: machines.firstOrNull()?.let { Selection(it, null) }
             }
-            selected = active?.let { Selection(it, saved.session) } ?: machines.firstOrNull()?.let { Selection(it, null) }
+        }.collect { update ->
+            val current = selected
+            val matches = current?.machine?.id == update.machine &&
+                activeDraft?.id?.contentEquals(update.tabId) == true
+            if (update.queuedSession != null) {
+                if (matches) selected = Selection(current.machine, update.queuedSession)
+                return@collect
+            }
+            val result = update.start
+            if (result == null) {
+                if (matches) setupRevision++
+                return@collect
+            }
+            val tab = projectTabs.firstOrNull { it.id.contentEquals(update.tabId) }
+            if (result.tabRetired && tab != null) {
+                projectTabs = projectTabs.filterNot { it.id.contentEquals(update.tabId) }
+                draftState.removeState("${tab.machine}/${tab.id.joinToString(",")}")
+            }
+            if (matches) {
+                current.session?.let { previous ->
+                    model.carryEditor(ChatKey(update.machine, previous), ChatKey(update.machine, result.chat.id))
+                }
+                if (selected !== current || activeDraft?.id?.contentEquals(update.tabId) != true) return@collect
+                activeDraft = null
+                selected = Selection(current.machine, result.chat.id, result.chat)
+                result.issue?.let { model.editor(ChatKey(update.machine, result.chat.id)).savingError = it }
+            }
+            refresh++
+        }
+    }
+
+    LaunchedEffect(model, activeTabId, chatKey, setupRevision) {
+        val draft = activeDraft ?: return@LaunchedEffect
+        val key = chatKey ?: return@LaunchedEffect
+        handling({ problem = it }) {
+            failedSetup = model.local {
+                pendingProjectLaunch(draft.machine, draft.launchBuffer, draft.draftBuffer, false)
+            }?.takeIf { it.canReconfigure }
+            model.reloadPending(key)
         }
     }
 
     LaunchedEffect(model) {
         model.promotedChats.collect { (previous, next) ->
             val current = selected
+            model.carryEditor(previous, ChatKey(previous.machine, next.id))
             if (current?.machine?.id == previous.machine && current.session == previous.id) {
-                select(current.machine, next.id, next)
+                if (selected === current) select(current.machine, next.id, next)
             }
             refresh++
         }
@@ -134,8 +183,8 @@ internal fun Farcaster(model: ChatModel) {
         }
     }
 
-    LaunchedEffect(machineId, id, refresh, lifecycle) {
-        if (machineId == null || id == null || transcript == null) return@LaunchedEffect
+    LaunchedEffect(machineId, id, activeDraft?.id, refresh, lifecycle) {
+        if (machineId == null || id == null || transcript == null || activeDraft != null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             connecting = transcript.details == null && transcript.page == null
             try {
@@ -188,6 +237,7 @@ internal fun Farcaster(model: ChatModel) {
         }
 
         BackHandler(enabled = draftBusy && sheet == null) {}
+        BackHandler(enabled = editingSetup && !draftBusy && sheet == null) { editingSetup = false }
         ModalNavigationDrawer(
             drawerState = drawer,
             gesturesEnabled = sheet == null && !checkout && !draftBusy,
@@ -211,7 +261,10 @@ internal fun Farcaster(model: ChatModel) {
                             selectionWrites.withLock {
                                 model.discardDraftTab(tab)
                                 projectTabs = projectTabs.filterNot { it.id.contentEquals(tab.id) }
-                                if (activeDraft?.id?.contentEquals(tab.id) == true) activeDraft = null
+                                if (activeDraft?.id?.contentEquals(tab.id) == true) {
+                                    activeDraft = null
+                                    selected = selected?.let { Selection(it.machine, null) }
+                                }
                                 for (machine in machines) {
                                     draftState.removeState("${machine.id}/${tab.id.joinToString(",")}")
                                 }
@@ -235,7 +288,8 @@ internal fun Farcaster(model: ChatModel) {
                     )
                     Problem(problem, Modifier.padding(horizontal = 14.dp))
                     val draft = activeDraft
-                    if (draft != null && current != null) {
+                    val setup = failedSetup.takeIf { editingSetup }
+                    if (draft != null && current != null && (id == null || setup != null)) {
                         val choice = ProjectChoice(current.machine, draft.project)
                         val available = projects.groups[choice.key].orEmpty()
                         val latestProject = available.firstOrNull {
@@ -243,7 +297,8 @@ internal fun Farcaster(model: ChatModel) {
                         }?.project
                         val destinations = (available + listOf(choice))
                             .distinctBy { it.machine.id }.sortedBy { it.machine.label }
-                        val draftKey = "${choice.machine.id}/${draft.id.joinToString(",")}"
+                        val draftKey = "${choice.machine.id}/${draft.id.joinToString(",")}" +
+                            if (setup != null) "/setup" else ""
                         draftState.SaveableStateProvider(draftKey) {
                             ProjectDraftSession(
                                 model, choice.machine, draft, latestProject, destinations,
@@ -254,14 +309,15 @@ internal fun Farcaster(model: ChatModel) {
                                         projectTabs.any { it.id.contentEquals(draft.id) }
                                 },
                                 busyChanged = { draftBusy = it },
-                                opened = { next, retired ->
-                                    activeDraft = null
-                                    selected = Selection(choice.machine, next.id, next)
-                                    if (retired) {
-                                        projectTabs = projectTabs.filterNot { it.id.contentEquals(draft.id) }
-                                        draftState.removeState(draftKey)
+                                queued = { pending ->
+                                    if (activeDraft?.id?.contentEquals(draft.id) == true) {
+                                        selected = Selection(choice.machine, pending.session)
                                     }
-                                    refresh++
+                                },
+                                repair = setup,
+                                closeRepair = {
+                                    editingSetup = false
+                                    setupRevision++
                                 },
                             )
                         }
@@ -270,6 +326,7 @@ internal fun Farcaster(model: ChatModel) {
                             Conversation(
                                 model, chatKey, transcript, connectionProblem, connecting,
                                 reconnect = { openSheet(Sheet.Connection) },
+                                editProjectSetup = if (failedSetup != null) {{ editingSetup = true }} else null,
                             )
                         }
                     } else {

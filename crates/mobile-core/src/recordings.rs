@@ -9,7 +9,7 @@ use farcaster_pairing::sessions::{self, RemoteRequest as Request, RemoteResponse
 type VoiceId = [u8; 16];
 
 pub fn read_part(path: &Path, index: u64) -> io::Result<Vec<u8>> {
-    let (file, offset) = if path.is_dir() {
+    let (mut file, offset) = if path.is_dir() {
         (std::fs::File::open(path.join(format!("{index}.wav")))?, 0)
     } else {
         (
@@ -17,12 +17,14 @@ pub fn read_part(path: &Path, index: u64) -> io::Result<Vec<u8>> {
             index * sessions::VOICE_PART_BYTES as u64,
         )
     };
-    let mut file = file;
-    file.seek(SeekFrom::Start(
-        sessions::PCM_WAV_HEADER_BYTES as u64 + offset,
-    ))?;
+    read_pcm_at(&mut file, sessions::PCM_WAV_HEADER_BYTES as u64 + offset)
+}
+
+pub(crate) fn read_pcm_at(source: &mut (impl Read + Seek), offset: u64) -> io::Result<Vec<u8>> {
+    source.seek(SeekFrom::Start(offset))?;
     let mut audio = Vec::new();
-    file.take(sessions::VOICE_PART_BYTES as u64)
+    source
+        .take(sessions::VOICE_PART_BYTES as u64)
         .read_to_end(&mut audio)?;
     if audio.is_empty() || !audio.len().is_multiple_of(2) {
         return Err(io::Error::other("Incomplete recording on this device."));
@@ -46,7 +48,7 @@ pub(crate) async fn transcribe_recording_with<
     id: VoiceId,
     path: &Path,
     bytes: u64,
-    mut request: impl FnMut(Request) -> F,
+    request: impl FnMut(Request) -> F,
 ) -> Result<String, E> {
     let bytes = if bytes == 0 && path.is_file() {
         std::fs::metadata(path)
@@ -56,6 +58,18 @@ pub(crate) async fn transcribe_recording_with<
     } else {
         bytes
     };
+    transcribe_parts_with(id, bytes, |index| read_part(path, index), request).await
+}
+
+pub(crate) async fn transcribe_parts_with<
+    E: From<String>,
+    F: Future<Output = Result<Response, E>>,
+>(
+    id: VoiceId,
+    bytes: u64,
+    mut read_part: impl FnMut(u64) -> io::Result<Vec<u8>>,
+    mut request: impl FnMut(Request) -> F,
+) -> Result<String, E> {
     let part_size = sessions::VOICE_PART_BYTES as u64;
     let mut transcript = String::new();
     let mut legacy = false;
@@ -70,7 +84,7 @@ pub(crate) async fn transcribe_recording_with<
             legacy = true;
         }
         if legacy || matches!(response, Response::VoicePartMissing) {
-            let audio = read_part(path, index).map_err(|e| e.to_string())?;
+            let audio = read_part(index).map_err(|e| e.to_string())?;
             if audio.len() as u64 != (bytes - index * part_size).min(part_size) {
                 return Err("A saved voice part is incomplete.".to_owned().into());
             }

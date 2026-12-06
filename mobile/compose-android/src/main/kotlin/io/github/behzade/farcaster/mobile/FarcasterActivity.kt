@@ -10,7 +10,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -26,9 +25,13 @@ import io.github.behzade.farcaster.mobile.core.MobileClient
 import io.github.behzade.farcaster.mobile.core.ProjectTab
 import io.github.behzade.farcaster.mobile.core.MobileException
 import io.github.behzade.farcaster.mobile.core.PendingMessage
+import io.github.behzade.farcaster.mobile.core.ProjectLaunchDelivery
+import io.github.behzade.farcaster.mobile.core.ProjectStart
 import io.github.behzade.farcaster.mobile.core.SendResult
 import io.github.behzade.farcaster.mobile.core.WaitingMessage
+import io.github.behzade.farcaster.mobile.core.WaitingProjectLaunch
 import io.github.behzade.farcaster.mobile.core.openClient
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,16 +69,7 @@ class FarcasterActivity : ComponentActivity() {
 
 internal data class ChatKey(val machine: String, val id: Long)
 
-internal class SendingMessage(
-    val sequence: Int,
-    val text: String,
-    val attachment: String?,
-    val image: ByteArray?,
-    firstNewRow: ULong?,
-) {
-    var firstNewRow by mutableStateOf(firstNewRow)
-    var submission by mutableStateOf<String?>(null)
-}
+internal data class StagingMessage(val text: String, val attachment: String?, val image: ByteArray?)
 
 internal class Editor {
     val text = TextFieldState()
@@ -86,20 +80,18 @@ internal class Editor {
     var removingAttachment by mutableStateOf(false)
     val attachmentBusy get() = loadingAttachment.value || removingAttachment
     var pending by mutableStateOf(emptyList<PendingMessage>())
-    var savedVoice by mutableStateOf(false)
+    val pendingImages = mutableStateMapOf<String, ByteArray>()
+    var unqueuedVoice by mutableStateOf(false)
+    var voiceBusy by mutableStateOf(false)
+    var dismissing by mutableStateOf(false)
     val unconfirmedEchoes = mutableStateMapOf<String, ULong>()
     var savingError by mutableStateOf<String?>(null)
-    var outgoing by mutableStateOf<SendingMessage?>(null)
-    val queued = mutableStateListOf<SendingMessage>()
-    var staging by mutableStateOf(false)
-    val sending get() = outgoing != null || staging
-    var nextMessage = 0
-    var lastDeliveryStart: ULong? = null
-    val deliveryTexts = mutableSetOf<String>()
+    var stagingMessage by mutableStateOf<StagingMessage?>(null)
+    var retrying by mutableStateOf(false)
+    val staging get() = stagingMessage != null
     var receipts by mutableIntStateOf(0)
     var lastSaved: Draft? = null
     val disk = Mutex()
-    val delivery = Mutex()
     var saveJob: Job? = null
 }
 
@@ -110,6 +102,13 @@ private class ProjectDraftWriter {
 
 private data class OutboxUpdate(val key: ChatKey, val result: SendResult?, val problem: String?)
 
+internal data class ProjectOutboxUpdate(
+    val machine: String,
+    val tabId: ByteArray,
+    val start: ProjectStart? = null,
+    val queuedSession: Long? = null,
+)
+
 internal object AndroidDns {
     @JvmStatic external fun initialize(application: Application): Boolean
 }
@@ -117,6 +116,7 @@ internal object AndroidDns {
 private object AndroidConnection {
     val promotedChats = MutableSharedFlow<Pair<ChatKey, Chat>>()
     val outboxUpdates = MutableSharedFlow<OutboxUpdate>()
+    val projectOutboxUpdates = MutableSharedFlow<ProjectOutboxUpdate>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val outboxWake = Channel<Unit>(Channel.CONFLATED)
     private var connection: Pair<MobileClient, AndroidLanNetwork>? = null
@@ -139,43 +139,96 @@ private object AndroidConnection {
         }
     }
 
-    private suspend fun deliverOutbox(client: MobileClient, network: AndroidLanNetwork) {
+    private suspend fun deliverOutbox(client: MobileClient, network: AndroidLanNetwork) = coroutineScope {
+        val chats = mutableMapOf<ChatKey, Job>()
+        val drafts = mutableMapOf<Pair<String, List<Byte>>, Job>()
+        fun <K> schedule(workers: MutableMap<K, Job>, key: K, deliver: suspend () -> Boolean) {
+            if (key in workers) return
+            val progressed = AtomicBoolean(false)
+            workers[key] = launch { progressed.set(deliver()) }.also { job ->
+                job.invokeOnCompletion { if (progressed.get()) wakeOutbox() }
+            }
+        }
         while (true) {
-            var waiting = false
+            chats.entries.removeAll { it.value.isCompleted }
+            drafts.entries.removeAll { it.value.isCompleted }
+            var waiting = true
             handling({ android.util.Log.w("Farcaster", "Could not read the message outbox.") }) {
-                network.apply()
-                val messages = client.waitingMessages()
-                waiting = messages.isNotEmpty()
-                coroutineScope {
-                    for (machineMessages in messages.groupBy { it.machine }.values) launch {
-                        for (message in machineMessages) {
-                            val key = ChatKey(message.machine, message.session)
-                            var result: SendResult? = null
-                            var problem: String? = null
-                            handling({ problem = it }) {
-                                network.apply()
-                                result = client.resumeWaitingMessage(message)
-                            }
-                            val completed = result
-                            if (completed == SendResult.WaitingForConnection) break
-                            if (completed is SendResult.Started) promotedChats.emit(key to completed.chat)
-                            outboxUpdates.emit(OutboxUpdate(key, completed, problem))
-                        }
+                val messages = client.waitingMessages().groupBy { ChatKey(it.machine, it.session) }
+                val projects = client.waitingProjectLaunches()
+                waiting = messages.isNotEmpty() || projects.isNotEmpty()
+                for ((chat, batch) in messages) {
+                    schedule(chats, chat) { deliverChat(client, network, chat, batch) }
+                }
+                for (project in projects) {
+                    schedule(drafts, project.machine to project.tabId.toList()) {
+                        deliverProject(client, network, project)
                     }
                 }
             }
-            if (waiting) withTimeoutOrNull(15_000) { outboxWake.receive() }
+            if (waiting || chats.isNotEmpty() || drafts.isNotEmpty()) withTimeoutOrNull(15_000) { outboxWake.receive() }
             else outboxWake.receive()
         }
+    }
+
+    private suspend fun deliverChat(
+        client: MobileClient,
+        network: AndroidLanNetwork,
+        key: ChatKey,
+        messages: List<WaitingMessage>,
+    ): Boolean {
+        for (message in messages) {
+            var result: SendResult? = null
+            var problem: String? = null
+            handling({ problem = it }) {
+                network.apply()
+                result = client.resumeWaitingMessage(message)
+            }
+            val completed = result
+            if (completed == SendResult.WaitingForConnection) return false
+            if (completed is SendResult.Started) promotedChats.emit(key to completed.chat)
+            if (completed != null || problem != null) {
+                outboxUpdates.emit(OutboxUpdate(key, completed, problem))
+            }
+            if (problem != null) return false
+        }
+        return true
+    }
+
+    private suspend fun deliverProject(
+        client: MobileClient,
+        network: AndroidLanNetwork,
+        project: WaitingProjectLaunch,
+    ): Boolean {
+        var result: ProjectLaunchDelivery? = null
+        handling({ android.util.Log.w("Farcaster", "Could not read the queued project send.") }) {
+            network.apply()
+            result = client.resumeProjectLaunch(project)
+        }
+        if (result == null || result == ProjectLaunchDelivery.Waiting) return false
+        projectOutboxUpdates.emit(ProjectOutboxUpdate(
+            project.machine, project.tabId, (result as? ProjectLaunchDelivery.Started)?.start,
+        ))
+        return true
     }
 
     fun wakeOutbox() {
         outboxWake.trySend(Unit)
     }
+
+    fun outboxChanged(key: ChatKey) {
+        wakeOutbox()
+        scope.launch { outboxUpdates.emit(OutboxUpdate(key, null, null)) }
+    }
+
+    fun projectQueued(machine: String, tabId: ByteArray, session: Long) {
+        scope.launch { projectOutboxUpdates.emit(ProjectOutboxUpdate(machine, tabId, queuedSession = session)) }
+    }
 }
 
 internal class ChatModel(application: Application) : AndroidViewModel(application) {
     val promotedChats get() = AndroidConnection.promotedChats
+    val projectOutboxUpdates get() = AndroidConnection.projectOutboxUpdates
     private val connection by lazy { AndroidConnection.open(application) }
     private val editors = mutableMapOf<ChatKey, Editor>()
     private val projectDrafts = mutableMapOf<Pair<String, List<Byte>>, ProjectDraftWriter>()
@@ -190,12 +243,19 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             AndroidConnection.outboxUpdates.collect { (key, result, problem) ->
                 val editor = editors[key] ?: return@collect
-                if (result == SendResult.Submitted) editor.receipts++
-                val error = problem ?: (result as? SendResult.Rejected)?.reason
-                if (error != null) editor.savingError = error
-                if (!editor.sending) {
+                if (result is SendResult.Submitted) editor.receipts++
+                editor.disk.withLock {
                     handling({ editor.savingError = it }) {
-                        editor.pending = call { pendingMessages(key.machine, key.id) }
+                        val cleared = (result as? SendResult.Submitted)?.clearedDraft
+                        val before = editor.text.toNativeDraft()
+                        if (editor.loaded && !editor.staging && cleared != null && before.text == cleared &&
+                            editor.lastSaved == before && local { draft(key.machine, key.id).text.isEmpty() } &&
+                            editor.text.toNativeDraft() == before
+                        ) {
+                            acknowledge(editor)
+                        }
+                        refreshPending(key, editor)
+                        if (problem != null) editor.savingError = problem
                     }
                 }
             }
@@ -204,13 +264,70 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
 
     fun wakeOutbox() = AndroidConnection.wakeOutbox()
 
-    suspend fun stageSavedVoice(key: ChatKey, running: Boolean) {
+    private suspend fun refreshPending(key: ChatKey, editor: Editor) {
+        val (pending, unqueuedVoice) = local {
+            pendingMessages(key.machine, key.id) to hasUnqueuedVoice(key.machine, key.id)
+        }
+        editor.pending = pending
+        editor.unqueuedVoice = unqueuedVoice
+        val keys = pending.map { it.key }.toSet()
+        editor.unconfirmedEchoes.keys.retainAll(keys)
+        editor.pendingImages.keys.retainAll(keys)
+    }
+
+    suspend fun reloadPending(key: ChatKey) {
+        val editor = editors[key] ?: return
+        editor.disk.withLock { refreshPending(key, editor) }
+    }
+
+    suspend fun loadEditor(key: ChatKey, editor: Editor) = editor.disk.withLock {
+        if (editor.loaded) return@withLock
+        val draft = local { draft(key.machine, key.id) }
+        refreshPending(key, editor)
+        editor.attachment = local { attachment(key.machine, key.id) }
+        editor.attachmentImage = loadAttachmentImage(key)
+        editor.text.restore(draft)
+        editor.lastSaved = draft
+        editor.loaded = true
+    }
+
+    suspend fun stageSavedVoice(key: ChatKey, preview: String? = null) {
         val editor = editor(key)
-        val waiting = call { stageVoice(key.machine, key.id) }
-        editor.pending = call { pendingMessages(key.machine, key.id) }
-        editor.savingError = null
-        if (waiting) wakeOutbox()
-        else editor.pending.firstOrNull()?.let { submit(key, running, retry = it) }
+        editor.disk.withLock {
+            withContext(NonCancellable) {
+                local { stageVoice(key.machine, key.id, preview) }
+                AndroidConnection.outboxChanged(key)
+                refreshPending(key, editor)
+                editor.savingError = null
+            }
+        }
+    }
+
+    fun dismissMessage(key: ChatKey, message: PendingMessage?) {
+        val editor = editor(key)
+        if (editor.dismissing) return
+        editor.dismissing = true
+        viewModelScope.launch {
+            try {
+                handling({ editor.savingError = it }) {
+                    editor.disk.withLock {
+                        local {
+                            if (message == null) discardVoice(key.machine, key.id)
+                            else discardPending(key.machine, key.id, message.key)
+                        }
+                        AndroidConnection.outboxChanged(key)
+                        refreshPending(key, editor)
+                        editor.savingError = null
+                    }
+                }
+            } finally {
+                editor.dismissing = false
+            }
+        }
+    }
+
+    suspend fun <T> local(action: suspend MobileClient.() -> T): T = withContext(Dispatchers.IO) {
+        connection.first.action()
     }
 
     suspend fun <T> call(action: suspend MobileClient.() -> T): T = withContext(Dispatchers.IO) {
@@ -223,7 +340,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         Editor().also { editor ->
             viewModelScope.launch {
                 snapshotFlow {
-                    if (editor.loaded && !editor.sending) editor.text.toNativeDraft() else null
+                    if (editor.loaded && !editor.staging) editor.text.toNativeDraft() else null
                 }.collect { draft ->
                     if (draft != null) {
                         editor.saveJob?.cancel()
@@ -251,7 +368,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         withContext(NonCancellable) {
             var saved = false
             handling({ editor.savingError = it }) {
-                call { saveDraft(key.machine, key.id, draft) }
+                local { saveDraft(key.machine, key.id, draft) }
                 editor.lastSaved = draft
                 editor.savingError = null
                 saved = true
@@ -262,7 +379,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
 
     fun flushDrafts() {
         for ((key, editor) in editors) {
-            if (editor.loaded && !editor.sending) {
+            if (editor.loaded && !editor.staging) {
                 editor.saveJob?.cancel()
                 editor.saveJob = viewModelScope.launch { save(key, editor) }
             }
@@ -275,13 +392,13 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     suspend fun loadProjectDraft(machine: String, project: ByteArray): Draft {
         val writer = projectWriter(machine, project)
         writer.pending?.join()
-        return writer.disk.withLock { call { projectDraft(machine, project) } }
+        return writer.disk.withLock { local { projectDraft(machine, project) } }
     }
 
     suspend fun discardDraftTab(tab: ProjectTab) {
         val writer = projectWriter(tab.draftMachine, tab.draftBuffer)
         writer.pending?.cancelAndJoin()
-        writer.disk.withLock { call { discardProjectTab(tab.id) } }
+        writer.disk.withLock { local { discardProjectTab(tab.id) } }
     }
 
     fun saveProjectDraft(
@@ -297,15 +414,13 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
             if (!immediately) delay(300)
             writer.disk.withLock {
                 withContext(NonCancellable) {
-                    handling(onError) { call { saveProjectDraft(machine, project, draft) } }
+                    handling(onError) { local { saveProjectDraft(machine, project, draft) } }
                 }
             }
         }
     }
 
-    suspend fun startProject(
-        machine: String,
-        project: ByteArray,
+    suspend fun queueProject(
         draftMachine: String,
         draftProject: ByteArray,
         tabId: ByteArray,
@@ -314,7 +429,43 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     ) = projectWriter(draftMachine, draftProject).let { writer ->
         writer.pending?.cancelAndJoin()
         writer.disk.withLock {
-            call { startProjectChat(machine, project, draftProject, tabId, options, draft) }
+            withContext(NonCancellable) {
+                local { queueProjectChat(tabId, options, draft) }
+            }
+        }
+    }
+
+    fun projectQueued(machine: String, tabId: ByteArray, session: Long) =
+        AndroidConnection.projectQueued(machine, tabId, session)
+
+    suspend fun carryEditor(previous: ChatKey, next: ChatKey) {
+        if (previous == next) return
+        val source = editors[previous] ?: return
+        source.saveJob?.cancelAndJoin()
+        if (source.loaded && !source.staging) save(previous, source)
+        val target = editor(next)
+        target.pendingImages.putAll(source.pendingImages)
+    }
+
+    suspend fun transcribeProjectRecording(
+        machine: String,
+        draftMachine: String,
+        project: ByteArray,
+        draft: Draft,
+        preview: String?,
+        correction: Boolean = false,
+    ): Draft? {
+        val writer = projectWriter(draftMachine, project)
+        if (correction) {
+            writer.pending?.join()
+            return call { correctProjectPreview(machine, draftMachine, project, draft) }
+        }
+        writer.pending?.cancelAndJoin()
+        return writer.disk.withLock {
+            call {
+                saveProjectDraft(draftMachine, project, draft)
+                dictateProject(machine, draftMachine, project, draft, preview)
+            }
         }
     }
 
@@ -326,24 +477,24 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     ) {
         projectWriter(machine, project).disk.withLock {
             withContext(NonCancellable) {
-                if (media == null) call { clearProjectAttachment(machine, project) }
-                else call { setProjectAttachment(machine, project, media.name, media.data, media.image) }
-                updated(call { projectAttachment(machine, project) }, loadProjectAttachmentImage(machine, project))
+                if (media == null) local { clearProjectAttachment(machine, project) }
+                else local { setProjectAttachment(machine, project, media.name, media.data, media.image) }
+                updated(local { projectAttachment(machine, project) }, loadProjectAttachmentImage(machine, project))
             }
         }
     }
 
-    suspend fun loadProjectAttachmentImage(machine: String, project: ByteArray) = call {
+    suspend fun loadProjectAttachmentImage(machine: String, project: ByteArray) = local {
         projectAttachmentImage(machine, project)
     }
 
     suspend fun updateAttachment(key: ChatKey, editor: Editor, media: NativeAttachment?) {
         editor.disk.withLock {
             withContext(NonCancellable) {
-                if (!editor.loaded || editor.sending) return@withContext
-                if (media == null) call { clearAttachment(key.machine, key.id) }
-                else call { setAttachment(key.machine, key.id, media.name, media.data, media.image) }
-                editor.attachment = call { attachment(key.machine, key.id) }
+                if (!editor.loaded || editor.staging) return@withContext
+                if (media == null) local { clearAttachment(key.machine, key.id) }
+                else local { setAttachment(key.machine, key.id, media.name, media.data, media.image) }
+                editor.attachment = local { attachment(key.machine, key.id) }
                 editor.attachmentImage = loadAttachmentImage(key)
             }
         }
@@ -352,20 +503,20 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     suspend fun confirmTranscript(key: ChatKey, editor: Editor, submissionIds: List<String>) {
         editor.disk.withLock {
             withContext(NonCancellable) {
-                if (editor.sending) return@withContext
+                if (editor.staging) return@withContext
                 val pendingIds = submissionIds.filter { id -> editor.pending.any { it.key == id } }
                 if (pendingIds.isEmpty()) return@withContext
                 val before = editor.text.toNativeDraft()
                 val name = editor.attachment
                 val attachment = editor.attachmentImage
-                val receipt = call { confirmPending(key.machine, key.id, pendingIds) } ?: return@withContext
+                val receipt = local { confirmPending(key.machine, key.id, pendingIds) } ?: return@withContext
                 receipt.clearedDraft?.let { delivered ->
-                    if (!editor.sending && editor.text.toNativeDraft() == before && before.text == delivered &&
+                    if (!editor.staging && editor.text.toNativeDraft() == before && before.text == delivered &&
                         editor.attachment == name && editor.attachmentImage === attachment
                     ) acknowledge(editor)
                     else editor.lastSaved = null
                 }
-                if (!editor.sending) {
+                if (!editor.staging) {
                     editor.pending = receipt.pending
                     editor.savingError = null
                 }
@@ -373,165 +524,53 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun sendProjectMessage(
-        key: ChatKey,
-        draft: Draft,
-        attachment: String?,
-        image: ByteArray?,
-    ) {
+    fun submit(key: ChatKey, steer: Boolean) {
         val editor = editor(key)
-        editor.text.restore(draft)
-        editor.lastSaved = draft
-        editor.attachment = attachment
-        editor.attachmentImage = image
-        editor.loaded = true
-        submit(key, running = false, retry = null, staged = true)
-    }
-
-    fun submit(
-        key: ChatKey,
-        running: Boolean,
-        retry: PendingMessage?,
-        staged: Boolean = false,
-    ) {
-        val editor = editor(key)
-        if (editor.sending || editor.attachmentBusy) return
-        if (key.id > 0 && retry == null && !staged) {
-            queueMessage(key, editor, running)
-            return
-        }
-        val input = editor.text.toNativeDraft()
-        val text = retry?.text ?: input.text
-        val attachment = editor.attachment
-        val image = editor.attachmentImage
-        val firstNewRow = if (retry == null) transcripts.get(key)?.page?.total
-            else editor.unconfirmedEchoes[retry.key]
-        editor.outgoing = SendingMessage(
-            editor.nextMessage++, text, retry?.attachment ?: attachment.takeIf { retry == null },
-            image.takeIf { retry == null || input.text == text && attachment == retry.attachment }, firstNewRow,
-        ).also { it.submission = retry?.key }
-        editor.savingError = null
-        if (retry == null) {
-            editor.text.edit { replace(0, length, "") }
-            editor.attachment = null
-            editor.attachmentImage = null
-        }
-        viewModelScope.launch {
-            var delivered = false
-            try {
-                editor.saveJob?.cancelAndJoin()
-                if (!save(key, editor, input)) return@launch
-                handling({ editor.savingError = it }) {
-                    when (val result = call {
-                        if (retry != null) deliverMessage(key.machine, key.id, retry.key)
-                        else if (staged) deliverStaged(key.machine, key.id)
-                        else submit(key.machine, key.id, text, running)
-                    }) {
-                        SendResult.Submitted -> delivered = true
-                        is SendResult.Started -> {
-                            delivered = true
-                            AndroidConnection.promotedChats.emit(key to result.chat)
-                        }
-                        is SendResult.Rejected -> editor.savingError = result.reason
-                        is SendResult.Unconfirmed -> Unit
-                        SendResult.WaitingForConnection -> wakeOutbox()
-                    }
-                }
-            } finally {
-                try {
-                    if (delivered) {
-                        if (retry == null) acknowledge(editor)
-                        else handling({ editor.savingError = it }) {
-                            val stored = call { draft(key.machine, key.id) }
-                            editor.text.restore(stored)
-                            editor.lastSaved = stored
-                            editor.attachment = call { attachment(key.machine, key.id) }
-                            editor.attachmentImage = loadAttachmentImage(key)
-                        }
-                        editor.receipts++
-                    } else if (retry == null) {
-                        editor.text.restore(input)
-                        editor.attachment = attachment
-                        editor.attachmentImage = image
-                    }
-                    handling({ editor.savingError = it }) {
-                        editor.pending = call { pendingMessages(key.machine, key.id) }
-                    }
-                } finally {
-                    editor.outgoing = null
-                }
-            }
-        }
-    }
-
-    private fun queueMessage(key: ChatKey, editor: Editor, steer: Boolean) {
+        if (editor.staging || editor.dismissing || editor.attachmentBusy) return
         val draft = editor.text.toNativeDraft()
-        val prompt = SendingMessage(
-            editor.nextMessage++, draft.text, editor.attachment, editor.attachmentImage,
-            null,
-        )
-        editor.staging = true
-        editor.queued.add(prompt)
+        val staging = StagingMessage(draft.text, editor.attachment, editor.attachmentImage)
+        editor.stagingMessage = staging
         editor.savingError = null
-        editor.text.edit { replace(0, length, "") }
-        editor.attachment = null
-        editor.attachmentImage = null
         viewModelScope.launch {
             try {
                 editor.saveJob?.cancelAndJoin()
                 editor.disk.withLock {
                     withContext(NonCancellable) {
                         handling({ editor.savingError = it }) {
-                            prompt.submission = call { stageMessage(key.machine, key.id, draft, steer) }
-                            editor.lastSaved = editor.text.toNativeDraft()
+                            val submission = local { stageMessage(key.machine, key.id, draft, steer) }
+                            staging.image?.let { editor.pendingImages[submission] = it }
+                            transcripts.get(key)?.page?.total?.let { editor.unconfirmedEchoes[submission] = it }
+                            acknowledge(editor)
+                            AndroidConnection.outboxChanged(key)
+                            refreshPending(key, editor)
                         }
                     }
                 }
             } finally {
-                if (prompt.submission == null) {
-                    editor.text.restore(draft)
-                    editor.attachment = prompt.attachment
-                    editor.attachmentImage = prompt.image
-                    editor.queued.remove(prompt)
-                }
-                editor.staging = false
+                editor.stagingMessage = null
             }
-            val submission = prompt.submission ?: return@launch
-            editor.delivery.withLock {
-                val start = transcripts.get(key)?.page?.total
-                if (start != editor.lastDeliveryStart) {
-                    editor.lastDeliveryStart = start
-                    editor.deliveryTexts.clear()
-                }
-                prompt.firstNewRow = start?.takeIf { editor.deliveryTexts.add(prompt.text) }
-                var delivered = false
-                try {
-                    handling({ editor.savingError = it }) {
-                        when (val result = call { resumeWaitingMessage(WaitingMessage(key.machine, key.id, submission)) }) {
-                            SendResult.Submitted, is SendResult.Started -> {
-                                delivered = true
-                                editor.receipts++
-                                if (result is SendResult.Started) AndroidConnection.promotedChats.emit(key to result.chat)
-                            }
-                            is SendResult.Rejected -> editor.savingError = result.reason
-                            is SendResult.Unconfirmed -> Unit
-                            SendResult.WaitingForConnection -> wakeOutbox()
-                            null -> Unit
+        }
+    }
+
+    fun retryMessage(key: ChatKey, message: PendingMessage, usePhoneTranscript: Boolean = false) {
+        val editor = editor(key)
+        if (editor.retrying || editor.dismissing) return
+        editor.retrying = true
+        viewModelScope.launch {
+            try {
+                handling({ editor.savingError = it }) {
+                    editor.disk.withLock {
+                        local {
+                            if (usePhoneTranscript) usePendingVoicePreview(key.machine, key.id, message.key)
+                            else requestRetry(key.machine, key.id, message.key)
                         }
-                    }
-                } finally {
-                    if (!delivered) {
-                        prompt.firstNewRow?.let { editor.unconfirmedEchoes[submission] = it }
-                    }
-                    editor.queued.remove(prompt)
-                    if (editor.queued.isEmpty()) handling({ editor.savingError = it }) {
-                        val pending = call { pendingMessages(key.machine, key.id) }
-                        if (editor.queued.isEmpty() && !editor.sending) {
-                            editor.pending = pending
-                            editor.unconfirmedEchoes.keys.retainAll(pending.map { it.key }.toSet())
-                        }
+                        AndroidConnection.outboxChanged(key)
+                        refreshPending(key, editor)
+                        editor.savingError = null
                     }
                 }
+            } finally {
+                editor.retrying = false
             }
         }
     }

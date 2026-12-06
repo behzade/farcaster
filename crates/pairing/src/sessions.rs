@@ -893,6 +893,7 @@ pub struct Client {
     endpoint: iroh::Endpoint,
     machine: DeviceId,
     connection: tokio::sync::Mutex<Option<Connection>>,
+    ordinary_request: tokio::sync::Mutex<()>,
     transcript_connection: tokio::sync::Mutex<Option<Connection>>,
     target: EndpointAddr,
     retired: AtomicBool,
@@ -948,6 +949,7 @@ impl Client {
             endpoint,
             machine: connection.remote_id(),
             connection: tokio::sync::Mutex::new(Some(connection)),
+            ordinary_request: tokio::sync::Mutex::new(()),
             transcript_connection: tokio::sync::Mutex::new(None),
             target,
             retired: AtomicBool::new(false),
@@ -1040,9 +1042,9 @@ impl Client {
     async fn request_stream(
         &self,
         request: &Request,
+        independent: bool,
     ) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), Error> {
-        // Stop must be able to interrupt a prompt awaiting its receipt.
-        if matches!(request, Request::Stop { .. }) {
+        if independent {
             return self
                 .reconnect()
                 .await?
@@ -1091,6 +1093,17 @@ impl Client {
         }
         let machine = self.machine();
         let request = request.for_machine(machine)?;
+        // The desktop handles ordinary streams in order. Reuse the connection for
+        // one request at a time and let overlapping work reach the desktop separately.
+        // Stop also needs its own route when it interrupts a locally cancelled send.
+        let history = matches!(request, Request::Transcript { .. });
+        let stop = matches!(request, Request::Stop { .. });
+        let ordinary = if history || stop {
+            None
+        } else {
+            self.ordinary_request.try_lock().ok()
+        };
+        let independent = !history && ordinary.is_none();
         let dictation = request.transcribes();
         let deadline = if dictation {
             DICTATION_TIMEOUT + IO_TIMEOUT
@@ -1102,7 +1115,7 @@ impl Client {
             if bytes.len() > request.wire_limit() {
                 return Err(Error::Protocol);
             }
-            let (mut send, mut receive) = self.request_stream(&request).await?;
+            let (mut send, mut receive) = self.request_stream(&request, independent).await?;
             if self.retired.load(Ordering::Acquire) {
                 return Err(Error::Connection);
             }

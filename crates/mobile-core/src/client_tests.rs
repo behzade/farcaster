@@ -346,7 +346,10 @@ fn sending_a_project_tab_stages_its_message_and_retires_only_that_tab() {
             .await
             .unwrap();
         assert!(result.tab_retired);
-        assert_eq!(result.first_message.unwrap().text, "First message");
+        assert_eq!(
+            result.queued_message.unwrap(),
+            client.waiting_messages().unwrap()[0].key
+        );
         let state = client.appearance().unwrap();
         assert_eq!(state.session, Some(12));
         assert_eq!(state.active_project_tab, None);
@@ -638,18 +641,15 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
             ),
             "1 read · 1 command · Reading…",
         );
-        client
-            .save_draft(
-                machine.clone(),
-                9,
-                Draft {
-                    text: "First prompt".into(),
-                    selection_start: 12,
-                    selection_end: 12,
-                },
-            )
-            .unwrap();
-        let submission = client.submit(machine.clone(), 9, "First prompt".into(), false);
+        let draft = |text: &str| Draft {
+            text: text.into(),
+            selection_start: 0,
+            selection_end: 0,
+        };
+        let key = client.stage_message(machine.clone(), 9, draft("First prompt"), false).await.unwrap();
+        assert_eq!(client.waiting_messages().unwrap()[0].key, key);
+        assert!(client.draft(machine.clone(), 9).unwrap().text.is_empty());
+        let submission = client.resume_waiting_message(client.waiting_messages().unwrap().pop().unwrap());
         let check_before_receipt = async {
             tokio::time::timeout(Duration::from_secs(2), received.notified())
                 .await
@@ -658,14 +658,17 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
                 client.pending_messages(machine.clone(), 9).unwrap()[0].text,
                 "First prompt"
             );
-            assert_eq!(
-                client.draft(machine.clone(), 9).unwrap().text,
-                "First prompt"
-            );
+            assert!(client.discard_pending(machine.clone(), 9, key.clone()).await.is_err());
+            let next = tokio::time::timeout(
+                Duration::from_secs(1), client.stage_message(machine.clone(), 9, draft("Another prompt"), false),
+            ).await.expect("enqueue cannot wait for the remote receipt").unwrap();
+            tokio::time::timeout(Duration::from_secs(1), client.discard_pending(machine.clone(), 9, next))
+                .await.expect("dismissing a different message cannot wait for the remote receipt").unwrap();
+            client.save_draft(machine.clone(), 9, draft("Next draft")).unwrap();
             release_receipt.notify_one();
         };
         let (result, ()) = tokio::join!(submission, check_before_receipt);
-        assert!(matches!(result.unwrap(), SendResult::Unconfirmed { .. }));
+        assert!(matches!(result.unwrap(), Some(SendResult::Unconfirmed { .. })));
         drop(client);
 
         let client = MobileClient::open(directory.path().display().to_string()).unwrap();
@@ -676,20 +679,19 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
             .pop()
             .unwrap();
         assert_eq!(pending.text, "First prompt");
-        assert!(matches!(
-            client
-                .deliver_message(machine.clone(), 9, pending.key)
-                .await
-                .unwrap(),
-            SendResult::Submitted
+        assert_eq!(pending.key, key);
+        assert!(client.waiting_messages().unwrap().is_empty());
+        client.request_retry(machine.clone(), 9, pending.key).await.unwrap();
+        drop(client);
+        let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+        client.clients.lock().await.insert(host_id, link.clone());
+        let retry = client.waiting_messages().unwrap().pop().unwrap();
+        assert_eq!(retry.key, key);
+        assert!(matches!(client.resume_waiting_message(retry).await.unwrap(),
+            Some(SendResult::Submitted { .. })
         ));
-        assert!(
-            client
-                .pending_messages(machine.clone(), 9)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(client.draft(machine, 9).unwrap().text.is_empty());
+        assert!(client.pending_messages(machine.clone(), 9).unwrap().is_empty());
+        assert_eq!(client.draft(machine, 9).unwrap().text, "Next draft");
         client
             .set_lan_network(LanNetwork {
                 generation: 2,
@@ -784,6 +786,7 @@ fn transcript_confirms_only_the_matching_send_and_keeps_a_new_draft() {
         voice_source: None,
         detached_draft: false,
         waiting_for_connection: false,
+        retry_requested: false,
         failed: false,
         failure_reason: None,
     };
@@ -831,12 +834,20 @@ fn identical_staged_messages_reconcile_and_dismiss_by_id() {
         selection_start: 0,
         selection_end: 0,
     };
-    let first = client
-        .stage_message(machine.clone(), 9, draft("same"), false)
-        .unwrap();
-    let second = client
-        .stage_message(machine.clone(), 9, draft("same"), true)
-        .unwrap();
+    let first = futures_lite::future::block_on(client.stage_message(
+        machine.clone(),
+        9,
+        draft("same"),
+        false,
+    ))
+    .unwrap();
+    let second = futures_lite::future::block_on(client.stage_message(
+        machine.clone(),
+        9,
+        draft("same"),
+        true,
+    ))
+    .unwrap();
     assert_ne!(first, second);
     client
         .save_draft(machine.clone(), 9, draft("next draft"))
@@ -1070,9 +1081,23 @@ fn old_host_synthetic_draft_sends_to_the_positive_source_after_restart() {
                 .id,
             -9
         );
+        client
+            .stage_message(
+                machine,
+                -9,
+                Draft {
+                    text: "First message".into(),
+                    selection_start: 0,
+                    selection_end: 0,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        let queued = client.waiting_messages().unwrap().pop().unwrap();
         assert!(
-            matches!(client.submit(machine, -9, "First message".into(), false).await.unwrap(),
-            SendResult::Started { chat } if chat.id == 22)
+            matches!(client.resume_waiting_message(queued).await.unwrap(),
+            Some(SendResult::Started { chat }) if chat.id == 22)
         );
         assert_eq!(client.appearance().unwrap().session, Some(22));
         let migrated_directory = tempfile::tempdir().unwrap();
@@ -1094,6 +1119,390 @@ fn old_host_synthetic_draft_sends_to_the_positive_source_after_restart() {
             .unwrap();
         assert_eq!(restored.chat.id, -9);
         assert_eq!(migrated.appearance().unwrap().session, Some(-9));
+        server.abort();
+    });
+}
+
+#[test]
+fn dismiss_pending_voice_interrupts_a_stalled_connection_and_releases_the_mic() {
+    let directory = tempfile::tempdir().unwrap();
+    let owner = DeviceKey::generate().public();
+    let machine = owner.to_string();
+    let peer = Peer::new(owner, "192.168.1.3:7434".parse().unwrap()).unwrap();
+    drafts::write(
+        &directory.path().join("compose-machines.json"),
+        &[ConfirmedPeer::from_peer(&peer)],
+    )
+    .unwrap();
+    let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+    let runtime = farcaster_pairing::runtime().unwrap();
+    runtime.block_on(async {
+        let capture = client.begin_voice(machine.clone(), 9, false).await.unwrap();
+        fs::write(&capture.path, vec![0; 3200]).unwrap();
+        client
+            .stage_voice(machine.clone(), 9, Some("Local words".into()))
+            .await
+            .unwrap();
+        let message = client.waiting_messages().unwrap().pop().unwrap();
+        let key = message.key.clone();
+
+        // Hold the dial gate to model an offline desktop without waiting for a real timeout.
+        let dial = client.connection_gate(owner).await.unwrap();
+        let mut delivery = Box::pin(client.resume_waiting_message(message));
+        poll_fn(|cx| {
+            assert!(delivery.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let queue = client.send_queue(owner, 9).unwrap();
+        assert!(queue.delivery.try_lock().is_err());
+        assert!(queue.state.try_lock().is_ok());
+
+        let (dismissed, delivered) = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(
+                client.discard_pending(machine.clone(), 9, key.clone()),
+                delivery
+            )
+        })
+        .await
+        .expect("dismissal must finish while the dial is still blocked");
+        dismissed.unwrap();
+        assert!(delivered.unwrap().is_none());
+        assert!(!Path::new(&capture.path).is_file());
+        assert!(
+            client
+                .pending_messages(machine.clone(), 9)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!client.has_unqueued_voice(machine.clone(), 9).await.unwrap());
+
+        let text = client
+            .stage_message(
+                machine.clone(),
+                9,
+                Draft {
+                    text: "Text before voice".into(),
+                    selection_start: 0,
+                    selection_end: 0,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        let next = client.begin_voice(machine.clone(), 9, false).await.unwrap();
+        fs::write(&next.path, vec![0; 3200]).unwrap();
+        client
+            .stage_voice(machine.clone(), 9, Some("New recording".into()))
+            .await
+            .unwrap();
+        client
+            .discard_pending(machine.clone(), 9, key)
+            .await
+            .unwrap();
+        let pending = client.pending_messages(machine, 9).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].key, text);
+        assert_eq!(pending[1].text, "New recording");
+        let later = client.waiting_messages().unwrap().pop().unwrap();
+        assert_eq!(later.key, pending[1].key);
+        assert!(matches!(
+            client.resume_waiting_message(later).await.unwrap(),
+            Some(SendResult::WaitingForConnection)
+        ));
+        drop(dial);
+    });
+}
+
+#[test]
+fn queued_voice_keeps_its_audio_while_another_recording_is_made() {
+    let directory = tempfile::tempdir().unwrap();
+    let owner = DeviceKey::generate().public();
+    let machine = owner.to_string();
+    let peer = Peer::new(owner, "192.168.1.3:7434".parse().unwrap()).unwrap();
+    drafts::write(
+        &directory.path().join("compose-machines.json"),
+        &[ConfirmedPeer::from_peer(&peer)],
+    )
+    .unwrap();
+    let open = || MobileClient::open(directory.path().display().to_string()).unwrap();
+    let runtime = farcaster_pairing::runtime().unwrap();
+    runtime.block_on(async {
+        let client = open();
+        // The previous APK wrote the session's recording directly into this folder.
+        let old = directory
+            .path()
+            .join("compose-recordings")
+            .join(&machine)
+            .join("9");
+        fs::create_dir_all(&old).unwrap();
+        let id = [1u8; 16];
+        drafts::write(
+            &old.join("recording.json"),
+            &serde_json::json!({"id": id, "steer": false}),
+        )
+        .unwrap();
+        fs::write(old.join("capture.pcm"), [1, 2]).unwrap();
+        client.stage_voice(machine.clone(), 9, None).await.unwrap();
+        assert!(!client.has_unqueued_voice(machine.clone(), 9).await.unwrap());
+
+        let second = client.begin_voice(machine.clone(), 9, false).await.unwrap();
+        fs::write(&second.path, [3, 4]).unwrap();
+        assert_eq!(fs::read(old.join("capture.pcm")).unwrap(), [1, 2]);
+        assert!(client.has_unqueued_voice(machine.clone(), 9).await.unwrap());
+        assert!(client.begin_voice(machine.clone(), 9, false).await.is_err());
+        drop(client);
+
+        let client = open();
+        assert!(client.has_unqueued_voice(machine.clone(), 9).await.unwrap());
+        client
+            .stage_voice(machine.clone(), 9, Some("Second recording".into()))
+            .await
+            .unwrap();
+        assert!(!client.has_unqueued_voice(machine.clone(), 9).await.unwrap());
+        let pending = client.pending_messages(machine.clone(), 9).unwrap();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].key, sessions::submission_key(id));
+        assert_eq!(pending[0].text, "Voice message");
+        assert_eq!(pending[1].text, "Second recording");
+
+        let third = client.begin_voice(machine.clone(), 9, false).await.unwrap();
+        fs::write(&third.path, [5, 6]).unwrap();
+        assert_ne!(second.path, third.path);
+        client
+            .discard_pending(machine.clone(), 9, pending[0].key.clone())
+            .await
+            .unwrap();
+        assert!(!old.join("capture.pcm").exists());
+        assert_eq!(fs::read(&second.path).unwrap(), [3, 4]);
+        assert_eq!(fs::read(&third.path).unwrap(), [5, 6]);
+        assert!(client.has_unqueued_voice(machine.clone(), 9).await.unwrap());
+
+        client
+            .discard_pending(machine.clone(), 9, pending[1].key.clone())
+            .await
+            .unwrap();
+        assert!(!Path::new(&second.path).exists());
+        assert_eq!(fs::read(&third.path).unwrap(), [5, 6]);
+        client.discard_voice(machine.clone(), 9).await.unwrap();
+        assert!(!Path::new(&third.path).exists());
+        assert!(client.pending_messages(machine, 9).unwrap().is_empty());
+    });
+}
+
+#[test]
+fn dismiss_pending_voice_interrupts_hex_preparation_without_submitting() {
+    let directory = tempfile::tempdir().unwrap();
+    let host = DeviceKey::generate();
+    let owner = host.public();
+    let machine = owner.to_string();
+    let phone = DeviceKey::generate();
+    let phone_id = phone.public();
+    let runtime = farcaster_pairing::runtime().unwrap();
+    runtime.block_on(async {
+        let (ready, address) = tokio::sync::oneshot::channel();
+        let probed = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let submitted = Arc::new(AtomicBool::new(false));
+        let server = tokio::spawn(sessions::serve(
+            host,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            move |address| {
+                let _ = ready.send(address);
+            },
+            move |peer| peer == phone_id,
+            {
+                let (probed, release, submitted) =
+                    (probed.clone(), release.clone(), submitted.clone());
+                move |_, request| {
+                    let (probed, release, submitted) =
+                        (probed.clone(), release.clone(), submitted.clone());
+                    async move {
+                        if matches!(&request, HostRequest::Dictate { pcm } if pcm.is_empty()) {
+                            probed.notify_one();
+                            release.notified().await;
+                            sessions::Response::Rejected("Hex unavailable".into())
+                        } else if let HostRequest::Prompt {
+                            session: 10, text, ..
+                        } = request
+                        {
+                            assert_eq!(text, "Unrelated text");
+                            sessions::Response::Submitted
+                        } else {
+                            submitted.store(true, Ordering::Release);
+                            sessions::Response::Submitted
+                        }
+                    }
+                }
+            },
+        ));
+        let peer = Peer::new(owner, address.await.unwrap()).unwrap();
+        drafts::write(
+            &directory.path().join("compose-machines.json"),
+            &[ConfirmedPeer::from_peer(&peer)],
+        )
+        .unwrap();
+        let client = Arc::new(MobileClient::open(directory.path().display().to_string()).unwrap());
+        let link = Arc::new(Client::connect_direct(phone, &peer).await.unwrap());
+        client.clients.lock().await.insert(owner, link);
+        let capture = client.begin_voice(machine.clone(), 9, false).await.unwrap();
+        fs::write(&capture.path, vec![0; 3200]).unwrap();
+        client
+            .stage_voice(machine.clone(), 9, Some("Local words".into()))
+            .await
+            .unwrap();
+        let message = client.waiting_messages().unwrap().pop().unwrap();
+        let key = message.key.clone();
+        let worker = client.clone();
+        let delivery = tokio::spawn(async move { worker.resume_waiting_message(message).await });
+        tokio::time::timeout(Duration::from_secs(2), probed.notified())
+            .await
+            .unwrap();
+        client
+            .stage_message(
+                machine.clone(),
+                10,
+                Draft {
+                    text: "Unrelated text".into(),
+                    selection_start: 0,
+                    selection_end: 0,
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        let unrelated = client
+            .waiting_messages()
+            .unwrap()
+            .into_iter()
+            .find(|message| message.session == 10)
+            .unwrap();
+        let sent = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.resume_waiting_message(unrelated),
+        )
+        .await
+        .expect("another chat can send while the original request is stalled")
+        .unwrap();
+        assert!(matches!(sent, Some(SendResult::Submitted { .. })));
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            client.discard_pending(machine.clone(), 9, key),
+        )
+        .await
+        .expect("dismissal must finish while Hex is still pending")
+        .unwrap();
+        release.notify_one();
+        assert!(delivery.await.unwrap().unwrap().is_none());
+        assert!(!submitted.load(Ordering::Acquire));
+        assert!(client.pending_messages(machine, 9).unwrap().is_empty());
+        assert!(!Path::new(&capture.path).is_file());
+        server.abort();
+    });
+}
+
+#[test]
+fn failed_hex_delivery_can_send_the_saved_phone_transcript() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = farcaster_pairing::runtime().unwrap();
+    runtime.block_on(async {
+        let host = DeviceKey::generate();
+        let owner = host.public();
+        let machine = owner.to_string();
+        let phone = DeviceKey::generate();
+        let phone_id = phone.public();
+        let (ready, address) = tokio::sync::oneshot::channel();
+        let (delivered, receipt) = async_channel::bounded(1);
+        let server = tokio::spawn(sessions::serve(
+            host,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            move |address| {
+                let _ = ready.send(address);
+            },
+            move |peer| peer == phone_id,
+            move |_, request| {
+                let delivered = delivered.clone();
+                async move {
+                    match request {
+                        HostRequest::Dictate { pcm } if pcm.is_empty() => {
+                            sessions::Response::DictationReady
+                        }
+                        HostRequest::SaveVoicePart { .. } => sessions::Response::VoicePartSaved,
+                        HostRequest::TranscribeVoicePart { .. } => {
+                            sessions::Response::Rejected("Hex failed".into())
+                        }
+                        HostRequest::Prompt {
+                            session: 9,
+                            text,
+                            id,
+                            ..
+                        } => {
+                            delivered
+                                .send((text, sessions::submission_key(id)))
+                                .await
+                                .unwrap();
+                            sessions::Response::Submitted
+                        }
+                        _ => panic!("unexpected request"),
+                    }
+                }
+            },
+        ));
+        let peer = Peer::new(owner, address.await.unwrap()).unwrap();
+        drafts::write(
+            &directory.path().join("compose-machines.json"),
+            &[ConfirmedPeer::from_peer(&peer)],
+        )
+        .unwrap();
+        let open = || MobileClient::open(directory.path().display().to_string()).unwrap();
+        let link = Arc::new(Client::connect_direct(phone, &peer).await.unwrap());
+        let client = open();
+        client.clients.lock().await.insert(owner, link.clone());
+        let capture = client.begin_voice(machine.clone(), 9, false).await.unwrap();
+        fs::write(&capture.path, vec![0; 3200]).unwrap();
+        client
+            .stage_voice(machine.clone(), 9, Some("Phone transcript".into()))
+            .await
+            .unwrap();
+
+        let message = client.waiting_messages().unwrap().pop().unwrap();
+        let key = message.key.clone();
+        assert!(
+            client
+                .use_pending_voice_preview(machine.clone(), 9, key.clone())
+                .await
+                .is_err()
+        );
+        assert!(
+            matches!(client.resume_waiting_message(message).await.unwrap(),
+            Some(SendResult::Unconfirmed { reason }) if reason.contains("Hex failed"))
+        );
+        let pending = client
+            .pending_messages(machine.clone(), 9)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(pending.failed && pending.provisional);
+        assert!(receipt.is_empty());
+        client
+            .use_pending_voice_preview(machine.clone(), 9, key.clone())
+            .await
+            .unwrap();
+        assert!(Path::new(&capture.path).is_file());
+        drop(client);
+
+        let client = open();
+        client.clients.lock().await.insert(owner, link);
+        let message = client.waiting_messages().unwrap().pop().unwrap();
+        assert!(matches!(
+            client.resume_waiting_message(message).await.unwrap(),
+            Some(SendResult::Submitted { .. })
+        ));
+        assert_eq!(
+            receipt.try_recv().unwrap(),
+            ("Phone transcript".into(), key)
+        );
+        assert!(!Path::new(&capture.path).is_file());
         server.abort();
     });
 }
@@ -1125,6 +1534,9 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
                             assert_eq!(pcm.len(), sessions::VOICE_PART_BYTES.div_ceil(3) * 4);
                             assert!(requests.lock().unwrap().replace(id).is_none());
                             sessions::Response::VoicePartSaved
+                        }
+                        HostRequest::Dictate { pcm } if pcm.is_empty() => {
+                            sessions::Response::DictationReady
                         }
                         HostRequest::TranscribeVoicePart { id, index: 0 } => {
                             assert_eq!(Some(id), *requests.lock().unwrap());
@@ -1188,7 +1600,10 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
         let link = Arc::new(Client::connect_direct(phone.clone(), &peer).await.unwrap());
         client.clients.lock().await.insert(owner, link);
         let machine = owner.to_string();
-        let capture = client.begin_voice(machine.clone(), -9, false).unwrap();
+        let capture = client
+            .begin_voice(machine.clone(), -9, false)
+            .await
+            .unwrap();
         assert!(matches!(
             client
                 .upload_voice_part(machine.clone(), -9, 0)
@@ -1210,7 +1625,17 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
                 routes: vec![],
             })
             .await;
-        assert!(client.stage_voice(machine.clone(), -9).await.unwrap());
+        client
+            .stage_voice(machine.clone(), -9, Some("Android preview".into()))
+            .await
+            .unwrap();
+        let preview = client
+            .pending_messages(machine.clone(), -9)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(preview.provisional);
+        assert_eq!(preview.text, "Android preview");
         let pending = client.waiting_messages().unwrap().pop().unwrap();
         let submission = pending.key.clone();
         assert!(matches!(
@@ -1220,6 +1645,13 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
         drop(client);
 
         let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+        let saved = client
+            .pending_messages(machine.clone(), -9)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(saved.provisional);
+        assert_eq!(saved.text, "Android preview");
         let pending = client.waiting_messages().unwrap().pop().unwrap();
         assert_eq!(pending.key, submission);
         let link = Arc::new(Client::connect_direct(phone, &peer).await.unwrap());
@@ -1232,6 +1664,8 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
         let reopened = MobileClient::open(directory.path().display().to_string()).unwrap();
         let pending = reopened.pending_messages(machine.clone(), -9).unwrap();
         assert_eq!(pending.len(), 1);
+        assert!(!pending[0].provisional);
+        assert_eq!(pending[0].text, "Test transcript");
         assert!(!pending[0].waiting_for_connection);
         assert_eq!(
             pending[0].failure_reason.as_deref(),
@@ -1243,19 +1677,21 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
                 routes: vec![],
             })
             .await;
+        reopened
+            .request_retry(machine.clone(), -9, submission.clone())
+            .await
+            .unwrap();
+        let retry = reopened.waiting_messages().unwrap().pop().unwrap();
         assert!(matches!(
-            reopened
-                .deliver_message(machine.clone(), -9, submission.clone())
-                .await
-                .unwrap(),
-            SendResult::Unconfirmed { .. }
+            reopened.resume_waiting_message(retry).await.unwrap(),
+            Some(SendResult::WaitingForConnection)
         ));
         let retried = reopened.pending_messages(machine.clone(), -9).unwrap();
         assert_eq!(retried[0].failed, pending[0].failed);
-        assert!(!retried[0].waiting_for_connection);
+        assert!(retried[0].waiting_for_connection);
         assert_eq!(
             retried[0].failure_reason.as_deref(),
-            Some("The paired desktop is unavailable."),
+            Some(sessions::DESKTOP_REQUEST_TIMEOUT),
         );
         assert!(Path::new(&capture.path).is_file());
         assert_eq!(
@@ -1274,7 +1710,446 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
             .unwrap()
             .unwrap();
         assert!(receipt.pending.is_empty());
-        assert!(!client.voice_saved(machine, -9).unwrap());
+        assert!(!client.has_unqueued_voice(machine, -9).await.unwrap());
         server.abort();
     });
+}
+
+#[test]
+fn project_voice_preserves_offline_preview_and_does_not_replace_edits() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = farcaster_pairing::runtime().unwrap();
+    runtime.block_on(async {
+        let host = DeviceKey::generate();
+        let owner = host.public();
+        let phone = DeviceKey::generate();
+        let phone_id = phone.public();
+        let (ready, address) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(sessions::serve(
+            host,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            move |address| {
+                let _ = ready.send(address);
+            },
+            move |peer| peer == phone_id,
+            |_, request| async move {
+                match request {
+                    HostRequest::Dictate { pcm } if pcm.is_empty() => {
+                        sessions::Response::DictationReady
+                    }
+                    HostRequest::TranscribeVoicePart { index: 0, .. } => {
+                        sessions::Response::Dictated { text: "Hex".into() }
+                    }
+                    _ => panic!("unexpected request"),
+                }
+            },
+        ));
+        let peer = Peer::new(owner, address.await.unwrap()).unwrap();
+        drafts::write(
+            &directory.path().join("compose-machines.json"),
+            &[ConfirmedPeer::from_peer(&peer)],
+        )
+        .unwrap();
+        let machine = owner.to_string();
+        let project = vec![1; 16];
+        let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+        client
+            .set_lan_network(LanNetwork {
+                generation: 1,
+                routes: vec![],
+            })
+            .await;
+        let capture = client
+            .begin_project_voice(machine.clone(), project.clone())
+            .await
+            .unwrap();
+        fs::write(&capture.path, vec![0; 3200]).unwrap();
+        let draft = Draft {
+            text: "🎙️ old text".into(),
+            selection_start: 7,
+            selection_end: 4,
+        };
+        let preview = client
+            .dictate_project(
+                machine.clone(),
+                machine.clone(),
+                project.clone(),
+                draft,
+                Some("Android".into()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview.text, "🎙️ Android text");
+        assert_eq!(preview.selection_start, 11);
+        assert!(!Path::new(&capture.path).is_file());
+        assert!(
+            !client
+                .project_voice_saved(machine.clone(), project.clone())
+                .await
+                .unwrap()
+        );
+        let next = client
+            .begin_project_voice(machine.clone(), project.clone())
+            .await
+            .unwrap();
+        fs::write(&next.path, [1, 2]).unwrap();
+        client
+            .discard_project_voice(machine.clone(), project.clone())
+            .await
+            .unwrap();
+        assert!(!Path::new(&next.path).is_file());
+        // The previous APK kept applied previews in the active directory.
+        let archive = Path::new(&capture.path)
+            .parent()
+            .unwrap()
+            .with_file_name("recording-previews");
+        let old_location = Path::new(&capture.path).parent().unwrap();
+        let saved_audio = fs::read_dir(archive)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::rename(saved_audio, old_location).unwrap();
+        drop(client);
+
+        let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+        assert!(
+            !client
+                .project_voice_saved(machine.clone(), project.clone())
+                .await
+                .unwrap()
+        );
+        let saved = client
+            .project_draft(machine.clone(), project.clone())
+            .unwrap();
+        assert_eq!(saved.text, preview.text);
+        let link = Arc::new(Client::connect_direct(phone, &peer).await.unwrap());
+        client.clients.lock().await.insert(owner, link);
+        let mut edited = saved.clone();
+        edited.text.push('!');
+        assert!(
+            client
+                .dictate_project(
+                    machine.clone(),
+                    machine.clone(),
+                    project.clone(),
+                    edited,
+                    None
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let corrected = client
+            .dictate_project(
+                machine.clone(),
+                machine.clone(),
+                project.clone(),
+                saved,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(corrected.text, "🎙️ Hex text");
+        assert!(!client.project_voice_saved(machine, project).await.unwrap());
+        server.abort();
+    });
+}
+
+#[test]
+fn offline_project_outbox_survives_restart_and_moves_followups_through_draft_promotion() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = farcaster_pairing::runtime().unwrap();
+    runtime.block_on(async {
+        let host = DeviceKey::generate();
+        let owner = host.public();
+        let machine = owner.to_string();
+        let phone = DeviceKey::generate();
+        let phone_id = phone.public();
+        let project_id = sessions::ProjectId([4; 16]);
+        let summary = sessions::Session {
+            id: -12,
+            title: "Test draft".into(),
+            project: "Test project".into(),
+            backend: "test".into(),
+            preview: String::new(),
+            draft: true,
+            project_uid: None,
+            running: false,
+            status: None,
+            updated_ms: None,
+        };
+        let (ready, address) = tokio::sync::oneshot::channel();
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let server = tokio::spawn(sessions::serve(
+            host,
+            SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+            move |bound| { let _ = ready.send(bound); },
+            move |peer| peer == phone_id,
+            {
+                let observed = observed.clone();
+                move |_, request| {
+                    let summary = summary.clone();
+                    let observed = observed.clone();
+                    async move {
+                        match request {
+                            HostRequest::SetupChat { project, setup: sessions::ChatSetup::Harnesses } => {
+                                assert_eq!(project, project_id);
+                                sessions::Response::Harnesses { choices: vec![sessions::HarnessChoice {
+                                    backend: "test".into(), profile: None, label: "Test".into(),
+                                }], preferred: Some(0) }
+                            }
+                            HostRequest::SetupChat { setup: sessions::ChatSetup::Models { backend, .. }, .. } => {
+                                assert_eq!(backend, "test");
+                                sessions::Response::ChatModels(sessions::Controls {
+                                    models: vec![sessions::ModelChoice {
+                                        provider: "test".into(), id: "default".into(),
+                                        name: "Default".into(), efforts: vec![None],
+                                    }],
+                                    selected: Some(("test".into(), "default".into())),
+                                    ..Default::default()
+                                })
+                            }
+                            HostRequest::SetupChat { setup: sessions::ChatSetup::Launch { model, .. }, .. } => match model.as_str() {
+                                "default" => sessions::Response::Rejected("Choose an available model.".into()),
+                                "replacement" => sessions::Response::SessionInfo { session: summary, controls: Default::default() },
+                                _ => panic!("unexpected model"),
+                            },
+                            HostRequest::StartChat { from, text, id } => {
+                                assert_eq!(from, -12);
+                                observed.lock().unwrap().push((text, sessions::submission_key(id)));
+                                sessions::Response::ChatStarted { session: sessions::Session { id: 12, draft: false, ..summary } }
+                            }
+                            HostRequest::Prompt { session, text, id, .. } => {
+                                assert_eq!(session, 12);
+                                observed.lock().unwrap().push((text, sessions::submission_key(id)));
+                                sessions::Response::Submitted
+                            }
+                            _ => panic!("unexpected request"),
+                        }
+                    }
+                }
+            },
+        ));
+        let peer = Peer::new(owner, address.await.unwrap()).unwrap();
+        drafts::write(
+            &directory.path().join("compose-machines.json"),
+            &[ConfirmedPeer::from_peer(&peer)],
+        ).unwrap();
+        let open = || MobileClient::open(directory.path().display().to_string()).unwrap();
+        let project = Project {
+            id: project_id.0.to_vec(),
+            name: "Test project".into(),
+            locations: Some(ProjectLocations {
+                uid: vec![5; 16], new_directory: false, revision: 1, directories: Vec::new(),
+            }),
+            legacy: false,
+            recent_session: None,
+        };
+        let draft = |text: &str| Draft { text: text.into(), selection_start: 0, selection_end: 0 };
+        let client = open();
+        client.set_lan_network(LanNetwork { generation: 1, routes: vec![] }).await;
+        let parked = client.open_project_tab(machine.clone(), project.clone(), None).await.unwrap()
+            .project_tabs.pop().unwrap();
+        let sending = client.open_project_tab(machine.clone(), project, None).await.unwrap()
+            .project_tabs.pop().unwrap();
+        let first = client.queue_project_chat(sending.id.clone(), None, draft("First")).await.unwrap();
+        let second = client.stage_message(machine.clone(), first.session, draft("Second"), false).await.unwrap();
+        let unfinished = client.begin_voice(machine.clone(), first.session, false).await.unwrap();
+        fs::write(&unfinished.path, [1, 2]).unwrap();
+        let waiting = client.waiting_project_launches().unwrap().pop().unwrap();
+        assert!(client.waiting_messages().unwrap().is_empty());
+        assert!(matches!(client.resume_project_launch(waiting).await.unwrap(), ProjectLaunchDelivery::Waiting));
+        drop(client);
+
+        let client = open();
+        assert_eq!(client.appearance().unwrap().session, Some(first.session));
+        let waiting = client.waiting_project_launches().unwrap().pop().unwrap();
+        let link = Arc::new(Client::connect_direct(phone, &peer).await.unwrap());
+        client.clients.lock().await.insert(owner, link.clone());
+        assert!(matches!(client.resume_project_launch(waiting).await.unwrap(), ProjectLaunchDelivery::Changed));
+        let recovery = client.pending_project_launch(
+            machine.clone(), sending.launch_buffer, sending.draft_buffer, false,
+        ).unwrap().unwrap();
+        assert!(recovery.can_reconfigure);
+        let mut options = recovery.options.unwrap();
+        options.model = "replacement".into();
+        client.reconfigure_project_launch(sending.id, options).await.unwrap();
+        let pending = client.pending_messages(machine.clone(), first.session).unwrap();
+        assert!(pending[0].waiting_for_connection);
+        assert!(!pending[0].failed);
+        assert_eq!(pending.iter().map(|message| message.key.as_str()).collect::<Vec<_>>(),
+            [first.message.as_str(), second.as_str()]);
+        drop(client);
+
+        let client = open();
+        client.clients.lock().await.insert(owner, link);
+        let waiting = client.waiting_project_launches().unwrap().pop().unwrap();
+        assert!(matches!(client.resume_project_launch(waiting).await.unwrap(),
+            ProjectLaunchDelivery::Started { start } if start.chat.id == -12));
+        let waiting = client.waiting_messages().unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].key, first.message);
+        assert!(matches!(client.resume_waiting_message(waiting.into_iter().next().unwrap()).await.unwrap(),
+            Some(SendResult::Started { chat }) if chat.id == 12));
+        assert!(client.has_unqueued_voice(machine.clone(), 12).await.unwrap());
+        assert_eq!(fs::read(&unfinished.path).unwrap(), [1, 2]);
+        client.discard_voice(machine, 12).await.unwrap();
+        assert!(!Path::new(&unfinished.path).exists());
+        let next = client.waiting_messages().unwrap().pop().unwrap();
+        assert_eq!(next.key, second);
+        assert!(matches!(client.resume_waiting_message(next).await.unwrap(), Some(SendResult::Submitted { .. })));
+        assert_eq!(*observed.lock().unwrap(), vec![("First".into(), first.message), ("Second".into(), second)]);
+        assert_eq!(client.appearance().unwrap().session, Some(12));
+        assert_eq!(client.appearance().unwrap().project_tabs[0].id, parked.id);
+        server.abort();
+    });
+}
+
+#[tokio::test]
+async fn broken_outbox_file_can_be_dismissed_without_blocking_healthy_messages() {
+    let directory = tempfile::tempdir().unwrap();
+    let owner = DeviceKey::generate().public();
+    let machine = owner.to_string();
+    drafts::write(
+        &directory.path().join("compose-machines.json"),
+        &[serde_json::json!({"peer_id": machine, "addresses": ["192.168.10.2"]})],
+    )
+    .unwrap();
+    let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+    let draft = Draft {
+        text: "Send me".into(),
+        selection_start: 0,
+        selection_end: 0,
+    };
+    client
+        .stage_message(machine.clone(), 9, draft.clone(), false)
+        .await
+        .unwrap();
+    let healthy = client
+        .stage_message(machine.clone(), 10, draft, false)
+        .await
+        .unwrap();
+    let path = client.pending_paths(owner, 9).unwrap().pop().unwrap();
+    fs::write(&path, b"{").unwrap();
+    let failed = client.pending_messages(machine.clone(), 9).unwrap();
+    assert_eq!(failed.len(), 1);
+    assert!(failed[0].failed && !failed[0].can_retry);
+    assert_eq!(client.waiting_messages().unwrap()[0].key, healthy);
+    assert!(client.draft(machine.clone(), 9).is_ok());
+    client
+        .discard_pending(machine.clone(), 9, failed[0].key.clone())
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    assert!(client.pending_messages(machine, 9).unwrap().is_empty());
+}
+
+#[test]
+fn suspended_dictation_does_not_block_unrelated_project_drafts() {
+    let directory = tempfile::tempdir().unwrap();
+    let owner = DeviceKey::generate().public();
+    let machine = owner.to_string();
+    drafts::write(
+        &directory.path().join("compose-machines.json"),
+        &[serde_json::json!({"peer_id": machine, "addresses": ["192.168.10.2"]})],
+    )
+    .unwrap();
+    let client = MobileClient::open(directory.path().display().to_string()).unwrap();
+    farcaster_pairing::runtime().unwrap().block_on(async {
+        let project = |id| Project {
+            id: vec![id; 16],
+            name: format!("Project {id}"),
+            locations: None,
+            legacy: false,
+            recent_session: None,
+        };
+        let first = client
+            .open_project_tab(machine.clone(), project(1), None)
+            .await
+            .unwrap()
+            .project_tabs
+            .pop()
+            .unwrap();
+        let other = client
+            .open_project_tab(machine.clone(), project(2), None)
+            .await
+            .unwrap()
+            .project_tabs
+            .pop()
+            .unwrap();
+        let voice = client
+            .begin_project_voice(machine.clone(), first.draft_buffer.clone())
+            .await
+            .unwrap();
+        fs::write(voice.path, [1, 2]).unwrap();
+        let draft = Draft {
+            text: String::new(),
+            selection_start: 0,
+            selection_end: 0,
+        };
+        let mut dictation = Box::pin(client.dictate_project(
+            machine.clone(),
+            machine.clone(),
+            first.draft_buffer,
+            draft,
+            None,
+        ));
+        poll_fn(|cx| {
+            assert!(dictation.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            client
+                .open_project_tab(machine, project(2), Some(other.id.clone()))
+                .await
+                .unwrap();
+            client.discard_project_tab(other.id).await.unwrap();
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[tokio::test]
+async fn retry_requested_offline_stays_in_the_outbox_across_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let owner = DeviceKey::generate().public();
+    let machine = owner.to_string();
+    drafts::write(
+        &directory.path().join("compose-machines.json"),
+        &[serde_json::json!({"peer_id": machine, "addresses": ["192.168.10.2"]})],
+    )
+    .unwrap();
+    let open = || MobileClient::open(directory.path().display().to_string()).unwrap();
+    let client = open();
+    let path = client.pending_path(owner, 9);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    drafts::write(
+        &path,
+        &serde_json::json!({
+            "id": vec![1u8; 16], "text": "Failed to send",
+            "steer": false, "waiting_for_connection": false, "failed": true,
+        }),
+    )
+    .unwrap();
+    client
+        .set_lan_network(LanNetwork {
+            generation: 1,
+            routes: vec![],
+        })
+        .await;
+    let key = sessions::submission_key([1; 16]);
+    client.request_retry(machine, 9, key.clone()).await.unwrap();
+    let waiting = client.waiting_messages().unwrap().pop().unwrap();
+    assert!(matches!(
+        client.resume_waiting_message(waiting).await.unwrap(),
+        Some(SendResult::WaitingForConnection)
+    ));
+    drop(client);
+    assert_eq!(open().waiting_messages().unwrap()[0].key, key);
 }

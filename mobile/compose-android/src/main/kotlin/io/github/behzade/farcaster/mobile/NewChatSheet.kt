@@ -13,8 +13,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import io.github.behzade.farcaster.mobile.core.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private data class DirectoryChoice(val label: String, val id: ByteArray?, val create: Boolean)
@@ -46,6 +46,12 @@ internal fun rememberProjectChoices(
         LaunchedEffect(visible, reload) {
             if (visible) {
                 errors.remove(machine.id)
+                if (machine.id !in projects) {
+                    handling({ android.util.Log.d("Farcaster", "Could not read the saved project list.") }) {
+                        val cached = model.local { cachedProjects(machine.id) }
+                        if (cached.isNotEmpty()) projects[machine.id] = cached
+                    }
+                }
                 handling({ errors[machine.id] = it }) {
                     projects[machine.id] = model.call { projects(machine.id) }
                 }
@@ -144,32 +150,39 @@ internal fun ColumnScope.ProjectDraftSession(
     reloadProjects: () -> Unit,
     canSaveDraft: () -> Boolean,
     busyChanged: (Boolean) -> Unit,
-    opened: (Chat, Boolean) -> Unit,
+    queued: (QueuedProject) -> Unit,
+    repair: ProjectRecovery? = null,
+    closeRepair: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val project = tab.project
     var locations by remember { mutableStateOf(project.locations) }
-    var directoryId by rememberSaveable { mutableStateOf<ByteArray?>(null) }
+    val repairing = repair != null
+    val savedOptions = repair?.options
+    var directoryId by rememberSaveable { mutableStateOf(savedOptions?.directory) }
+    var repairDirectoryMode by rememberSaveable { mutableStateOf(savedOptions?.newDirectory) }
     val directory = directoryId?.let { id -> locations?.directories?.firstOrNull { it.id.contentEquals(id) } }
     var harnesses by remember { mutableStateOf<HarnessList?>(null) }
     var harness by remember { mutableStateOf<Harness?>(null) }
-    var harnessBackend by rememberSaveable { mutableStateOf<String?>(null) }
-    var harnessProfile by rememberSaveable { mutableStateOf<String?>(null) }
+    var harnessBackend by rememberSaveable { mutableStateOf(savedOptions?.backend) }
+    var harnessProfile by rememberSaveable { mutableStateOf(savedOptions?.profile) }
     var controls by remember { mutableStateOf<ChatControls?>(null) }
     var chosen by remember { mutableStateOf<ModelOption?>(null) }
     var effort by remember { mutableStateOf<String?>(null) }
-    var modelProvider by rememberSaveable { mutableStateOf<String?>(null) }
-    var modelId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pickedEffort by rememberSaveable { mutableStateOf<String?>(null) }
+    var modelProvider by rememberSaveable { mutableStateOf(savedOptions?.provider) }
+    var modelId by rememberSaveable { mutableStateOf(savedOptions?.model) }
+    var pickedEffort by rememberSaveable { mutableStateOf(savedOptions?.effort) }
     val text = remember { TextFieldState() }
     var attachment by remember { mutableStateOf<String?>(null) }
     var attachmentImage by remember { mutableStateOf<ByteArray?>(null) }
     var removingAttachment by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
-    var draftReady by remember { mutableStateOf(false) }
+    var applyingDictation by remember { mutableStateOf(false) }
+    var draftReady by remember { mutableStateOf(repairing) }
     var submitting by remember { mutableStateOf(false) }
-    var launchDone by remember { mutableStateOf(false) }
     var recovery by remember { mutableStateOf<ProjectRecovery?>(null) }
+    var dismissQueued by remember { mutableStateOf(false) }
+    var showDeliveryDetails by remember { mutableStateOf(false) }
     var changing by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -178,16 +191,30 @@ internal fun ColumnScope.ProjectDraftSession(
     val draftProject = tab.draftBuffer
     val draftMachine = tab.draftMachine
     val importLegacy = tab.legacyMachine == machine.id
+    suspend fun savedMessage() = model.local {
+        pendingProjectLaunch(machine.id, tab.launchBuffer, draftProject, importLegacy)
+    }
+    LaunchedEffect(model, tab.id) {
+        if (repairing) return@LaunchedEffect
+        model.projectOutboxUpdates.collect { update ->
+            if (update.machine == machine.id && update.tabId.contentEquals(tab.id) &&
+                update.start == null && update.queuedSession == null
+            ) {
+                handling({ problem = it }) { recovery = savedMessage() }
+            }
+        }
+    }
     LaunchedEffect(latestProject) {
         val latest = latestProject?.locations
         if (latest != null && latest.revision >= (locations?.revision ?: Long.MIN_VALUE)) locations = latest
     }
     LaunchedEffect(project) {
+        if (repairing) return@LaunchedEffect
         handling({ problem = it }) {
             text.restore(model.loadProjectDraft(draftMachine, draftProject))
-            attachment = model.call { projectAttachment(draftMachine, draftProject) }
+            attachment = model.local { projectAttachment(draftMachine, draftProject) }
             attachmentImage = model.loadProjectAttachmentImage(draftMachine, draftProject)
-            val saved = model.call { pendingProjectLaunch(machine.id, tab.launchBuffer, draftProject, importLegacy) }
+            val saved = savedMessage()
             recovery = saved
             saved?.draft?.let {
                 text.restore(it)
@@ -198,7 +225,7 @@ internal fun ColumnScope.ProjectDraftSession(
     }
     DisposableEffect(model, draftMachine, draftProject) {
         onDispose {
-            if (draftReady && !launchDone && !submitting && recovery == null && canSaveDraft()) {
+            if (!repairing && draftReady && !submitting && recovery == null && canSaveDraft()) {
                 model.saveProjectDraft(draftMachine, draftProject, text.toNativeDraft(), immediately = true) {
                     android.util.Log.w("Farcaster", "Could not save the project draft.")
                 }
@@ -206,9 +233,9 @@ internal fun ColumnScope.ProjectDraftSession(
         }
     }
     LaunchedEffect(draftReady, submitting, recovery != null) {
-        if (draftReady && !submitting && recovery == null) {
+        if (!repairing && draftReady && !submitting && recovery == null) {
             snapshotFlow { text.toNativeDraft() }.collect { draft ->
-                if (!submitting && !launchDone && recovery == null && canSaveDraft()) {
+                if (!submitting && recovery == null && canSaveDraft()) {
                     model.saveProjectDraft(draftMachine, draftProject, draft) { problem = it }
                 }
             }
@@ -250,7 +277,7 @@ internal fun ColumnScope.ProjectDraftSession(
     }
     val attachmentLoading by attachments.loading
     fun attachmentBusy() = attachmentLoading || removingAttachment
-    val blockingNavigation = submitting || changing || recording || attachmentLoading || removingAttachment
+    val blockingNavigation = submitting || changing || recording && !applyingDictation || attachmentLoading || removingAttachment
     SideEffect { busyChanged(blockingNavigation) }
     DisposableEffect(Unit) { onDispose { busyChanged(false) } }
 
@@ -261,20 +288,34 @@ internal fun ColumnScope.ProjectDraftSession(
         scope.launch {
             try {
                 handling({ problem = it }) {
-                    val result = model.startProject(machine.id, project.id, draftMachine, draftProject, tab.id, options, first)
-                    val key = ChatKey(machine.id, result.chat.id)
-                    model.editor(key).savingError = result.issue
-                    launchDone = true
-                    opened(result.chat, result.tabRetired)
-                    result.firstMessage?.let { staged ->
-                        model.sendProjectMessage(key, staged, result.attachment, attachmentImage)
+                    if (repairing) {
+                        if (options == null) return@handling
+                        model.local { reconfigureProjectLaunch(tab.id, options) }
+                        closeRepair()
+                    } else {
+                        val result = model.queueProject(draftMachine, draftProject, tab.id, options, first)
+                        attachmentImage?.let { model.editor(ChatKey(machine.id, result.session)).pendingImages[result.message] = it }
+                        queued(result)
+                        model.projectQueued(machine.id, tab.id, result.session)
                     }
-                }
-                if (!launchDone) handling({ problem = it }) {
-                    recovery = model.call { pendingProjectLaunch(machine.id, tab.launchBuffer, draftProject, importLegacy) }
+                    problem = null
                 }
             } finally {
+                model.wakeOutbox()
                 submitting = false
+            }
+        }
+    }
+
+    LaunchedEffect(draftReady, recovery != null, recording, submitting) {
+        if (repairing || !draftReady || recovery != null || recording || submitting) return@LaunchedEffect
+        while (true) {
+            delay(10_000)
+            val snapshot = text.toNativeDraft()
+            handling({ android.util.Log.d("Farcaster", "Project voice correction deferred.") }) {
+                model.transcribeProjectRecording(
+                    machine.id, draftMachine, draftProject, snapshot, null, correction = true,
+                )?.let { if (text.toNativeDraft() == snapshot) text.restore(it) }
             }
         }
     }
@@ -285,27 +326,45 @@ internal fun ColumnScope.ProjectDraftSession(
     ) {
         val saved = recovery
         if (saved != null) {
-            if (text.text.isNotBlank()) Text(text.text.toString(), color = colors.text)
-            attachmentImage?.let { AsyncImage(it, null, Modifier.size(width = 76.dp, height = 56.dp)) }
-            attachment?.let { Text(it, color = colors.file) }
-            Problem(problem ?: if (saved.missingAttachment) "Edit the saved message to replace or remove its missing attachment." else null)
-            Row {
-                TextButton(enabled = !submitting && !changing, onClick = {
-                    changing = true
-                    scope.launch {
-                        try {
-                            handling({ problem = it }) {
-                                model.call { editProjectLaunch(machine.id, tab.launchBuffer) }
-                                recovery = null
-                                reload++
+            PendingMessageRow(
+                text.text.toString(), saved.attachment, attachmentImage, saved.queued,
+                retry = if (!saved.queued && !saved.missingAttachment) {{ launch(saved.options) }} else null,
+                dismiss = { dismissQueued = true },
+                enabled = !submitting && !changing,
+                details = if (saved.failureReason != null || saved.missingAttachment) {{ showDeliveryDetails = true }} else null,
+            )
+            if (dismissQueued) {
+                AlertDialog(
+                    onDismissRequest = { dismissQueued = false },
+                    title = { Text("Dismiss pending message?") },
+                    text = { Text("The message will return to the draft.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            dismissQueued = false
+                            changing = true
+                            scope.launch {
+                                try {
+                                    handling({ problem = it }) {
+                                        model.local { editProjectLaunch(machine.id, tab.launchBuffer) }
+                                        recovery = null
+                                        reload++
+                                    }
+                                } finally { changing = false }
                             }
-                        } finally { changing = false }
-                    }
-                }) { Text("Edit saved message") }
-                Button(enabled = !submitting && !changing && !saved.missingAttachment, onClick = { launch(saved.options) }) {
-                    Text("Retry first message")
-                }
+                        }) { Text("Dismiss") }
+                    },
+                    dismissButton = { TextButton(onClick = { dismissQueued = false }) { Text("Cancel") } },
+                )
             }
+            if (showDeliveryDetails) {
+                AlertDialog(
+                    onDismissRequest = { showDeliveryDetails = false },
+                    title = { Text("Message not sent") },
+                    text = { Text(saved.failureReason ?: "Replace or remove the missing attachment.") },
+                    confirmButton = { TextButton(onClick = { showDeliveryDetails = false }) { Text("Done") } },
+                )
+            }
+            Problem(problem)
             if (submitting) LinearProgressIndicator(Modifier.fillMaxWidth())
             return@Column
         }
@@ -315,36 +374,20 @@ internal fun ColumnScope.ProjectDraftSession(
         val selectedModel = chosen
         val missingCheckout = directoryId != null && directory == null
         val configure = draftReady && !changing && !submitting && !recording && !attachmentBusy()
-        val canSend = configure && !loading && !missingCheckout && (text.text.isNotBlank() || attachment != null) &&
-            (legacy || selectedHarness != null && selectedModel != null)
-        ComposerBox(
-            text = text,
-            editable = draftReady,
-            readOnly = submitting || changing,
-            receiver = attachments.receiver,
-            attachment = attachment,
-            attachmentImage = attachmentImage,
-            canRemoveAttachment = draftReady && configure,
-            removeAttachment = {
-                if (!submitting && !changing && !recording && !attachmentBusy()) {
-                    removingAttachment = true
-                    scope.launch {
-                        try {
-                            handling({ problem = it }) {
-                                model.updateProjectAttachment(draftMachine, draftProject, null) { label, image ->
-                                    attachment = label
-                                    attachmentImage = image
-                                }
-                            }
-                        } finally {
-                            removingAttachment = false
-                        }
-                    }
-                }
-            },
-        ) {
+        val canSend = configure && !missingCheckout && (text.text.isNotBlank() || attachment != null)
+        val newDirectory = repairDirectoryMode ?: (location?.newDirectory == true)
+        fun launchOptions() = LaunchOptions(
+            location?.uid ?: byteArrayOf(), location?.revision ?: 0L,
+            directory == null && newDirectory, directory?.id, byteArrayOf(),
+            selectedHarness?.backend ?: harnessBackend.orEmpty(),
+            selectedHarness?.profile ?: harnessProfile,
+            selectedModel?.provider ?: modelProvider.orEmpty(),
+            selectedModel?.id ?: modelId.orEmpty(),
+            if (selectedModel != null) effort else pickedEffort,
+        )
+        val controlsContent: @Composable () -> Unit = {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                ComposerMenu(
+                if (!repairing) ComposerMenu(
                     machine.label, "Choose machine", destinations.takeIf { it.size > 1 }.orEmpty(),
                     { it.machine.label }, configure && destinations.size > 1,
                 ) { destination ->
@@ -364,7 +407,7 @@ internal fun ColumnScope.ProjectDraftSession(
                     val checkoutLabel = when {
                         missingCheckout -> "Checkout unavailable"
                         directory != null -> directory.path
-                        location.newDirectory -> options[1].label
+                        newDirectory -> options[1].label
                         else -> options[0].label
                     }
                     ComposerMenu(
@@ -372,7 +415,10 @@ internal fun ColumnScope.ProjectDraftSession(
                         "Choose checkout", options, DirectoryChoice::label, configure,
                     ) { choice ->
                         if (choice.id != null) directoryId = choice.id
-                        else if (choice.create == location.newDirectory) directoryId = null
+                        else if (repairing) {
+                            directoryId = null
+                            repairDirectoryMode = choice.create
+                        } else if (choice.create == location.newDirectory) directoryId = null
                         else {
                             changing = true
                             scope.launch {
@@ -405,7 +451,7 @@ internal fun ColumnScope.ProjectDraftSession(
                 }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                ComposerAttachButton(draftReady && configure, attachments.pick)
+                if (!repairing) ComposerAttachButton(draftReady && configure, attachments.pick)
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     if (!legacy) {
                         val models = controls?.models.orEmpty()
@@ -429,49 +475,73 @@ internal fun ColumnScope.ProjectDraftSession(
                         }
                     }
                 }
-                RecordingButton(
+                if (!repairing) RecordingButton(
                     key = draftProject,
                     enabled = draftReady && !changing && !submitting && !attachmentBusy(),
                     problem = { problem = it },
-                    start = { model.call { beginProjectVoice(draftMachine, draftProject) }.path },
+                    start = { model.local { beginProjectVoice(draftMachine, draftProject) }.path },
                     uploadPart = { index -> model.call { uploadProjectVoicePart(machine.id, draftMachine, draftProject, index) } },
-                    load = { model.call { projectVoiceSaved(draftMachine, draftProject) } },
-                    discard = { model.call { discardProjectVoice(draftMachine, draftProject) } },
-                    finish = {
-                        val dictated = try {
-                            model.call { dictateProject(machine.id, draftMachine, draftProject) }
+                    load = { model.local { projectVoiceSaved(draftMachine, draftProject) } },
+                    discard = { model.local { discardProjectVoice(draftMachine, draftProject) } },
+                    finish = { preview ->
+                        applyingDictation = true
+                        try {
+                            model.transcribeProjectRecording(
+                                machine.id, draftMachine, draftProject, text.toNativeDraft(), preview,
+                            )?.let { text.restore(it) }
                         } catch (_: MobileException.DesktopUnavailable) {
-                            return@RecordingButton
+                            // The saved recording is still available from the mic menu.
+                        } finally {
+                            applyingDictation = false
                         }
-                        val selection = text.selection
-                        val next = text.text.toString().replaceRange(selection.min, selection.max, dictated)
-                        val cursor = (selection.min + dictated.length).toUInt()
-                        val value = Draft(next, cursor, cursor)
-                        model.call {
-                            saveProjectDraft(draftMachine, draftProject, value)
-                            discardProjectVoice(draftMachine, draftProject)
-                        }
-                        text.restore(value)
                     },
                     finishingLabel = "Finish recording",
                     retryLabel = "Transcribe recording",
                     onBusy = { recording = it },
                 )
-                ComposerSendButton(canSend, opening = submitting) {
-                    if (canSend) {
-                        if (legacy) launch(null)
-                        else if (selectedHarness != null && selectedModel != null) {
-                            launch(LaunchOptions(
-                                location?.uid ?: byteArrayOf(), location?.revision ?: 0L,
-                                directory == null && location?.newDirectory == true, directory?.id, byteArrayOf(),
-                                selectedHarness.backend, selectedHarness.profile,
-                                selectedModel.provider, selectedModel.id, effort,
-                            ))
-                        }
-                    }
+                if (repairing) {
+                    TextButton(onClick = closeRepair, enabled = !submitting) { Text("Cancel") }
+                    FilledTonalButton(
+                        enabled = configure && !missingCheckout && !loading &&
+                            !legacy && selectedHarness != null && selectedModel != null,
+                        onClick = { launch(launchOptions()) },
+                    ) { Text("Retry") }
+                } else ComposerSendButton(canSend, opening = submitting) {
+                    if (canSend) launch(if (legacy) null else launchOptions())
                 }
             }
         }
+        if (repairing) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                controlsContent()
+            }
+        } else ComposerBox(
+            text = text,
+            editable = draftReady,
+            readOnly = submitting || changing || applyingDictation,
+            receiver = attachments.receiver,
+            attachment = attachment,
+            attachmentImage = attachmentImage,
+            canRemoveAttachment = draftReady && configure,
+            removeAttachment = {
+                if (!submitting && !changing && !recording && !attachmentBusy()) {
+                    removingAttachment = true
+                    scope.launch {
+                        try {
+                            handling({ problem = it }) {
+                                model.updateProjectAttachment(draftMachine, draftProject, null) { label, image ->
+                                    attachment = label
+                                    attachmentImage = image
+                                }
+                            }
+                        } finally {
+                            removingAttachment = false
+                        }
+                    }
+                }
+            },
+            toolbar = { controlsContent() },
+        )
         Problem(problem ?: if (missingCheckout) "Choose a checkout. The previous checkout is no longer available." else null)
         if (harnesses == null && problem == null || loading || changing || submitting) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (problem != null && !submitting) TextButton(onClick = { reload++; reloadProjects() }) {
