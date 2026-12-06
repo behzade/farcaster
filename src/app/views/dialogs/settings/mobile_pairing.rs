@@ -16,6 +16,7 @@ use gpui::{
 use gpui_component::{
     Sizable as _, Size,
     button::{Button, ButtonVariants as _},
+    input::{Input, InputState},
 };
 
 use super::setting_row;
@@ -402,7 +403,7 @@ impl RenderOnce for MobilePairingSection {
             state.update(cx, |state, _| state.reload_machines(revision));
         }
         let name_input = window.use_keyed_state("pairing-machine-name", cx, |window, cx| {
-            gpui_component::input::InputState::new(window, cx).default_value(machine_name())
+            InputState::new(window, cx).default_value(machine_name())
         });
         let edit_name = name_input.clone();
         let name_state = state.clone();
@@ -412,7 +413,7 @@ impl RenderOnce for MobilePairingSection {
                 .flatten()
                 .map(|url| url.to_string())
                 .unwrap_or_default();
-            gpui_component::input::InputState::new(window, cx)
+            InputState::new(window, cx)
                 .default_value(saved)
                 .placeholder("https://relay.example.com")
         });
@@ -431,6 +432,15 @@ impl RenderOnce for MobilePairingSection {
         let toggle_state = state.clone();
         let join_app = self.app.clone();
         let join_state = state.clone();
+        let field_controls = || {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme().space.sm)
+        };
 
         div()
             .debug_selector(|| "settings-mobile-pairing".into())
@@ -470,8 +480,8 @@ impl RenderOnce for MobilePairingSection {
             )
             .child(
                 setting_row("Machine name", "Shown to paired devices in their session list.")
-                    .child(div().flex().items_center().gap(theme().space.sm)
-                        .child(gpui_component::input::Input::new(&name_input))
+                    .child(field_controls()
+                        .child(pairing_field("machine-name-field", "Machine name", &name_input))
                         .child(pairing_button("save-machine-name", "Save").on_press(true, move |_, cx| {
                             let result = save_device_name("machine-name", &edit_name.read(cx).value());
                             name_state.update(cx, |state, cx| {
@@ -482,8 +492,8 @@ impl RenderOnce for MobilePairingSection {
             )
             .child(
                 setting_row("Relay URL", "Use the same URL on each paired device for connections away from your local network.")
-                    .child(div().flex().items_center().gap(theme().space.sm)
-                        .child(gpui_component::input::Input::new(&relay_input))
+                    .child(field_controls()
+                        .child(pairing_field("relay-url-field", "Relay URL", &relay_input))
                         .child(pairing_button("save-relay-url", if offered { "Verify and save" } else { "Save" }).on_press(!relay_busy, move |_, cx| {
                             let url = edit_relay.read(cx).value().to_string();
                             relay_state.update(cx, |state, cx| {
@@ -586,8 +596,6 @@ struct LinkedMachine {
 
 impl RenderOnce for LinkedMachine {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        use gpui_component::input::{Input, InputState};
-
         let device = self.device;
         let address = window.use_keyed_state(format!("find-address-{device}"), cx, |window, cx| {
             InputState::new(window, cx).placeholder("LAN IPv4 address")
@@ -848,6 +856,14 @@ fn pairing_result(message: String, entity: Entity<PairingUiState>) -> AnyElement
         .child(message)
         .child(new_invite_button(entity, "New QR"))
         .into_any_element()
+}
+
+fn pairing_field(id: &'static str, label: &'static str, input: &Entity<InputState>) -> gpui::Div {
+    div()
+        .debug_selector(move || id.into())
+        .w(theme().size(280.0))
+        .max_w_full()
+        .child(Input::new(input).aria_label(label).w_full())
 }
 
 fn pairing_button(id: &'static str, label: &'static str) -> Button {

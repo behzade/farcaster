@@ -745,6 +745,49 @@ fn voice_shortcut_records_cancels_rejects_conflicts_and_resets(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn pairing_fields_fit_with_their_actions_in_connection_settings(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::pairing_fields_fit_with_their_actions_in_connection_settings"
+        ),
+        cx,
+        |cx, app, _, _| {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.open_settings(window, cx);
+                    app.settings.tab = SettingsTab::Connections;
+                })
+            });
+            for width in [960.0, 560.0] {
+                cx.simulate_resize(size(px(width), px(820.0)));
+                draw(cx);
+                let panel = cx.debug_bounds("settings-mobile-pairing").unwrap();
+                for (field, actions) in [
+                    ("machine-name-field", &["save-machine-name"][..]),
+                    ("relay-url-field", &["save-relay-url", "setup-relay"][..]),
+                ] {
+                    let input = cx.debug_bounds(field).expect(field);
+                    assert!(
+                        input.size.width >= theme().size(200.0),
+                        "{field}: {input:?}"
+                    );
+                    assert!(input.right() <= panel.right());
+                    for action in actions {
+                        let button = cx.debug_bounds(action).expect(action);
+                        assert!(button.right() <= panel.right());
+                        assert!(input.right() <= button.left() || input.bottom() <= button.top());
+                        if width == 960.0 {
+                            assert!(button.top() < input.bottom());
+                        }
+                    }
+                }
+            }
+        },
+    );
+}
+
+#[gpui::test]
 fn proxy_can_be_cleared_and_typed_repeatedly(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(
         concat!(
