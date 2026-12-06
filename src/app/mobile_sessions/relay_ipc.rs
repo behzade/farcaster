@@ -35,12 +35,14 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 enum Query {
     Checkouts,
     GitStatus { project: ProjectId },
+    RelayOffer,
 }
 
 #[derive(Serialize, Deserialize)]
 enum Reply {
     Checkouts(CheckoutCatalog),
     GitStatus(ProjectGitStatus),
+    RelayOffer(Option<String>),
 }
 
 struct Registration {
@@ -62,6 +64,7 @@ pub(super) async fn request(
     let query = match request {
         RemoteRequest::ProjectCheckouts => Query::Checkouts,
         RemoteRequest::ProjectGitStatus { project } => Query::GitStatus { project },
+        RemoteRequest::RelayOffer => Query::RelayOffer,
         _ => return Err(Error::Protocol),
     };
     timeout(TIMEOUT, async {
@@ -92,6 +95,7 @@ pub(super) async fn request(
             (Query::GitStatus { .. }, Reply::GitStatus(report)) => {
                 Ok(RemoteResponse::ProjectGitStatus(report))
             }
+            (Query::RelayOffer, Reply::RelayOffer(offer)) => Ok(RemoteResponse::RelayOffer(offer)),
             _ => Err(Error::Protocol),
         }
     })
@@ -172,6 +176,7 @@ async fn respond(
     let request = match &query {
         Query::Checkouts => RemoteRequest::ProjectCheckouts,
         Query::GitStatus { project } => RemoteRequest::ProjectGitStatus { project: *project },
+        Query::RelayOffer => RemoteRequest::RelayOffer,
     };
     let response = relay.connect(device).await?.request(request).await?;
     check_peer(base, settings, url, device).await?;
@@ -180,6 +185,7 @@ async fn respond(
         (Query::GitStatus { .. }, RemoteResponse::ProjectGitStatus(report)) => {
             Reply::GitStatus(report)
         }
+        (Query::RelayOffer, RemoteResponse::RelayOffer(offer)) => Reply::RelayOffer(offer),
         _ => return Err(Error::Protocol),
     };
     let reply = serde_json::to_vec(&response).map_err(|_| Error::Protocol)?;

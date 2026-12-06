@@ -3,10 +3,12 @@ mod machines;
 mod relay;
 mod setup;
 pub(in crate::app) use machines::{
-    cache_machine_data, forget_machine, machines_revision, request_machine, save_machine,
-    saved_machines, set_machine_address,
+    cache_machine_data, fetch_relay_offer, forget_machine, machines_revision, request_machine,
+    save_machine, saved_machines, set_machine_address, verify_relay_offer,
 };
-pub(in crate::app) use relay::{DevicePairing, RelayAccess, saved_relay_url};
+pub(in crate::app) use relay::{
+    DevicePairing, RelayAccess, offered_relay, saved_relay_url, share_relay,
+};
 use std::{
     collections::{HashMap, VecDeque},
     fs,
@@ -101,6 +103,10 @@ impl FarcasterApp {
         cx: &mut Context<Self>,
     ) -> Work {
         match request {
+            Request::RelayOffer => Work::Ready(match relay::offered_relay(device) {
+                Ok(url) => Response::RelayOffer(url),
+                Err(error) => reject(&error.to_string()),
+            }),
             Request::Identify { name } => {
                 Work::Ready(match save_device_name(&format!("name-{device}"), &name) {
                     Ok(()) => Response::Identified,
@@ -887,7 +893,8 @@ pub(in crate::app) fn saved_peers() -> Vec<Peer> {
 }
 
 pub(in crate::app) fn forget_peer(device: DeviceId) -> io::Result<()> {
-    remove_pairing_file(format!("peer-{device}"))
+    remove_pairing_file(format!("peer-{device}"))?;
+    remove_pairing_file(format!("relay-offer-{device}"))
 }
 
 fn remove_pairing_file(name: String) -> io::Result<()> {

@@ -1,12 +1,12 @@
 use std::{
     fs, io,
     net::{Ipv4Addr, SocketAddrV4},
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use farcaster_pairing::{
-    ConfirmedPeer, DeviceId, Error, Peer, load_or_create_identity,
+    ConfirmedPeer, DeviceId, DeviceKey, Error, Peer, load_or_create_identity,
     sessions::{Client, Ipv4Subnet, RemoteRequest, RemoteResponse},
 };
 
@@ -201,6 +201,70 @@ pub(in crate::app) async fn request_machine(
     .await
     .map_err(|error| Error::Runtime(error.to_string()))??;
     Ok((address, response))
+}
+
+pub(in crate::app) async fn fetch_relay_offer(
+    id: DeviceId,
+    relay: super::RelayAccess,
+) -> Result<String, Error> {
+    let (base, peer, key) = relay_peer(id).await?;
+    let subnets = active_subnets();
+    let response = match peer.connect_on(key, Some(&subnets)).await {
+        Ok(client) => client.request(RemoteRequest::RelayOffer).await?,
+        Err(error) => relay
+            .request(&base, id, RemoteRequest::RelayOffer)
+            .await?
+            .ok_or(error)?,
+    };
+    recheck_relay_peer(base, id).await?;
+    match response {
+        RemoteResponse::RelayOffer(Some(url)) => {
+            farcaster_pairing::sessions::parse_relay_url(&url)?
+                .map(|url| url.to_string())
+                .ok_or(Error::InvalidRelayUrl)
+        }
+        _ => Err(Error::Denied),
+    }
+}
+
+pub(in crate::app) async fn verify_relay_offer(
+    id: DeviceId,
+    url: String,
+    access: super::RelayAccess,
+) -> Result<(), Error> {
+    let (base, _, key) = relay_peer(id).await?;
+    let url = farcaster_pairing::sessions::parse_relay_url(&url)?.ok_or(Error::InvalidRelayUrl)?;
+    if super::relay::settings_match(&base.join("relay-url"), &url) {
+        match access.request(&base, id, RemoteRequest::RelayOffer).await? {
+            Some(RemoteResponse::RelayOffer(Some(offer)))
+                if farcaster_pairing::sessions::parse_relay_url(&offer)?.as_ref() == Some(&url) => {
+            }
+            _ => return Err(Error::Denied),
+        }
+    } else {
+        let relay = farcaster_pairing::sessions::RelaySession::bind(key, url, false).await?;
+        let result = relay.verify_offer(id).await;
+        relay.close().await;
+        result?;
+    }
+    recheck_relay_peer(base, id).await
+}
+
+async fn relay_peer(id: DeviceId) -> Result<(PathBuf, ConfirmedPeer, DeviceKey), Error> {
+    tokio::task::spawn_blocking(move || {
+        let base = directory()?;
+        let peer = read_machine(&base, id)?;
+        let key = load_or_create_identity(&base.join("device.key"))?;
+        Ok((base, peer, key))
+    })
+    .await
+    .map_err(|error| Error::Runtime(error.to_string()))?
+}
+
+async fn recheck_relay_peer(base: PathBuf, id: DeviceId) -> Result<(), Error> {
+    tokio::task::spawn_blocking(move || read_machine(&base, id).map(|_| ()))
+        .await
+        .map_err(|error| Error::Runtime(error.to_string()))?
 }
 
 fn remember_address(base: &Path, id: DeviceId, address: Ipv4Addr) -> Result<(), Error> {

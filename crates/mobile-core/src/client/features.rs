@@ -499,10 +499,68 @@ impl MobileClient {
         Ok(appearance)
     }
 
+    pub async fn shared_relay(&self, machine: String) -> Result<String, MobileError> {
+        let client = self.connected(&machine).await?;
+        let Response::RelayOffer(Some(url)) = remote::request(client, Request::RelayOffer).await?
+        else {
+            return Err(MobileError::message(
+                "This desktop hasn't shared a relay with this device.",
+            ));
+        };
+        Ok(parse_relay_url(&url)?
+            .ok_or(Error::InvalidRelayUrl)?
+            .to_string())
+    }
+
+    pub async fn use_shared_relay(&self, machine: String, url: String) -> Result<(), MobileError> {
+        let device = self.machine_id(&machine)?;
+        let url = parse_relay_url(&url)?.ok_or(Error::InvalidRelayUrl)?;
+        let configured = self.store()?.appearance.relay_url.clone();
+        if parse_relay_url(configured.as_deref().unwrap_or_default())?.as_ref() == Some(&url) {
+            let relay = self
+                .configured_relay()
+                .await?
+                .ok_or(Error::InvalidRelayUrl)?;
+            return Ok(
+                farcaster_pairing::run(async move { relay.verify_offer(device).await }).await?,
+            );
+        }
+        let key = self.directory.join("pairing.key");
+        let candidate = url.clone();
+        farcaster_pairing::run(async move {
+            let relay =
+                RelaySession::bind(load_or_create_identity(&key)?, candidate, false).await?;
+            let result = relay.verify_offer(device).await;
+            relay.close().await;
+            result
+        })
+        .await?;
+        self.save_relay_url(Some(url.to_string()), Some((&machine, configured)))
+            .await
+    }
+
     pub async fn set_relay_url(&self, url: String) -> Result<(), MobileError> {
         let value = parse_relay_url(&url)?.map(|url| url.to_string());
+        self.save_relay_url(value, None).await
+    }
+}
+
+impl MobileClient {
+    async fn save_relay_url(
+        &self,
+        value: Option<String>,
+        expected: Option<(&str, Option<String>)>,
+    ) -> Result<(), MobileError> {
         let mut relay = self.relay.lock().await;
         let mut clients = self.clients.lock().await;
+        if let Some((machine, previous)) = expected {
+            self.machine_id(machine)?;
+            if self.store()?.appearance.relay_url != previous {
+                return Err(MobileError::message(
+                    "The relay setting changed. Get the shared relay again.",
+                ));
+            }
+        }
         if self.store()?.appearance.relay_url == value {
             return Ok(());
         }
@@ -523,7 +581,10 @@ impl MobileClient {
         }
         Ok(())
     }
+}
 
+#[cfg_attr(feature = "bindings", uniffi::export)]
+impl MobileClient {
     pub fn set_theme(&self, theme: String) -> Result<(), MobileError> {
         self.update_appearance(|state| state.theme = theme)
     }

@@ -99,6 +99,45 @@ pub(in crate::app) fn saved_relay_url() -> Result<Option<RelayUrl>, Error> {
     read_relay_url(&directory()?.join("relay-url"))
 }
 
+pub(in crate::app) fn offered_relay(device: DeviceId) -> Result<Option<String>, Error> {
+    let base = directory()?;
+    if !paired(&base, device) {
+        return Ok(None);
+    }
+    let Some(url) = read_relay_url(&base.join("relay-url"))? else {
+        return Ok(None);
+    };
+    let shared = read_relay_url(&base.join(format!("relay-offer-{device}")))?;
+    Ok(shared
+        .filter(|shared| *shared == url)
+        .map(|url| url.to_string()))
+}
+
+pub(in crate::app) fn share_relay(device: DeviceId, enabled: bool) -> Result<(), Error> {
+    let base = directory()?;
+    let path = base.join(format!("relay-offer-{device}"));
+    if enabled {
+        if !paired(&base, device) {
+            return Err(Error::Denied);
+        }
+        let url = read_relay_url(&base.join("relay-url"))?.ok_or(Error::InvalidRelayUrl)?;
+        write_relay_url(&base, &path, &url)?;
+    } else if let Err(error) = fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+fn write_relay_url(base: &Path, path: &Path, url: &RelayUrl) -> io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(base)?;
+    io::Write::write_all(&mut file, url.as_str().as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
 fn read_relay_url(path: &Path) -> Result<Option<RelayUrl>, Error> {
     match fs::read_to_string(path) {
         Ok(url) => parse_relay_url(&url),
@@ -107,7 +146,7 @@ fn read_relay_url(path: &Path) -> Result<Option<RelayUrl>, Error> {
     }
 }
 
-fn settings_match(path: &Path, url: &RelayUrl) -> bool {
+pub(super) fn settings_match(path: &Path, url: &RelayUrl) -> bool {
     fs::read_to_string(path).is_ok_and(|value| {
         value.trim() == url.as_str()
             || parse_relay_url(&value).is_ok_and(|saved| saved.as_ref() == Some(url))
@@ -153,10 +192,7 @@ impl FarcasterApp {
         let path = base.join("relay-url");
         if let Some(url) = &url {
             if !settings_match(&path, url) {
-                let mut file = tempfile::NamedTempFile::new_in(&base)?;
-                io::Write::write_all(&mut file, url.as_str().as_bytes())?;
-                file.as_file().sync_all()?;
-                file.persist(path).map_err(|error| error.error)?;
+                write_relay_url(&base, &path, url)?;
             }
         } else if let Err(error) = fs::remove_file(path)
             && error.kind() != io::ErrorKind::NotFound

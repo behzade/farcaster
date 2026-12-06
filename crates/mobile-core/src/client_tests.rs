@@ -134,6 +134,65 @@ async fn saved_relay_url_connects_and_forgetting_last_machine_closes_it() {
 }
 
 #[tokio::test]
+#[ignore = "requires a local iroh relay at FARCASTER_TEST_RELAY_URL"]
+async fn shared_relay_is_only_saved_after_the_paired_host_confirms_it_over_the_relay() {
+    let url = parse_relay_url(&std::env::var("FARCASTER_TEST_RELAY_URL").unwrap())
+        .unwrap()
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let phone = load_or_create_identity(&path.join("pairing.key"))
+        .unwrap()
+        .public();
+    let desktop = DeviceKey::generate();
+    let machine = desktop.public().to_string();
+    drafts::write(
+        &path.join("compose-machines.json"),
+        &serde_json::json!([{"peer_id": machine, "addresses": ["192.168.10.2"]}]),
+    )
+    .unwrap();
+    let mobile = MobileClient::open(path.display().to_string()).unwrap();
+    let accepting = Arc::new(AtomicBool::new(false));
+    let host = RelaySession::bind(desktop, url.clone(), true)
+        .await
+        .unwrap();
+    let server = tokio::spawn({
+        let host = host.clone();
+        let accepting = accepting.clone();
+        let url = url.to_string();
+        async move {
+            host.serve(
+                move |device| device == phone,
+                move |_, request| {
+                    let offer = accepting.load(Ordering::Acquire).then(|| url.clone());
+                    async move {
+                        assert!(matches!(request, sessions::Request::RelayOffer));
+                        sessions::Response::RelayOffer(offer)
+                    }
+                },
+            )
+            .await
+        }
+    });
+    assert!(
+        matches!(mobile.use_shared_relay(machine.clone(), url.to_string()).await,
+        Err(MobileError::Failed { reason }) if reason == Error::Denied.to_string())
+    );
+    assert!(mobile.appearance().unwrap().relay_url.is_none());
+    accepting.store(true, Ordering::Release);
+    mobile
+        .use_shared_relay(machine, url.to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        mobile.appearance().unwrap().relay_url,
+        Some(url.to_string())
+    );
+    server.abort();
+    host.close().await;
+}
+
+#[tokio::test]
 async fn project_tabs_park_and_restore_without_contacting_the_host() {
     let directory = tempfile::tempdir().unwrap();
     let machine = DeviceKey::generate().public().to_string();

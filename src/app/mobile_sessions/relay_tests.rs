@@ -103,20 +103,27 @@ async fn desktop_replica_forwards_through_the_relay_owner() {
     let (observed, received) = async_channel::bounded(1);
     let remote_server = tokio::spawn({
         let remote = remote.clone();
+        let url = url.to_string();
         async move {
             remote
                 .serve(
                     move |device| device == local,
                     move |_, request| {
                         let (observed, wait_for_reply) = (observed.clone(), wait_for_reply.clone());
+                        let url = url.clone();
                         async move {
-                            assert!(matches!(request, Request::ProjectCheckouts));
-                            observed.send(()).await.unwrap();
-                            wait_for_reply.recv().await.unwrap();
-                            Response::ProjectCheckouts(CheckoutCatalog {
-                                machine_name: "Remote desktop".into(),
-                                projects: vec![],
-                            })
+                            match request {
+                                Request::ProjectCheckouts => {
+                                    observed.send(()).await.unwrap();
+                                    wait_for_reply.recv().await.unwrap();
+                                    Response::ProjectCheckouts(CheckoutCatalog {
+                                        machine_name: "Remote desktop".into(),
+                                        projects: vec![],
+                                    })
+                                }
+                                Request::RelayOffer => Response::RelayOffer(Some(url)),
+                                _ => panic!("unexpected relay request"),
+                            }
                         }
                     },
                 )
@@ -162,6 +169,14 @@ async fn desktop_replica_forwards_through_the_relay_owner() {
             reply.unwrap(),
             Some(RemoteResponse::ProjectCheckouts(catalog))
                 if catalog.machine_name == "Remote desktop"
+        ));
+        let offer = replica
+            .request(base, remote_id, RemoteRequest::RelayOffer)
+            .await
+            .unwrap();
+        assert!(matches!(
+            offer,
+            Some(RemoteResponse::RelayOffer(Some(offer))) if offer == url.as_str()
         ));
     })
     .await

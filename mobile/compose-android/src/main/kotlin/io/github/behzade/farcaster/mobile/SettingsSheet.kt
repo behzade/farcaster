@@ -73,6 +73,8 @@ internal fun SettingsSheet(
     val machine = machines.firstOrNull { it.id == selected } ?: machines.firstOrNull()
     var name by rememberSaveable(settings?.deviceName) { mutableStateOf(settings?.deviceName.orEmpty()) }
     var relay by rememberSaveable(settings?.relayUrl) { mutableStateOf(settings?.relayUrl.orEmpty()) }
+    var sharedRelay by rememberSaveable(machine?.id) { mutableStateOf<String?>(null) }
+    var relayBusy by remember { mutableStateOf(false) }
     var alias by rememberSaveable(machine?.id, machine?.label) { mutableStateOf(machine?.label.orEmpty()) }
     var address by rememberSaveable(machine?.id) { mutableStateOf("") }
     var link by rememberSaveable { mutableStateOf("") }
@@ -176,6 +178,10 @@ internal fun SettingsSheet(
                     if (machine != null) TextButton(onClick = { forget = true }) { Text("Forget") }
                 }
                 if (machines.size > 1) ChoiceMenu("Machine", machine?.label.orEmpty(), machines, Machine::label) {
+                    if (sharedRelay != null && it.id != machine?.id) {
+                        relay = settings?.relayUrl.orEmpty()
+                        sharedRelay = null
+                    }
                     selected = it.id
                     status = null
                 }
@@ -218,20 +224,48 @@ internal fun SettingsSheet(
                     HorizontalDivider()
                 }
                 OutlinedTextField(
-                    relay, { relay = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    relay, { relay = it; sharedRelay = null }, Modifier.fillMaxWidth(), singleLine = true,
+                    enabled = !relayBusy,
                     label = { Text("Relay URL") },
                     supportingText = { Text("Use the same URL on your paired devices.") },
                 )
-                TextButton(enabled = relay.trim() != settings?.relayUrl.orEmpty(), onClick = {
+                if (machine != null) {
+                    TextButton(enabled = !relayBusy, onClick = {
+                        relayBusy = true
+                        change {
+                            try {
+                                val url = model.call { this.sharedRelay(machine.id) }
+                                if (selected == machine.id || selected == null) {
+                                    relay = url
+                                    sharedRelay = url
+                                }
+                            } finally {
+                                relayBusy = false
+                            }
+                        }
+                    }) { Text("Get shared relay") }
+                }
+                val offer = sharedRelay?.takeIf { it == relay && machine != null }
+                TextButton(enabled = !relayBusy && (offer != null || relay.trim() != settings?.relayUrl.orEmpty()), onClick = {
+                    relayBusy = true
                     change {
-                        changed(model.call { setRelayUrl(relay); appearance() })
-                        model.wakeOutbox()
-                        if (machine != null) {
-                            model.catalogs.refresh(machine.id, "")
-                            reconnected(machine)
+                        try {
+                            changed(model.call {
+                                if (offer != null && machine != null) useSharedRelay(machine.id, offer)
+                                else setRelayUrl(relay)
+                                appearance()
+                            })
+                            sharedRelay = null
+                            model.wakeOutbox()
+                            if (machine != null) {
+                                model.catalogs.refresh(machine.id, "")
+                                reconnected(machine)
+                            }
+                        } finally {
+                            relayBusy = false
                         }
                     }
-                }) { Text("Save relay") }
+                }) { Text(if (offer != null) "Verify and save relay" else "Save relay") }
                 HorizontalDivider()
                 Text("Scan the QR code in Farcaster Desktop → Settings → Connections to pair over your network.",
                     color = colors.muted, style = MaterialTheme.typography.bodyMedium)

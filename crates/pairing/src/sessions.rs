@@ -226,6 +226,7 @@ pub enum ChatSetup {
 
 #[derive(Serialize, Deserialize)]
 pub enum SessionRequest<I, P> {
+    RelayOffer,
     Identify {
         name: String,
     },
@@ -369,6 +370,7 @@ impl RemoteRequest {
             }
         };
         Ok(match self {
+            Self::RelayOffer => Request::RelayOffer,
             Self::Identify { name } => Request::Identify { name },
             Self::Catalog { query, offset } => Request::Catalog { query, offset },
             Self::NewDraft { from } => Request::NewDraft {
@@ -762,6 +764,7 @@ impl Transcript {
 
 #[derive(Serialize, Deserialize)]
 pub enum SessionResponse<I, P> {
+    RelayOffer(Option<String>),
     Harnesses {
         choices: Vec<HarnessChoice>,
         preferred: Option<usize>,
@@ -813,6 +816,7 @@ pub enum SessionResponse<I, P> {
 impl Response {
     fn on_machine(self, machine: DeviceId) -> RemoteResponse {
         match self {
+            Self::RelayOffer(url) => RemoteResponse::RelayOffer(url),
             Self::Harnesses { choices, preferred } => {
                 RemoteResponse::Harnesses { choices, preferred }
             }
@@ -1322,6 +1326,19 @@ impl RelaySession {
     pub async fn connect(&self, machine: DeviceId) -> Result<Client, Error> {
         let target = EndpointAddr::new(machine).with_relay_url(self.url.clone());
         Client::connect_target(self.transport.endpoint.clone(), target).await
+    }
+
+    /// Check the authenticated offer using the candidate relay as the only route.
+    pub async fn verify_offer(&self, machine: DeviceId) -> Result<(), Error> {
+        let client = self.connect(machine).await?;
+        match client.request(RemoteRequest::RelayOffer).await? {
+            RemoteResponse::RelayOffer(Some(url))
+                if parse_relay_url(&url)?.as_ref() == Some(&self.url) =>
+            {
+                Ok(())
+            }
+            _ => Err(Error::Denied),
+        }
     }
 
     pub async fn serve<F, Reply, Authorize>(
