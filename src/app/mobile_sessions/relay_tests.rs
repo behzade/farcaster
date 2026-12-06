@@ -3,6 +3,10 @@ use farcaster_pairing::{
     DeviceKey,
     sessions::{CheckoutCatalog, Request, Response},
 };
+use std::{
+    ffi::OsStr,
+    os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+};
 
 #[tokio::test]
 async fn relay_listener_transfers_ownership_and_obeys_shared_settings() {
@@ -132,6 +136,11 @@ async fn desktop_replica_forwards_through_the_relay_owner() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let socket = fs::read(&registration).unwrap();
+        let parent = Path::new(OsStr::from_bytes(&socket)).parent().unwrap();
+        assert_eq!(
+            parent.metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         let replica = RelayAccess::default();
         let forward = replica.request(base, remote_id, RemoteRequest::ProjectCheckouts);
         let (reply, ()) = tokio::join!(forward, async {

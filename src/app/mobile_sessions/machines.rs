@@ -156,9 +156,14 @@ pub(in crate::app) async fn request_machine(
     find_address: Option<String>,
     relay: super::RelayAccess,
 ) -> Result<(Option<Ipv4Addr>, RemoteResponse), Error> {
-    let base = directory()?;
-    let peer = read_machine(&base, id)?;
-    let key = load_or_create_identity(&base.join("device.key"))?;
+    let (base, peer, key) = tokio::task::spawn_blocking(move || -> Result<_, Error> {
+        let base = directory()?;
+        let peer = read_machine(&base, id)?;
+        let key = load_or_create_identity(&base.join("device.key"))?;
+        Ok((base, peer, key))
+    })
+    .await
+    .map_err(|error| Error::Runtime(error.to_string()))??;
     let manual = find_address
         .as_deref()
         .filter(|input| !input.trim().is_empty());
@@ -189,11 +194,12 @@ pub(in crate::app) async fn request_machine(
         | (false, RemoteResponse::ProjectGitStatus(_)) => {}
         _ => return Err(Error::Protocol),
     }
-    if let Some(address) = address {
-        edit_machine(|base| remember_address(base, id, address))?;
-    } else {
-        read_machine(&base, id)?;
-    }
+    tokio::task::spawn_blocking(move || match address {
+        Some(address) => edit_machine(|base| remember_address(base, id, address)),
+        None => read_machine(&base, id).map(|_| ()),
+    })
+    .await
+    .map_err(|error| Error::Runtime(error.to_string()))??;
     Ok((address, response))
 }
 

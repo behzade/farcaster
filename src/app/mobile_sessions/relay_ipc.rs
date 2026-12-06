@@ -2,7 +2,10 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, Write},
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -70,7 +73,7 @@ pub(super) async fn request(
         if stream.peer_cred()?.uid() != owner {
             return Err(Error::Denied);
         }
-        let bytes = serde_json::to_vec(&(device, query)).map_err(|_| Error::Protocol)?;
+        let bytes = serde_json::to_vec(&(device, &query)).map_err(|_| Error::Protocol)?;
         stream.write_all(&bytes).await?;
         stream.shutdown().await?;
         let mut reply = Vec::new();
@@ -82,10 +85,15 @@ pub(super) async fn request(
             return Err(Error::Connection);
         }
         let reply = serde_json::from_slice(&reply).map_err(|_| Error::Protocol)?;
-        Ok(match reply {
-            Reply::Checkouts(catalog) => RemoteResponse::ProjectCheckouts(catalog),
-            Reply::GitStatus(report) => RemoteResponse::ProjectGitStatus(report),
-        })
+        match (query, reply) {
+            (Query::Checkouts, Reply::Checkouts(catalog)) => {
+                Ok(RemoteResponse::ProjectCheckouts(catalog))
+            }
+            (Query::GitStatus { .. }, Reply::GitStatus(report)) => {
+                Ok(RemoteResponse::ProjectGitStatus(report))
+            }
+            _ => Err(Error::Protocol),
+        }
     })
     .await
     .map_err(|_| Error::Timeout)?
@@ -109,7 +117,10 @@ async fn serve_socket(
     let owner = base.metadata()?.uid();
     // Keep the socket in a short, private path even with a long app data path.
     // The desktop lease serializes replacement of the registration file.
-    let socket_directory = tempfile::Builder::new().prefix("fc-relay-").tempdir()?;
+    let socket_directory = tempfile::Builder::new()
+        .prefix("fc-relay-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()?;
     let path = socket_directory.path().join("relay.sock");
     let listener = UnixListener::bind(&path)?;
     let file = base.join(REGISTRATION);
@@ -157,22 +168,18 @@ async fn respond(
     }
     let (device, query): (DeviceId, Query) =
         serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
-    if !settings_match(settings, url) {
-        return Err(Error::Denied);
-    }
-    read_machine(base, device)?;
-    let request = match query {
+    check_peer(base, settings, url, device).await?;
+    let request = match &query {
         Query::Checkouts => RemoteRequest::ProjectCheckouts,
-        Query::GitStatus { project } => RemoteRequest::ProjectGitStatus { project },
+        Query::GitStatus { project } => RemoteRequest::ProjectGitStatus { project: *project },
     };
     let response = relay.connect(device).await?.request(request).await?;
-    read_machine(base, device)?;
-    if !settings_match(settings, url) {
-        return Err(Error::Denied);
-    }
-    let response = match response {
-        RemoteResponse::ProjectCheckouts(catalog) => Reply::Checkouts(catalog),
-        RemoteResponse::ProjectGitStatus(report) => Reply::GitStatus(report),
+    check_peer(base, settings, url, device).await?;
+    let response = match (query, response) {
+        (Query::Checkouts, RemoteResponse::ProjectCheckouts(catalog)) => Reply::Checkouts(catalog),
+        (Query::GitStatus { .. }, RemoteResponse::ProjectGitStatus(report)) => {
+            Reply::GitStatus(report)
+        }
         _ => return Err(Error::Protocol),
     };
     let reply = serde_json::to_vec(&response).map_err(|_| Error::Protocol)?;
@@ -181,4 +188,22 @@ async fn respond(
     }
     stream.write_all(&reply).await?;
     Ok(())
+}
+
+async fn check_peer(
+    base: &Path,
+    settings: &Path,
+    url: &RelayUrl,
+    device: DeviceId,
+) -> Result<(), Error> {
+    let (base, settings, url) = (base.to_owned(), settings.to_owned(), url.clone());
+    tokio::task::spawn_blocking(move || {
+        if !settings_match(&settings, &url) {
+            return Err(Error::Denied);
+        }
+        read_machine(&base, device)?;
+        Ok(())
+    })
+    .await
+    .map_err(|error| Error::Runtime(error.to_string()))?
 }

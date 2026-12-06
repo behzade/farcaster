@@ -104,6 +104,7 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 [dev-dependencies]
 farcaster-agents = { path = "crates/agents", features = ["test-support"] }
 farcaster-conversation = { path = "crates/conversation", features = ["test-support"] }
+farcaster-pairing = { path = "crates/pairing", features = ["test-support"] }
 farcaster-sessions = { path = "crates/sessions", features = ["test-support"] }
 farcaster-storage = { path = "crates/storage", features = ["test-support"] }
 farcaster-mcp-server = { path = "crates/mcp-server", features = ["test-support"] }
