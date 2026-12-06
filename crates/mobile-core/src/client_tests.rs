@@ -74,6 +74,66 @@ fn loads_existing_pairing_and_drafts_without_overwriting_checkpoint() {
 }
 
 #[tokio::test]
+#[ignore = "requires a local iroh relay at FARCASTER_TEST_RELAY_URL"]
+async fn saved_relay_url_connects_and_forgetting_last_machine_closes_it() {
+    let url = parse_relay_url(&std::env::var("FARCASTER_TEST_RELAY_URL").unwrap())
+        .unwrap()
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let phone = load_or_create_identity(&path.join("pairing.key"))
+        .unwrap()
+        .public();
+    let desktop = DeviceKey::generate();
+    let desktop_id = desktop.public();
+    let machine = desktop_id.to_string();
+    drafts::write(
+        &path.join("compose-machines.json"),
+        &serde_json::json!([{
+            "peer_id": machine,
+            "addresses": ["192.168.10.2"],
+            "disabled_addresses": ["192.168.10.2"],
+        }]),
+    )
+    .unwrap();
+    let mut appearance = Appearance::legacy(&LegacyCheckpoint::default(), &[]);
+    appearance.relay_url = Some(url.as_str().trim_end_matches('/').to_owned());
+    drafts::write(&path.join("compose-settings.json"), &appearance).unwrap();
+    let mobile = MobileClient::open(path.display().to_string()).unwrap();
+
+    let host = RelaySession::bind(desktop, url.clone(), true)
+        .await
+        .unwrap();
+    let server = tokio::spawn({
+        let host = host.clone();
+        async move {
+            host.serve(
+                move |device| device == phone,
+                |_, _| async { farcaster_pairing::sessions::Response::Rejected("test".into()) },
+            )
+            .await
+        }
+    });
+    let connection = mobile.connected(&machine).await.unwrap();
+    assert_eq!(connection.relay_url(), Some(&url));
+    mobile.set_relay_url(url.to_string()).await.unwrap();
+    assert!(Arc::ptr_eq(
+        &connection,
+        &mobile.connected(&machine).await.unwrap()
+    ));
+    let held_relay = mobile.relay.lock().await.clone().unwrap();
+    mobile.forget_machine(machine).await.unwrap();
+
+    assert!(mobile.relay.lock().await.is_none());
+    assert!(matches!(
+        held_relay.connect(desktop_id).await,
+        Err(Error::Connection)
+    ));
+    server.abort();
+    host.close().await;
+}
+
+#[tokio::test]
 async fn project_tabs_park_and_restore_without_contacting_the_host() {
     let directory = tempfile::tempdir().unwrap();
     let machine = DeviceKey::generate().public().to_string();

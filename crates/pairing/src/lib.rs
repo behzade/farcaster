@@ -1,5 +1,7 @@
 //! Farcaster's LAN pairing protocol. Drive the network futures on a Tokio runtime.
 
+#[cfg(target_os = "android")]
+mod android_resolver;
 mod identity;
 mod invite;
 mod join;
@@ -140,6 +142,8 @@ async fn bind_session_endpoint(
         .build();
     let mut net_report = NetReportConfig::minimal();
     net_report.https_probes = relay.is_some();
+    #[cfg(target_os = "android")]
+    let has_relay = relay.is_some();
     let builder = Endpoint::builder(presets::Minimal)
         .relay_mode(relay.map_or(iroh::RelayMode::Disabled, |url| {
             iroh::RelayMode::custom([url])
@@ -148,6 +152,14 @@ async fn bind_session_endpoint(
         .net_report_config(net_report)
         .max_tls_tickets(0)
         .clear_ip_transports();
+    #[cfg(target_os = "android")]
+    let builder = if has_relay {
+        builder.dns_resolver(iroh::dns::DnsResolver::custom(
+            android_resolver::SystemResolver,
+        ))
+    } else {
+        builder
+    };
     let builder = match address {
         Some(address) => builder
             .bind_addr(address)

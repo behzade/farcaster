@@ -9,6 +9,7 @@ import io.github.behzade.farcaster.mobile.core.LanNetwork
 import io.github.behzade.farcaster.mobile.core.LanRoute
 import io.github.behzade.farcaster.mobile.core.MobileClient
 import java.net.Inet4Address
+import java.net.InetAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,8 +24,9 @@ internal class AndroidLanNetwork(
     private val networkChanged: () -> Unit,
 ) : AutoCloseable {
     private var active = manager.activeNetwork
+    private var properties = active?.let(manager::getLinkProperties).networkProperties()
     private val snapshots = MutableStateFlow(
-        LanNetwork(1uL, active?.let(manager::getLinkProperties).lanRoutes()),
+        LanNetwork(1uL, properties.routes),
     )
 
     @Volatile
@@ -37,7 +39,7 @@ internal class AndroidLanNetwork(
         }
 
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
-            update(network, properties.lanRoutes())
+            update(network, properties.networkProperties())
         }
 
         override fun onLost(network: Network) {
@@ -67,20 +69,20 @@ internal class AndroidLanNetwork(
 
     @Synchronized
     private fun available(network: Network) {
-        if (active != network) update(network, emptyList())
+        if (active != network) update(network, null.networkProperties())
     }
 
     @Synchronized
-    private fun update(network: Network?, routes: List<LanRoute>) {
-        val current = snapshots.value
-        if (active == network && current.routes == routes) return
+    private fun update(network: Network?, incoming: NetworkProperties) {
+        if (active == network && properties == incoming) return
         active = network
-        snapshots.value = LanNetwork(current.generation + 1uL, routes)
+        properties = incoming
+        snapshots.value = LanNetwork(snapshots.value.generation + 1uL, incoming.routes)
     }
 
     @Synchronized
     private fun forget(network: Network) {
-        if (network == active) update(null, emptyList())
+        if (network == active) update(null, null.networkProperties())
     }
 
     override fun close() {
@@ -88,6 +90,22 @@ internal class AndroidLanNetwork(
         manager.unregisterNetworkCallback(callback)
     }
 }
+
+private data class NetworkProperties(
+    val routes: List<LanRoute>,
+    val dnsServers: List<InetAddress>,
+    val dnsSearchDomains: String?,
+    val privateDnsActive: Boolean,
+    val privateDnsServer: String?,
+)
+
+private fun LinkProperties?.networkProperties() = NetworkProperties(
+    routes = lanRoutes(),
+    dnsServers = this?.dnsServers.orEmpty(),
+    dnsSearchDomains = this?.domains,
+    privateDnsActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && this?.isPrivateDnsActive == true,
+    privateDnsServer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) this?.privateDnsServerName else null,
+)
 
 private fun LinkProperties?.lanRoutes(): List<LanRoute> = this?.routes.orEmpty().mapNotNull { route ->
     val destination = route.destination

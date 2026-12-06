@@ -562,8 +562,13 @@ impl MobileClient {
                 valid.push(peer);
             }
         }
-        let appearance = read_json(&directory.join("compose-settings.json"))?
+        let mut appearance = read_json(&directory.join("compose-settings.json"))?
             .unwrap_or_else(|| Appearance::legacy(&legacy, &valid));
+        if let Some(saved) = &appearance.relay_url
+            && let Ok(url) = parse_relay_url(saved)
+        {
+            appearance.relay_url = url.map(|url| url.to_string());
+        }
         features::import_pending(&directory, &legacy, &valid)?;
         if migrate && !valid.is_empty() {
             drafts::write(&machines_path, &valid)?;

@@ -615,23 +615,25 @@ impl MobileClient {
     pub async fn forget_machine(&self, id: String) -> Result<(), MobileError> {
         let owner = self.machine_id(&id)?;
         let _dial = self.connection_gate(owner).await?;
+        let mut relay = self.relay.lock().await;
         let mut clients = self.clients.lock().await;
-        {
+        let fallback = {
             let mut store = self.store()?;
             let mut peers = store.peers.clone();
             peers.retain(|peer| peer.peer_id != id);
             self.save_peers(&peers)?;
             store.peers = peers;
-        }
+            store.peers.first().map(|peer| peer.peer_id.clone())
+        };
+        let previous = if fallback.is_none() {
+            relay.take()
+        } else {
+            None
+        };
         if let Some(client) = clients.remove(&owner) {
             client.retire();
         }
-        let fallback = self
-            .machines()?
-            .into_iter()
-            .next()
-            .map(|machine| machine.id);
-        self.update_appearance(|state| {
+        let result = self.update_appearance(|state| {
             state
                 .project_tabs
                 .retain(|tab| tab.machine != id && tab.draft_machine != id);
@@ -645,8 +647,13 @@ impl MobileClient {
                 state.session = None;
                 state.active_project_tab = None;
             }
-        })?;
-        Ok(())
+        });
+        drop(clients);
+        drop(relay);
+        if let Some(previous) = previous {
+            previous.close().await;
+        }
+        result
     }
 
     pub async fn reconnect(

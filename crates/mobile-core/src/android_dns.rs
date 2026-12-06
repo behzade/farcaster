@@ -2,6 +2,7 @@ use jni::{
     EnvUnowned,
     errors::LogErrorAndDefault,
     objects::{JClass, JObject},
+    refs::Reference as _,
     sys::jboolean,
 };
 use std::sync::OnceLock;
@@ -14,6 +15,9 @@ extern "system" fn Java_io_github_behzade_farcaster_mobile_AndroidDns_initialize
 ) -> jboolean {
     static INITIALIZED: OnceLock<()> = OnceLock::new();
     env.with_env(|env| -> jni::errors::Result<jboolean> {
+        if application.is_null() {
+            return Ok(false.into());
+        }
         if INITIALIZED.get().is_none() {
             let vm = env.get_java_vm()?;
             let application = env.new_global_ref(&application)?;

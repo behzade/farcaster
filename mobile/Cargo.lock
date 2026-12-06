@@ -1965,6 +1965,7 @@ dependencies = [
  "farcaster-conversation",
  "getrandom 0.4.3",
  "iroh",
+ "n0-error",
  "serde",
  "serde_json",
  "subtle",
