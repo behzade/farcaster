@@ -18,9 +18,9 @@ use super::setting_row;
 use crate::app::{
     FarcasterApp,
     mobile_sessions::{
-        directory, forget_machine, forget_peer, lan_address, machine_name, machines_revision,
-        peer_name, request_machine, save_device_name, save_machine, save_peer, saved_machines,
-        saved_peers, saved_relay_url, set_machine_address,
+        DevicePairing, directory, forget_machine, forget_peer, lan_address, machine_name,
+        machines_revision, peer_name, request_machine, save_device_name, save_machine,
+        saved_machines, saved_peers, saved_relay_url, set_machine_address,
     },
     ui::{
         primitives::ButtonPressExt as _,
@@ -120,7 +120,7 @@ impl PairingUiState {
         }));
     }
 
-    fn respond(&mut self, approve: bool, cx: &mut Context<Self>) {
+    fn respond(&mut self, approval: Option<DevicePairing>, cx: &mut Context<Self>) {
         if !matches!(self.phase, Phase::Approval { .. }) {
             return;
         }
@@ -134,9 +134,9 @@ impl PairingUiState {
         };
         self.operation = Some(cx.spawn(async move |weak, cx| {
             let result = farcaster_pairing::run(async move {
-                let outcome = if approve {
+                let outcome = if let Some(pairing) = approval {
                     pending
-                        .approve_with(|peer| save_peer(&directory, peer))
+                        .approve_with(|peer| pairing.save(&directory, peer))
                         .await
                         .map(Phase::Paired)
                 } else {
@@ -199,7 +199,7 @@ impl PairingUiState {
                 state.phase = match result {
                     Ok(Some(peer)) => match save_machine(&peer) {
                         Ok(()) => {
-                            let _ = app.update(cx, |app, cx| app.refresh_session_relay(cx));
+                            let _ = app.update(cx, |app, cx| app.refresh_device_listener(cx));
                             state.reload_machines(machines_revision());
                             Phase::Joined
                         }
@@ -323,7 +323,6 @@ impl RenderOnce for MobilePairingSection {
         let model = state.read(cx);
         let expanded = !matches!(model.phase, Phase::Closed);
         let toggle_state = state.clone();
-        let invite_app = self.app.clone();
         let join_app = self.app.clone();
         let join_state = state.clone();
 
@@ -346,7 +345,6 @@ impl RenderOnce for MobilePairingSection {
                                     if expanded { "Close" } else { "Pair device…" },
                                 )
                                 .on_press(true, move |_, cx| {
-                                    let _ = invite_app.update(cx, |app, cx| app.start_mobile_sessions(cx));
                                     toggle_state.update(cx, |state, cx| {
                                         if matches!(state.phase, Phase::Closed) {
                                             state.start(cx);
@@ -398,7 +396,7 @@ impl RenderOnce for MobilePairingSection {
                         .bg(theme().colors.surface)
                         .border(theme().border)
                         .border_color(theme().colors.border)
-                        .child(render_phase(model, state.clone())),
+                        .child(render_phase(model, state.clone(), self.app.clone())),
                 )
             })
             .children(model.peers.iter().map(|peer| {
@@ -552,7 +550,11 @@ impl RenderOnce for LinkedMachine {
     }
 }
 
-fn render_phase(state: &PairingUiState, entity: Entity<PairingUiState>) -> AnyElement {
+fn render_phase(
+    state: &PairingUiState,
+    entity: Entity<PairingUiState>,
+    app: gpui::WeakEntity<FarcasterApp>,
+) -> AnyElement {
     match &state.phase {
         Phase::Closed => div().into_any_element(),
         Phase::Starting => div()
@@ -620,9 +622,13 @@ fn render_phase(state: &PairingUiState, entity: Entity<PairingUiState>) -> AnyEl
                 .child(
                     div().flex().gap(theme().space.sm)
                         .child(pairing_button("approve-device", "Approve")
-                            .on_press(true, move |_, cx| entity.update(cx, |state, cx| state.respond(true, cx))))
+                            .on_press(true, move |_, cx| {
+                                if let Ok(pairing) = app.update(cx, |app, cx| app.device_pairing(cx)) {
+                                    entity.update(cx, |state, cx| state.respond(Some(pairing), cx));
+                                }
+                            }))
                         .child(pairing_button("decline-device", "Decline")
-                            .on_press(true, move |_, cx| decline.update(cx, |state, cx| state.respond(false, cx)))),
+                            .on_press(true, move |_, cx| decline.update(cx, |state, cx| state.respond(None, cx)))),
                 )
                 .into_any_element()
         }

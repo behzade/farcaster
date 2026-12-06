@@ -50,9 +50,11 @@ async fn relay_listener_transfers_ownership_and_obeys_shared_settings() {
             },
             run_listener(
                 directory.path().to_owned(),
+                SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
                 first_updates,
                 first_access.clone(),
                 requests.clone(),
+                Default::default(),
             ),
             async {
                 while first_access.session().is_none() {
@@ -60,9 +62,11 @@ async fn relay_listener_transfers_ownership_and_obeys_shared_settings() {
                 }
                 run_listener(
                     directory.path().to_owned(),
+                    SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
                     second_updates,
                     second_access.clone(),
                     requests,
+                    Default::default(),
                 )
                 .await
             }
@@ -123,9 +127,11 @@ async fn desktop_replica_forwards_through_the_relay_owner() {
     let (requests, _incoming) = async_channel::bounded(1);
     let owner = tokio::spawn(run_listener(
         base.to_owned(),
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
         receive,
         RelayAccess::default(),
         requests,
+        Default::default(),
     ));
     let settings = base.join("relay-url");
     let registration = base.join("relay-socket");
@@ -165,4 +171,125 @@ async fn desktop_replica_forwards_through_the_relay_owner() {
     assert!(!registration.exists());
     remote_server.abort();
     remote.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a local iroh relay at FARCASTER_TEST_RELAY_URL"]
+async fn lan_and_relay_share_a_listener_owner_after_first_pairing() {
+    let url = parse_relay_url(&std::env::var("FARCASTER_TEST_RELAY_URL").unwrap())
+        .unwrap()
+        .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let base = directory.path();
+    let address = match std::net::UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+    {
+        std::net::SocketAddr::V4(address) => address,
+        _ => unreachable!(),
+    };
+    let desktop = load_or_create_identity(&base.join("device.key"))
+        .unwrap()
+        .public();
+    let phone = DeviceKey::generate();
+    let phone_id = phone.public();
+    let instance = |label: &'static str| {
+        let (updates, receive) = async_channel::bounded(1);
+        let (requests, incoming) = async_channel::bounded::<Envelope>(1);
+        let reserved_lease = Arc::new(Mutex::new(None));
+        let server = tokio::spawn(run_listener(
+            base.to_owned(),
+            address,
+            receive,
+            RelayAccess::default(),
+            requests,
+            reserved_lease.clone(),
+        ));
+        let dispatcher = tokio::spawn(async move {
+            while let Ok((device, request, reply)) = incoming.recv().await {
+                assert_eq!(device, phone_id);
+                assert!(matches!(request, Request::Identify { .. }));
+                reply.send(Response::Rejected(label.into())).await.unwrap();
+            }
+        });
+        (updates, reserved_lease, server, dispatcher)
+    };
+    let (a, _, a_server, a_dispatch) = instance("A");
+    let (b, b_reservation, b_server, b_dispatch) = instance("B");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        a.send(()).await.unwrap();
+        b.send(()).await.unwrap();
+        while !a.is_empty() || !b.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let registration = base.join("relay-socket");
+        assert!(!registration.is_file());
+        let pairing = DevicePairing {
+            updates: b.clone(),
+            reserved_lease: b_reservation,
+        };
+        pairing
+            .save(
+                base,
+                &Peer::new(phone_id, "127.0.0.1:12345".parse().unwrap()).unwrap(),
+            )
+            .unwrap();
+        drop(pairing);
+        let peer = farcaster_pairing::Peer::new(desktop, address).unwrap();
+        let identify = || RemoteRequest::Identify {
+            name: "Phone".into(),
+        };
+        let lan = loop {
+            if let Ok(client) =
+                farcaster_pairing::sessions::Client::connect_direct(phone.clone(), &peer).await
+            {
+                break client;
+            }
+        };
+        let RemoteResponse::Rejected(lan_owner) = lan.request(identify()).await.unwrap() else {
+            panic!("expected the LAN dispatcher's label");
+        };
+        assert_eq!(lan_owner, "B");
+        let identity_path = base.join("device.key");
+        let backup = base.join("test-device.key");
+        fs::rename(&identity_path, &backup).unwrap();
+        fs::create_dir(&identity_path).unwrap();
+        fs::write(base.join("relay-url"), url.as_str()).unwrap();
+        while !registration.is_file() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let relay = RelaySession::bind(phone, url, false).await.unwrap();
+        let client = relay.connect(desktop).await.unwrap();
+        assert!(matches!(
+            client.request(identify()).await.unwrap(),
+            RemoteResponse::Rejected(relay_owner) if relay_owner == lan_owner
+        ));
+        assert!(matches!(
+            lan.request(identify()).await.unwrap(),
+            RemoteResponse::Rejected(lan_owner) if lan_owner == "B"
+        ));
+        fs::remove_dir(&identity_path).unwrap();
+        fs::rename(&backup, &identity_path).unwrap();
+        let registration_before = fs::read(&registration).unwrap();
+        drop(b);
+        while fs::read(&registration).ok().as_ref() == Some(&registration_before)
+            || !registration.is_file()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let client = relay.connect(desktop).await.unwrap();
+        assert!(matches!(
+            client.request(identify()).await.unwrap(),
+            RemoteResponse::Rejected(relay_owner) if relay_owner == "A"
+        ));
+        drop(a);
+        relay.close().await;
+    })
+    .await
+    .unwrap();
+    a_server.await.unwrap().unwrap();
+    b_server.await.unwrap().unwrap();
+    a_dispatch.await.unwrap();
+    b_dispatch.await.unwrap();
 }

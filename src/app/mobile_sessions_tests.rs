@@ -1,5 +1,71 @@
 use super::*;
 
+#[tokio::test]
+async fn paired_device_connects_after_desktop_lan_port_becomes_available() {
+    let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let std::net::SocketAddr::V4(address) = occupied.local_addr().unwrap() else {
+        unreachable!();
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let identity =
+        farcaster_pairing::load_or_create_identity(&directory.path().join("device.key")).unwrap();
+    let desktop = identity.public();
+    let phone = farcaster_pairing::DeviceKey::generate();
+    let phone_id = phone.public();
+    fs::write(
+        directory.path().join(format!("peer-{phone_id}")),
+        "127.0.0.1:12345",
+    )
+    .unwrap();
+    let (requests, incoming) = async_channel::bounded(1);
+    let mut listener = tokio::spawn(serve_lan(
+        directory.path().to_owned(),
+        address,
+        identity,
+        requests,
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut listener)
+            .await
+            .is_err(),
+        "the listener stopped after the first bind failure",
+    );
+    drop(occupied);
+
+    let client = tokio::time::timeout(Duration::from_secs(12), async {
+        let peer = Peer::new(desktop, address).unwrap();
+        loop {
+            if let Ok(client) = link::Client::connect_direct(phone.clone(), &peer).await {
+                break client;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("desktop LAN endpoint did not recover");
+    let request = link::RemoteRequest::Identify {
+        name: "Phone".into(),
+    };
+    let answer = async {
+        let (device, request, reply) = incoming.recv().await.unwrap();
+        assert_eq!(device, phone_id);
+        assert!(matches!(request, Request::Identify { name } if name == "Phone"));
+        reply.send(Response::Identified).await.unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(client.request(request), answer)
+    })
+    .await
+    .expect("desktop LAN endpoint did not handle the request");
+    assert!(matches!(result.unwrap(), link::RemoteResponse::Identified));
+    incoming.close();
+    tokio::time::timeout(Duration::from_secs(3), listener)
+        .await
+        .expect("desktop LAN listener did not stop on dispatcher shutdown")
+        .unwrap()
+        .unwrap();
+}
+
 fn finish_setup(
     app: &mut FarcasterApp,
     device: DeviceId,

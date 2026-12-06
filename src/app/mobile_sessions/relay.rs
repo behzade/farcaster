@@ -1,5 +1,6 @@
 use std::{
     fs, io,
+    net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -7,12 +8,12 @@ use std::{
 
 use async_channel::{Receiver, Sender};
 use farcaster_pairing::{
-    DeviceId, Error, RelayUrl, load_or_create_identity,
-    sessions::{RelaySession, RemoteRequest, RemoteResponse, parse_relay_url},
+    DeviceId, DeviceKey, Error, Peer, RelayUrl, load_or_create_identity,
+    sessions::{RelaySession, RemoteRequest, RemoteResponse, SESSION_PORT, parse_relay_url},
 };
 use gpui::Context;
 
-use super::{Envelope, FarcasterApp, directory, dispatch_request, paired};
+use super::{Envelope, FarcasterApp, directory, dispatch_request, paired, save_peer, serve_lan};
 
 #[path = "relay_ipc.rs"]
 mod ipc;
@@ -60,9 +61,38 @@ impl RelayAccess {
 }
 
 #[derive(Default)]
-pub(super) struct RelayListener {
+pub(super) struct DeviceListener {
     access: RelayAccess,
     updates: Option<Sender<()>>,
+    reserved_lease: Arc<Mutex<Option<fs::File>>>,
+}
+
+pub(in crate::app) struct DevicePairing {
+    updates: Sender<()>,
+    reserved_lease: Arc<Mutex<Option<fs::File>>>,
+}
+
+impl DevicePairing {
+    pub(in crate::app) fn save(&self, base: &Path, peer: &Peer) -> io::Result<()> {
+        let mut reserved = self
+            .reserved_lease
+            .lock()
+            .map_err(|_| io::Error::other("Device listener state is unavailable"))?;
+        // Keep the first published pairing with the app that approved it.
+        let lease = if reserved.is_none() {
+            try_claim_listener(base)?
+        } else {
+            None
+        };
+        save_peer(base, peer)?;
+        if lease.is_some() {
+            *reserved = lease;
+        }
+        if self.updates.force_send(()).is_err() {
+            reserved.take();
+        }
+        Ok(())
+    }
 }
 
 pub(in crate::app) fn saved_relay_url() -> Result<Option<RelayUrl>, Error> {
@@ -84,14 +114,15 @@ fn settings_match(path: &Path, url: &RelayUrl) -> bool {
     })
 }
 
-fn has_session_peers(base: &Path) -> bool {
+fn has_pairing(base: &Path, prefixes: &[&str]) -> bool {
     fs::read_dir(base).is_ok_and(|entries| {
         entries.filter_map(Result::ok).any(|entry| {
             let name = entry.file_name();
             name.to_str()
                 .and_then(|name| {
-                    name.strip_prefix("peer-")
-                        .or_else(|| name.strip_prefix("machine-"))
+                    prefixes
+                        .iter()
+                        .find_map(|prefix| name.strip_prefix(*prefix))
                 })
                 .is_some_and(|id| id.parse::<DeviceId>().is_ok())
                 && entry.file_type().is_ok_and(|file| file.is_file())
@@ -100,8 +131,16 @@ fn has_session_peers(base: &Path) -> bool {
 }
 
 impl FarcasterApp {
+    pub(in crate::app) fn device_pairing(&mut self, cx: &mut Context<Self>) -> DevicePairing {
+        let updates = self.refresh_device_listener(cx);
+        DevicePairing {
+            updates,
+            reserved_lease: self.mobile_sessions.listener.reserved_lease.clone(),
+        }
+    }
+
     pub(in crate::app) fn relay_access(&self) -> RelayAccess {
-        self.mobile_sessions.relay_listener.access.clone()
+        self.mobile_sessions.listener.access.clone()
     }
 
     pub(in crate::app) fn set_session_relay(
@@ -124,75 +163,82 @@ impl FarcasterApp {
         {
             return Err(error.into());
         }
-        if url.is_some() || self.mobile_sessions.requests.is_some() {
-            self.refresh_session_relay(cx);
-        }
+        self.refresh_device_listener(cx);
         Ok(())
     }
 
-    pub(in crate::app) fn refresh_session_relay(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::app) fn refresh_device_listener(&mut self, cx: &mut Context<Self>) -> Sender<()> {
         let requests = self.session_requests(cx);
-        let listener = &mut self.mobile_sessions.relay_listener;
+        let listener = &mut self.mobile_sessions.listener;
         if let Some(updates) = &listener.updates
             && updates.force_send(()).is_ok()
         {
-            return;
+            return updates.clone();
         }
         let (send, receive) = async_channel::bounded(1);
-        listener.updates = Some(send);
+        listener.updates = Some(send.clone());
         let access = listener.access.clone();
+        let reserved_lease = listener.reserved_lease.clone();
         cx.background_executor()
             .spawn(async move {
                 let result = farcaster_pairing::run(async move {
-                    run_listener(directory()?, receive, access, requests).await
+                    run_listener(
+                        directory()?,
+                        SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, SESSION_PORT),
+                        receive,
+                        access,
+                        requests,
+                        reserved_lease,
+                    )
+                    .await
                 })
                 .await;
                 if let Err(error) = result {
-                    zlog::warn!("Farcaster relay connection: {error}");
+                    zlog::warn!("Farcaster device listener: {error}");
                 }
             })
             .detach();
+        send
     }
 }
 
 async fn run_listener(
     base: PathBuf,
+    address: SocketAddrV4,
     updates: Receiver<()>,
     access: RelayAccess,
     requests: Sender<Envelope>,
+    reserved_lease: Arc<Mutex<Option<fs::File>>>,
 ) -> Result<(), Error> {
     let settings = base.join("relay-url");
-    let identity = load_or_create_identity(&base.join("device.key"))?;
-    let lease = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(base.join("relay.lock"))?;
     let mut poll = tokio::time::interval(Duration::from_secs(1));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     while !updates.is_closed() {
-        if read_relay_url(&settings).is_ok_and(|url| url.is_some()) && has_session_peers(&base) {
-            match lease.try_lock() {
-                Ok(()) => {
-                    if let Ok(Some(url)) = read_relay_url(&settings) {
-                        match RelaySession::bind(identity.clone(), url.clone(), true).await {
-                            Ok(relay) => {
-                                serve_relay(
-                                    &relay, url, &settings, &access, &updates, &requests, &mut poll,
-                                )
-                                .await;
-                                relay.close().await;
-                            }
-                            Err(error) => {
-                                zlog::warn!("Farcaster relay connection: {error}");
-                            }
-                        }
-                    }
-                    lease.unlock()?;
-                }
-                Err(fs::TryLockError::WouldBlock) => {}
-                Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        let reserved = reserved_lease
+            .lock()
+            .map_err(|_| io::Error::other("Device listener state is unavailable"))?
+            .take();
+        let lease = match reserved {
+            Some(lease) => Some(lease),
+            None if has_pairing(&base, &["peer-"]) || relay_needed(&base, &settings) => {
+                try_claim_listener(&base)?
             }
+            None => None,
+        };
+        if let Some(lease) = lease {
+            match load_or_create_identity(&base.join("device.key")) {
+                Ok(identity) => {
+                    // Both transports must reach the same app runtime for live session commands.
+                    tokio::select! {
+                        () = watch_lan(&base, address, &identity, &requests) => {}
+                        () = watch_relay(&base, &settings, &identity, &access, &updates, &requests, &mut poll) => {}
+                    }
+                }
+                Err(error) => {
+                    zlog::warn!("Farcaster device identity: {error}");
+                }
+            }
+            drop(lease);
         }
         tokio::select! {
             _ = poll.tick() => {}
@@ -206,6 +252,85 @@ async fn run_listener(
     Ok(())
 }
 
+fn try_claim_listener(base: &Path) -> io::Result<Option<fs::File>> {
+    let lease = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(base.join("relay.lock"))?;
+    match lease.try_lock() {
+        Ok(()) => Ok(Some(lease)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+fn relay_needed(base: &Path, settings: &Path) -> bool {
+    read_relay_url(settings).is_ok_and(|url| url.is_some())
+        && has_pairing(base, &["peer-", "machine-"])
+}
+
+async fn watch_lan(
+    base: &Path,
+    address: SocketAddrV4,
+    identity: &DeviceKey,
+    requests: &Sender<Envelope>,
+) {
+    loop {
+        if !requests.is_closed() && has_pairing(base, &["peer-"]) {
+            tokio::select! {
+                result = serve_lan(base.to_owned(), address, identity.clone(), requests.clone()) => {
+                    if let Err(error) = result {
+                        zlog::warn!("Farcaster device connection: {error}");
+                    }
+                }
+                () = async {
+                    while has_pairing(base, &["peer-"]) {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                } => {}
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn watch_relay(
+    base: &Path,
+    settings: &Path,
+    identity: &DeviceKey,
+    access: &RelayAccess,
+    updates: &Receiver<()>,
+    requests: &Sender<Envelope>,
+    poll: &mut tokio::time::Interval,
+) {
+    while !updates.is_closed() {
+        if let Ok(Some(url)) = read_relay_url(settings)
+            && has_pairing(base, &["peer-", "machine-"])
+        {
+            match RelaySession::bind(identity.clone(), url.clone(), true).await {
+                Ok(relay) => {
+                    serve_relay(&relay, url, settings, access, updates, requests, poll).await;
+                    relay.close().await;
+                }
+                Err(error) => {
+                    zlog::warn!("Farcaster relay connection: {error}");
+                }
+            }
+        } else if !has_pairing(base, &["peer-"]) {
+            break;
+        }
+        tokio::select! {
+            _ = poll.tick() => {}
+            update = updates.recv() => {
+                if update.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 async fn serve_relay(
     relay: &RelaySession,
     url: RelayUrl,
@@ -216,7 +341,10 @@ async fn serve_relay(
     poll: &mut tokio::time::Interval,
 ) {
     let base = settings.parent().expect("relay settings have a parent");
-    if updates.is_closed() || !settings_match(settings, &url) || !has_session_peers(base) {
+    if updates.is_closed()
+        || !settings_match(settings, &url)
+        || !has_pairing(base, &["peer-", "machine-"])
+    {
         return;
     }
     if let Ok(mut active) = access.0.lock() {
@@ -253,7 +381,7 @@ async fn serve_relay(
             }
             _ = poll.tick() => {}
         }
-        if !settings_match(settings, &url) || !has_session_peers(base) {
+        if !settings_match(settings, &url) || !has_pairing(base, &["peer-", "machine-"]) {
             break;
         }
     }

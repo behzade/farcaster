@@ -6,7 +6,7 @@ pub(in crate::app) use machines::{
     cache_machine_data, forget_machine, machines_revision, request_machine, save_machine,
     saved_machines, set_machine_address,
 };
-pub(in crate::app) use relay::{RelayAccess, saved_relay_url};
+pub(in crate::app) use relay::{DevicePairing, RelayAccess, saved_relay_url};
 use std::{
     collections::{HashMap, VecDeque},
     fs,
@@ -14,6 +14,7 @@ use std::{
     net::SocketAddrV4,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use crate::{
@@ -22,7 +23,7 @@ use crate::{
 use farcaster_conversation::transcript_loading::TranscriptRead;
 use farcaster_conversation::{ConversationState, TranscriptKind};
 use farcaster_pairing::{
-    DeviceId, Error, Peer,
+    DeviceId, DeviceKey, Error, Peer,
     sessions::{
         self as link, CATALOG_PAGE_SIZE, Delivery, MAX_PROMPT_BYTES, Request, Response, Session,
         TRANSCRIPT_PAGE_SIZE, Transcript,
@@ -52,8 +53,7 @@ enum Attachment {
 
 #[derive(Default)]
 pub(super) struct MobileSessions {
-    listener: Option<Task<()>>,
-    relay_listener: relay::RelayListener,
+    listener: relay::DeviceListener,
     requests: Option<async_channel::Sender<Envelope>>,
     dispatcher: Option<Task<()>>,
     saved_display: SavedDisplay,
@@ -64,20 +64,7 @@ pub(super) struct MobileSessions {
 
 impl FarcasterApp {
     pub(super) fn restore_mobile_sessions(&mut self, cx: &mut Context<Self>) {
-        if !saved_peers().is_empty() {
-            self.start_mobile_sessions(cx);
-        } else if !saved_machines().is_empty() || saved_relay_url().is_ok_and(|url| url.is_some()) {
-            self.refresh_session_relay(cx);
-        }
-    }
-
-    pub(in crate::app) fn start_mobile_sessions(&mut self, cx: &mut Context<Self>) {
-        if self.mobile_sessions.listener.is_some() {
-            return;
-        }
-        let requests = self.session_requests(cx);
-        self.start_lan_listener(requests, cx);
-        self.refresh_session_relay(cx);
+        self.refresh_device_listener(cx);
     }
 
     fn session_requests(&mut self, cx: &mut Context<Self>) -> async_channel::Sender<Envelope> {
@@ -105,22 +92,6 @@ impl FarcasterApp {
             }
         }));
         requests
-    }
-
-    fn start_lan_listener(
-        &mut self,
-        requests: async_channel::Sender<Envelope>,
-        cx: &mut Context<Self>,
-    ) {
-        self.mobile_sessions.listener = Some(cx.spawn(async move |weak, cx| {
-            let result = farcaster_pairing::run(serve(requests)).await;
-            if let Err(error) = result {
-                zlog::warn!("Farcaster device connection: {error}");
-            }
-            let _ = weak.update(cx, |app, _| {
-                app.mobile_sessions.listener = None;
-            });
-        }));
     }
 
     fn prepare_mobile_request(
@@ -749,18 +720,42 @@ impl FarcasterApp {
     }
 }
 
-async fn serve(requests: async_channel::Sender<Envelope>) -> Result<(), Error> {
-    let directory = directory()?;
-    let identity = farcaster_pairing::load_or_create_identity(&directory.join("device.key"))?;
-    let address = SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, link::SESSION_PORT);
-    link::serve(
-        identity,
-        address,
-        |_| {},
-        move |device| paired(&directory, device),
-        move |device, request| dispatch_request(requests.clone(), device, request),
-    )
-    .await
+async fn serve_lan(
+    directory: PathBuf,
+    address: SocketAddrV4,
+    identity: DeviceKey,
+    requests: async_channel::Sender<Envelope>,
+) -> Result<(), Error> {
+    let listen = async {
+        let mut last_error = None;
+        loop {
+            let directory = directory.clone();
+            let dispatcher = requests.clone();
+            let result = link::serve(
+                identity.clone(),
+                address,
+                |_| last_error = None,
+                move |device| paired(&directory, device),
+                move |device, request| dispatch_request(dispatcher.clone(), device, request),
+            )
+            .await;
+            let Err(error) = result else {
+                return;
+            };
+            let message = error.to_string();
+            if last_error.as_ref() != Some(&message) {
+                zlog::warn!("Farcaster device connection: {message}");
+                last_error = Some(message);
+            }
+            // A network change can close the endpoint or leave its port briefly busy.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::select! {
+        _ = requests.closed() => {}
+        _ = listen => {}
+    }
+    Ok(())
 }
 
 async fn dispatch_request(
@@ -856,7 +851,7 @@ pub(in crate::app) fn save_device_name(key: &str, name: &str) -> io::Result<()> 
     Ok(())
 }
 
-pub(in crate::app) fn save_peer(directory: &Path, peer: &Peer) -> io::Result<()> {
+fn save_peer(directory: &Path, peer: &Peer) -> io::Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     writeln!(file, "{}", peer.address())?;
     file.as_file().sync_all()?;
