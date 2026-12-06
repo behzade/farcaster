@@ -1173,6 +1173,15 @@ async fn answer_discovery(socket: tokio::net::UdpSocket, id: DeviceId) {
     }
 }
 
+async fn serve_discovery(address: SocketAddrV4, id: DeviceId) {
+    loop {
+        if let Ok(socket) = tokio::net::UdpSocket::bind(address).await {
+            answer_discovery(socket, id).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
 pub async fn serve<F, Reply, Authorize>(
     identity: DeviceKey,
     address: SocketAddrV4,
@@ -1198,16 +1207,10 @@ where
             _ => None,
         })
         .ok_or(Error::InvalidAddress)?;
-    let _discovery = if bound.port() == SESSION_PORT {
-        tokio::net::UdpSocket::bind((*address.ip(), DISCOVERY_PORT))
-            .await
-            .ok()
-            .map(|socket| {
-                tokio_util::task::AbortOnDropHandle::new(tokio::spawn(answer_discovery(socket, id)))
-            })
-    } else {
-        None
-    };
+    let _discovery = (bound.port() == SESSION_PORT).then(|| {
+        let address = SocketAddrV4::new(*bound.ip(), DISCOVERY_PORT);
+        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(serve_discovery(address, id)))
+    });
     ready(bound);
     serve_endpoint(&endpoint, None, authorize, handle).await
 }

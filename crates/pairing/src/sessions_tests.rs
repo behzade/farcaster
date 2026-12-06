@@ -1,4 +1,41 @@
 use super::*;
+
+#[tokio::test]
+async fn discovery_recovers_when_its_port_becomes_available() {
+    let occupied = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let SocketAddr::V4(address) = occupied.local_addr().unwrap() else {
+        unreachable!();
+    };
+    let phone = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let id = crate::DeviceKey::generate().public();
+    let discovery =
+        tokio_util::task::AbortOnDropHandle::new(tokio::spawn(serve_discovery(address, id)));
+    let mut packet = [0; 48];
+    packet[..8].copy_from_slice(DISCOVERY_TAG);
+    packet[8..40].copy_from_slice(id.as_bytes());
+    phone.send_to(&packet, address).await.unwrap();
+    let mut received = [0; 48];
+    occupied.recv_from(&mut received).await.unwrap();
+    // Let the first bind fail before freeing the discovery port.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(occupied);
+    timeout(Duration::from_secs(4), async {
+        loop {
+            phone.send_to(&packet, address).await.unwrap();
+            if let Ok(Ok((length, sender))) =
+                timeout(Duration::from_millis(50), phone.recv_from(&mut received)).await
+            {
+                assert_eq!(sender, SocketAddr::V4(address));
+                assert_eq!(length, packet.len());
+                assert_eq!(received, packet);
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    drop(discovery);
+}
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[tokio::test]
