@@ -925,11 +925,37 @@ fn picker_row(
     PickerRow::new(id, icon, label, detail, shortcut, keywords).opens_page(opens_page)
 }
 
-pub(in crate::app) fn ordered_projects(
+fn ordered_projects(
     projects: &[PathBuf],
     sessions: &[SessionSummary],
     open_session_project: Option<&std::path::Path>,
 ) -> Vec<PathBuf> {
+    let mut ordered = sort_projects_by_recency(projects, &project_recency(sessions));
+    if let Some(project) = open_session_project
+        && let Some(index) = ordered.iter().position(|candidate| candidate == project)
+    {
+        ordered[..=index].rotate_right(1);
+    }
+    ordered
+}
+
+pub(in crate::app) fn projects_by_recency(
+    projects: &[PathBuf],
+    sessions: &[SessionSummary],
+) -> Vec<(PathBuf, Option<u64>)> {
+    let recency = project_recency(sessions);
+    sort_projects_by_recency(projects, &recency)
+        .into_iter()
+        .map(|path| {
+            let updated_ms = recency
+                .get(&path)
+                .and_then(|time| time.as_millis().try_into().ok());
+            (path, updated_ms)
+        })
+        .collect()
+}
+
+fn project_recency(sessions: &[SessionSummary]) -> HashMap<PathBuf, Duration> {
     let mut recency = HashMap::<PathBuf, Duration>::new();
     for session in sessions {
         let modified = session
@@ -941,13 +967,7 @@ pub(in crate::app) fn ordered_projects(
             .and_modify(|current| *current = (*current).max(modified))
             .or_insert(modified);
     }
-    let mut ordered = sort_projects_by_recency(projects, &recency);
-    if let Some(project) = open_session_project
-        && let Some(index) = ordered.iter().position(|candidate| candidate == project)
-    {
-        ordered[..=index].rotate_right(1);
-    }
-    ordered
+    recency
 }
 
 fn sort_projects_by_recency(

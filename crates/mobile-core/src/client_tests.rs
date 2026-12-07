@@ -217,6 +217,7 @@ async fn project_tabs_park_and_restore_without_contacting_the_host() {
         }),
         legacy: false,
         recent_session: None,
+        updated_ms: None,
     };
     let client = open();
     let first_state = client
@@ -374,6 +375,7 @@ fn sending_a_project_tab_stages_its_message_and_retires_only_that_tab() {
             locations: None,
             legacy: false,
             recent_session: None,
+            updated_ms: None,
         };
         let parked = client
             .open_project_tab(machine.clone(), project.clone(), None)
@@ -1965,6 +1967,7 @@ fn offline_project_outbox_survives_restart_and_moves_followups_through_draft_pro
             }),
             legacy: false,
             recent_session: None,
+            updated_ms: None,
         };
         let draft = |text: &str| Draft { text: text.into(), selection_start: 0, selection_end: 0 };
         let client = open();
@@ -2083,6 +2086,7 @@ fn suspended_dictation_does_not_block_unrelated_project_drafts() {
             locations: None,
             legacy: false,
             recent_session: None,
+            updated_ms: None,
         };
         let first = client
             .open_project_tab(machine.clone(), project(1), None)

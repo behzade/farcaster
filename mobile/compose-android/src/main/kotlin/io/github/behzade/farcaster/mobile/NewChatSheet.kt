@@ -82,8 +82,10 @@ internal fun NewChatSheet(
     var query by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    val available = remember(choices.groups) {
-        choices.groups.values.map { it.first() }.sortedBy { it.project.name }
+    val groups = choices.groups.values.toList()
+    val available = remember(groups) {
+        groups.sortedByDescending { group -> group.mapNotNull { it.project.updatedMs }.maxOrNull() }
+            .map { it.first() }
     }
     val nameCounts = remember(available) { available.groupingBy { it.project.name }.eachCount() }
 

@@ -333,8 +333,25 @@ fn mobile_project_draft_uses_chosen_registered_folder(cx: &mut gpui::TestAppCont
             fs::create_dir_all(&second).unwrap();
             cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
-                    app.sessions.all.clear();
-                    app.project.registered = vec![first.clone(), second.clone()];
+                    let updated = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2);
+                    let mut row = SessionSummary::from_cached(
+                        "chat".into(),
+                        first.join("chat"),
+                        first.clone(),
+                        "Recent chat".into(),
+                        String::new(),
+                        String::new(),
+                        None,
+                        updated,
+                        1,
+                        Default::default(),
+                        false,
+                        false,
+                        String::new(),
+                    );
+                    row.app_session_id = 42;
+                    app.sessions.all = vec![row].into();
+                    app.project.registered = vec![second.clone(), first.clone()];
                     app.sessions.preferred_harness = Some(Backend::Codex);
                     let trust_file = crate::app::paths::data_dir()
                         .unwrap()
@@ -355,6 +372,8 @@ fn mobile_project_draft_uses_chosen_registered_folder(cx: &mut gpui::TestAppCont
                     assert_eq!(projects.len(), 2);
                     assert_eq!(projects[0].label, "first/shared");
                     assert_eq!(projects[1].label, "second/shared");
+                    assert_eq!(projects[0].updated_ms, Some(2_000));
+                    assert_eq!(projects[1].updated_ms, None);
                     assert!(matches!(
                         app.prepare_mobile_request(
                             device,

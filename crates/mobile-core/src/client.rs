@@ -166,6 +166,8 @@ pub struct Project {
     pub locations: Option<ProjectLocations>,
     pub legacy: bool,
     pub recent_session: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_ms: Option<u64>,
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
@@ -813,6 +815,7 @@ impl MobileClient {
                     locations: project.locations.map(ProjectLocations::from),
                     legacy: false,
                     recent_session: None,
+                    updated_ms: project.updated_ms,
                 })
                 .collect()),
             Response::Rejected(reason) if reason == "Invalid request." => {
@@ -839,6 +842,7 @@ impl MobileClient {
                                 locations: None,
                                 legacy: true,
                                 recent_session: Some(session.id.local),
+                                updated_ms: session.updated_ms,
                             })
                             .collect::<Vec<_>>();
                         if projects.is_empty() {
@@ -848,6 +852,7 @@ impl MobileClient {
                                 locations: None,
                                 legacy: true,
                                 recent_session: None,
+                                updated_ms: None,
                             });
                         }
                         Ok(projects)

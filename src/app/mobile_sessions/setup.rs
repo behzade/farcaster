@@ -3,28 +3,28 @@ use crate::agents::{AgentLaunchConfig, ConfigurationCatalog};
 use gpui::AppContext as _;
 use link::{ChatSetup, HarnessChoice};
 
-pub(super) fn projects(paths: Vec<PathBuf>) -> Result<Response, String> {
+pub(super) fn projects(paths: Vec<(PathBuf, Option<u64>)>) -> Result<Response, String> {
     let mut store = crate::app::project::locations::open_store()?;
     let mut seen = std::collections::HashSet::new();
     let mut records = Vec::new();
-    for path in paths.into_iter().filter(|p| p.is_dir()) {
+    for (path, updated_ms) in paths.into_iter().filter(|(path, _)| path.is_dir()) {
         let location = store.project_location(&path)?;
         if seen.insert(location.uid) {
-            records.push((path, location));
+            records.push((path, location, updated_ms));
         }
     }
     let labels = crate::app::views::project_labels(
         records
             .iter()
-            .map(|(_, record)| record.default_path.clone())
+            .map(|(_, record, _)| record.default_path.clone())
             .collect(),
     );
     let mut counts = HashMap::new();
-    for (_, r) in &records {
+    for (_, r, _) in &records {
         *counts.entry(r.name.clone()).or_insert(0) += 1;
     }
     let mut projects = Vec::new();
-    for ((path, record), label) in records.into_iter().zip(labels) {
+    for ((path, record, updated_ms), label) in records.into_iter().zip(labels) {
         let directories = store
             .available_project_directories(&record)?
             .into_iter()
@@ -33,6 +33,7 @@ pub(super) fn projects(paths: Vec<PathBuf>) -> Result<Response, String> {
             .collect();
         projects.push(link::Project {
             id: mobile_project_id(&path),
+            updated_ms,
             label: if counts[&record.name] == 1 {
                 record.name.clone()
             } else {

@@ -165,12 +165,11 @@ impl FarcasterApp {
                 self.new_mobile_draft(project, harness, profile, cx)
             }
             Request::Projects => {
-                let paths = super::navigation::ordered_projects(
+                let projects = super::navigation::projects_by_recency(
                     &self.project.registered,
                     &self.sessions.all,
-                    None,
                 );
-                Work::Projects(paths)
+                Work::Projects(projects)
             }
             Request::ProjectCheckouts => Work::ProjectCheckouts(self.project_catalog_paths()),
             Request::ProjectGitStatus { project } => Work::ProjectGitStatus {
@@ -1122,7 +1121,7 @@ enum Work {
         offset: usize,
     },
     Launch(async_channel::Receiver<Response>),
-    Projects(Vec<PathBuf>),
+    Projects(Vec<(PathBuf, Option<u64>)>),
     ProjectCheckouts(Vec<PathBuf>),
     ProjectGitStatus {
         paths: Vec<PathBuf>,
@@ -1212,7 +1211,7 @@ impl Work {
                     more,
                 }
             }
-            Self::Projects(paths) => setup::projects(paths).unwrap_or_else(Response::Rejected),
+            Self::Projects(projects) => setup::projects(projects).unwrap_or_else(Response::Rejected),
             Self::ProjectCheckouts(paths) => crate::app::project::checkout_catalog(paths)
                 .map(Response::ProjectCheckouts)
                 .unwrap_or_else(Response::Rejected),

@@ -95,6 +95,8 @@ pub struct ProjectRecord<P> {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locations: Option<ProjectLocations>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_ms: Option<u64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -835,6 +837,7 @@ impl Response {
                         },
                         label: project.label,
                         locations: project.locations,
+                        updated_ms: project.updated_ms,
                     })
                     .collect(),
             },

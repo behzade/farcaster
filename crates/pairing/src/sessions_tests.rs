@@ -726,6 +726,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                                 }),
                                 id: PROJECT,
                                 label: "Shared project".into(),
+                                updated_ms: Some(42),
                             }],
                         },
                         Request::ProjectCheckouts => Response::ProjectCheckouts(CheckoutCatalog {
@@ -839,6 +840,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
         );
         assert_eq!(projects[0].id.local, PROJECT);
         assert_eq!(projects[0].id.machine, machine);
+        assert_eq!(projects[0].updated_ms, Some(42));
         let RemoteResponse::ProjectCheckouts(catalog) = client
             .request(RemoteRequest::ProjectCheckouts)
             .await

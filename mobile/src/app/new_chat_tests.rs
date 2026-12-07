@@ -16,6 +16,7 @@ fn project_identity_and_preferred_host_survive_different_checkout_paths() {
                 local: ProjectId([local; 16]),
             },
             label: "project".into(),
+            updated_ms: None,
             locations: shared.then_some(ProjectLocations {
                 previous_ids: vec![],
                 uid: ProjectId([7; 16]),
