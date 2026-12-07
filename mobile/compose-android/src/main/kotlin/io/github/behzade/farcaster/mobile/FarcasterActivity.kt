@@ -306,7 +306,12 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         val editor = editor(key)
         editor.disk.withLock {
             withContext(NonCancellable) {
-                local { stageVoice(key.machine, key.id) }
+                val staged = local { stageVoice(key.machine, key.id) }
+                if (staged.movedAttachment) {
+                    editor.attachmentImage?.let { editor.pendingImages[staged.key] = it }
+                    editor.attachment = null
+                    editor.attachmentImage = null
+                }
                 AndroidConnection.outboxChanged(key)
                 refreshPending(key, editor)
                 editor.savingError = null

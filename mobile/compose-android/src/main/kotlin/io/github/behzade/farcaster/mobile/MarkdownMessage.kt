@@ -32,10 +32,13 @@ private data class MarkdownBlock(val content: String, val code: Boolean, val lin
 private val renderedBlocks = object : LruCache<MarkdownBlock, AnnotatedString>(512 * 1024) {
     override fun sizeOf(key: MarkdownBlock, value: AnnotatedString) = key.content.length + value.length
 
-    override fun create(key: MarkdownBlock): AnnotatedString = AnnotatedString.fromHtml(
-        if (key.code) key.content.replace("\n", "<br />").replace(" ", "&nbsp;") else key.content.trim(),
-        linkStyles = TextLinkStyles(style = SpanStyle(color = key.link)),
-    )
+    override fun create(key: MarkdownBlock): AnnotatedString {
+        val rendered = AnnotatedString.fromHtml(
+            if (key.code) key.content.replace("\n", "<br />").replace(" ", "&nbsp;") else key.content.trim(),
+            linkStyles = TextLinkStyles(style = SpanStyle(color = key.link)),
+        )
+        return if (key.code) rendered else rendered.subSequence(0, rendered.text.trimEnd('\n', '\r').length)
+    }
 }
 
 @Composable

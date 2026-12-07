@@ -382,6 +382,8 @@ struct PendingSend {
     steer: bool,
     #[serde(default)]
     attachment: Option<Upload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    composer_attachment: Option<Upload>,
     #[serde(default)]
     voice: bool,
     #[serde(default)]
@@ -1122,10 +1124,20 @@ impl MobileClient {
         let Some((path, pending)) = self.pending_by_key(owner, session, &key)? else {
             return Ok(());
         };
-        if let Some(active) = state.upgrade().filter(|attempt| attempt.key == key) {
-            if *active.phase.borrow() == DeliveryPhase::Sending {
-                return Err(MobileError::MessageSending);
-            }
+        let active = state.upgrade().filter(|attempt| attempt.key == key);
+        if active
+            .as_ref()
+            .is_some_and(|active| *active.phase.borrow() == DeliveryPhase::Sending)
+        {
+            return Err(MobileError::MessageSending);
+        }
+        if self
+            .voice_attachment_move_path(owner, session)
+            .try_exists()?
+        {
+            self.with_draft_buffer(&machine, session, false, |_| Ok(()))?;
+        }
+        if let Some(active) = active {
             active.phase.send_replace(DeliveryPhase::Dismissed);
         }
         match fs::remove_file(path) {
@@ -1184,6 +1196,7 @@ impl MobileClient {
                 text: draft.text.clone(),
                 steer,
                 attachment: attachment.clone(),
+                composer_attachment: None,
                 voice: false,
                 voice_source: None,
                 detached_draft: true,
@@ -1313,6 +1326,12 @@ impl MobileClient {
             };
             if !pending.queued() {
                 return Ok(None);
+            }
+            if self
+                .voice_attachment_move_path(owner, session)
+                .try_exists()?
+            {
+                self.with_draft_buffer(&machine, session, false, |_| Ok(()))?;
             }
             for earlier in self.pending_paths(owner, session)? {
                 if earlier == path {
@@ -1744,6 +1763,7 @@ impl MobileClient {
         if drafts.current_buffer() != session.to_string() {
             drafts.switch_to(session.to_string(), drafts.current());
         }
+        self.recover_voice_attachment_move(owner, session, drafts)?;
         f(drafts)
     }
 
@@ -1839,8 +1859,15 @@ impl MobileClient {
                         failed: send.failed && !project_queued,
                         can_retry: true,
                         failure_reason: send.failure_reason.filter(|_| !project_queued),
-                        attachment: send.attachment.as_ref().map(features::upload_label),
-                        text: if send.voice && send.text.is_empty() && send.attachment.is_none() {
+                        attachment: send
+                            .composer_attachment
+                            .as_ref()
+                            .or(send.attachment.as_ref())
+                            .map(features::upload_label),
+                        text: if send.voice
+                            && send.text.is_empty()
+                            && (send.attachment.is_none() || send.composer_attachment.is_some())
+                        {
                             "Voice message".into()
                         } else {
                             send.text
@@ -1896,6 +1923,20 @@ impl MobileClient {
             self.transcribe_pending_voice(client.clone(), machine, local, pending)
                 .await?;
         }
+        if pending.attachment.is_some() && pending.composer_attachment.is_some() {
+            match self.rpc(client.clone(), Request::CheckAttachments).await {
+                Ok(Response::AttachmentsSupported) => {}
+                Ok(Response::Rejected(reason)) if reason == "Invalid request." => {
+                    return Err(MobileError::message(
+                        "Update Farcaster on the desktop to send the recording and attachment together.",
+                    ));
+                }
+                Err(Error::Connection | Error::Timeout) => {
+                    return Err(MobileError::DesktopUnavailable);
+                }
+                response => return Err(MobileError::from_response(response?)),
+            }
+        }
         Ok(client)
     }
 
@@ -1921,29 +1962,44 @@ impl MobileClient {
         } else {
             session
         };
-        let request = match pending.attachment.clone() {
-            Some(Upload::Image(image)) => Request::ImagePrompt {
+        let request = match (
+            pending.attachment.clone(),
+            pending.composer_attachment.clone(),
+        ) {
+            (Some(voice), Some(selected)) => Request::AttachmentsPrompt {
                 session: target,
                 id,
                 mode,
                 text: text.clone(),
                 new_chat: local < 0,
-                image,
+                attachments: [voice, selected],
             },
-            Some(Upload::File(file)) => Request::FilePrompt {
-                session: target,
-                id,
-                mode,
-                text: text.clone(),
-                new_chat: local < 0,
-                file,
-            },
-            None if local < 0 => Request::StartChat {
+            (Some(Upload::Image(image)), None) | (None, Some(Upload::Image(image))) => {
+                Request::ImagePrompt {
+                    session: target,
+                    id,
+                    mode,
+                    text: text.clone(),
+                    new_chat: local < 0,
+                    image,
+                }
+            }
+            (Some(Upload::File(file)), None) | (None, Some(Upload::File(file))) => {
+                Request::FilePrompt {
+                    session: target,
+                    id,
+                    mode,
+                    text: text.clone(),
+                    new_chat: local < 0,
+                    file,
+                }
+            }
+            (None, None) if local < 0 => Request::StartChat {
                 from: target,
                 id,
                 text: text.clone(),
             },
-            None => Request::Prompt {
+            (None, None) => Request::Prompt {
                 session,
                 id,
                 mode,

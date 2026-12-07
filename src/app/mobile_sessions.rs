@@ -32,7 +32,7 @@ use farcaster_pairing::{
     DeviceId, DeviceKey, Error, Peer, RelayUrl,
     sessions::{
         self as link, CATALOG_PAGE_SIZE, Delivery, MAX_PROMPT_BYTES, Request, Response, Session,
-        TRANSCRIPT_PAGE_SIZE, Transcript,
+        TRANSCRIPT_PAGE_SIZE, Transcript, Upload,
     },
 };
 use gpui::{Context, Task};
@@ -56,11 +56,6 @@ type SavedDisplay = Arc<Mutex<Option<(TranscriptStamp, Arc<ConversationState>)>>
 enum RequestOrigin {
     Lan,
     Relay(RelayUrl, relay_control::RelayControl),
-}
-
-enum Attachment {
-    Image(PromptImage),
-    File(link::FileUpload),
 }
 
 #[derive(Default)]
@@ -323,9 +318,9 @@ impl FarcasterApp {
                 id,
                 mode,
                 text,
-            } => self.prepare_mobile_submission(session, id, mode, text, false, None),
+            } => self.prepare_mobile_submission(session, id, mode, text, false, []),
             Request::StartChat { from, id, text } => {
-                self.prepare_mobile_submission(from, id, Delivery::Queue, text, true, None)
+                self.prepare_mobile_submission(from, id, Delivery::Queue, text, true, [])
             }
             Request::ImagePrompt {
                 session,
@@ -334,29 +329,14 @@ impl FarcasterApp {
                 text,
                 new_chat,
                 image,
-            } => {
-                let Some(bytes) = image.bytes() else {
-                    return Work::Ready(reject("The phone sent an invalid image."));
-                };
-                let reader = image::ImageReader::with_format(
-                    io::Cursor::new(&bytes),
-                    image::ImageFormat::Jpeg,
-                );
-                if !reader.into_dimensions().is_ok_and(|(width, height)| {
-                    (1..=2048).contains(&width) && (1..=2048).contains(&height)
-                }) {
-                    return Work::Ready(reject("The phone sent an invalid image."));
-                }
-                let image = PromptImage::new(image.into_data(), "image/jpeg".into());
-                self.prepare_mobile_submission(
-                    session,
-                    id,
-                    mode,
-                    text,
-                    new_chat,
-                    Some(Attachment::Image(image)),
-                )
-            }
+            } => self.prepare_mobile_submission(
+                session,
+                id,
+                mode,
+                text,
+                new_chat,
+                [Upload::Image(image)],
+            ),
             Request::FilePrompt {
                 session,
                 id,
@@ -370,8 +350,17 @@ impl FarcasterApp {
                 mode,
                 text,
                 new_chat,
-                Some(Attachment::File(file)),
+                [Upload::File(file)],
             ),
+            Request::CheckAttachments => Work::Ready(Response::AttachmentsSupported),
+            Request::AttachmentsPrompt {
+                session,
+                id,
+                mode,
+                text,
+                new_chat,
+                attachments,
+            } => self.prepare_mobile_submission(session, id, mode, text, new_chat, attachments),
             Request::SaveVoicePart { id, index, pcm } => Work::VoicePart {
                 device,
                 id,
@@ -605,16 +594,16 @@ impl FarcasterApp {
             .filter(|session| id > 0 && !session.archived && self.sessions.all.is_root_row(session))
     }
 
-    fn prepare_mobile_submission(
+    fn prepare_mobile_submission<const N: usize>(
         &mut self,
         id: i64,
         nonce: [u8; 16],
         mode: Delivery,
         text: String,
         new_chat: bool,
-        attachment: Option<Attachment>,
+        attachments: [Upload; N],
     ) -> Work {
-        if (text.trim().is_empty() && attachment.is_none()) || text.len() > MAX_PROMPT_BYTES {
+        if (text.trim().is_empty() && attachments.is_empty()) || text.len() > MAX_PROMPT_BYTES {
             return Work::Ready(reject("Enter a message of up to 32 KB."));
         }
         let draft = new_chat
@@ -642,20 +631,35 @@ impl FarcasterApp {
         {
             return Work::Ready(reject("This message has already been submitted."));
         }
-        let (text, images) = match attachment {
-            None => (text, Vec::new()),
-            Some(Attachment::Image(image)) => (text, vec![image]),
-            Some(Attachment::File(file)) => {
-                let Some(bytes) = file.bytes() else {
-                    return Work::Ready(reject("The phone sent an invalid file."));
-                };
-                let Ok(text) =
-                    super::composer::pastes::append_uploaded_file(&text, file.name(), &bytes)
-                else {
-                    return Work::Ready(reject("Could not save the file on the paired device."));
-                };
-                (text, Vec::new())
+        let mut images = Vec::new();
+        let mut files = Vec::new();
+        for attachment in attachments {
+            match attachment {
+                Upload::Image(image) => {
+                    let Some(bytes) = image.bytes() else {
+                        return Work::Ready(reject("The phone sent an invalid image."));
+                    };
+                    let reader = image::ImageReader::with_format(
+                        io::Cursor::new(&bytes),
+                        image::ImageFormat::Jpeg,
+                    );
+                    if !reader.into_dimensions().is_ok_and(|(width, height)| {
+                        (1..=2048).contains(&width) && (1..=2048).contains(&height)
+                    }) {
+                        return Work::Ready(reject("The phone sent an invalid image."));
+                    }
+                    images.push(PromptImage::new(image.into_data(), "image/jpeg".into()));
+                }
+                Upload::File(file) => {
+                    let Some(bytes) = file.bytes() else {
+                        return Work::Ready(reject("The phone sent an invalid file."));
+                    };
+                    files.push((file.name().to_owned(), bytes));
+                }
             }
+        }
+        let Ok(text) = super::composer::pastes::append_uploaded_files(text, files) else {
+            return Work::Ready(reject("Could not save the files on the paired device."));
         };
         let (reply, receipt) = async_channel::bounded(1);
         let (command, started) = if new_chat {

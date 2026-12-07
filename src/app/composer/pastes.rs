@@ -264,11 +264,39 @@ pub(super) fn store_attachment(source: &Path, content: String) -> Result<Compose
     })
 }
 
-pub(in crate::app) fn append_uploaded_file(
-    message: &str,
-    name: &str,
-    bytes: &[u8],
+pub(in crate::app) fn append_uploaded_files(
+    mut message: String,
+    files: Vec<(String, Vec<u8>)>,
 ) -> Result<String, String> {
+    if files.is_empty() {
+        return Ok(message);
+    }
+    if !message.is_empty() {
+        message.push_str("\n\n");
+    }
+    message.push_str("Attached files:");
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for (name, bytes) in files {
+        let name = uploaded_file_name(&name);
+        match store_attachment_bytes(name.as_ref(), &bytes) {
+            Ok(path) => {
+                message.push_str(&format!("\n- [{name}](<{}>)", path.display()));
+                paths.push(path);
+            }
+            Err(error) => {
+                for path in paths {
+                    if let Some(directory) = path.parent() {
+                        let _ = std::fs::remove_dir_all(directory);
+                    }
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(message)
+}
+
+fn uploaded_file_name(name: &str) -> String {
     let name = name
         .chars()
         .take(128)
@@ -281,14 +309,7 @@ pub(in crate::app) fn append_uploaded_file(
         })
         .collect::<String>();
     // The remote name is a display label. The local leaf is generated here.
-    let name = format!("upload-{}", name.trim_matches(['.', ' ']));
-    let path = store_attachment_bytes(name.as_ref(), bytes)?;
-    let link = format!("Attached files:\n- [{name}](<{}>)", path.display());
-    Ok(if message.is_empty() {
-        link
-    } else {
-        format!("{message}\n\n{link}")
-    })
+    format!("upload-{}", name.trim_matches(['.', ' ']))
 }
 
 fn store_attachment_bytes(name: &std::ffi::OsStr, bytes: &[u8]) -> Result<PathBuf, String> {

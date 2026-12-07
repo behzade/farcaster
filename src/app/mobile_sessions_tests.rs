@@ -77,12 +77,24 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
                 new_chat: false,
                 image: link::ImageAttachment::jpeg(jpeg.get_ref()).unwrap(),
             };
+            let wav = link::pcm_wav(&[1, 2]);
+            let combined = Request::AttachmentsPrompt {
+                session: 42,
+                id: [7; 16],
+                mode: Delivery::Queue,
+                text: String::new(),
+                new_chat: false,
+                attachments: [
+                    Upload::File(link::FileUpload::new("recording.wav", &wav).unwrap()),
+                    Upload::Image(link::ImageAttachment::jpeg(jpeg.get_ref()).unwrap()),
+                ],
+            };
 
             let assert_submitted = |cx: &mut gpui::VisualTestContext,
                                     device,
                                     origin,
                                     request,
-                                    expected_text,
+                                    check_message: &dyn Fn(&str),
                                     image_count| {
                 let (reply, result) = async_channel::bounded(1);
                 requests.try_send((device, origin, request, reply)).unwrap();
@@ -99,7 +111,7 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
                     }
                     panic!("expected request to reach the runtime");
                 };
-                assert_eq!(message, expected_text);
+                check_message(&message);
                 assert_eq!(images.len(), image_count);
                 cx.update(|_, cx| {
                     app.update(cx, |app, _| {
@@ -113,8 +125,30 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
                 assert!(matches!(result.try_recv(), Ok(Response::Submitted)));
             };
 
-            assert_submitted(cx, device, relay.clone(), prompt(1), "From the phone", 0);
-            assert_submitted(cx, device, relay.clone(), image, "With an image", 1);
+            let text_only = |text: &str| assert_eq!(text, "From the phone");
+            assert_submitted(cx, device, relay.clone(), prompt(1), &text_only, 0);
+            assert_submitted(
+                cx,
+                device,
+                relay.clone(),
+                image,
+                &|text| assert_eq!(text, "With an image"),
+                1,
+            );
+            assert_submitted(
+                cx,
+                device,
+                relay.clone(),
+                combined,
+                &|text| {
+                    let path = text
+                        .strip_prefix("Attached files:\n- [upload-recording.wav](<")
+                        .and_then(|text| text.strip_suffix(">)"))
+                        .unwrap();
+                    assert_eq!(fs::read(path).unwrap(), wav);
+                },
+                1,
+            );
             assert_eq!(
                 relay_control::recent_peer_route(&base, device),
                 Some(DeviceRoute::Relay)
@@ -140,7 +174,7 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
                     device,
                     RequestOrigin::Lan,
                     prompt(if per_device { 4 } else { 5 }),
-                    "From the phone",
+                    &text_only,
                     0,
                 );
                 assert_eq!(
@@ -148,14 +182,7 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
                     Some(DeviceRoute::Direct)
                 );
                 if per_device {
-                    assert_submitted(
-                        cx,
-                        other_device,
-                        relay.clone(),
-                        prompt(6),
-                        "From the phone",
-                        0,
-                    );
+                    assert_submitted(cx, other_device, relay.clone(), prompt(6), &text_only, 0);
                 }
             }
         },

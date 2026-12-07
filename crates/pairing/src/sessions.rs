@@ -44,6 +44,7 @@ pub const PCM_WAV_HEADER_BYTES: usize = 44;
 pub const PCM_BYTES_PER_MILLISECOND: usize = 32;
 const MAX_AUDIO_DATA_BYTES: usize = MAX_AUDIO_BYTES.div_ceil(3) * 4;
 const MAX_WIRE_REQUEST_BYTES: usize = MAX_FILE_DATA_BYTES + MAX_REQUEST_BYTES;
+const MAX_ATTACHMENTS_REQUEST_BYTES: usize = MAX_FILE_DATA_BYTES * 2 + MAX_REQUEST_BYTES;
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const ALPN: &[u8] = b"farcaster/sessions/1";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
@@ -306,6 +307,15 @@ pub enum SessionRequest<I, P> {
         new_chat: bool,
         file: FileUpload,
     },
+    CheckAttachments,
+    AttachmentsPrompt {
+        session: I,
+        id: [u8; 16],
+        mode: Delivery,
+        text: String,
+        new_chat: bool,
+        attachments: [Upload; 2],
+    },
     SaveVoicePart {
         id: [u8; 16],
         index: u64,
@@ -325,6 +335,7 @@ impl<I, P> SessionRequest<I, P> {
         match self {
             Self::ImagePrompt { .. } => MAX_IMAGE_DATA_BYTES + MAX_REQUEST_BYTES,
             Self::FilePrompt { .. } => MAX_WIRE_REQUEST_BYTES,
+            Self::AttachmentsPrompt { .. } => MAX_ATTACHMENTS_REQUEST_BYTES,
             Self::SaveVoicePart { .. } => VOICE_PART_BYTES.div_ceil(3) * 4 + 256,
             Self::Dictate { .. } => MAX_AUDIO_DATA_BYTES + 128,
             _ => MAX_REQUEST_BYTES,
@@ -476,11 +487,34 @@ impl RemoteRequest {
                 new_chat,
                 file,
             },
+            Self::CheckAttachments => Request::CheckAttachments,
+            Self::AttachmentsPrompt {
+                session,
+                id,
+                mode,
+                text,
+                new_chat,
+                attachments,
+            } => Request::AttachmentsPrompt {
+                session: local(session)?,
+                id,
+                mode,
+                text,
+                new_chat,
+                attachments,
+            },
             Self::SaveVoicePart { id, index, pcm } => Request::SaveVoicePart { id, index, pcm },
             Self::TranscribeVoicePart { id, index } => Request::TranscribeVoicePart { id, index },
             Self::Dictate { pcm } => Request::Dictate { pcm },
         })
     }
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Upload {
+    Image(ImageAttachment),
+    File(FileUpload),
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -799,6 +833,7 @@ pub enum SessionResponse<I, P> {
         page: Transcript,
     },
     Current,
+    AttachmentsSupported,
     Submitted,
     Archived,
     StopRequested,
@@ -865,6 +900,7 @@ impl Response {
             Self::Identified => RemoteResponse::Identified,
             Self::Transcript { revision, page } => RemoteResponse::Transcript { revision, page },
             Self::Current => RemoteResponse::Current,
+            Self::AttachmentsSupported => RemoteResponse::AttachmentsSupported,
             Self::Submitted => RemoteResponse::Submitted,
             Self::Archived => RemoteResponse::Archived,
             Self::StopRequested => RemoteResponse::StopRequested,
@@ -1431,7 +1467,11 @@ async fn serve_connection<F, Reply, Authorize>(
         if !authorize(device) {
             break;
         }
-        let Ok(Ok(bytes)) = timeout(IO_TIMEOUT, receive.read_to_end(MAX_WIRE_REQUEST_BYTES)).await
+        let Ok(Ok(bytes)) = timeout(
+            IO_TIMEOUT,
+            receive.read_to_end(MAX_ATTACHMENTS_REQUEST_BYTES),
+        )
+        .await
         else {
             continue;
         };
@@ -1474,7 +1514,8 @@ async fn serve_connection<F, Reply, Authorize>(
             Request::Prompt { .. }
             | Request::StartChat { .. }
             | Request::ImagePrompt { .. }
-            | Request::FilePrompt { .. } => {
+            | Request::FilePrompt { .. }
+            | Request::AttachmentsPrompt { .. } => {
                 "Delivery is unknown. Check the transcript before sending again."
             }
             _ => DESKTOP_REQUEST_TIMEOUT,

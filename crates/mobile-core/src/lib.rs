@@ -3,17 +3,10 @@ pub mod drafts;
 pub mod recordings;
 pub mod remote;
 
-use farcaster_pairing::sessions::{FileUpload, ImageAttachment};
 use serde::{Deserialize, Serialize};
 
 pub use farcaster_pairing::ConfirmedPeer;
-
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum Upload {
-    Image(ImageAttachment),
-    File(FileUpload),
-}
+pub use farcaster_pairing::sessions::Upload;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct LegacyDraft {

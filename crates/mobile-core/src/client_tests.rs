@@ -846,6 +846,7 @@ fn transcript_confirms_only_the_matching_send_and_keeps_a_new_draft() {
         text: "Earlier prompt".into(),
         steer: false,
         attachment: None,
+        composer_attachment: None,
         voice: false,
         voice_source: None,
         detached_draft: false,
@@ -1454,7 +1455,78 @@ fn dismiss_pending_voice_interrupts_hex_preparation_without_submitting() {
 }
 
 #[test]
-fn unavailable_hex_sends_the_original_recording_as_wav() {
+fn voice_attachment_move_recovers_after_interruption_or_a_failed_draft_write() {
+    let runtime = farcaster_pairing::runtime().unwrap();
+    runtime.block_on(async {
+        for fail_draft_write in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let owner = DeviceKey::generate().public();
+            let machine = owner.to_string();
+            let peer = Peer::new(owner, "192.168.1.3:7434".parse().unwrap()).unwrap();
+            drafts::write(
+                &directory.path().join("compose-machines.json"),
+                &[ConfirmedPeer::from_peer(&peer)],
+            )
+            .unwrap();
+            let open = || MobileClient::open(directory.path().display().to_string()).unwrap();
+            let client = open();
+            let draft = Draft {
+                text: "Keep typing later".into(),
+                selection_start: 4,
+                selection_end: 7,
+            };
+            client.save_draft(machine.clone(), 9, draft.clone()).unwrap();
+            let jpeg = vec![0xff, 0xd8, 0xff, 0xd9];
+            let attach = || {
+                client
+                    .set_attachment(machine.clone(), 9, "photo.jpg".into(), jpeg.clone(), true)
+                    .unwrap()
+            };
+            attach();
+            let capture = client.begin_voice(machine.clone(), 9, false).await.unwrap();
+            fs::write(&capture.path, [1, 2]).unwrap();
+
+            let draft_path = directory
+                .path()
+                .join("composer-drafts")
+                .join(&machine)
+                .join("9.draft");
+            let saved = draft_path.with_extension("backup");
+            if fail_draft_write {
+                fs::rename(&draft_path, &saved).unwrap();
+                fs::create_dir(&draft_path).unwrap();
+            }
+            let move_path = client.voice_attachment_move_path(owner, 9);
+            let staged = client.stage_voice(machine.clone(), 9).await.unwrap();
+            let (path, pending) = client.pending_by_key(owner, 9, &staged.key).unwrap().unwrap();
+            assert!(staged.moved_attachment);
+            assert!(matches!(pending.composer_attachment, Some(Upload::Image(image)) if image.bytes() == Some(jpeg.clone())));
+            if !fail_draft_write {
+                assert!(!move_path.exists());
+                // Recreate the state after publishing the outbox entry and
+                // before the draft writer has removed its copy.
+                attach();
+                drafts::write(&move_path, path.file_name().unwrap().to_str().unwrap()).unwrap();
+            }
+            assert!(move_path.exists());
+            drop(client);
+            if fail_draft_write {
+                fs::remove_dir(&draft_path).unwrap();
+                fs::rename(saved, draft_path).unwrap();
+            }
+
+            let client = open();
+            assert!(client.attachment(machine.clone(), 9).unwrap().is_none());
+            assert!(client.draft(machine.clone(), 9).unwrap() == draft);
+            assert_eq!(client.waiting_messages().unwrap().pop().unwrap().key, staged.key);
+            assert!(Path::new(&capture.path).is_file());
+            assert!(!move_path.exists());
+        }
+    });
+}
+
+#[test]
+fn unavailable_hex_sends_wav_and_keeps_a_selected_image_in_the_same_message() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = farcaster_pairing::runtime().unwrap();
     runtime.block_on(async {
@@ -1465,6 +1537,8 @@ fn unavailable_hex_sends_the_original_recording_as_wav() {
         let phone_id = phone.public();
         let (ready, address) = tokio::sync::oneshot::channel();
         let (delivered, receipt) = async_channel::bounded(1);
+        let updated = Arc::new(AtomicBool::new(false));
+        let desktop_updated = updated.clone();
         let server = tokio::spawn(sessions::serve(
             host,
             SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
@@ -1474,6 +1548,7 @@ fn unavailable_hex_sends_the_original_recording_as_wav() {
             move |peer| peer == phone_id,
             move |_, request| {
                 let delivered = delivered.clone();
+                let updated = desktop_updated.clone();
                 async move {
                     match request {
                         HostRequest::Dictate { pcm } if pcm.is_empty() => {
@@ -1489,7 +1564,33 @@ fn unavailable_hex_sends_the_original_recording_as_wav() {
                             assert!(text.is_empty());
                             assert_eq!(file.name(), "Voice message.wav");
                             delivered
-                                .send((file.bytes().unwrap(), sessions::submission_key(id)))
+                                .send((file.bytes().unwrap(), sessions::submission_key(id), None))
+                                .await
+                                .unwrap();
+                            sessions::Response::Submitted
+                        }
+                        HostRequest::CheckAttachments if updated.load(Ordering::Acquire) => {
+                            sessions::Response::AttachmentsSupported
+                        }
+                        HostRequest::CheckAttachments => {
+                            sessions::Response::Rejected("Invalid request.".into())
+                        }
+                        HostRequest::AttachmentsPrompt {
+                            session: 9,
+                            text,
+                            attachments: [Upload::File(wav), Upload::Image(image)],
+                            id,
+                            ..
+                        } => {
+                            assert!(updated.load(Ordering::Acquire));
+                            assert!(text.is_empty());
+                            assert_eq!(wav.name(), "Voice message.wav");
+                            delivered
+                                .send((
+                                    wav.bytes().unwrap(),
+                                    sessions::submission_key(id),
+                                    image.bytes(),
+                                ))
                                 .await
                                 .unwrap();
                             sessions::Response::Submitted
@@ -1523,9 +1624,59 @@ fn unavailable_hex_sends_the_original_recording_as_wav() {
         ));
         assert_eq!(
             receipt.try_recv().unwrap(),
-            (sessions::pcm_wav(&[0; 3200]), key)
+            (sessions::pcm_wav(&[0; 3200]), key, None)
         );
         assert!(!Path::new(&capture.path).is_file());
+
+        let jpeg = vec![0xff, 0xd8, 0xff, 0xd9];
+        let typed = Draft {
+            text: "Keep typing later".into(),
+            selection_start: 4,
+            selection_end: 7,
+        };
+        client
+            .save_draft(machine.clone(), 9, typed.clone())
+            .unwrap();
+        client
+            .set_attachment(machine.clone(), 9, "photo.jpg".into(), jpeg.clone(), true)
+            .unwrap();
+        let capture = client.begin_voice(machine.clone(), 9, false).await.unwrap();
+        fs::write(&capture.path, vec![1; 3200]).unwrap();
+        let staged = client.stage_voice(machine.clone(), 9).await.unwrap();
+        assert!(staged.moved_attachment);
+        let key = staged.key;
+        let message = client.waiting_messages().unwrap().pop().unwrap();
+        assert_eq!(message.key, key);
+        assert!(client.attachment(machine.clone(), 9).unwrap().is_none());
+        assert!(client.draft(machine.clone(), 9).unwrap() == typed);
+        assert!(matches!(
+            client.resume_waiting_message(message).await.unwrap(),
+            Some(SendResult::Unconfirmed { reason }) if reason.contains("Update Farcaster")
+        ));
+        assert!(receipt.try_recv().is_err());
+        assert!(Path::new(&capture.path).is_file());
+        drop(client);
+
+        updated.store(true, Ordering::Release);
+        let client = open();
+        client.clients.lock().await.insert(owner, link);
+        assert!(client.attachment(machine.clone(), 9).unwrap().is_none());
+        assert!(client.draft(machine.clone(), 9).unwrap() == typed);
+        client
+            .request_retry(machine.clone(), 9, key.clone())
+            .await
+            .unwrap();
+        let message = client.waiting_messages().unwrap().pop().unwrap();
+        assert!(matches!(
+            client.resume_waiting_message(message).await.unwrap(),
+            Some(SendResult::Submitted { .. })
+        ));
+        assert_eq!(
+            receipt.try_recv().unwrap(),
+            (sessions::pcm_wav(&[1; 3200]), key, Some(jpeg))
+        );
+        assert!(!Path::new(&capture.path).is_file());
+
         let project = vec![3; 16];
         let capture = client
             .begin_project_voice(machine.clone(), project.clone())
@@ -1607,9 +1758,17 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
                                 text: "Test transcript".into(),
                             }
                         }
-                        HostRequest::StartChat { from: -9, id, text } => {
+                        HostRequest::ImagePrompt {
+                            session: -9,
+                            new_chat: true,
+                            id,
+                            text,
+                            image,
+                            ..
+                        } => {
                             assert_eq!(Some(id), *requests.lock().unwrap());
                             assert_eq!(text, "Test transcript");
+                            assert_eq!(image.bytes().unwrap(), [0xff, 0xd8, 0xff, 0xd9]);
                             sessions::Response::Rejected(sessions::DESKTOP_REQUEST_TIMEOUT.into())
                         }
                         HostRequest::SessionInfo { session: -9 } => sessions::Response::Rejected(
@@ -1688,6 +1847,15 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
                 routes: vec![],
             })
             .await;
+        client
+            .set_attachment(
+                machine.clone(),
+                -9,
+                "photo.jpg".into(),
+                vec![0xff, 0xd8, 0xff, 0xd9],
+                true,
+            )
+            .unwrap();
         client.stage_voice(machine.clone(), -9).await.unwrap();
         let preview = client
             .pending_messages(machine.clone(), -9)
@@ -2055,11 +2223,22 @@ async fn broken_outbox_file_can_be_dismissed_without_blocking_healthy_messages()
         .unwrap();
     let path = client.pending_paths(owner, 9).unwrap().pop().unwrap();
     fs::write(&path, b"{").unwrap();
+    let jpeg = vec![0xff, 0xd8, 0xff, 0xd9];
+    client
+        .set_attachment(machine.clone(), 9, "photo.jpg".into(), jpeg.clone(), true)
+        .unwrap();
+    let move_path = client.voice_attachment_move_path(owner, 9);
+    drafts::write(&move_path, path.file_name().unwrap().to_str().unwrap()).unwrap();
     let failed = client.pending_messages(machine.clone(), 9).unwrap();
     assert_eq!(failed.len(), 1);
     assert!(failed[0].failed && !failed[0].can_retry);
     assert_eq!(client.waiting_messages().unwrap()[0].key, healthy);
     assert!(client.draft(machine.clone(), 9).is_ok());
+    assert_eq!(
+        client.attachment_image(machine.clone(), 9).unwrap(),
+        Some(jpeg)
+    );
+    assert!(!move_path.exists());
     client
         .discard_pending(machine.clone(), 9, failed[0].key.clone())
         .await

@@ -46,6 +46,12 @@ pub struct VoiceCapture {
     pub path: String,
 }
 
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct StagedVoice {
+    pub key: String,
+    pub moved_attachment: bool,
+}
+
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
 pub enum VoicePart {
     Recording,
@@ -203,7 +209,11 @@ impl MobileClient {
             .await
     }
 
-    pub async fn stage_voice(&self, machine: String, session: i64) -> Result<(), MobileError> {
+    pub async fn stage_voice(
+        &self,
+        machine: String,
+        session: i64,
+    ) -> Result<StagedVoice, MobileError> {
         let owner = self.machine_id(&machine)?;
         let queue = self.send_queue(owner, session)?;
         let _state = queue.state.lock().await;
@@ -236,6 +246,7 @@ impl MobileClient {
             text: String::new(),
             steer,
             attachment: None,
+            composer_attachment: None,
             voice: true,
             voice_source: Some(source),
             detached_draft: false,
@@ -247,13 +258,84 @@ impl MobileClient {
         if let Some(transcript) = transcript {
             set_transcript(&mut pending, transcript)?;
         }
-        fs::create_dir_all(pending_path.parent().ok_or_else(state_error)?)?;
-        drafts::write(&pending_path, &pending)?;
-        Ok(())
+        self.with_draft(&machine, target, |drafts| {
+            // A legacy recording may already have reached the desktop under this ID.
+            // Retrying it must keep the original message payload.
+            let attachment = if waiting_for_connection {
+                drafts.current_upload()
+            } else {
+                None
+            };
+            pending.composer_attachment = attachment.clone();
+            fs::create_dir_all(pending_path.parent().ok_or_else(state_error)?)?;
+            let move_path = self.voice_attachment_move_path(owner, target);
+            if attachment.is_some() {
+                let file = pending_path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(state_error)?;
+                // Record the handoff before publishing the entry. Recovery can
+                // check the entry to see whether it owns the selected upload.
+                drafts::write(&move_path, file)?;
+            }
+            drafts::write(&pending_path, &pending)?;
+            if let Some(attachment) = &attachment
+                && let Err(error) =
+                    finish_voice_attachment_move(drafts, &move_path, Some(attachment))
+            {
+                log::warn!("Could not finish moving the voice attachment: {error}");
+            }
+            Ok(StagedVoice {
+                key,
+                moved_attachment: pending.composer_attachment.is_some(),
+            })
+        })
     }
 }
 
 impl MobileClient {
+    pub(super) fn voice_attachment_move_path(&self, owner: DeviceId, session: i64) -> PathBuf {
+        self.pending_folder(owner, session).join("voice-attachment")
+    }
+
+    pub(super) fn recover_voice_attachment_move(
+        &self,
+        owner: DeviceId,
+        session: i64,
+        drafts: &mut Drafts,
+    ) -> Result<(), MobileError> {
+        let move_path = self.voice_attachment_move_path(owner, session);
+        let Some(file) = read_json::<String>(&move_path)? else {
+            return Ok(());
+        };
+        let pending = self
+            .pending_paths(owner, session)?
+            .into_iter()
+            .find(|path| path.file_name().and_then(|name| name.to_str()) == Some(file.as_str()))
+            .map_or(Ok(None), |path| read_pending(&path));
+        let pending = match pending {
+            Ok(pending) => pending,
+            // Preserve any draft copy when the outbox cannot prove it owns
+            // the upload. The unreadable entry remains available to dismiss.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                ) =>
+            {
+                None
+            }
+            Err(error) => return Err(error.into()),
+        };
+        finish_voice_attachment_move(
+            drafts,
+            &move_path,
+            pending
+                .as_ref()
+                .and_then(|pending| pending.composer_attachment.as_ref()),
+        )
+    }
+
     async fn transcribe_project(
         &self,
         machine: String,
@@ -762,6 +844,20 @@ fn check_wave_size(length: u64) -> Result<(), MobileError> {
         ));
     }
     Ok(())
+}
+
+fn finish_voice_attachment_move(
+    drafts: &mut Drafts,
+    move_path: &Path,
+    attachment: Option<&Upload>,
+) -> Result<(), MobileError> {
+    if let Some(attachment) = attachment {
+        if drafts.current_upload().as_ref() == Some(attachment) {
+            drafts.set_upload(None);
+        }
+        futures_lite::future::block_on(drafts.flush()).map_err(MobileError::message)?;
+    }
+    Ok(fs::remove_file(move_path)?)
 }
 
 fn recording_wav(source: &mut fs::File, length: u64) -> Result<Vec<u8>, MobileError> {
