@@ -717,7 +717,10 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
                 client.pending_messages(machine.clone(), 9).unwrap()[0].text,
                 "First prompt"
             );
-            assert!(client.discard_pending(machine.clone(), 9, key.clone()).await.is_err());
+            assert!(matches!(
+                client.discard_pending(machine.clone(), 9, key.clone()).await,
+                Err(MobileError::MessageSending)
+            ));
             let next = tokio::time::timeout(
                 Duration::from_secs(1), client.stage_message(machine.clone(), 9, draft("Another prompt"), false),
             ).await.expect("enqueue cannot wait for the remote receipt").unwrap();
@@ -1198,10 +1201,7 @@ fn dismiss_pending_voice_interrupts_a_stalled_connection_and_releases_the_mic() 
     runtime.block_on(async {
         let capture = client.begin_voice(machine.clone(), 9, false).await.unwrap();
         fs::write(&capture.path, vec![0; 3200]).unwrap();
-        client
-            .stage_voice(machine.clone(), 9, Some("Local words".into()))
-            .await
-            .unwrap();
+        client.stage_voice(machine.clone(), 9).await.unwrap();
         let message = client.waiting_messages().unwrap().pop().unwrap();
         let key = message.key.clone();
 
@@ -1251,10 +1251,7 @@ fn dismiss_pending_voice_interrupts_a_stalled_connection_and_releases_the_mic() 
             .unwrap();
         let next = client.begin_voice(machine.clone(), 9, false).await.unwrap();
         fs::write(&next.path, vec![0; 3200]).unwrap();
-        client
-            .stage_voice(machine.clone(), 9, Some("New recording".into()))
-            .await
-            .unwrap();
+        client.stage_voice(machine.clone(), 9).await.unwrap();
         client
             .discard_pending(machine.clone(), 9, key)
             .await
@@ -1262,7 +1259,7 @@ fn dismiss_pending_voice_interrupts_a_stalled_connection_and_releases_the_mic() 
         let pending = client.pending_messages(machine, 9).unwrap();
         assert_eq!(pending.len(), 2);
         assert_eq!(pending[0].key, text);
-        assert_eq!(pending[1].text, "New recording");
+        assert_eq!(pending[1].text, "Voice message");
         let later = client.waiting_messages().unwrap().pop().unwrap();
         assert_eq!(later.key, pending[1].key);
         assert!(matches!(
@@ -1302,7 +1299,7 @@ fn queued_voice_keeps_its_audio_while_another_recording_is_made() {
         )
         .unwrap();
         fs::write(old.join("capture.pcm"), [1, 2]).unwrap();
-        client.stage_voice(machine.clone(), 9, None).await.unwrap();
+        client.stage_voice(machine.clone(), 9).await.unwrap();
         assert!(!client.has_unqueued_voice(machine.clone(), 9).await.unwrap());
 
         let second = client.begin_voice(machine.clone(), 9, false).await.unwrap();
@@ -1314,16 +1311,13 @@ fn queued_voice_keeps_its_audio_while_another_recording_is_made() {
 
         let client = open();
         assert!(client.has_unqueued_voice(machine.clone(), 9).await.unwrap());
-        client
-            .stage_voice(machine.clone(), 9, Some("Second recording".into()))
-            .await
-            .unwrap();
+        client.stage_voice(machine.clone(), 9).await.unwrap();
         assert!(!client.has_unqueued_voice(machine.clone(), 9).await.unwrap());
         let pending = client.pending_messages(machine.clone(), 9).unwrap();
         assert_eq!(pending.len(), 2);
         assert_eq!(pending[0].key, sessions::submission_key(id));
         assert_eq!(pending[0].text, "Voice message");
-        assert_eq!(pending[1].text, "Second recording");
+        assert_eq!(pending[1].text, "Voice message");
 
         let third = client.begin_voice(machine.clone(), 9, false).await.unwrap();
         fs::write(&third.path, [5, 6]).unwrap();
@@ -1406,10 +1400,7 @@ fn dismiss_pending_voice_interrupts_hex_preparation_without_submitting() {
         client.clients.lock().await.insert(owner, link);
         let capture = client.begin_voice(machine.clone(), 9, false).await.unwrap();
         fs::write(&capture.path, vec![0; 3200]).unwrap();
-        client
-            .stage_voice(machine.clone(), 9, Some("Local words".into()))
-            .await
-            .unwrap();
+        client.stage_voice(machine.clone(), 9).await.unwrap();
         let message = client.waiting_messages().unwrap().pop().unwrap();
         let key = message.key.clone();
         let worker = client.clone();
@@ -1461,7 +1452,7 @@ fn dismiss_pending_voice_interrupts_hex_preparation_without_submitting() {
 }
 
 #[test]
-fn failed_hex_delivery_can_send_the_saved_phone_transcript() {
+fn unavailable_hex_sends_the_original_recording_as_wav() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = farcaster_pairing::runtime().unwrap();
     runtime.block_on(async {
@@ -1484,20 +1475,19 @@ fn failed_hex_delivery_can_send_the_saved_phone_transcript() {
                 async move {
                     match request {
                         HostRequest::Dictate { pcm } if pcm.is_empty() => {
-                            sessions::Response::DictationReady
+                            sessions::Response::Rejected("Hex unavailable".into())
                         }
-                        HostRequest::SaveVoicePart { .. } => sessions::Response::VoicePartSaved,
-                        HostRequest::TranscribeVoicePart { .. } => {
-                            sessions::Response::Rejected("Hex failed".into())
-                        }
-                        HostRequest::Prompt {
+                        HostRequest::FilePrompt {
                             session: 9,
                             text,
+                            file,
                             id,
                             ..
                         } => {
+                            assert!(text.is_empty());
+                            assert_eq!(file.name(), "Voice message.wav");
                             delivered
-                                .send((text, sessions::submission_key(id)))
+                                .send((file.bytes().unwrap(), sessions::submission_key(id)))
                                 .await
                                 .unwrap();
                             sessions::Response::Submitted
@@ -1519,47 +1509,59 @@ fn failed_hex_delivery_can_send_the_saved_phone_transcript() {
         client.clients.lock().await.insert(owner, link.clone());
         let capture = client.begin_voice(machine.clone(), 9, false).await.unwrap();
         fs::write(&capture.path, vec![0; 3200]).unwrap();
-        client
-            .stage_voice(machine.clone(), 9, Some("Phone transcript".into()))
-            .await
-            .unwrap();
+        client.stage_voice(machine.clone(), 9).await.unwrap();
 
         let message = client.waiting_messages().unwrap().pop().unwrap();
         let key = message.key.clone();
-        assert!(
-            client
-                .use_pending_voice_preview(machine.clone(), 9, key.clone())
-                .await
-                .is_err()
-        );
-        assert!(
-            matches!(client.resume_waiting_message(message).await.unwrap(),
-            Some(SendResult::Unconfirmed { reason }) if reason.contains("Hex failed"))
-        );
-        let pending = client
-            .pending_messages(machine.clone(), 9)
-            .unwrap()
-            .pop()
-            .unwrap();
-        assert!(pending.failed && pending.provisional);
-        assert!(receipt.is_empty());
-        client
-            .use_pending_voice_preview(machine.clone(), 9, key.clone())
-            .await
-            .unwrap();
         assert!(Path::new(&capture.path).is_file());
-        drop(client);
 
-        let client = open();
-        client.clients.lock().await.insert(owner, link);
-        let message = client.waiting_messages().unwrap().pop().unwrap();
         assert!(matches!(
             client.resume_waiting_message(message).await.unwrap(),
             Some(SendResult::Submitted { .. })
         ));
         assert_eq!(
             receipt.try_recv().unwrap(),
-            ("Phone transcript".into(), key)
+            (sessions::pcm_wav(&[0; 3200]), key)
+        );
+        assert!(!Path::new(&capture.path).is_file());
+        let project = vec![3; 16];
+        let capture = client
+            .begin_project_voice(machine.clone(), project.clone())
+            .await
+            .unwrap();
+        fs::write(&capture.path, [1, 2]).unwrap();
+        let draft = Draft {
+            text: "Describe this".into(),
+            selection_start: 0,
+            selection_end: 0,
+        };
+        client
+            .save_project_draft(machine.clone(), project.clone(), draft.clone())
+            .unwrap();
+        assert!(
+            client
+                .dictate_project(
+                    machine.clone(),
+                    machine.clone(),
+                    project.clone(),
+                    draft.clone()
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            client
+                .project_draft(machine.clone(), project.clone())
+                .unwrap()
+                == draft
+        );
+        assert_eq!(
+            client
+                .project_attachment(machine, project)
+                .unwrap()
+                .as_deref(),
+            Some("Voice message.wav")
         );
         assert!(!Path::new(&capture.path).is_file());
         server.abort();
@@ -1684,17 +1686,14 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
                 routes: vec![],
             })
             .await;
-        client
-            .stage_voice(machine.clone(), -9, Some("Android preview".into()))
-            .await
-            .unwrap();
+        client.stage_voice(machine.clone(), -9).await.unwrap();
         let preview = client
             .pending_messages(machine.clone(), -9)
             .unwrap()
             .pop()
             .unwrap();
-        assert!(preview.provisional);
-        assert_eq!(preview.text, "Android preview");
+
+        assert_eq!(preview.text, "Voice message");
         let pending = client.waiting_messages().unwrap().pop().unwrap();
         let submission = pending.key.clone();
         assert!(matches!(
@@ -1709,8 +1708,8 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
             .unwrap()
             .pop()
             .unwrap();
-        assert!(saved.provisional);
-        assert_eq!(saved.text, "Android preview");
+
+        assert_eq!(saved.text, "Voice message");
         let pending = client.waiting_messages().unwrap().pop().unwrap();
         assert_eq!(pending.key, submission);
         let link = Arc::new(Client::connect_direct(phone, &peer).await.unwrap());
@@ -1723,7 +1722,7 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
         let reopened = MobileClient::open(directory.path().display().to_string()).unwrap();
         let pending = reopened.pending_messages(machine.clone(), -9).unwrap();
         assert_eq!(pending.len(), 1);
-        assert!(!pending[0].provisional);
+
         assert_eq!(pending[0].text, "Test transcript");
         assert!(!pending[0].waiting_for_connection);
         assert_eq!(
@@ -1775,7 +1774,7 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
 }
 
 #[test]
-fn project_voice_preserves_offline_preview_and_does_not_replace_edits() {
+fn project_voice_recovers_legacy_preview_without_replacing_edits() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = farcaster_pairing::runtime().unwrap();
     runtime.block_on(async {
@@ -1828,49 +1827,20 @@ fn project_voice_preserves_offline_preview_and_does_not_replace_edits() {
             selection_start: 7,
             selection_end: 4,
         };
-        let preview = client
-            .dictate_project(
-                machine.clone(),
-                machine.clone(),
-                project.clone(),
-                draft,
-                Some("Android".into()),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(preview.text, "🎙️ Android text");
-        assert_eq!(preview.selection_start, 11);
-        assert!(!Path::new(&capture.path).is_file());
-        assert!(
-            !client
-                .project_voice_saved(machine.clone(), project.clone())
-                .await
-                .unwrap()
-        );
-        let next = client
-            .begin_project_voice(machine.clone(), project.clone())
-            .await
-            .unwrap();
-        fs::write(&next.path, [1, 2]).unwrap();
+        let preview = Draft {
+            text: "🎙️ Android text".into(),
+            selection_start: 11,
+            selection_end: 11,
+        };
         client
-            .discard_project_voice(machine.clone(), project.clone())
-            .await
+            .save_project_draft(machine.clone(), project.clone(), preview.clone())
             .unwrap();
-        assert!(!Path::new(&next.path).is_file());
-        // The previous APK kept applied previews in the active directory.
-        let archive = Path::new(&capture.path)
-            .parent()
-            .unwrap()
-            .with_file_name("recording-previews");
-        let old_location = Path::new(&capture.path).parent().unwrap();
-        let saved_audio = fs::read_dir(archive)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        fs::rename(saved_audio, old_location).unwrap();
+        let metadata = Path::new(&capture.path).with_file_name("recording.json");
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&metadata).unwrap()).unwrap();
+        saved["local_transcript"] = "Android".into();
+        saved["preview_base"] = serde_json::to_value(draft).unwrap();
+        drafts::write(&metadata, &saved).unwrap();
         drop(client);
 
         let client = MobileClient::open(directory.path().display().to_string()).unwrap();
@@ -1890,25 +1860,13 @@ fn project_voice_preserves_offline_preview_and_does_not_replace_edits() {
         edited.text.push('!');
         assert!(
             client
-                .dictate_project(
-                    machine.clone(),
-                    machine.clone(),
-                    project.clone(),
-                    edited,
-                    None
-                )
+                .dictate_project(machine.clone(), machine.clone(), project.clone(), edited)
                 .await
                 .unwrap()
                 .is_none()
         );
         let corrected = client
-            .dictate_project(
-                machine.clone(),
-                machine.clone(),
-                project.clone(),
-                saved,
-                None,
-            )
+            .dictate_project(machine.clone(), machine.clone(), project.clone(), saved)
             .await
             .unwrap()
             .unwrap();
@@ -2155,7 +2113,6 @@ fn suspended_dictation_does_not_block_unrelated_project_drafts() {
             machine.clone(),
             first.draft_buffer,
             draft,
-            None,
         ));
         poll_fn(|cx| {
             assert!(dictation.as_mut().poll(cx).is_pending());

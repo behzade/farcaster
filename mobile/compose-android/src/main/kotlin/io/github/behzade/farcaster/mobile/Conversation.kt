@@ -208,7 +208,7 @@ internal fun ColumnScope.Conversation(
     val unresolved = pending.filterNot { it.key in visibleSubmissions }
     val echoed = buildMap {
         unresolved.mapNotNull { message ->
-            if (message.provisional || message.attachment != null) return@mapNotNull null
+            if (message.voice || message.attachment != null) return@mapNotNull null
             legacyEchoIndex(transcript.rows, editor.unconfirmedEchoes[message.key], message.text)
                 ?.let { it to message }
         }.groupBy({ it.first }, { it.second }).forEach { (index, matches) ->
@@ -387,10 +387,6 @@ internal fun ColumnScope.Conversation(
             text = details.failureReason?.let { reason -> { Text(reason) } },
             confirmButton = { TextButton(onClick = { deliveryDetails = null }) { Text("Done") } },
             dismissButton = {
-                if (details.failed && details.provisional) TextButton(onClick = {
-                    deliveryDetails = null
-                    model.retryMessage(key, details, usePhoneTranscript = true)
-                }) { Text("Use phone transcript") }
                 if (details.failed && editProjectSetup != null) TextButton(onClick = {
                     deliveryDetails = null
                     editProjectSetup()

@@ -187,9 +187,8 @@ impl MobileClient {
         draft_machine: String,
         project: Vec<u8>,
         draft: Draft,
-        preview: Option<String>,
     ) -> Result<Option<Draft>, MobileError> {
-        self.transcribe_project(machine, draft_machine, project, draft, preview, false)
+        self.transcribe_project(machine, draft_machine, project, draft, false)
             .await
     }
 
@@ -200,16 +199,11 @@ impl MobileClient {
         project: Vec<u8>,
         draft: Draft,
     ) -> Result<Option<Draft>, MobileError> {
-        self.transcribe_project(machine, draft_machine, project, draft, None, true)
+        self.transcribe_project(machine, draft_machine, project, draft, true)
             .await
     }
 
-    pub async fn stage_voice(
-        &self,
-        machine: String,
-        session: i64,
-        preview: Option<String>,
-    ) -> Result<(), MobileError> {
+    pub async fn stage_voice(&self, machine: String, session: i64) -> Result<(), MobileError> {
         let owner = self.machine_id(&machine)?;
         let queue = self.send_queue(owner, session)?;
         let _state = queue.state.lock().await;
@@ -224,13 +218,7 @@ impl MobileClient {
             return Err(MobileError::message("No voice recording is saved."));
         };
         let (id, steer, transcript, waiting_for_connection) = match voice {
-            UnqueuedVoice::Pcm(path, mut saved) => {
-                if let Some(preview) = preview.filter(|text| !text.trim().is_empty()) {
-                    saved.local_transcript = Some(preview);
-                    drafts::write(&path.join("recording.json"), &saved)?;
-                }
-                (saved.id, saved.steer, saved.transcript, true)
-            }
+            UnqueuedVoice::Pcm(_, saved) => (saved.id, saved.steer, saved.transcript, true),
             UnqueuedVoice::Legacy(recording) => (
                 recording.id,
                 matches!(recording.mode, Delivery::Steer),
@@ -263,41 +251,6 @@ impl MobileClient {
         drafts::write(&pending_path, &pending)?;
         Ok(())
     }
-
-    pub async fn use_pending_voice_preview(
-        &self,
-        machine: String,
-        session: i64,
-        key: String,
-    ) -> Result<(), MobileError> {
-        let owner = self.machine_id(&machine)?;
-        let queue = self.send_queue(owner, session)?;
-        let state = queue.state.lock().await;
-        if let Some(promoted) = self.promoted_session(owner, session)? {
-            drop(state);
-            return Box::pin(self.use_pending_voice_preview(machine, promoted, key)).await;
-        }
-        let Some((path, mut pending)) = self.pending_by_key(owner, session, &key)? else {
-            return Err(MobileError::message("This message is no longer pending."));
-        };
-        if !pending.failed
-            || pending.queued()
-            || state.upgrade().is_some_and(|active| active.key == key)
-        {
-            return Err(MobileError::message(
-                "This message cannot be changed while delivery is pending.",
-            ));
-        }
-        let transcript = self
-            .voice_preview(owner, session, &pending)?
-            .ok_or_else(|| MobileError::message("No phone transcript is saved."))?;
-        set_transcript(&mut pending, transcript)?;
-        pending.waiting_for_connection = true;
-        pending.failed = false;
-        pending.failure_reason = None;
-        drafts::write(&path, &pending)?;
-        Ok(())
-    }
 }
 
 impl MobileClient {
@@ -307,7 +260,6 @@ impl MobileClient {
         draft_machine: String,
         buffer: Vec<u8>,
         draft: Draft,
-        preview: Option<String>,
         correction_only: bool,
     ) -> Result<Option<Draft>, MobileError> {
         let project = features::project_id(buffer.clone())?;
@@ -317,13 +269,8 @@ impl MobileClient {
             let _guard = self.launch.lock().await;
             let source = if correction_only {
                 find_project_preview(&previews, &draft)?.map(ProjectVoice::Pcm)
-            } else if let Some(mut recording) =
-                read_json::<SavedVoice>(&active.join("recording.json"))?
+            } else if let Some(recording) = read_json::<SavedVoice>(&active.join("recording.json"))?
             {
-                if let Some(preview) = preview.filter(|text| !text.trim().is_empty()) {
-                    recording.local_transcript = Some(preview);
-                    drafts::write(&active.join("recording.json"), &recording)?;
-                }
                 Some(ProjectVoice::Pcm((active.clone(), recording)))
             } else if let Some(source) = self.legacy_project_audio(&draft_machine, project)? {
                 Some(ProjectVoice::Legacy(source))
@@ -338,7 +285,7 @@ impl MobileClient {
         let Some(source) = source else {
             return Ok(None);
         };
-        let (path, id, local_preview, base, remote) = match source {
+        let (path, id, base, transcript) = match source {
             ProjectVoice::Pcm((path, recording)) => {
                 let base = recording
                     .preview_base
@@ -350,17 +297,41 @@ impl MobileClient {
                 }
                 let mut pcm = fs::File::open(path.join("capture.pcm"))?;
                 let length = pcm.metadata()?.len() & !1;
-                let remote = async {
-                    let client = self.connected(&machine).await?;
-                    if local.is_some() && !self.hex_ready(&client).await? {
+                let client = self.connected(&machine).await?;
+                if !self.hex_ready(&client).await? {
+                    if recording.preview_base.is_some() {
                         return Ok(None);
                     }
-                    self.transcribe_pcm(client, recording.id, &mut pcm, length)
-                        .await
-                        .map(Some)
+                    let wav = recording_wav(&mut pcm, length)?;
+                    let _guard = self.launch.lock().await;
+                    if !read_json::<SavedVoice>(&path.join("recording.json"))?
+                        .is_some_and(|saved| saved.id == recording.id)
+                        || self.project_draft(draft_machine.clone(), buffer.clone())? != original
+                    {
+                        return Ok(None);
+                    }
+                    if self
+                        .project_attachment(draft_machine.clone(), buffer.clone())?
+                        .is_some()
+                    {
+                        return Err(MobileError::message(
+                            "Remove the current attachment before attaching the saved recording.",
+                        ));
+                    }
+                    self.set_project_attachment(
+                        draft_machine,
+                        buffer,
+                        "Voice message.wav".into(),
+                        wav,
+                        false,
+                    )?;
+                    clear(&path)?;
+                    return Ok(None);
                 }
-                .await;
-                (path, recording.id, recording.local_transcript, base, remote)
+                let transcript = self
+                    .transcribe_pcm(client, recording.id, &mut pcm, length)
+                    .await?;
+                (path, recording.id, base, transcript)
             }
             ProjectVoice::Legacy((id, path)) => {
                 let client = self.connected(&machine).await?;
@@ -381,42 +352,16 @@ impl MobileClient {
                 return Ok(Some(next));
             }
         };
-        let transcript = match remote {
-            Ok(Some(text)) => Some(text),
-            Ok(None) | Err(MobileError::DesktopUnavailable) if local_preview.is_some() => None,
-            Ok(None) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if correction_only && transcript.is_none() {
-            return Ok(None);
-        }
         let _guard = self.launch.lock().await;
-        let metadata = path.join("recording.json");
-        let Some(mut recording) =
-            read_json::<SavedVoice>(&metadata)?.filter(|recording| recording.id == id)
-        else {
-            return Ok(None);
-        };
-        if self.project_draft(draft_machine.clone(), buffer.clone())? != original {
+        if !read_json::<SavedVoice>(&path.join("recording.json"))?
+            .is_some_and(|recording| recording.id == id)
+            || self.project_draft(draft_machine.clone(), buffer.clone())? != original
+        {
             return Ok(None);
         }
-        let text = transcript
-            .as_deref()
-            .or(local_preview.as_deref())
-            .ok_or(MobileError::DesktopUnavailable)?;
-        let next = insert_dictation(base.clone(), text);
-        if transcript.is_some() {
-            self.save_project_draft(draft_machine, buffer, next.clone())?;
-            clear(&path)?;
-        } else if path == active {
-            // An Android preview has already been inserted into the draft. Keep its audio for Hex
-            // under the capture ID, so the active recording slot is ready for the next dictation.
-            recording.preview_base = Some(base);
-            drafts::write(&metadata, &recording)?;
-            self.save_project_draft(draft_machine, buffer, next.clone())?;
-            fs::create_dir_all(&previews)?;
-            fs::rename(&active, previews.join(sessions::submission_key(id)))?;
-        }
+        let next = insert_dictation(base, &transcript);
+        self.save_project_draft(draft_machine, buffer, next.clone())?;
+        clear(&path)?;
         Ok((next != draft).then_some(next))
     }
 
@@ -438,19 +383,6 @@ impl MobileClient {
             },
         )
         .await
-    }
-
-    pub(super) fn voice_preview(
-        &self,
-        owner: DeviceId,
-        session: i64,
-        pending: &PendingSend,
-    ) -> Result<Option<String>, MobileError> {
-        if !pending.voice || !pending.text.is_empty() || pending.attachment.is_some() {
-            return Ok(None);
-        }
-        let folder = self.voice_session_directory(owner, pending.voice_source.unwrap_or(session));
-        Ok(saved_capture(&folder, pending.id)?.and_then(|(_, capture)| capture.local_transcript))
     }
 
     async fn upload_captured_voice(
@@ -515,7 +447,8 @@ impl MobileClient {
         let session = pending.voice_source.unwrap_or(session);
         let owner = self.machine_id(machine)?;
         let folder = self.voice_session_directory(owner, session);
-        let transcript = if let Some((path, capture)) = saved_capture(&folder, pending.id)? {
+        let hex_ready = self.hex_ready(&client).await?;
+        let transcript = if let Some((path, _)) = saved_capture(&folder, pending.id)? {
             // Hold the original file open across remote awaits. Dismiss can unlink
             // it immediately, and a new recording can safely reuse the path.
             let mut pcm = fs::File::open(path.join("capture.pcm"))?;
@@ -524,12 +457,10 @@ impl MobileClient {
             {
                 return Err(MobileError::message("No voice recording is saved."));
             }
-            if let Some(local) = capture.local_transcript
-                && !self.hex_ready(&client).await?
-            {
-                return set_transcript(pending, local);
-            }
             let length = pcm.metadata()?.len() & !1;
+            if !hex_ready {
+                return attach_voice(pending, &recording_wav(&mut pcm, length)?);
+            }
             self.transcribe_pcm(client, pending.id, &mut pcm, length)
                 .await?
         } else {
@@ -546,6 +477,21 @@ impl MobileClient {
             } else {
                 capture.audio_bytes
             };
+            if !hex_ready {
+                let length = if length == 0 && path.is_file() {
+                    fs::metadata(&path)?
+                        .len()
+                        .saturating_sub(sessions::PCM_WAV_HEADER_BYTES as u64)
+                } else {
+                    length
+                };
+                check_wave_size(length)?;
+                let mut pcm = Vec::with_capacity(length as usize);
+                for index in 0..length.div_ceil(sessions::VOICE_PART_BYTES as u64) {
+                    pcm.extend(crate::recordings::read_part(&path, index)?);
+                }
+                return attach_voice(pending, &sessions::pcm_wav(&pcm));
+            }
             self.transcribe(client, pending.id, &path, length).await?
         };
         set_transcript(pending, transcript)
@@ -802,6 +748,34 @@ fn insert_dictation(draft: Draft, text: &str) -> Draft {
     let cursor = composer.selection.start + text.len();
     composer.text.replace_range(composer.selection, text);
     ComposerSnapshot::new(composer.text, cursor, cursor..cursor).into()
+}
+
+fn check_wave_size(length: u64) -> Result<(), MobileError> {
+    if length > (sessions::MAX_FILE_BYTES - sessions::PCM_WAV_HEADER_BYTES) as u64 {
+        return Err(MobileError::message(
+            "The recording exceeds the 4 MB attachment limit. It is still saved for retry when Hex is available.",
+        ));
+    }
+    if length == 0 || !length.is_multiple_of(2) {
+        return Err(MobileError::message(
+            "The saved voice recording is incomplete.",
+        ));
+    }
+    Ok(())
+}
+
+fn recording_wav(source: &mut fs::File, length: u64) -> Result<Vec<u8>, MobileError> {
+    check_wave_size(length)?;
+    let mut pcm = vec![0; length as usize];
+    source.read_exact(&mut pcm)?;
+    Ok(sessions::pcm_wav(&pcm))
+}
+
+fn attach_voice(pending: &mut PendingSend, wav: &[u8]) -> Result<(), MobileError> {
+    let file = sessions::FileUpload::new("Voice message.wav", wav)
+        .ok_or_else(|| MobileError::message("The recording exceeds the 4 MB attachment limit."))?;
+    pending.attachment = Some(Upload::File(file));
+    Ok(())
 }
 
 fn set_transcript(pending: &mut PendingSend, transcript: String) -> Result<(), MobileError> {

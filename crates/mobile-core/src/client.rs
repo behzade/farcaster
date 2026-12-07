@@ -437,7 +437,6 @@ pub struct PendingMessage {
     pub attachment: Option<String>,
     pub waiting_for_connection: bool,
     pub voice: bool,
-    pub provisional: bool,
     pub failed: bool,
     pub can_retry: bool,
     pub failure_reason: Option<String>,
@@ -1822,7 +1821,6 @@ impl MobileClient {
         for path in self.pending_paths(owner, session)? {
             match read_pending(&path) {
                 Ok(Some(send)) => {
-                    let preview = self.voice_preview(owner, session, &send).unwrap_or(None);
                     let project_queued = send.failed
                         && self
                             .queued_project_submission(owner, session)
@@ -1833,13 +1831,12 @@ impl MobileClient {
                         key: sessions::submission_key(send.id),
                         waiting_for_connection: project_queued || send.queued(),
                         voice: send.voice,
-                        provisional: preview.is_some(),
                         failed: send.failed && !project_queued,
                         can_retry: true,
                         failure_reason: send.failure_reason.filter(|_| !project_queued),
                         attachment: send.attachment.as_ref().map(features::upload_label),
-                        text: if send.voice && send.text.is_empty() {
-                            preview.unwrap_or_else(|| "Voice message".into())
+                        text: if send.voice && send.text.is_empty() && send.attachment.is_none() {
+                            "Voice message".into()
                         } else {
                             send.text
                         },
@@ -1852,7 +1849,6 @@ impl MobileClient {
                     attachment: None,
                     waiting_for_connection: false,
                     voice: false,
-                    provisional: false,
                     failed: true,
                     can_retry: false,
                     failure_reason: Some("Farcaster could not read this saved message.".into()),

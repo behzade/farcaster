@@ -314,7 +314,7 @@ internal fun ColumnScope.ProjectDraftSession(
             val snapshot = text.toNativeDraft()
             handling({ android.util.Log.d("Farcaster", "Project voice correction deferred.") }) {
                 model.transcribeProjectRecording(
-                    machine.id, draftMachine, draftProject, snapshot, null, correction = true,
+                    machine.id, draftMachine, draftProject, snapshot, correction = true,
                 )?.let { if (text.toNativeDraft() == snapshot) text.restore(it) }
             }
         }
@@ -483,12 +483,14 @@ internal fun ColumnScope.ProjectDraftSession(
                     uploadPart = { index -> model.call { uploadProjectVoicePart(machine.id, draftMachine, draftProject, index) } },
                     load = { model.local { projectVoiceSaved(draftMachine, draftProject) } },
                     discard = { model.local { discardProjectVoice(draftMachine, draftProject) } },
-                    finish = { preview ->
+                    finish = {
                         applyingDictation = true
                         try {
                             model.transcribeProjectRecording(
-                                machine.id, draftMachine, draftProject, text.toNativeDraft(), preview,
+                                machine.id, draftMachine, draftProject, text.toNativeDraft(),
                             )?.let { text.restore(it) }
+                            attachment = model.local { projectAttachment(draftMachine, draftProject) }
+                            attachmentImage = model.loadProjectAttachmentImage(draftMachine, draftProject)
                         } catch (_: MobileException.DesktopUnavailable) {
                             // The saved recording is still available from the mic menu.
                         } finally {

@@ -172,7 +172,7 @@ internal fun VoiceButton(
         discard = { model.local { discardVoice(chat.machine, chat.id) } },
         finishingLabel = "Send voice message",
         retryLabel = "Retry voice message",
-        finish = { preview -> model.stageSavedVoice(chat, preview) },
+        finish = { model.stageSavedVoice(chat) },
         reportSaved = { editor.unqueuedVoice = it },
         onBusy = onBusy,
     )
@@ -188,7 +188,7 @@ internal fun RecordingButton(
     uploadPart: suspend (ULong) -> VoicePart,
     load: suspend () -> Boolean,
     discard: suspend () -> Unit,
-    finish: suspend (String?) -> Unit,
+    finish: suspend () -> Unit,
     finishingLabel: String,
     retryLabel: String,
     onBusy: (Boolean) -> Unit = {},
@@ -215,42 +215,32 @@ internal fun RecordingButton(
             try {
                 handling(problem) {
                     val path = start()
-                    val dictation = OnDeviceDictation.start(context, this@launch)
-                    val bytes: Long
-                    val preview: String?
-                    try {
-                        bytes = coroutineScope {
-                            val uploading = launch {
-                                var index = 0uL
-                                while (isActive) {
-                                    var result: VoicePart? = null
-                                    handling({ android.util.Log.d("Farcaster", "Voice upload paused.") }) {
-                                        result = uploadPart(index)
-                                    }
-                                    when (result) {
-                                        VoicePart.UPLOADED -> index++
-                                        VoicePart.RECORDING -> delay(1_000)
-                                        VoicePart.UNSUPPORTED -> break
-                                        null -> delay(5_000)
-                                    }
+                    val bytes = coroutineScope {
+                        val uploading = launch {
+                            var index = 0uL
+                            while (isActive) {
+                                var result: VoicePart? = null
+                                handling({ android.util.Log.d("Farcaster", "Voice upload paused.") }) {
+                                    result = uploadPart(index)
                                 }
-                            }
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    recordPcm(path, active, dictation?.let { it::accept })
+                                when (result) {
+                                    VoicePart.UPLOADED -> index++
+                                    VoicePart.RECORDING -> delay(1_000)
+                                    VoicePart.UNSUPPORTED -> break
+                                    null -> delay(5_000)
                                 }
-                            } finally {
-                                uploading.cancelAndJoin()
                             }
                         }
-                        recording = false
-                        working = bytes > 0
-                        preview = if (bytes > 0) dictation?.finish() else null
-                    } finally {
-                        dictation?.close()
+                        try {
+                            withContext(Dispatchers.IO) { recordPcm(path, active) }
+                        } finally {
+                            uploading.cancelAndJoin()
+                        }
                     }
+                    recording = false
+                    working = bytes > 0
                     if (bytes > 0) {
-                        finish(preview)
+                        finish()
                     } else {
                         discard()
                     }
@@ -294,7 +284,7 @@ internal fun RecordingButton(
                 working = true
                 onBusy(true)
                 scope.launch {
-                    try { handling(problem) { finish(null) } }
+                    try { handling(problem) { finish() } }
                     finally { working = false; onBusy(false); handling(problem) { refresh() } }
                 }
             })
@@ -307,7 +297,7 @@ internal fun RecordingButton(
 }
 
 @SuppressLint("MissingPermission")
-private fun recordPcm(path: String, active: AtomicBoolean, transcribe: ((ByteArray, Int) -> Unit)?): Long {
+private fun recordPcm(path: String, active: AtomicBoolean): Long {
     val rate = 16_000
     val mono = AudioFormat.CHANNEL_IN_MONO
     val pcm = AudioFormat.ENCODING_PCM_16BIT
@@ -325,7 +315,6 @@ private fun recordPcm(path: String, active: AtomicBoolean, transcribe: ((ByteArr
                 check(count >= 0) { "Microphone recording stopped." }
                 if (count > 0) {
                     output.write(samples, 0, count)
-                    transcribe?.invoke(samples, count)
                     bytes += count
                 }
             }

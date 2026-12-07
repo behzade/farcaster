@@ -302,11 +302,11 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         editor.loaded = true
     }
 
-    suspend fun stageSavedVoice(key: ChatKey, preview: String? = null) {
+    suspend fun stageSavedVoice(key: ChatKey) {
         val editor = editor(key)
         editor.disk.withLock {
             withContext(NonCancellable) {
-                local { stageVoice(key.machine, key.id, preview) }
+                local { stageVoice(key.machine, key.id) }
                 AndroidConnection.outboxChanged(key)
                 refreshPending(key, editor)
                 editor.savingError = null
@@ -467,7 +467,6 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         draftMachine: String,
         project: ByteArray,
         draft: Draft,
-        preview: String?,
         correction: Boolean = false,
     ): Draft? {
         val writer = projectWriter(draftMachine, project)
@@ -479,7 +478,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         return writer.disk.withLock {
             call {
                 saveProjectDraft(draftMachine, project, draft)
-                dictateProject(machine, draftMachine, project, draft, preview)
+                dictateProject(machine, draftMachine, project, draft)
             }
         }
     }
@@ -567,7 +566,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun retryMessage(key: ChatKey, message: PendingMessage, usePhoneTranscript: Boolean = false) {
+    fun retryMessage(key: ChatKey, message: PendingMessage) {
         val editor = editor(key)
         if (editor.retrying || editor.dismissing) return
         editor.retrying = true
@@ -576,8 +575,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
                 handling({ editor.savingError = it }) {
                     editor.disk.withLock {
                         local {
-                            if (usePhoneTranscript) usePendingVoicePreview(key.machine, key.id, message.key)
-                            else requestRetry(key.machine, key.id, message.key)
+                            requestRetry(key.machine, key.id, message.key)
                         }
                         AndroidConnection.outboxChanged(key)
                         refreshPending(key, editor)
