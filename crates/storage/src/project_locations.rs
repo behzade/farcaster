@@ -444,6 +444,7 @@ impl StateStore {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
         let mut listed = HashSet::new();
+        let mut discovered = Vec::new();
         for (root, checkout) in roots {
             if !listed.contains(&root)
                 && checkout.is_dir()
@@ -451,7 +452,7 @@ impl StateStore {
                 && let Ok(list) = git(&checkout, &["worktree", "list", "--porcelain", "-z"])
             {
                 listed.insert(root);
-                paths.extend(
+                discovered.extend(
                     list.split('\0')
                         .filter_map(|s| s.strip_prefix("worktree "))
                         .map(PathBuf::from)
@@ -459,6 +460,15 @@ impl StateStore {
                 );
             }
         }
+        let managed = self.managed_worktree_roots()?;
+        // A registered chat directory already represents its managed checkout.
+        discovered.retain(|path| {
+            !managed.contains(path)
+                || !paths
+                    .iter()
+                    .any(|registered| registered != path && registered.starts_with(path))
+        });
+        paths.extend(discovered);
         let mut excluded = self
             .connection
             .prepare("SELECT path FROM projects WHERE deleted_at IS NOT NULL")
@@ -479,17 +489,21 @@ impl StateStore {
         location: &ProjectLocation,
     ) -> Result<Vec<PathBuf>, String> {
         let mut paths = self.available_project_directories(location)?;
+        let managed = self.managed_worktree_roots()?;
+        paths.retain(|path| !managed.iter().any(|worktree| path.starts_with(worktree)));
+        Ok(paths)
+    }
+
+    fn managed_worktree_roots(&self) -> Result<HashSet<PathBuf>, String> {
         let mut managed = self
             .connection
             .prepare("SELECT path FROM managed_worktrees")
             .map_err(|error| error.to_string())?;
-        let managed = managed
+        managed
             .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))
             .map_err(|error| error.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        paths.retain(|path| !managed.iter().any(|worktree| path.starts_with(worktree)));
-        Ok(paths)
+            .collect::<Result<HashSet<_>, _>>()
+            .map_err(|error| error.to_string())
     }
 
     pub fn project_directories(&self, uid: [u8; 16]) -> Result<Vec<PathBuf>, String> {

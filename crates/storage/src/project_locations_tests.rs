@@ -292,23 +292,89 @@ fn learns_git_identity_after_init_and_adding_origin() {
 }
 
 #[test]
-fn canceled_worktree_can_retry_and_archive_failure_preserves_working_directory() {
+fn nested_default_worktree_keeps_its_directory_across_retry_and_archive() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    trust_fixture(&root);
     let source = root.join("source");
     repository(&source);
-    let mut store = StateStore::open_at(&root.join("state.sqlite")).unwrap();
+    let relative = Path::new("services/api");
+    let project = source.join(relative);
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("AGENTS.md"), "API instructions").unwrap();
+    git(&source, &["add", "services"]).unwrap();
+    commit(&source);
+    let trust = root.join("project-trust.json");
+    projects::apply(&trust, &project, projects::TrustChoice::TrustProject).unwrap();
+    let db = root.join("state.sqlite");
+    let mut store = StateStore::open_at(&db).unwrap();
+    let uid = store.project_location(&project).unwrap().uid;
+    store.set_default_directory(uid, &project).unwrap();
+    store.set_project_mode(uid, true, 1).unwrap();
+    let launch = store.project_location(&project).unwrap();
+    assert_eq!(launch.default_path, project);
+    assert!(launch.is_default && launch.new_directory);
     let parent = root.join("managed");
-    let path = store.session_worktree(&source, "attempt", &parent).unwrap();
-    store.release_unused_worktree(&path).unwrap();
-    assert!(!path.exists());
+    let draft_id = "draft";
+    let key = "desktop:draft:source";
+    let path = store
+        .reserve_session_worktree(&launch.default_path, draft_id, key, &parent)
+        .unwrap();
+    let checkout = path.parent().unwrap().parent().unwrap();
+    assert_eq!(path, checkout.join(relative));
+    assert_eq!(checkout.parent(), Some(parent.as_path()));
     assert_eq!(
-        store.session_worktree(&source, "attempt", &parent).unwrap(),
+        fs::read_to_string(path.join("AGENTS.md")).unwrap(),
+        "API instructions"
+    );
+    let base = git(&source, &["rev-parse", "HEAD"]).unwrap();
+    assert_eq!(
+        store.session_worktree_base(&path).unwrap().as_deref(),
+        Some(base.as_str())
+    );
+    assert_eq!(
+        store.session_worktree_base(checkout).unwrap().as_deref(),
+        Some(base.as_str())
+    );
+    assert_eq!(
+        store
+            .session_worktree_base(&checkout.with_extension("other"))
+            .unwrap(),
+        None
+    );
+    let backend = farcaster_repository::RepositoryBackend::discover(&path, Default::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(backend.location().workspace_root, checkout);
+    let mut status = backend.git_checkout().unwrap();
+    assert!(status.linked_worktree);
+    let recorded_base = store.session_worktree_base(&path).unwrap().unwrap();
+    status.compare_to_base(&backend, &recorded_base).unwrap();
+    let comparison = status.comparison.unwrap();
+    assert_eq!(
+        git(checkout, &["rev-parse", &comparison.commit]).unwrap(),
+        base
+    );
+    projects::apply(&trust, &path, projects::TrustChoice::TrustProject).unwrap();
+    assert!(!repository_allowed(&store.connection, &source));
+    assert!(!repository_allowed(&store.connection, checkout));
+    assert_eq!(store.project_location(&path).unwrap().uid, uid);
+    let directories = store.available_project_directories(&launch).unwrap();
+    assert!(directories.contains(&path));
+    assert!(!directories.iter().any(|directory| directory == checkout));
+    store.release_unused_worktree(&path).unwrap();
+    assert!(!checkout.exists());
+    assert_eq!(store.session_worktree_base(&path).unwrap(), None);
+    drop(store);
+    let mut store = StateStore::open_at(&db).unwrap();
+    assert_eq!(
+        store
+            .reserve_session_worktree(&project, draft_id, key, &parent)
+            .unwrap(),
         path
     );
-    let draft = sessions::DraftSession::fresh(Some(agents::Backend::Codex), path.clone());
-    let id = store.save_draft_with_identity(draft.clone()).unwrap();
+    let mut draft = sessions::DraftSession::fresh(Some(agents::Backend::Codex), path.clone());
+    draft.id = draft_id.into();
+    let id = store.save_draft_with_identity(draft).unwrap();
     store.release_unused_worktree(&path).unwrap();
     assert!(path.exists());
     store.with_connection(|c|c.execute_batch("CREATE TRIGGER reject_archive BEFORE INSERT ON session_events BEGIN SELECT RAISE(FAIL,'archive failed'); END;")).unwrap();
@@ -318,10 +384,10 @@ fn canceled_worktree_can_retry_and_archive_failure_preserves_working_directory()
         .with_connection(|c| c.execute_batch("DROP TRIGGER reject_archive"))
         .unwrap();
     store.set_app_session_archived(id, true).unwrap();
-    assert!(!path.exists());
+    assert!(!checkout.exists());
     assert!(
         store
-            .reserve_session_worktree(&source, &draft.id, "desktop:another-key", &parent)
+            .reserve_session_worktree(&project, draft_id, "desktop:another-key", &parent)
             .is_err()
     );
     store.restore_archived_directory(&path).unwrap();
@@ -331,8 +397,72 @@ fn canceled_worktree_can_retry_and_archive_failure_preserves_working_directory()
             .load_drafts()
             .unwrap()
             .iter()
-            .any(|d| d.app_session_id == id.get() && d.archived)
+            .any(|d| d.app_session_id == id.get() && d.project == path && d.archived)
     );
+    store.set_app_session_archived(id, true).unwrap();
+    assert!(!checkout.exists());
+    store.set_app_session_archived(id, false).unwrap();
+    assert!(path.join("AGENTS.md").is_file());
+}
+
+#[test]
+fn deleting_a_chat_releases_its_checkout_with_only_nested_trust() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let source = root.join("source");
+    repository(&source);
+    let project = source.join("api");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("tracked"), "api").unwrap();
+    git(&source, &["add", "api"]).unwrap();
+    commit(&source);
+    let trust = root.join("project-trust.json");
+    projects::apply(&trust, &project, projects::TrustChoice::TrustProject).unwrap();
+    let mut store = StateStore::open_at(&root.join("state.sqlite")).unwrap();
+    let path = store
+        .session_worktree(&project, "attempt", &root.join("managed"))
+        .unwrap();
+    let checkout = path.parent().unwrap();
+    projects::apply(&trust, &path, projects::TrustChoice::TrustProject).unwrap();
+    assert!(!repository_allowed(&store.connection, checkout));
+    let draft = sessions::DraftSession::fresh(Some(agents::Backend::Codex), path.clone());
+    let id = store.save_draft_with_identity(draft).unwrap();
+    let locator = root.join("chat.jsonl");
+    store
+        .with_connection(|c| {
+            c.execute(
+                "UPDATE sessions SET locator=?1 WHERE id=?2",
+                params![locator.to_str().unwrap(), id.get()],
+            )
+        })
+        .unwrap();
+    store.delete_session_state(&[locator]).unwrap();
+    assert!(!checkout.exists());
+}
+
+#[test]
+fn a_project_directory_missing_from_git_can_retry_after_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    trust_fixture(&root);
+    let source = root.join("source");
+    repository(&source);
+    let project = source.join("services/api");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("untracked"), "api").unwrap();
+    let mut store = StateStore::open_at(&root.join("state.sqlite")).unwrap();
+    let parent = root.join("managed");
+    let error = store
+        .session_worktree(&project, "attempt", &parent)
+        .unwrap_err();
+    assert!(error.contains("services/api"), "{error}");
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+    git(&source, &["add", "services"]).unwrap();
+    commit(&source);
+    let path = store
+        .session_worktree(&project, "attempt", &parent)
+        .unwrap();
+    assert!(path.join("untracked").is_file());
 }
 
 #[test]

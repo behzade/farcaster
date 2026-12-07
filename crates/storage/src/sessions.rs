@@ -506,7 +506,7 @@ impl StateStore {
         let mut checkouts = std::collections::BTreeSet::new();
         for id in ids {
             let tree: Option<String> = transaction.query_row(
-                "SELECT w.path FROM sessions s JOIN projects p ON p.id=s.project_id JOIN managed_worktrees w
+                "SELECT p.path FROM sessions s JOIN projects p ON p.id=s.project_id JOIN managed_worktrees w
                  ON p.path=w.path OR substr(p.path,1,length(w.path)+1)=w.path||'/' WHERE s.id=?1
                  ORDER BY length(w.path) DESC LIMIT 1", [id], |r| r.get(0))
                 .optional().map_err(|error| error.to_string())?;

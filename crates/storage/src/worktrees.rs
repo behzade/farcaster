@@ -11,6 +11,24 @@ struct Worktree {
     removed: bool,
 }
 
+fn require_project_directory(source: &Path, revision: &str, relative: &Path) -> Result<(), String> {
+    if relative.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let relative = relative.to_str().ok_or("Invalid project path")?;
+    let object = format!("{revision}:{relative}");
+    if git(source, &["cat-file", "-t", &object]).as_deref() != Ok("tree") {
+        return Err(format!(
+            "The checkout does not contain the project directory {relative}. Commit the directory or choose another project directory."
+        ));
+    }
+    Ok(())
+}
+
+fn is_project_directory(path: &Path) -> bool {
+    path.is_dir() && path.canonicalize().ok().as_deref() == Some(path)
+}
+
 impl Worktree {
     fn registered(&self) -> Result<bool, String> {
         let listing = git(&self.source, &["worktree", "list", "--porcelain", "-z"])?;
@@ -76,6 +94,19 @@ impl Worktree {
         .is_empty())
     }
 
+    fn remove(&self) -> Result<(), String> {
+        git(
+            &self.source,
+            &[
+                "worktree",
+                "remove",
+                "--",
+                self.path.to_str().ok_or("Invalid worktree path")?,
+            ],
+        )?;
+        Ok(())
+    }
+
     fn verify(&self) -> Result<(), String> {
         if self.path.canonicalize().ok().as_ref() != Some(&self.path)
             || !self.registered()?
@@ -108,7 +139,9 @@ impl StateStore {
     pub fn session_worktree_base(&self, path: &Path) -> Result<Option<String>, String> {
         self.connection
             .query_row(
-                "SELECT base FROM managed_worktrees WHERE path=?1 AND removed=0",
+                "SELECT base FROM managed_worktrees WHERE removed=0
+                 AND (?1=path OR substr(?1,1,length(path)+1)=path||'/')
+                 ORDER BY length(path) DESC LIMIT 1",
                 [path.to_string_lossy().as_ref()],
                 |row| row.get(0),
             )
@@ -154,7 +187,9 @@ impl StateStore {
             .map_err(|e| e.to_string())?;
         let key: Option<String> = tx
             .query_row(
-                "SELECT draft_key FROM managed_worktrees WHERE path=?1",
+                "SELECT draft_key FROM managed_worktrees
+                 WHERE ?1=path OR substr(?1,1,length(path)+1)=path||'/'
+                 ORDER BY length(path) DESC LIMIT 1",
                 [path.to_string_lossy().as_ref()],
                 |row| row.get(0),
             )
@@ -164,22 +199,15 @@ impl StateStore {
         let tree = read_worktree(&tx, &key)?.ok_or("Missing worktree")?;
         if tx.path() != Some(&tree.owner_database)
             || !repository_allowed(&tx, &tree.source)
-            || !repository_allowed(&tx, &tree.path)
+            || !is_project_directory(path)
+            || !repository_allowed(&tx, path)
             || tree.active_sessions(&tx)?
             || tree.verify().is_err()
             || !tree.can_remove()?
         {
             return Ok(());
         }
-        git(
-            &tree.source,
-            &[
-                "worktree",
-                "remove",
-                "--",
-                path.to_str().ok_or("Invalid worktree path")?,
-            ],
-        )?;
+        tree.remove()?;
         // Keep the reservation and branch for a later retry on this checkout.
         tx.execute(
             "UPDATE managed_worktrees SET removed=1 WHERE draft_key=?1",
@@ -238,6 +266,11 @@ impl StateStore {
         if started {
             return Err("This chat has already started.".into());
         }
+        let source_root = PathBuf::from(git(&source, &["rev-parse", "--show-toplevel"])?);
+        let source_root = source_root.canonicalize().map_err(|e| e.to_string())?;
+        let relative = source
+            .strip_prefix(&source_root)
+            .map_err(|_| "The project directory is outside its Git checkout.")?;
         let tree = match read_worktree(&self.connection, key)? {
             Some(tree) => tree,
             None => {
@@ -253,6 +286,7 @@ impl StateStore {
                     return Err("The reserved worktree path or branch already exists.".into());
                 }
                 let base = git(&source, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+                require_project_directory(&source, &base, relative)?;
                 self.connection.execute("INSERT INTO managed_worktrees(draft_key,source,path,base,branch,owner_database) VALUES(?1,?2,?3,?4,?5,?6)",
                     params![key,source.to_string_lossy(),path.to_string_lossy(),base,branch,database]).map_err(|e|e.to_string())?;
                 Worktree {
@@ -271,15 +305,26 @@ impl StateStore {
         if tree.source != source {
             return Err("This draft already has a worktree on another checkout.".into());
         }
+        let mut project = tree.path.clone();
+        project.extend(relative.components());
         if !tree.path.exists() {
             let path = tree.path.to_str().ok_or("Invalid worktree path")?;
             let branch_ref = format!("refs/heads/{}", tree.branch);
-            if tree.removed
+            let reuse_branch = tree.removed
                 || git(&source, &["rev-parse", "--verify", &branch_ref])
                     .ok()
                     .as_ref()
-                    == Some(&tree.base)
-            {
+                    == Some(&tree.base);
+            require_project_directory(
+                &source,
+                if reuse_branch {
+                    &branch_ref
+                } else {
+                    &tree.base
+                },
+                relative,
+            )?;
+            if reuse_branch {
                 git(&source, &["worktree", "add", "--", path, &tree.branch])?;
             } else {
                 git(
@@ -297,13 +342,19 @@ impl StateStore {
             }
         }
         tree.verify()?;
+        if !is_project_directory(&project) {
+            return Err(format!(
+                "The session worktree project directory is unavailable: {}",
+                project.display()
+            ));
+        }
         self.connection
             .execute(
                 "UPDATE managed_worktrees SET removed=0 WHERE draft_key=?1",
                 [key],
             )
             .map_err(|e| e.to_string())?;
-        Ok(tree.path)
+        Ok(project)
     }
 }
 
@@ -314,23 +365,27 @@ pub(super) fn archive_worktree(
     session: i64,
     archived: bool,
 ) -> Result<(), String> {
-    let key: Option<String> = tx
+    let checkout: Option<(String, String)> = tx
         .query_row(
-            "SELECT w.draft_key FROM sessions s JOIN projects p ON p.id=s.project_id
+            "SELECT w.draft_key,p.path FROM sessions s JOIN projects p ON p.id=s.project_id
          JOIN managed_worktrees w ON p.path=w.path OR substr(p.path,1,length(w.path)+1)=w.path||'/'
          WHERE s.id=?1 ORDER BY length(w.path) DESC LIMIT 1",
             [session],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let Some(key) = key else { return Ok(()) };
+    let Some((key, project)) = checkout else {
+        return Ok(());
+    };
+    let project = Path::new(&project);
     let tree = read_worktree(tx, &key)?.ok_or("Missing worktree")?;
     if tx.path() != Some(tree.owner_database.as_str()) {
         return Ok(());
     }
     if !repository_allowed(tx, &tree.source)
-        || (tree.path.exists() && !repository_allowed(tx, &tree.path))
+        || (tree.path.exists()
+            && (!is_project_directory(project) || !repository_allowed(tx, project)))
     {
         return if archived {
             Ok(())
@@ -346,16 +401,16 @@ pub(super) fn archive_worktree(
         {
             return Ok(());
         }
-        git(
-            &tree.source,
-            &[
-                "worktree",
-                "remove",
-                "--",
-                tree.path.to_str().ok_or("Invalid worktree path")?,
-            ],
-        )?;
+        tree.remove()?;
     } else if !archived && !tree.path.exists() && !tree.registered()? {
+        let relative = project
+            .strip_prefix(&tree.path)
+            .map_err(|_| "The project directory is outside its Git checkout.")?;
+        require_project_directory(
+            &tree.source,
+            &format!("refs/heads/{}", tree.branch),
+            relative,
+        )?;
         git(
             &tree.source,
             &[
@@ -366,6 +421,12 @@ pub(super) fn archive_worktree(
                 &tree.branch,
             ],
         )?;
+        if !is_project_directory(project) {
+            return Err(format!(
+                "The session worktree project directory is unavailable: {}",
+                project.display()
+            ));
+        }
     } else if !archived {
         tree.verify()?;
     } else {
