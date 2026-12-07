@@ -42,6 +42,8 @@ pub enum MobileError {
     Failed { reason: String },
     #[error("The paired desktop is unavailable.")]
     DesktopUnavailable,
+    #[error("This message is being sent.")]
+    MessageSending,
 }
 
 impl MobileError {
@@ -1118,7 +1120,7 @@ impl MobileClient {
         };
         if let Some(active) = state.upgrade().filter(|attempt| attempt.key == key) {
             if *active.phase.borrow() == DeliveryPhase::Sending {
-                return Err(MobileError::message("This message is being sent."));
+                return Err(MobileError::MessageSending);
             }
             active.phase.send_replace(DeliveryPhase::Dismissed);
         }

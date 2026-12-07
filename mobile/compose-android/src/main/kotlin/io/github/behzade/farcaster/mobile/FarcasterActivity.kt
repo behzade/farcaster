@@ -43,6 +43,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -117,6 +120,8 @@ private object AndroidConnection {
     val promotedChats = MutableSharedFlow<Pair<ChatKey, Chat>>()
     val outboxUpdates = MutableSharedFlow<OutboxUpdate>()
     val projectOutboxUpdates = MutableSharedFlow<ProjectOutboxUpdate>()
+    private val sending = MutableStateFlow<Map<ChatKey, String>>(emptyMap())
+    val activeSends = sending.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val outboxWake = Channel<Unit>(Channel.CONFLATED)
     private var connection: Pair<MobileClient, AndroidLanNetwork>? = null
@@ -180,15 +185,20 @@ private object AndroidConnection {
         for (message in messages) {
             var result: SendResult? = null
             var problem: String? = null
-            handling({ problem = it }) {
-                network.apply()
-                result = client.resumeWaitingMessage(message)
-            }
-            val completed = result
-            if (completed == SendResult.WaitingForConnection) return false
-            if (completed is SendResult.Started) promotedChats.emit(key to completed.chat)
-            if (completed != null || problem != null) {
-                outboxUpdates.emit(OutboxUpdate(key, completed, problem))
+            sending.update { it + (key to message.key) }
+            try {
+                handling({ problem = it }) {
+                    network.apply()
+                    result = client.resumeWaitingMessage(message)
+                }
+                val completed = result
+                if (completed == SendResult.WaitingForConnection) return false
+                if (completed is SendResult.Started) promotedChats.emit(key to completed.chat)
+                if (completed != null || problem != null) {
+                    outboxUpdates.emit(OutboxUpdate(key, completed, problem))
+                }
+            } finally {
+                sending.update { it - key }
             }
             if (problem != null) return false
         }
@@ -229,6 +239,7 @@ private object AndroidConnection {
 internal class ChatModel(application: Application) : AndroidViewModel(application) {
     val promotedChats get() = AndroidConnection.promotedChats
     val projectOutboxUpdates get() = AndroidConnection.projectOutboxUpdates
+    val activeSends get() = AndroidConnection.activeSends
     private val connection by lazy { AndroidConnection.open(application) }
     private val editors = mutableMapOf<ChatKey, Editor>()
     private val projectDrafts = mutableMapOf<Pair<String, List<Byte>>, ProjectDraftWriter>()
@@ -311,11 +322,15 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
             try {
                 handling({ editor.savingError = it }) {
                     editor.disk.withLock {
-                        local {
-                            if (message == null) discardVoice(key.machine, key.id)
-                            else discardPending(key.machine, key.id, message.key)
+                        try {
+                            local {
+                                if (message == null) discardVoice(key.machine, key.id)
+                                else discardPending(key.machine, key.id, message.key)
+                            }
+                            AndroidConnection.outboxChanged(key)
+                        } catch (_: MobileException.MessageSending) {
+                            // The send started while the dismiss confirmation was open.
                         }
-                        AndroidConnection.outboxChanged(key)
                         refreshPending(key, editor)
                         editor.savingError = null
                     }

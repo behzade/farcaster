@@ -200,6 +200,8 @@ internal fun ColumnScope.Conversation(
     }
     val staging = editor.stagingMessage
     val pending = editor.pending
+    val activeSends by model.activeSends.collectAsState()
+    val sendingKey = activeSends[key]
     val recoveredVoice = editor.unqueuedVoice && !editor.voiceBusy
     var retryingVoice by remember(key) { mutableStateOf(false) }
     val visibleSubmissions = if (pending.isEmpty()) emptySet() else transcript.submissionIds
@@ -215,15 +217,26 @@ internal fun ColumnScope.Conversation(
     }
     val echoedKeys = echoed.values.mapTo(hashSetOf()) { it.key }
     fun actions(message: PendingMessage): @Composable RowScope.() -> Unit = {
-        PendingMessageActions(
-            queued = message.waitingForConnection,
-            retry = if (!message.waitingForConnection && message.canRetry) {
-                { model.retryMessage(key, message) }
-            } else null,
-            dismiss = { discard = message },
-            enabled = editor.loaded && !editor.staging && !editor.dismissing && !editor.retrying,
-            details = if (!message.waitingForConnection) {{ deliveryDetails = message }} else null,
-        )
+        if (message.key == sendingKey) {
+            Text(
+                "Sending…", Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = colors.muted, style = MaterialTheme.typography.bodySmall,
+            )
+        } else {
+            PendingMessageActions(
+                queued = message.waitingForConnection,
+                retry = if (!message.waitingForConnection && message.canRetry) {
+                    { model.retryMessage(key, message) }
+                } else null,
+                dismiss = { discard = message },
+                enabled = editor.loaded && !editor.staging && !editor.dismissing && !editor.retrying,
+                details = if (!message.waitingForConnection) {{ deliveryDetails = message }} else null,
+            )
+        }
+    }
+    LaunchedEffect(sendingKey) {
+        if (discard?.key == sendingKey) discard = null
+        if (deliveryDetails?.key == sendingKey) deliveryDetails = null
     }
     LaunchedEffect(staging) {
         if (staging != null) list.requestScrollToItem(0)
@@ -279,7 +292,7 @@ internal fun ColumnScope.Conversation(
                                 "", false, null, null, tool = null, submissionId = null,
                             ), staging.image)
                             Text(
-                                "Sending…",
+                                "Saving…",
                                 Modifier.padding(start = 4.dp)
                                     .semantics { liveRegion = LiveRegionMode.Polite },
                                 color = colors.muted, style = MaterialTheme.typography.bodySmall,
@@ -386,7 +399,7 @@ internal fun ColumnScope.Conversation(
         )
     }
 
-    val message = discard
+    val message = discard?.takeIf { it.key != sendingKey }
     if (message != null || discardSavedVoice) {
         fun dismissDiscard() {
             discard = null
