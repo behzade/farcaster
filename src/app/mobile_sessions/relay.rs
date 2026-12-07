@@ -13,10 +13,23 @@ use farcaster_pairing::{
 };
 use gpui::Context;
 
-use super::{Envelope, FarcasterApp, directory, dispatch_request, paired, save_peer, serve_lan};
+use super::{
+    DeviceRoute, Envelope, FarcasterApp, RequestOrigin, directory, dispatch_request, paired,
+    peer_name,
+    relay_control::{self, RelayControl, RelayStatus},
+    save_peer, saved_peers, serve_lan,
+};
 
 #[path = "relay_ipc.rs"]
 mod ipc;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct RelayDevice {
+    pub id: DeviceId,
+    pub name: String,
+    pub route: Option<DeviceRoute>,
+    pub paused: bool,
+}
 
 #[derive(Clone, Default)]
 pub(in crate::app) struct RelayAccess(Arc<Mutex<Option<ActiveRelay>>>);
@@ -25,13 +38,15 @@ struct ActiveRelay {
     session: RelaySession,
     settings: PathBuf,
     url: RelayUrl,
+    control: RelayControl,
 }
 
 impl RelayAccess {
     fn session(&self) -> Option<RelaySession> {
         let active = self.0.lock().ok()?;
         let active = active.as_ref()?;
-        settings_match(&active.settings, &active.url).then(|| active.session.clone())
+        (active.control.is_current() && settings_match(&active.settings, &active.url))
+            .then(|| active.session.clone())
     }
 
     pub(super) async fn request(
@@ -43,13 +58,23 @@ impl RelayAccess {
         let Some(url) = read_relay_url(&base.join("relay-url"))? else {
             return Ok(None);
         };
+        let Some(control) = RelayControl::active(base) else {
+            return Ok(None);
+        };
+        if relay_control::peer_paused(base, device) {
+            return Ok(None);
+        }
         let response = match self.session() {
             Some(relay) => relay.connect(device).await?.request(request).await?,
             None => ipc::request(base, device, request).await?,
         };
-        if !settings_match(&base.join("relay-url"), &url) {
+        if !control.is_current()
+            || relay_control::peer_paused(base, device)
+            || !settings_match(&base.join("relay-url"), &url)
+        {
             return Err(Error::Connection);
         }
+        control.note_activity(&url);
         Ok(Some(response))
     }
 
@@ -170,6 +195,101 @@ fn has_pairing(base: &Path, prefixes: &[&str]) -> bool {
 }
 
 impl FarcasterApp {
+    pub(in crate::app) fn relay_status(&self) -> RelayStatus {
+        self.mobile_sessions.relay_status
+    }
+
+    pub(in crate::app) fn relay_devices(&self) -> &[RelayDevice] {
+        &self.mobile_sessions.relay_devices
+    }
+
+    pub(in crate::app) fn set_relay_popover_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.mobile_sessions.relay_popover_open = open;
+        self.refresh_relay_status(cx);
+    }
+
+    pub(in crate::app) fn set_peer_relay_paused(
+        &mut self,
+        device: DeviceId,
+        paused: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let result = directory().and_then(|base| {
+            if !paired(&base, device) {
+                return Err(io::Error::other("This device is no longer paired."));
+            }
+            relay_control::set_peer_paused(&base, device, paused)
+        });
+        if let Err(error) = result {
+            self.notify_workspace_error("Relay", error.to_string(), cx);
+        }
+        self.refresh_relay_status(cx);
+    }
+
+    pub(super) fn refresh_relay_status(&mut self, cx: &mut Context<Self>) {
+        let status = crate::app::paths::data_dir().map_or(RelayStatus::Unconfigured, |root| {
+            let base = root.join("pairing");
+            let url = read_relay_url(&base.join("relay-url")).ok().flatten();
+            relay_control::status(&base, url.as_ref())
+        });
+        let mut changed = self.mobile_sessions.relay_status != status;
+        if self.mobile_sessions.relay_popover_open {
+            let devices = directory().map_or_else(
+                |_| Vec::new(),
+                |base| {
+                    saved_peers()
+                        .into_iter()
+                        .map(|peer| {
+                            let id = peer.id();
+                            let paused = relay_control::peer_paused(&base, id);
+                            let route =
+                                relay_control::recent_peer_route(&base, id).filter(|route| {
+                                    *route == DeviceRoute::Direct
+                                        || !paused && status != RelayStatus::Paused
+                                });
+                            RelayDevice {
+                                id,
+                                name: peer_name(id)
+                                    .unwrap_or_else(|| format!("Device {}", &id.to_string()[..8])),
+                                route,
+                                paused,
+                            }
+                        })
+                        .collect()
+                },
+            );
+            changed |= self.mobile_sessions.relay_devices != devices;
+            self.mobile_sessions.relay_devices = devices;
+        }
+        if changed {
+            self.mobile_sessions.relay_status = status;
+            self.notify_session_rail_shell(cx);
+        }
+    }
+
+    pub(super) fn watch_relay_status(&mut self, cx: &mut Context<Self>) {
+        self.refresh_relay_status(cx);
+        self.mobile_sessions.relay_status_task = Some(cx.spawn(async move |entity, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if entity
+                    .update(cx, |app, cx| app.refresh_relay_status(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(in crate::app) fn set_relay_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if let Err(error) = directory().and_then(|base| relay_control::set_paused(&base, paused)) {
+            self.notify_workspace_error("Relay", error.to_string(), cx);
+        }
+        self.refresh_device_listener(cx);
+        self.refresh_relay_status(cx);
+    }
+
     pub(in crate::app) fn device_pairing(&mut self, cx: &mut Context<Self>) -> DevicePairing {
         let updates = self.refresh_device_listener(cx);
         DevicePairing {
@@ -190,6 +310,20 @@ impl FarcasterApp {
         let url = parse_relay_url(input)?;
         let base = directory()?;
         let path = base.join("relay-url");
+        if !matches!(read_relay_url(&path), Ok(previous) if previous == url) {
+            for entry in fs::read_dir(&base)? {
+                let entry = entry?;
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("relay-offer-"))
+                    && let Err(error) = fs::remove_file(entry.path())
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(error.into());
+                }
+            }
+        }
         if let Some(url) = &url {
             if !settings_match(&path, url) {
                 write_relay_url(&base, &path, url)?;
@@ -200,6 +334,7 @@ impl FarcasterApp {
             return Err(error.into());
         }
         self.refresh_device_listener(cx);
+        self.refresh_relay_status(cx);
         Ok(())
     }
 
@@ -302,7 +437,8 @@ fn try_claim_listener(base: &Path) -> io::Result<Option<fs::File>> {
 }
 
 fn relay_needed(base: &Path, settings: &Path) -> bool {
-    read_relay_url(settings).is_ok_and(|url| url.is_some())
+    RelayControl::active(base).is_some()
+        && read_relay_url(settings).is_ok_and(|url| url.is_some())
         && has_pairing(base, &["peer-", "machine-"])
 }
 
@@ -343,15 +479,25 @@ async fn watch_relay(
     while !updates.is_closed() {
         if let Ok(Some(url)) = read_relay_url(settings)
             && has_pairing(base, &["peer-", "machine-"])
+            && let Some(control) = RelayControl::active(base)
         {
-            match RelaySession::bind(identity.clone(), url.clone(), true).await {
-                Ok(relay) => {
-                    serve_relay(&relay, url, settings, access, updates, requests, poll).await;
+            let relay = tokio::select! {
+                result = RelaySession::bind(identity.clone(), url.clone(), true) => Some(result),
+                _ = control.changed() => None,
+            };
+            match relay {
+                Some(Ok(relay)) => {
+                    tokio::select! {
+                        () = serve_relay(&relay, url, settings, access, updates, requests, poll, &control) => {}
+                        () = control.changed() => {}
+                    }
+                    access.clear();
                     relay.close().await;
                 }
-                Err(error) => {
+                Some(Err(error)) => {
                     zlog::warn!("Farcaster relay connection: {error}");
                 }
+                None => {}
             }
         } else if !has_pairing(base, &["peer-"]) {
             break;
@@ -367,6 +513,7 @@ async fn watch_relay(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_relay(
     relay: &RelaySession,
     url: RelayUrl,
@@ -375,9 +522,11 @@ async fn serve_relay(
     updates: &Receiver<()>,
     requests: &Sender<Envelope>,
     poll: &mut tokio::time::Interval,
+    control: &RelayControl,
 ) {
     let base = settings.parent().expect("relay settings have a parent");
     if updates.is_closed()
+        || !control.is_current()
         || !settings_match(settings, &url)
         || !has_pairing(base, &["peer-", "machine-"])
     {
@@ -388,17 +537,33 @@ async fn serve_relay(
             session: relay.clone(),
             settings: settings.to_owned(),
             url: url.clone(),
+            control: control.clone(),
         });
     }
-    let proxy = ipc::serve(base, relay, settings, &url);
+    let proxy = ipc::serve(base, relay, settings, &url, control);
     tokio::pin!(proxy);
     let paired_path = base.to_owned();
     let config_file = settings.to_owned();
     let configured_url = url.clone();
     let requests = requests.clone();
+    let request_url = url.clone();
+    let authorize_control = control.clone();
+    let request_control = control.clone();
     let serve = relay.serve(
-        move |device| paired(&paired_path, device) && settings_match(&config_file, &configured_url),
-        move |device, request| dispatch_request(requests.clone(), device, request),
+        move |device| {
+            authorize_control.is_current()
+                && paired(&paired_path, device)
+                && !relay_control::peer_paused(&paired_path, device)
+                && settings_match(&config_file, &configured_url)
+        },
+        move |device, request| {
+            dispatch_request(
+                requests.clone(),
+                device,
+                RequestOrigin::Relay(request_url.clone(), request_control.clone()),
+                request,
+            )
+        },
     );
     tokio::pin!(serve);
     loop {
@@ -417,11 +582,13 @@ async fn serve_relay(
             }
             _ = poll.tick() => {}
         }
-        if !settings_match(settings, &url) || !has_pairing(base, &["peer-", "machine-"]) {
+        if !control.is_current()
+            || !settings_match(settings, &url)
+            || !has_pairing(base, &["peer-", "machine-"])
+        {
             break;
         }
     }
-    access.clear();
 }
 
 #[cfg(test)]

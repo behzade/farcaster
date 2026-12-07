@@ -584,3 +584,54 @@ fn sidebar_gear_opens_settings_without_the_action_picker(cx: &mut gpui::TestAppC
         },
     );
 }
+
+#[gpui::test]
+fn sidebar_relay_opens_above_the_footer_and_can_pause_all(cx: &mut gpui::TestAppContext) {
+    use crate::app::mobile_sessions::{RelayStatus, saved_relay_url};
+
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::sidebar_relay_opens_above_the_footer_and_can_pause_all"
+        ),
+        cx,
+        |cx, app, _, _| {
+            cx.simulate_resize(gpui::size(px(1440.0), px(900.0)));
+            let url = "https://relay.example.com/";
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| app.set_session_relay(url, cx).unwrap());
+                assert_eq!(app.read(cx).relay_status(), RelayStatus::Idle);
+                window.draw(cx).clear(cx);
+            });
+
+            let footer = cx.debug_bounds("session-sidebar-footer").unwrap();
+            let settings = cx.debug_bounds("sidebar-settings-control").unwrap();
+            let notices = cx.debug_bounds("sidebar-notices-control").unwrap();
+            let led = cx.debug_bounds("sidebar-relay-control").unwrap();
+            assert_eq!(led.size, settings.size);
+            assert_eq!(led.center().y, settings.center().y);
+            assert!(led.left() > notices.right());
+            assert_eq!(led.right(), footer.right() - super::rail_inset());
+            assert!(cx.debug_bounds("workspace-relay").is_none());
+
+            cx.simulate_click(led.center(), Default::default());
+            cx.update(|window, cx| {
+                assert_eq!(app.read(cx).relay_status(), RelayStatus::Idle);
+                window.draw(cx).clear(cx);
+            });
+            let panel = cx.debug_bounds("sidebar-relay-panel").unwrap();
+            assert!(panel.bottom() <= led.top());
+            assert_eq!(panel.right(), led.right());
+
+            for status in [RelayStatus::Paused, RelayStatus::Idle] {
+                let pause = cx.debug_bounds("relay-pause-all").unwrap();
+                cx.simulate_click(pause.center(), Default::default());
+                cx.update(|window, cx| {
+                    assert_eq!(app.read(cx).relay_status(), status);
+                    assert_eq!(saved_relay_url().unwrap().unwrap().as_str(), url);
+                    window.draw(cx).clear(cx);
+                });
+            }
+        },
+    );
+}

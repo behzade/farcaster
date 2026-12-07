@@ -5,7 +5,7 @@ use gpui::{App, AssetSource, Result, SharedString};
 use gpui_component::IconNamed;
 
 const ICON_ROOT: &str = "icons/phosphor";
-const ICON_PATHS: [&str; 79] = [
+const ICON_PATHS: [&str; 80] = [
     "icons/phosphor/archive.svg",
     "icons/phosphor/arrows-clockwise.svg",
     "icons/phosphor/arrows-out.svg",
@@ -39,6 +39,7 @@ const ICON_PATHS: [&str; 79] = [
     "icons/phosphor/git-branch.svg",
     "icons/phosphor/git-fork.svg",
     "icons/phosphor/globe.svg",
+    "icons/phosphor/wifi-high.svg",
     "icons/phosphor/hammer.svg",
     "icons/phosphor/hourglass.svg",
     "icons/phosphor/info.svg",
@@ -264,6 +265,9 @@ impl AssetSource for AppAssets {
             "icons/phosphor/folder-plus.svg" => Some(include_bytes!(
                 "../../../assets/phosphor-icons/folder-plus.svg"
             )),
+            "icons/phosphor/wifi-high.svg" => Some(include_bytes!(
+                "../../../assets/phosphor-icons/wifi-high.svg"
+            )),
             "icons/phosphor/globe.svg" => {
                 Some(include_bytes!("../../../assets/phosphor-icons/globe.svg"))
             }
@@ -456,6 +460,7 @@ pub(crate) enum AppIcon {
     Ghostty,
     GitBranch,
     GitFork,
+    Globe,
     Helix,
     Hourglass,
     Key,
@@ -483,6 +488,7 @@ pub(crate) enum AppIcon {
     Trash,
     UploadSimple,
     WarningCircle,
+    WifiHigh,
     Micro,
     Emacs,
     Nano,
@@ -562,6 +568,7 @@ impl IconNamed for AppIcon {
             Self::Ghostty => return "icons/workbench/ghostty.svg".into(),
             Self::GitBranch => "git-branch",
             Self::GitFork => "git-fork",
+            Self::Globe => "globe",
             Self::Helix => return "icons/workbench/helix.svg".into(),
             Self::Micro => return "icons/workbench/micro.svg".into(),
             Self::Emacs => return "icons/workbench/emacs.svg".into(),
@@ -593,6 +600,7 @@ impl IconNamed for AppIcon {
             Self::Trash => "trash",
             Self::UploadSimple => "upload-simple",
             Self::WarningCircle => "warning-circle",
+            Self::WifiHigh => "wifi-high",
             Self::VsCode => return "icons/workbench/vscode.svg".into(),
             Self::Zed => return "icons/workbench/zed.svg".into(),
             Self::X => "x",

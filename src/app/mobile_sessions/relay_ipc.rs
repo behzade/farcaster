@@ -24,7 +24,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{super::machines::read_machine, settings_match};
+use super::{super::machines::read_machine, RelayControl, settings_match};
 
 const REGISTRATION: &str = "relay-socket";
 const REQUEST_BYTES: u64 = 4096;
@@ -103,9 +103,15 @@ pub(super) async fn request(
     .map_err(|_| Error::Timeout)?
 }
 
-pub(super) async fn serve(base: &Path, relay: &RelaySession, settings: &Path, url: &RelayUrl) {
+pub(super) async fn serve(
+    base: &Path,
+    relay: &RelaySession,
+    settings: &Path,
+    url: &RelayUrl,
+    control: &RelayControl,
+) {
     loop {
-        if let Err(error) = serve_socket(base, relay, settings, url).await {
+        if let Err(error) = serve_socket(base, relay, settings, url, control).await {
             zlog::warn!("Farcaster local relay socket: {error}");
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -117,6 +123,7 @@ async fn serve_socket(
     relay: &RelaySession,
     settings: &Path,
     url: &RelayUrl,
+    control: &RelayControl,
 ) -> io::Result<()> {
     let owner = base.metadata()?.uid();
     // Keep the socket in a short, private path even with a long app data path.
@@ -143,11 +150,11 @@ async fn serve_socket(
                 if !stream.peer_cred().is_ok_and(|credentials| credentials.uid() == owner) {
                     continue;
                 }
-                let (base, relay, settings, url) = (
-                    base.to_owned(), relay.clone(), settings.to_owned(), url.clone()
+                let (base, relay, settings, url, control) = (
+                    base.to_owned(), relay.clone(), settings.to_owned(), url.clone(), control.clone()
                 );
                 requests.spawn(async move {
-                    let _ = timeout(TIMEOUT, respond(stream, &base, &relay, &settings, &url)).await;
+                    let _ = timeout(TIMEOUT, respond(stream, &base, &relay, &settings, &url, &control)).await;
                 });
             }
             _ = requests.join_next(), if !requests.is_empty() => {}
@@ -161,6 +168,7 @@ async fn respond(
     relay: &RelaySession,
     settings: &Path,
     url: &RelayUrl,
+    control: &RelayControl,
 ) -> Result<(), Error> {
     let mut bytes = Vec::new();
     (&mut stream)
@@ -172,14 +180,15 @@ async fn respond(
     }
     let (device, query): (DeviceId, Query) =
         serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
-    check_peer(base, settings, url, device).await?;
+    check_peer(base, settings, url, control, device).await?;
     let request = match &query {
         Query::Checkouts => RemoteRequest::ProjectCheckouts,
         Query::GitStatus { project } => RemoteRequest::ProjectGitStatus { project: *project },
         Query::RelayOffer => RemoteRequest::RelayOffer,
     };
     let response = relay.connect(device).await?.request(request).await?;
-    check_peer(base, settings, url, device).await?;
+    check_peer(base, settings, url, control, device).await?;
+    control.note_activity(url);
     let response = match (query, response) {
         (Query::Checkouts, RemoteResponse::ProjectCheckouts(catalog)) => Reply::Checkouts(catalog),
         (Query::GitStatus { .. }, RemoteResponse::ProjectGitStatus(report)) => {
@@ -200,11 +209,20 @@ async fn check_peer(
     base: &Path,
     settings: &Path,
     url: &RelayUrl,
+    control: &RelayControl,
     device: DeviceId,
 ) -> Result<(), Error> {
-    let (base, settings, url) = (base.to_owned(), settings.to_owned(), url.clone());
+    let (base, settings, url, control) = (
+        base.to_owned(),
+        settings.to_owned(),
+        url.clone(),
+        control.clone(),
+    );
     tokio::task::spawn_blocking(move || {
-        if !settings_match(&settings, &url) {
+        if !control.is_current()
+            || super::relay_control::peer_paused(&base, device)
+            || !settings_match(&settings, &url)
+        {
             return Err(Error::Denied);
         }
         read_machine(&base, device)?;

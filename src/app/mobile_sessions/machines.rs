@@ -233,6 +233,7 @@ pub(in crate::app) async fn verify_relay_offer(
     access: super::RelayAccess,
 ) -> Result<(), Error> {
     let (base, _, key) = relay_peer(id).await?;
+    let control = super::relay_control::RelayControl::active(&base).ok_or(Error::Denied)?;
     let url = farcaster_pairing::sessions::parse_relay_url(&url)?.ok_or(Error::InvalidRelayUrl)?;
     if super::relay::settings_match(&base.join("relay-url"), &url) {
         match access.request(&base, id, RemoteRequest::RelayOffer).await? {
@@ -242,10 +243,19 @@ pub(in crate::app) async fn verify_relay_offer(
             _ => return Err(Error::Denied),
         }
     } else {
-        let relay = farcaster_pairing::sessions::RelaySession::bind(key, url, false).await?;
-        let result = relay.verify_offer(id).await;
+        let relay = tokio::select! {
+            result = farcaster_pairing::sessions::RelaySession::bind(key, url, false) => result?,
+            () = control.changed() => return Err(Error::Denied),
+        };
+        let result = tokio::select! {
+            result = relay.verify_offer(id) => result,
+            () = control.changed() => Err(Error::Denied),
+        };
         relay.close().await;
         result?;
+    }
+    if !control.is_current() {
+        return Err(Error::Denied);
     }
     recheck_relay_peer(base, id).await
 }

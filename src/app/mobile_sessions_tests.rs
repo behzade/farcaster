@@ -1,5 +1,167 @@
 use super::*;
 
+#[gpui::test]
+fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::paired_relay_dispatches_text_and_images_until_paused"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            let base = directory().unwrap();
+            let url = link::parse_relay_url("https://relay.example.com/")
+                .unwrap()
+                .unwrap();
+            fs::write(base.join("relay-url"), url.as_str()).unwrap();
+            let control = relay_control::RelayControl::active(&base).unwrap();
+            let device = DeviceKey::generate().public();
+            let other_device = DeviceKey::generate().public();
+            for peer in [device, other_device] {
+                save_peer(
+                    &base,
+                    &Peer::new(peer, "127.0.0.1:12345".parse().unwrap()).unwrap(),
+                )
+                .unwrap();
+            }
+            let trust_file = crate::app::paths::data_dir()
+                .unwrap()
+                .join("project-trust.json");
+            crate::projects::apply(
+                &trust_file,
+                project,
+                crate::projects::TrustChoice::TrustProject,
+            )
+            .unwrap();
+
+            let requests = cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    let mut row = SessionSummary::from_cached(
+                        "chat".into(),
+                        project.join("chat"),
+                        project.into(),
+                        "Relay test".into(),
+                        String::new(),
+                        String::new(),
+                        None,
+                        std::time::SystemTime::now(),
+                        1,
+                        Default::default(),
+                        false,
+                        false,
+                        String::new(),
+                    );
+                    row.app_session_id = 42;
+                    app.sessions.all = vec![row].into();
+                    app.session_requests(cx)
+                })
+            });
+            while runtime.try_recv_command().is_some() {}
+
+            let relay = RequestOrigin::Relay(url, control);
+            let prompt = |nonce| Request::Prompt {
+                session: 42,
+                id: [nonce; 16],
+                mode: Delivery::Queue,
+                text: "From the phone".into(),
+            };
+            let mut jpeg = io::Cursor::new(Vec::new());
+            image::DynamicImage::new_rgb8(1, 1)
+                .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+                .unwrap();
+            let image = Request::ImagePrompt {
+                session: 42,
+                id: [2; 16],
+                mode: Delivery::Queue,
+                text: "With an image".into(),
+                new_chat: false,
+                image: link::ImageAttachment::jpeg(jpeg.get_ref()).unwrap(),
+            };
+
+            let assert_submitted = |cx: &mut gpui::VisualTestContext,
+                                    device,
+                                    origin,
+                                    request,
+                                    expected_text,
+                                    image_count| {
+                let (reply, result) = async_channel::bounded(1);
+                requests.try_send((device, origin, request, reply)).unwrap();
+                cx.run_until_parked();
+                let Some(RuntimeCommand::SendToSession {
+                    submission_id,
+                    message,
+                    images,
+                    ..
+                }) = runtime.try_recv_command()
+                else {
+                    if let Ok(Response::Rejected(reason)) = result.try_recv() {
+                        panic!("desktop rejected the request: {reason}");
+                    }
+                    panic!("expected request to reach the runtime");
+                };
+                assert_eq!(message, expected_text);
+                assert_eq!(images.len(), image_count);
+                cx.update(|_, cx| {
+                    app.update(cx, |app, _| {
+                        app.mobile_prompt_result(
+                            Some(&submission_id),
+                            crate::agents::PromptOutcome::Accepted,
+                        );
+                    })
+                });
+                cx.run_until_parked();
+                assert!(matches!(result.try_recv(), Ok(Response::Submitted)));
+            };
+
+            assert_submitted(cx, device, relay.clone(), prompt(1), "From the phone", 0);
+            assert_submitted(cx, device, relay.clone(), image, "With an image", 1);
+            assert_eq!(
+                relay_control::recent_peer_route(&base, device),
+                Some(DeviceRoute::Relay)
+            );
+
+            for per_device in [true, false] {
+                if per_device {
+                    relay_control::set_peer_paused(&base, device, true).unwrap();
+                } else {
+                    relay_control::set_peer_paused(&base, device, false).unwrap();
+                    relay_control::set_paused(&base, true).unwrap();
+                }
+                let (reply, result) = async_channel::bounded(1);
+                requests
+                    .try_send((device, relay.clone(), prompt(3), reply))
+                    .unwrap();
+                cx.run_until_parked();
+                assert!(matches!(result.try_recv(), Ok(Response::Rejected(_))));
+                assert!(runtime.try_recv_command().is_none());
+
+                assert_submitted(
+                    cx,
+                    device,
+                    RequestOrigin::Lan,
+                    prompt(if per_device { 4 } else { 5 }),
+                    "From the phone",
+                    0,
+                );
+                assert_eq!(
+                    relay_control::recent_peer_route(&base, device),
+                    Some(DeviceRoute::Direct)
+                );
+                if per_device {
+                    assert_submitted(
+                        cx,
+                        other_device,
+                        relay.clone(),
+                        prompt(6),
+                        "From the phone",
+                        0,
+                    );
+                }
+            }
+        },
+    );
+}
+
 #[tokio::test]
 async fn paired_device_connects_after_desktop_lan_port_becomes_available() {
     let occupied = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -47,8 +209,9 @@ async fn paired_device_connects_after_desktop_lan_port_becomes_available() {
         name: "Phone".into(),
     };
     let answer = async {
-        let (device, request, reply) = incoming.recv().await.unwrap();
+        let (device, origin, request, reply) = incoming.recv().await.unwrap();
         assert_eq!(device, phone_id);
+        assert_eq!(origin, RequestOrigin::Lan);
         assert!(matches!(request, Request::Identify { name } if name == "Phone"));
         reply.send(Response::Identified).await.unwrap();
     };

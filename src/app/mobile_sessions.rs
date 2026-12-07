@@ -1,14 +1,17 @@
 mod checkout;
 mod machines;
 mod relay;
+mod relay_control;
 mod setup;
 pub(in crate::app) use machines::{
     cache_machine_data, fetch_relay_offer, forget_machine, machines_revision, request_machine,
     save_machine, saved_machines, set_machine_address, verify_relay_offer,
 };
+pub(in crate::app) use relay::RelayDevice;
 pub(in crate::app) use relay::{
     DevicePairing, RelayAccess, offered_relay, saved_relay_url, share_relay,
 };
+pub(in crate::app) use relay_control::{DeviceRoute, RelayStatus};
 use std::{
     collections::{HashMap, VecDeque},
     fs,
@@ -25,7 +28,7 @@ use crate::{
 use farcaster_conversation::transcript_loading::TranscriptRead;
 use farcaster_conversation::{ConversationState, TranscriptKind};
 use farcaster_pairing::{
-    DeviceId, DeviceKey, Error, Peer,
+    DeviceId, DeviceKey, Error, Peer, RelayUrl,
     sessions::{
         self as link, CATALOG_PAGE_SIZE, Delivery, MAX_PROMPT_BYTES, Request, Response, Session,
         TRANSCRIPT_PAGE_SIZE, Transcript,
@@ -45,8 +48,14 @@ use crate::{
 };
 
 type Reply = async_channel::Sender<Response>;
-type Envelope = (DeviceId, Request, Reply);
+type Envelope = (DeviceId, RequestOrigin, Request, Reply);
 type SavedDisplay = Arc<Mutex<Option<(TranscriptStamp, Arc<ConversationState>)>>>;
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum RequestOrigin {
+    Lan,
+    Relay(RelayUrl, relay_control::RelayControl),
+}
 
 enum Attachment {
     Image(PromptImage),
@@ -62,11 +71,16 @@ pub(super) struct MobileSessions {
     pub(in crate::app) archives: HashMap<u64, async_channel::Sender<Result<(), String>>>,
     pending: HashMap<String, (Reply, Option<Session>)>,
     recent: VecDeque<String>,
+    relay_status: RelayStatus,
+    relay_popover_open: bool,
+    relay_devices: Vec<RelayDevice>,
+    relay_status_task: Option<Task<()>>,
 }
 
 impl FarcasterApp {
     pub(super) fn restore_mobile_sessions(&mut self, cx: &mut Context<Self>) {
         self.refresh_device_listener(cx);
+        self.watch_relay_status(cx);
     }
 
     fn session_requests(&mut self, cx: &mut Context<Self>) -> async_channel::Sender<Envelope> {
@@ -76,12 +90,35 @@ impl FarcasterApp {
         let (requests, incoming) = async_channel::bounded::<Envelope>(32);
         self.mobile_sessions.requests = Some(requests.clone());
         self.mobile_sessions.dispatcher = Some(cx.spawn(async move |weak, cx| {
-            while let Ok((device, request, reply)) = incoming.recv().await {
-                if !directory().is_ok_and(|directory| paired(&directory, device)) {
+            while let Ok((device, origin, request, reply)) = incoming.recv().await {
+                let Ok(base) = directory() else {
+                    let _ = reply.try_send(reject("Could not read the desktop pairing."));
+                    continue;
+                };
+                if !paired(&base, device) {
                     let _ = reply.try_send(reject("This device is no longer paired."));
                     continue;
                 }
                 let Ok(work) = weak.update(cx, |app, cx| {
+                    if let RequestOrigin::Relay(url, control) = &origin {
+                        if relay_control::peer_paused(&base, device) {
+                            return Work::Ready(reject(
+                                "The desktop paused relay access for this device.",
+                            ));
+                        }
+                        if !control.is_current()
+                            || !saved_relay_url().is_ok_and(|saved| saved.as_ref() == Some(url))
+                        {
+                            return Work::Ready(reject("The desktop changed its relay settings."));
+                        }
+                        control.note_activity(url);
+                    }
+                    let route = match origin {
+                        RequestOrigin::Lan => DeviceRoute::Direct,
+                        RequestOrigin::Relay(..) => DeviceRoute::Relay,
+                    };
+                    let _ = relay_control::note_peer_activity(&base, device, route);
+                    app.refresh_relay_status(cx);
                     app.prepare_mobile_request(device, request, cx)
                 }) else {
                     break;
@@ -742,7 +779,9 @@ async fn serve_lan(
                 address,
                 |_| last_error = None,
                 move |device| paired(&directory, device),
-                move |device, request| dispatch_request(dispatcher.clone(), device, request),
+                move |device, request| {
+                    dispatch_request(dispatcher.clone(), device, RequestOrigin::Lan, request)
+                },
             )
             .await;
             let Err(error) = result else {
@@ -767,10 +806,15 @@ async fn serve_lan(
 async fn dispatch_request(
     requests: async_channel::Sender<Envelope>,
     device: DeviceId,
+    origin: RequestOrigin,
     request: Request,
 ) -> Response {
     let (reply, result) = async_channel::bounded(1);
-    if requests.send((device, request, reply)).await.is_err() {
+    if requests
+        .send((device, origin, request, reply))
+        .await
+        .is_err()
+    {
         return reject("The desktop session window closed.");
     }
     result
@@ -780,8 +824,12 @@ async fn dispatch_request(
 }
 
 fn paired(directory: &Path, device: DeviceId) -> bool {
-    fs::symlink_metadata(directory.join(format!("peer-{device}")))
-        .is_ok_and(|metadata| metadata.is_file())
+    let path = directory.join(format!("peer-{device}"));
+    fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
+        && fs::read_to_string(path)
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .is_some_and(|address| Peer::new(device, address).is_ok())
 }
 
 pub(in crate::app) fn directory() -> io::Result<PathBuf> {
@@ -894,7 +942,9 @@ pub(in crate::app) fn saved_peers() -> Vec<Peer> {
 
 pub(in crate::app) fn forget_peer(device: DeviceId) -> io::Result<()> {
     remove_pairing_file(format!("peer-{device}"))?;
-    remove_pairing_file(format!("relay-offer-{device}"))
+    remove_pairing_file(format!("relay-offer-{device}"))?;
+    remove_pairing_file(format!("relay-paused-{device}"))?;
+    remove_pairing_file(format!("peer-route-{device}"))
 }
 
 fn remove_pairing_file(name: String) -> io::Result<()> {

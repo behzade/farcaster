@@ -3,10 +3,11 @@ use crate::app::ui::primitives::SelectionStyle as _;
 
 use gpui::{
     Anchor, AnyElement, InteractiveElement as _, IntoElement, ListState, MouseButton,
-    ParentElement as _, Styled as _, WeakEntity, div, list, prelude::FluentBuilder as _,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, WeakEntity, div, list,
+    prelude::FluentBuilder as _,
 };
-use gpui_component::menu::PopupMenuItem;
 use gpui_component::scroll::Scrollbar;
+use gpui_component::{ThemeStyled as _, menu::PopupMenuItem};
 
 use super::{
     FarcasterApp, PreparedActiveRows,
@@ -21,14 +22,17 @@ use crate::{
     app::PickerScope,
     app::ProjectPickerIntent,
     app::infrastructure::performance::{OperationKind, OperationTiming},
+    app::mobile_sessions::{DeviceRoute, RelayDevice, RelayStatus},
     app::session::status::roots_waiting_for_active_descendants,
     app::ui::assets::AppIcon,
     app::ui::layout::TRAFFIC_LIGHT_INSET,
     app::ui::primitives::{
-        AppIconSize, ButtonTone, ContextMenuTrigger, FeedbackTone, Panel, SearchField, app_icon,
-        feedback, icon_button, icon_button_with_size, icon_control, panel_space,
+        AppIconSize, AppTooltip as _, ButtonTone, ContextMenuTrigger, FeedbackTone, Panel, Popover,
+        SearchField, app_icon, button, dropdown_content_button, feedback, icon_button,
+        icon_button_with_size, icon_control, panel_space,
     },
     app::ui::theme::theme,
+    app::workspace::SettingsTab,
 };
 
 impl FarcasterApp {
@@ -554,8 +558,187 @@ impl FarcasterApp {
                                     .border_color(theme().colors.panel),
                             )
                         }),
+                    )
+                    .when_some(
+                        relay_control(self.relay_status(), entity),
+                        |footer, relay| footer.child(div().flex_1()).child(relay),
                     ),
             )
             .into_any_element()
     }
+}
+
+fn relay_control(status: RelayStatus, app: WeakEntity<FarcasterApp>) -> Option<impl IntoElement> {
+    let (label, color) = match status {
+        RelayStatus::Unconfigured => return None,
+        RelayStatus::Idle => ("Relay idle", theme().colors.muted),
+        RelayStatus::InUse => ("Relay in use", theme().colors.success),
+        RelayStatus::Paused => ("Relay paused", theme().colors.error),
+    };
+    let visibility = app.clone();
+    Some(
+        Popover::new("sidebar-relay-popover")
+            .anchor(Anchor::BottomRight)
+            .appearance(false)
+            .trigger(
+                dropdown_content_button(
+                    "sidebar-relay",
+                    label,
+                    app_icon(AppIcon::Globe, AppIconSize::Control).text_color(color),
+                    ButtonTone::Quiet,
+                    true,
+                )
+                .dropdown_caret(false)
+                .size(theme().controls.icon_button)
+                .flex_none()
+                .p(gpui::px(0.0))
+                .debug_selector(|| "sidebar-relay-control".into()),
+            )
+            .on_open_change(move |open, _, cx| {
+                let _ = visibility.update(cx, |app, cx| app.set_relay_popover_open(*open, cx));
+            })
+            .content(move |_, _, cx| {
+                let Some(entity) = app.upgrade() else {
+                    return div().into_any_element();
+                };
+                let (status, devices) = {
+                    let app = entity.read(cx);
+                    (app.relay_status(), app.relay_devices().to_vec())
+                };
+                let paused = status == RelayStatus::Paused;
+                let toggle = app.clone();
+                let settings = app.clone();
+                let close = cx.entity().downgrade();
+                div()
+                    .popover_style(cx)
+                    .debug_selector(|| "sidebar-relay-panel".into())
+                    .w(theme().size(310.0))
+                    .p(theme().space.sm)
+                    .flex()
+                    .flex_col()
+                    .gap(theme().space.sm)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child("Relay")
+                            .child(
+                                button(
+                                    "relay-pause-all",
+                                    if paused {
+                                        "Resume relay"
+                                    } else {
+                                        "Pause relay"
+                                    },
+                                    ButtonTone::Quiet,
+                                    true,
+                                    move |_, cx| {
+                                        let _ = toggle.update(cx, |app, cx| {
+                                            app.set_relay_paused(!paused, cx)
+                                        });
+                                    },
+                                )
+                                .debug_selector(|| "relay-pause-all".into()),
+                            ),
+                    )
+                    .when(devices.is_empty(), |panel| {
+                        panel.child(
+                            div()
+                                .text_color(theme().colors.muted)
+                                .child("No paired devices"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("relay-devices")
+                            .flex()
+                            .flex_col()
+                            .max_h(theme().size(320.0))
+                            .overflow_y_scroll()
+                            .children(
+                                devices
+                                    .into_iter()
+                                    .map(|device| relay_device_row(device, &app)),
+                            ),
+                    )
+                    .child(button(
+                        "relay-connection-settings",
+                        "Connection settings",
+                        ButtonTone::Quiet,
+                        true,
+                        move |window, cx| {
+                            let _ = close.update(cx, |state, cx| state.dismiss(window, cx));
+                            let _ = settings.update(cx, |app, cx| {
+                                app.settings.tab = SettingsTab::Connections;
+                                app.open_settings(window, cx);
+                            });
+                        },
+                    ))
+                    .into_any_element()
+            }),
+    )
+}
+
+fn relay_device_row(device: RelayDevice, app: &WeakEntity<FarcasterApp>) -> impl IntoElement {
+    let RelayDevice {
+        id,
+        name,
+        route,
+        paused,
+    } = device;
+    let (icon, route_label, color) = match (route, paused) {
+        (Some(DeviceRoute::Direct), true) => (
+            AppIcon::WifiHigh,
+            "Recent direct activity. Relay paused.",
+            theme().colors.text,
+        ),
+        (Some(DeviceRoute::Direct), false) => (
+            AppIcon::WifiHigh,
+            "Recent direct activity",
+            theme().colors.text,
+        ),
+        (Some(DeviceRoute::Relay), _) => (
+            AppIcon::Globe,
+            "Recent relay activity",
+            theme().colors.success,
+        ),
+        (None, true) => (
+            AppIcon::Globe,
+            "Relay paused for this device",
+            theme().colors.error,
+        ),
+        (None, false) => (AppIcon::Minus, "No recent activity", theme().colors.muted),
+    };
+    let app = app.clone();
+    div()
+        .flex()
+        .items_center()
+        .gap(theme().space.sm)
+        .py(theme().space.xs)
+        .child(
+            div()
+                .id(format!("relay-device-route-{id}"))
+                .aria_label(route_label)
+                .app_tooltip(route_label)
+                .child(app_icon(icon, AppIconSize::Inline).text_color(color)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(name),
+        )
+        .child(button(
+            format!("relay-device-pause-{id}"),
+            if paused { "Resume" } else { "Pause" },
+            ButtonTone::Quiet,
+            true,
+            move |_, cx| {
+                let _ = app.update(cx, |app, cx| app.set_peer_relay_paused(id, !paused, cx));
+            },
+        ))
 }
