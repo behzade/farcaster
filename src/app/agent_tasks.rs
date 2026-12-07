@@ -17,10 +17,16 @@ pub(in crate::app) struct AgentTask {
 pub(in crate::app) static SETUP_RELAY: AgentTask = AgentTask {
     name: "setup-relay",
     prompt: include_str!("../../prompts/setup-relay.md"),
-    resources: &[(
-        "install-relay.sh",
-        include_bytes!("../../scripts/install-relay.sh"),
-    )],
+    resources: &[
+        (
+            "install-relay.sh",
+            include_bytes!("../../scripts/install-relay.sh"),
+        ),
+        (
+            "enable-relay-management.sh",
+            include_bytes!("../../scripts/enable-relay-management.sh"),
+        ),
+    ],
 };
 
 static TASKS: &[&AgentTask] = &[&SETUP_RELAY];

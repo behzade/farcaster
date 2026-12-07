@@ -2,6 +2,7 @@ mod checkout;
 mod machines;
 mod relay;
 mod relay_control;
+pub(in crate::app) mod relay_management;
 mod setup;
 pub(in crate::app) use machines::{
     cache_machine_data, fetch_relay_offer, forget_machine, machines_revision, request_machine,
@@ -940,11 +941,13 @@ pub(in crate::app) fn saved_peers() -> Vec<Peer> {
     peers
 }
 
-pub(in crate::app) fn forget_peer(device: DeviceId) -> io::Result<()> {
+pub(in crate::app) fn forget_peer(device: DeviceId) -> Result<(), Error> {
+    let remote = relay_management::record_revocation(device);
     remove_pairing_file(format!("peer-{device}"))?;
     remove_pairing_file(format!("relay-offer-{device}"))?;
     remove_pairing_file(format!("relay-paused-{device}"))?;
-    remove_pairing_file(format!("peer-route-{device}"))
+    remove_pairing_file(format!("peer-route-{device}"))?;
+    remote
 }
 
 fn remove_pairing_file(name: String) -> io::Result<()> {
