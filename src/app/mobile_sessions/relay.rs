@@ -17,7 +17,7 @@ use super::{
     DeviceRoute, Envelope, FarcasterApp, RequestOrigin, directory, dispatch_request, paired,
     peer_name,
     relay_control::{self, RelayControl, RelayStatus},
-    save_peer, saved_peers, serve_lan,
+    relay_management, save_peer, saved_peers, serve_lan,
 };
 
 #[path = "relay_ipc.rs"]
@@ -163,7 +163,7 @@ fn write_relay_url(base: &Path, path: &Path, url: &RelayUrl) -> io::Result<()> {
     Ok(())
 }
 
-fn read_relay_url(path: &Path) -> Result<Option<RelayUrl>, Error> {
+pub(super) fn read_relay_url(path: &Path) -> Result<Option<RelayUrl>, Error> {
     match fs::read_to_string(path) {
         Ok(url) => parse_relay_url(&url),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -310,7 +310,11 @@ impl FarcasterApp {
         let url = parse_relay_url(input)?;
         let base = directory()?;
         let path = base.join("relay-url");
-        if !matches!(read_relay_url(&path), Ok(previous) if previous == url) {
+        let previous = read_relay_url(&path);
+        if !matches!(&previous, Ok(previous) if previous == &url) {
+            if let Ok(Some(previous)) = previous {
+                relay_management::preserve_relay_for_peers(&base, previous.as_str())?;
+            }
             for entry in fs::read_dir(&base)? {
                 let entry = entry?;
                 if entry

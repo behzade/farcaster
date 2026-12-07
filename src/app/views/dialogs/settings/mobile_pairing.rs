@@ -424,17 +424,18 @@ impl RenderOnce for MobilePairingSection {
         });
         let edit_name = name_input.clone();
         let name_state = state.clone();
+        let current_relay = saved_relay_url().ok().flatten();
+        let manager_key = format!(
+            "pairing-relay-ssh-alias-{}",
+            current_relay.as_ref().map_or("", |url| url.as_str())
+        );
         let relay_input = window.use_keyed_state("pairing-relay-url", cx, |window, cx| {
-            let saved = saved_relay_url()
-                .ok()
-                .flatten()
-                .map(|url| url.to_string())
-                .unwrap_or_default();
+            let saved = current_relay.map(|url| url.to_string()).unwrap_or_default();
             InputState::new(window, cx)
                 .default_value(saved)
                 .placeholder("https://relay.example.com")
         });
-        let manager_input = window.use_keyed_state("pairing-relay-ssh-alias", cx, |window, cx| {
+        let manager_input = window.use_keyed_state(manager_key, cx, |window, cx| {
             InputState::new(window, cx)
                 .default_value(relay_management::saved_alias().unwrap_or_default())
                 .placeholder("farcaster-relay")

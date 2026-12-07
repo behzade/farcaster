@@ -1,0 +1,175 @@
+use super::{super::*, can_retry_revocations, pending_revocations, save_alias, saved_alias};
+
+const RELAY_A: &str = "https://relay-a.example.invalid/";
+const RELAY_B: &str = "https://relay-b.example.invalid/";
+
+fn pair(base: &Path) -> DeviceId {
+    let device = DeviceKey::generate().public();
+    save_peer(
+        base,
+        &Peer::new(device, "127.0.0.1:12345".parse().unwrap()).unwrap(),
+    )
+    .unwrap();
+    device
+}
+
+fn pending_urls(device: DeviceId) -> Vec<String> {
+    let mut urls = pending_revocations()
+        .into_iter()
+        .filter(|pending| pending.device == device)
+        .map(|pending| pending.url)
+        .collect::<Vec<_>>();
+    urls.sort_unstable();
+    urls
+}
+
+#[gpui::test]
+fn forgetting_records_both_legacy_management_and_active_relay(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::forgetting_records_both_legacy_management_and_active_relay"
+        ),
+        cx,
+        |_, _, _, _| {
+            let base = directory().unwrap();
+            let device = pair(&base);
+            let settings = base.join("relay-url");
+            fs::write(&settings, RELAY_A).unwrap();
+            save_alias("relay-a").unwrap();
+            // Older versions replaced this file without preserving the old URL.
+            fs::write(&settings, RELAY_B).unwrap();
+            assert!(saved_alias().is_none());
+
+            forget_peer(device).unwrap();
+
+            assert!(!paired(&base, device));
+            assert_eq!(pending_urls(device), [RELAY_A, RELAY_B]);
+            assert!(can_retry_revocations(&pending_revocations()));
+        },
+    );
+}
+
+#[gpui::test]
+fn forgetting_deduplicates_equivalent_relay_urls(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::forgetting_deduplicates_equivalent_relay_urls"
+        ),
+        cx,
+        |_, _, _, _| {
+            let base = directory().unwrap();
+            let device = pair(&base);
+            fs::write(
+                base.join("relay-url"),
+                "HTTPS://RELAY-A.EXAMPLE.INVALID:443",
+            )
+            .unwrap();
+            save_alias("relay-a").unwrap();
+            share_relay(device, true).unwrap();
+
+            forget_peer(device).unwrap();
+            forget_peer(device).unwrap();
+
+            assert_eq!(pending_urls(device), [RELAY_A]);
+            assert!(!base.join(format!("relay-offer-{device}")).exists());
+        },
+    );
+}
+
+#[gpui::test]
+fn switching_and_clearing_relay_preserves_urls_for_peers_at_the_time(
+    cx: &mut gpui::TestAppContext,
+) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::switching_and_clearing_relay_preserves_urls_for_peers_at_the_time"
+        ),
+        cx,
+        |cx, app, _, _| {
+            let base = directory().unwrap();
+            relay_control::set_paused(&base, true).unwrap();
+            let first = pair(&base);
+            cx.update(|_, cx| app.update(cx, |app, cx| app.set_session_relay(RELAY_A, cx)))
+                .unwrap();
+            share_relay(first, true).unwrap();
+
+            cx.update(|_, cx| app.update(cx, |app, cx| app.set_session_relay(RELAY_B, cx)))
+                .unwrap();
+            assert!(offered_relay(first).unwrap().is_none());
+            assert!(!base.join(format!("relay-offer-{first}")).exists());
+            let second = pair(&base);
+            share_relay(second, true).unwrap();
+            cx.update(|_, cx| app.update(cx, |app, cx| app.set_session_relay("", cx)))
+                .unwrap();
+
+            assert!(!base.join("relay-url").exists());
+            assert!(!base.join(format!("relay-offer-{second}")).exists());
+            assert!(pending_revocations().is_empty());
+            forget_peer(first).unwrap();
+            forget_peer(second).unwrap();
+            assert_eq!(pending_urls(first), [RELAY_A, RELAY_B]);
+            assert_eq!(pending_urls(second), [RELAY_B]);
+            assert!(!can_retry_revocations(&pending_revocations()));
+        },
+    );
+}
+
+#[gpui::test]
+fn replacing_or_removing_management_keeps_older_relay_obligations(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::replacing_or_removing_management_keeps_older_relay_obligations"
+        ),
+        cx,
+        |_, _, _, _| {
+            const RELAY_C: &str = "https://relay-c.example.invalid/";
+            let base = directory().unwrap();
+            let device = pair(&base);
+            let settings = base.join("relay-url");
+            fs::write(&settings, RELAY_A).unwrap();
+            save_alias("relay-a").unwrap();
+            fs::write(&settings, RELAY_B).unwrap();
+            save_alias("relay-b").unwrap();
+            assert_eq!(saved_alias().as_deref(), Some("relay-b"));
+            fs::write(&settings, RELAY_C).unwrap();
+            save_alias("").unwrap();
+
+            assert!(!base.join("relay-management").exists());
+            assert!(pending_revocations().is_empty());
+            forget_peer(device).unwrap();
+            assert_eq!(pending_urls(device), [RELAY_A, RELAY_B, RELAY_C]);
+        },
+    );
+}
+
+#[gpui::test]
+fn forgetting_keeps_other_revocations_when_one_write_fails(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::forgetting_keeps_other_revocations_when_one_write_fails"
+        ),
+        cx,
+        |_, _, _, _| {
+            let base = directory().unwrap();
+            let device = pair(&base);
+            let settings = base.join("relay-url");
+            fs::write(&settings, RELAY_A).unwrap();
+            save_alias("relay-a").unwrap();
+            fs::write(&settings, RELAY_B).unwrap();
+            let blocked = super::PendingRevocation {
+                url: RELAY_A.into(),
+                device,
+            };
+            fs::create_dir(blocked.path(&base)).unwrap();
+
+            assert!(forget_peer(device).is_err());
+            assert!(!paired(&base, device));
+            assert_eq!(pending_urls(device), [RELAY_B]);
+        },
+    );
+}

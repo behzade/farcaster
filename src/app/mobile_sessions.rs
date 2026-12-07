@@ -921,10 +921,11 @@ pub(in crate::app) fn saved_peers() -> Vec<Peer> {
     let Ok(base) = crate::app::paths::data_dir() else {
         return Vec::new();
     };
-    let Ok(entries) = fs::read_dir(base.join("pairing")) else {
-        return Vec::new();
-    };
-    let mut peers = entries
+    read_saved_peers(&base.join("pairing")).unwrap_or_default()
+}
+
+fn read_saved_peers(base: &Path) -> io::Result<Vec<Peer>> {
+    let mut peers = fs::read_dir(base)?
         .filter_map(Result::ok)
         .filter_map(|entry| {
             if !entry.file_type().ok()?.is_file() {
@@ -941,7 +942,7 @@ pub(in crate::app) fn saved_peers() -> Vec<Peer> {
         })
         .collect::<Vec<_>>();
     peers.sort_by_key(|peer| peer.address());
-    peers
+    Ok(peers)
 }
 
 pub(in crate::app) fn forget_peer(device: DeviceId) -> Result<(), Error> {
