@@ -26,6 +26,42 @@ fn hex_rejects_incomplete_and_oversized_replies() {
     assert!(parse_response(&vec![0; 1024 * 1024 + 1]).is_err());
 }
 
+#[test]
+fn transcription_path_encodes_model_and_language() {
+    for (model, encoded) in [
+        ("base.en", "base.en"),
+        ("small.en", "small.en"),
+        ("parakeet-tdt-0.6b-v2", "parakeet-tdt-0.6b-v2"),
+        ("org/model", "org%2Fmodel"),
+    ] {
+        assert_eq!(
+            transcription_path(&json!({"model": model, "language": "auto/en-US.v1"})).unwrap(),
+            format!("/transcriptions?model={encoded}&language=auto%2Fen-US.v1"),
+        );
+    }
+}
+
+#[test]
+fn transcription_path_rejects_invalid_model_and_language() {
+    for value in [
+        "",
+        "en US",
+        "en\r\n",
+        "en\0",
+        "en\u{a0}",
+        "..",
+        "org/../model",
+        "org/model/..",
+        "org/%2e%2e/model",
+        "en&model=other",
+    ] {
+        assert!(transcription_path(&json!({"model": value, "language": "en"})).is_none());
+        assert!(transcription_path(&json!({"model": "base.en", "language": value})).is_none());
+    }
+    assert!(transcription_path(&json!({"model": "base.en"})).is_none());
+    assert!(transcription_path(&json!({"model": 1, "language": "en"})).is_none());
+}
+
 struct MockHex {
     endpoint: Endpoint,
     requests: mpsc::Receiver<&'static str>,
@@ -139,7 +175,7 @@ impl MockHex {
 fn mobile_dictation_uploads_audio_once_using_the_loaded_model() {
     let start = "POST /streams";
     let cancel = "POST /streams/8/cancel";
-    let transcribe = "POST /transcriptions?model=parakeet_unified_en&language=en";
+    let transcribe = "POST /transcriptions?model=org%2Fparakeet-tdt-0.6b-v2&language=en";
     let hex = MockHex::start(vec![
         (
             start,
@@ -147,7 +183,7 @@ fn mobile_dictation_uploads_audio_once_using_the_loaded_model() {
             json!({
                 "id": 8,
                 "ownerToken": "preview-token",
-                "model": "parakeet_unified_en",
+                "model": "org/parakeet-tdt-0.6b-v2",
                 "language": "en",
             }),
         ),
@@ -391,11 +427,12 @@ fn unavailable_capture_never_starts_a_dictation() {
     )]);
     let (_send, commands) = mpsc::channel();
     let (updates, receiver) = async_channel::unbounded();
+    let error = record_with_endpoint(&mock.endpoint, commands, &updates).unwrap_err();
     assert!(
-        record_with_endpoint(&mock.endpoint, commands, &updates)
-            .unwrap_err()
-            .contains("3.3")
+        error.contains("Open Hex desktop"),
+        "unexpected error: {error}"
     );
+    assert_eq!(error.contains("3.3"), cfg!(target_os = "linux"));
     assert!(receiver.try_recv().is_err());
     mock.server.join().unwrap();
 }

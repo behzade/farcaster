@@ -104,8 +104,13 @@ impl Endpoint {
                 .ok_or("Cannot find the Hex data directory")?
                 .join("hex"),
         };
-        let bytes = std::fs::read(directory.join("local-api.json"))
-            .map_err(|_| "Install and open Hex to use voice (3.3 or later on Linux).".to_owned())?;
+        let bytes = std::fs::read(directory.join("local-api.json")).map_err(|_| {
+            if cfg!(target_os = "linux") {
+                "Install and open Hex 3.3 or later to use voice."
+            } else {
+                "Install and open Hex to use voice."
+            }
+        })?;
         let endpoint: Self = serde_json::from_slice(&bytes)
             .map_err(|error| format!("Read Hex connection: {error}"))?;
         if endpoint.api_version != "2" {
@@ -270,7 +275,10 @@ fn transcribe_pcm_with_endpoint(endpoint: &Endpoint, audio: &[u8]) -> Result<Str
             "audio/wav",
             &farcaster_pairing::sessions::pcm_wav(audio),
         )
-        .map_err(|_| "Hex could not transcribe the recording.")?;
+        .map_err(|error| {
+            zlog::warn!("Hex POST /transcriptions: {error}");
+            "Hex could not transcribe the recording."
+        })?;
     response["transcript"]
         .as_str()
         .map(str::to_owned)
@@ -283,14 +291,15 @@ fn transcription_path(stream: &Value) -> Option<String> {
             !value.is_empty()
                 && value
                     .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_./".contains(&byte))
+                && !value.split('/').any(|segment| segment == "..")
         })
     };
-    Some(format!(
-        "/transcriptions?model={}&language={}",
-        parameter("model")?,
-        parameter("language")?
-    ))
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("model", parameter("model")?)
+        .append_pair("language", parameter("language")?)
+        .finish();
+    Some(format!("/transcriptions?{query}"))
 }
 
 fn parse_response(response: &[u8]) -> Result<Value, String> {
@@ -343,9 +352,12 @@ fn record_with_endpoint(
 ) -> Result<(), String> {
     let capabilities = endpoint.request("GET", "/capabilities", None, Value::Null)?;
     if capabilities["serviceCapture"] != true {
-        return Err(
-            "This Hex instance does not support microphone capture. Open Hex desktop (3.3 or later on Linux).".into(),
-        );
+        return Err(if cfg!(target_os = "linux") {
+            "This Hex instance does not support microphone capture. Open Hex desktop 3.3 or later."
+        } else {
+            "This Hex instance does not support microphone capture. Open Hex desktop."
+        }
+        .into());
     }
     let started = endpoint.request("POST", "/dictations", None, json!({"source": "Farcaster"}))?;
     let id = started["id"]
