@@ -1,6 +1,7 @@
 mod auth;
 mod backend;
 mod history;
+mod migration;
 mod options;
 use super::acp::AcpProfile;
 use crate::Backend;
@@ -39,9 +40,21 @@ fn gemini_home(command: &std::process::Command) -> Option<std::path::PathBuf> {
         })
 }
 
-fn conversation_project_in(home: &std::path::Path, session_id: &str) -> Option<std::path::PathBuf> {
+pub(super) fn app_data_dir(command: &std::process::Command) -> &'static str {
+    if integrated_cli(command) {
+        migration::DEFAULT_APP_DATA_DIR
+    } else {
+        migration::LEGACY_APP_DATA_DIR
+    }
+}
+
+fn conversation_project_in(
+    home: &std::path::Path,
+    app_dir: &str,
+    session_id: &str,
+) -> Option<std::path::PathBuf> {
     let meta = home
-        .join("antigravity-acp")
+        .join(app_dir)
         .join("conversations")
         .join(format!("{session_id}.meta"));
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta).ok()?).ok()?;
@@ -56,25 +69,23 @@ pub(super) fn load_history(
     let id = super::main_session::external_session_locator(PROFILE.backend, path)
         .ok_or_else(|| format!("invalid Antigravity session locator: {}", path.display()))?;
     // A locator is decoded from the ACP identifier, not a local filesystem path.
-    let home = (!id.is_empty()
+    let command = (!id.is_empty()
         && id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
-    .then(|| {
-        config
-            .command(fallback_project)
-            .ok()
-            .as_ref()
-            .and_then(gemini_home)
-    })
+    .then(|| config.command(fallback_project).ok())
     .flatten();
+    let app_dir = command
+        .as_ref()
+        .map_or(migration::DEFAULT_APP_DATA_DIR, app_data_dir);
+    let home = command.as_ref().and_then(gemini_home);
     let project = home
         .as_deref()
-        .and_then(|home| conversation_project_in(home, &id))
+        .and_then(|home| conversation_project_in(home, app_dir, &id))
         .unwrap_or_else(|| fallback_project.to_owned());
     let mut replay = super::acp::load_history(&PROFILE, config, path, &project)?;
     if let Some(home) = home {
-        history::recover_text_tail(&home, &id, &mut replay);
+        history::recover_text_tail(&home, app_dir, &id, &mut replay);
     }
     Ok(replay)
 }
@@ -104,6 +115,36 @@ pub(super) fn account_identity(
             .map(Into::into),
         ..Default::default()
     })
+}
+
+pub(super) fn load_configuration_cleaned(
+    launch_config: &crate::AgentLaunchConfig,
+    project: &std::path::Path,
+) -> Result<(super::main_session::MainSessionMetadata, String), String> {
+    let cleanup_dir = launch_config.command(project).ok().and_then(|command| {
+        let home = gemini_home(&command)?;
+        Some(home.join(app_data_dir(&command)).join("conversations"))
+    });
+    super::acp::catalog::load_configuration_with_cleanup(
+        &PROFILE,
+        launch_config,
+        project,
+        move |session_id| {
+            let Some(conversations) = cleanup_dir else {
+                return;
+            };
+            if session_id.is_empty()
+                || !session_id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            {
+                return;
+            }
+            for suffix in [".db", ".db-wal", ".db-shm", ".meta"] {
+                let _ = std::fs::remove_file(conversations.join(format!("{session_id}{suffix}")));
+            }
+        },
+    )
 }
 
 pub(super) fn observe_account(
@@ -144,7 +185,7 @@ fn account_source(
         Backend::Antigravity,
         project,
         "google",
-        format!("native:{}", home.join("antigravity-acp").display()),
+        format!("native:{}", home.join(app_data_dir(command)).display()),
     ))
 }
 
@@ -157,7 +198,7 @@ pub(super) fn configure(
     mode: crate::HarnessAccessMode,
 ) -> Result<(), String> {
     if integrated_cli(command) {
-        command.args(["acp", "--app-data-dir", "antigravity-acp"]);
+        command.arg("acp");
         if mode == crate::HarnessAccessMode::Full {
             command.arg("--dangerously-skip-permissions");
         } else {

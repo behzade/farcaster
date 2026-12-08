@@ -870,4 +870,35 @@ impl StateStore {
         ).map_err(|error| format!("save session folders: {error}"))?;
         Ok(())
     }
+
+    pub fn load_dismissed_session_store_migrations(
+        &self,
+    ) -> Result<std::collections::BTreeSet<String>, String> {
+        let Some(json) = self.load_meta_value(
+            "dismissed_session_store_migrations",
+            "dismissed session store migrations",
+        )?
+        else {
+            return Ok(std::collections::BTreeSet::new());
+        };
+        serde_json::from_str(&json)
+            .map_err(|error| format!("decode dismissed session store migrations: {error}"))
+    }
+
+    pub fn dismiss_session_store_migration(&self, migration_id: &str) -> Result<(), String> {
+        let mut dismissed = self.load_dismissed_session_store_migrations()?;
+        if !dismissed.insert(migration_id.to_owned()) {
+            return Ok(());
+        }
+        let json = serde_json::to_string(&dismissed)
+            .map_err(|error| format!("encode dismissed session store migrations: {error}"))?;
+        self.connection
+            .execute(
+                "INSERT INTO meta(key,value) VALUES('dismissed_session_store_migrations',?1)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [json],
+            )
+            .map_err(|error| format!("save dismissed session store migrations: {error}"))?;
+        Ok(())
+    }
 }

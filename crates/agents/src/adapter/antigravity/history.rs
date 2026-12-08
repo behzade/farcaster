@@ -10,9 +10,15 @@ use serde_json::{Value, json};
 
 const MAX_LOG_BYTES: u64 = 64 * 1024 * 1024;
 
-pub(super) fn recover_text_tail(home: &Path, id: &str, replay: &mut crate::DiscoveredHistory) {
+pub(super) fn recover_text_tail(
+    home: &Path,
+    app_dir: &str,
+    id: &str,
+    replay: &mut crate::DiscoveredHistory,
+) {
     let path = home
-        .join("antigravity-acp/brain")
+        .join(app_dir)
+        .join("brain")
         .join(id)
         .join(".system_generated/logs/transcript_full.jsonl");
     let Ok(file) = File::open(path) else { return };

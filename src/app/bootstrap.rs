@@ -80,6 +80,7 @@ impl FarcasterApp {
         );
         app.warm_repository_observations(cx);
         app.restore_mobile_sessions(cx);
+        app.check_session_store_migrations(window, cx);
         app
     }
 
@@ -125,6 +126,7 @@ impl FarcasterApp {
             active_theme: None,
             panel_layout: Default::default(),
             theme_error: None,
+            dismissed_store_migrations: Default::default(),
         };
         Self::from_bootstrap_state(
             project,
@@ -273,6 +275,10 @@ impl FarcasterApp {
                 pending_move: None,
                 import: None,
                 import_generation: 0,
+                store_migration: None,
+                available_store_migrations: Vec::new(),
+                dismissed_store_migrations: persisted.dismissed_store_migrations,
+                store_migration_task: None,
                 archived_expanded: persisted.panel_layout.archived_expanded,
                 _title_subscription: subscriptions.session_title,
             },

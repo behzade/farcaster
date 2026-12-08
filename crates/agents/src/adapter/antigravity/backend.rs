@@ -29,7 +29,7 @@ impl BackendAdapter for AntigravityAdapter {
         if !super::integrated_cli(&command) {
             return Err("Terminal sign-in requires the agy CLI".into());
         }
-        command.args(["acp", "--app-data-dir", "antigravity-acp", "--login"]);
+        command.args(["acp", "--login"]);
         Ok(Some(command))
     }
     fn supports_sign_in(&self) -> bool {
@@ -109,7 +109,7 @@ impl BackendAdapter for AntigravityAdapter {
         project: &Path,
     ) -> Result<ConfigurationCatalog, String> {
         let command = self.launch_configuration(config);
-        let (mut metadata, _) = acp::load_configuration(&super::PROFILE, &command, project)?;
+        let (mut metadata, _) = super::load_configuration_cleaned(&command, project)?;
         if let Some(identity) = metadata.account.take() {
             super::observe_account(config, &command.command(project)?, project, identity);
         }
@@ -179,6 +179,26 @@ impl BackendAdapter for AntigravityAdapter {
             pending_question: None,
             prompt_deliveries: history.prompt_deliveries,
         })
+    }
+    fn inspect_session_store_migration(
+        &self,
+        config: &AgentLaunchConfig,
+    ) -> Result<Option<super::super::session_storage::SessionStoreMigrationPreview>, String> {
+        let project = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let command = self.launch_configuration(config).command(&project)?;
+        super::migration::inspect(&command)
+    }
+    fn run_session_store_migration(
+        &self,
+        config: &AgentLaunchConfig,
+    ) -> Result<super::super::session_storage::SessionStoreMigrationReport, String> {
+        let project = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let command = self.launch_configuration(config).command(&project)?;
+        let report = super::migration::copy_sessions(&command)?;
+        if report.copied_sessions > 0 {
+            acp::catalog::invalidate_processes(crate::Backend::Antigravity);
+        }
+        Ok(report)
     }
 }
 

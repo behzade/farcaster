@@ -279,6 +279,72 @@ pub(super) fn import_session(session: crate::DiscoveredSession) -> SessionSummar
     summary
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionStoreMigrationPreview {
+    pub backend: Backend,
+    pub migration_id: &'static str,
+    pub source_dir: PathBuf,
+    pub target_dir: PathBuf,
+    pub source_sessions: usize,
+    pub target_sessions_before: usize,
+    pub copyable_sessions: usize,
+    pub already_present_sessions: usize,
+}
+
+impl SessionStoreMigrationPreview {
+    pub fn target_sessions_after(&self) -> usize {
+        self.target_sessions_before + self.copyable_sessions
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SessionStoreMigrationReport {
+    pub backend: Backend,
+    pub migration_id: &'static str,
+    pub source_dir: PathBuf,
+    pub target_dir: PathBuf,
+    pub source_sessions: usize,
+    pub target_sessions_before: usize,
+    pub target_sessions_after: usize,
+    pub copied_sessions: usize,
+    pub skipped_existing_sessions: usize,
+    pub failed_sessions: Vec<(String, String)>,
+}
+
+pub fn pending_session_store_migrations(
+    config: &crate::AgentLaunchConfig,
+) -> Vec<SessionStoreMigrationPreview> {
+    super::known_backend_descriptors()
+        .into_iter()
+        .filter_map(|descriptor| {
+            match for_backend(descriptor.id).inspect_session_store_migration(config) {
+                Ok(preview) => preview,
+                Err(error) => {
+                    zlog::warn!(
+                        "Failed to inspect session store migration for {}: {error}",
+                        descriptor.id
+                    );
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+pub fn inspect_session_store_migration(
+    config: &crate::AgentLaunchConfig,
+    backend: Backend,
+) -> Result<Option<SessionStoreMigrationPreview>, String> {
+    for_backend(backend).inspect_session_store_migration(config)
+}
+
+pub fn run_session_store_migration(
+    config: &crate::AgentLaunchConfig,
+    backend: Backend,
+) -> Result<SessionStoreMigrationReport, String> {
+    for_backend(backend).run_session_store_migration(config)
+}
+
 #[cfg(test)]
 #[path = "session_storage_tests.rs"]
 mod tests;

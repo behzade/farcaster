@@ -69,14 +69,6 @@ pub(in crate::adapter) fn list_sessions_with_config(
     )
 }
 
-pub fn load_configuration(
-    profile: &AcpProfile,
-    config: &AgentLaunchConfig,
-    project: &Path,
-) -> Result<(main_session::MainSessionMetadata, String), String> {
-    load_configuration_with_cleanup(profile, config, project, |_| {})
-}
-
 pub fn load_configuration_with_cleanup(
     profile: &AcpProfile,
     config: &AgentLaunchConfig,

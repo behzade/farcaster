@@ -136,6 +136,8 @@ impl FarcasterApp {
             Some(pending.focus.clone())
         } else if let Some(dialog) = &self.sessions.import {
             Some(dialog.focus.clone())
+        } else if let Some(dialog) = &self.sessions.store_migration {
+            Some(dialog.focus.clone())
         } else if let Some(pending) = &self.sessions.pending_archive {
             Some(pending.focus.clone())
         } else if let Some(pending) = &self.navigation.pending_model_access {
@@ -584,6 +586,7 @@ impl FarcasterApp {
             || self.sessions.pending_delete.is_some()
             || self.sessions.pending_move.is_some()
             || self.sessions.import.is_some()
+            || self.sessions.store_migration.is_some()
             || self.navigation.pending_model_access.is_some()
             || self.overlays.command_detail.is_some()
             || self.overlays.image_preview.is_some()
@@ -1414,6 +1417,8 @@ impl FarcasterApp {
             self.close_move_confirmation(window, cx);
         } else if self.sessions.import.is_some() {
             self.close_session_import(window, cx);
+        } else if self.sessions.store_migration.is_some() {
+            self.close_session_store_migration(window, cx);
         } else if self.sessions.pending_archive.is_some() {
             self.close_archive_confirmation(window, cx);
         } else if self.overlays.view.project_trust {

@@ -17,6 +17,7 @@ mod remembered;
 pub(in crate::app) mod remembered_transcript;
 pub(in crate::app) mod state_writer;
 pub(in crate::app) mod status;
+pub(in crate::app) mod store_migration;
 #[cfg(test)]
 #[path = "switch_perf_tests.rs"]
 mod switch_perf_tests;

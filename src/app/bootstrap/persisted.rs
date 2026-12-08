@@ -25,6 +25,7 @@ pub(super) struct PersistedState {
     pub(super) active_theme: Option<String>,
     pub(super) panel_layout: crate::app::infrastructure::persistence::PanelLayout,
     pub(super) theme_error: Option<String>,
+    pub(super) dismissed_store_migrations: std::collections::BTreeSet<String>,
 }
 
 pub(super) fn load(
@@ -226,6 +227,13 @@ pub(super) fn load(
         })
         .unwrap_or_default();
 
+    let dismissed_store_migrations = crate::app::infrastructure::persistence::open()
+        .and_then(|store| store.load_dismissed_session_store_migrations())
+        .unwrap_or_else(|load_error| {
+            error.get_or_insert(load_error);
+            std::collections::BTreeSet::new()
+        });
+
     PersistedState {
         projects,
         drafts,
@@ -250,5 +258,6 @@ pub(super) fn load(
         active_theme,
         panel_layout,
         theme_error,
+        dismissed_store_migrations,
     }
 }

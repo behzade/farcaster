@@ -16,7 +16,7 @@ fn recovers_missing_turns_without_replacing_rich_replay() {
     let home = tempfile::tempdir().unwrap();
     let logs = home
         .path()
-        .join("antigravity-acp/brain/session-1/.system_generated/logs");
+        .join("antigravity-cli/brain/session-1/.system_generated/logs");
     std::fs::create_dir_all(&logs).unwrap();
     std::fs::write(logs.join("transcript_full.jsonl"), LOG).unwrap();
     let tool = json!({"role":"assistant","content":[{"type":"toolCall","id":"one","name":"read"}]});
@@ -27,7 +27,7 @@ fn recovers_missing_turns_without_replacing_rich_replay() {
         thinking_level: None,
         prompt_deliveries: None,
     };
-    recover_text_tail(home.path(), "session-1", &mut replay);
+    recover_text_tail(home.path(), "antigravity-cli", "session-1", &mut replay);
     assert_eq!(replay.messages[..prefix.len()], prefix);
     assert_eq!(
         replay.messages[prefix.len()..],
@@ -38,7 +38,7 @@ fn recovers_missing_turns_without_replacing_rich_replay() {
     );
     assert!(replay.model.is_some());
     let restored = Arc::clone(&replay.messages);
-    recover_text_tail(home.path(), "session-1", &mut replay);
+    recover_text_tail(home.path(), "antigravity-cli", "session-1", &mut replay);
     assert!(Arc::ptr_eq(&restored, &replay.messages));
 }
 

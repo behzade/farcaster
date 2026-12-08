@@ -28,7 +28,7 @@ fn launch_requires_the_matching_helper_next_to_the_server() {
 #[test]
 fn history_uses_the_conversation_working_directory_from_the_stored_meta() {
     let home = tempfile::tempdir().expect("test operation should succeed");
-    let conversations = home.path().join("antigravity-acp").join("conversations");
+    let conversations = home.path().join("antigravity-cli").join("conversations");
     std::fs::create_dir_all(&conversations).expect("test operation should succeed");
     std::fs::write(
         conversations.join("saved-session.meta"),
@@ -36,17 +36,23 @@ fn history_uses_the_conversation_working_directory_from_the_stored_meta() {
     )
     .expect("test operation should succeed");
     assert_eq!(
-        conversation_project_in(home.path(), "saved-session"),
+        conversation_project_in(home.path(), "antigravity-cli", "saved-session"),
         Some(std::path::PathBuf::from("/saved/project"))
     );
-    assert_eq!(conversation_project_in(home.path(), "missing"), None);
+    assert_eq!(
+        conversation_project_in(home.path(), "antigravity-cli", "missing"),
+        None
+    );
     std::fs::write(conversations.join("broken.meta"), b"not json".to_vec())
         .expect("test operation should succeed");
-    assert_eq!(conversation_project_in(home.path(), "broken"), None);
+    assert_eq!(
+        conversation_project_in(home.path(), "antigravity-cli", "broken"),
+        None
+    );
 }
 
 #[test]
-fn integrated_cli_uses_the_existing_store_and_requested_access_mode() {
+fn integrated_cli_uses_the_default_store_and_requested_access_mode() {
     for (mode, policy) in [
         (crate::HarnessAccessMode::Sandboxed, "--sandbox"),
         (
@@ -56,10 +62,7 @@ fn integrated_cli_uses_the_existing_store_and_requested_access_mode() {
     ] {
         let mut command = std::process::Command::new(PROFILE.command);
         configure(&mut command, mode).expect("configure integrated CLI");
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            ["acp", "--app-data-dir", "antigravity-acp", policy]
-        );
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["acp", policy]);
         assert!(
             !command
                 .get_envs()
@@ -106,7 +109,7 @@ fn account_actions_use_the_negotiated_method_and_same_store() {
     let directory = tempfile::tempdir().expect("private test store");
     let agy = directory.path().join("agy");
     std::fs::write(&agy,r#"#!/bin/sh
-test "$1 $2 $3" = "acp --app-data-dir antigravity-acp" || exit 1
+test "$1" = "acp" || exit 1
 while IFS= read -r line; do
     id=$(printf '%s' "$line" | sed -n 's/.*"id":\([^,}]*\).*/\1/p')
     case "$line" in

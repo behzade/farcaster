@@ -359,10 +359,68 @@ fn voice_setting(
 
 fn connections(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>) -> AnyElement {
     let clear = entity.clone();
+    let migrations = app.sessions.available_store_migrations.clone();
     div()
         .flex()
         .flex_col()
         .gap(theme().size(24.0))
+        .when(!migrations.is_empty(), |section| {
+            section.children(migrations.into_iter().map(|preview| {
+                let open = entity.clone();
+                let backend_name = crate::agents::backend_display_name(preview.backend);
+                let title = format!("Migrate {backend_name} sessions");
+                let summary = format!(
+                    "{} to copy · {} currently in shared CLI store",
+                    super::session_store_migration::session_count(preview.copyable_sessions),
+                    preview.target_sessions_before,
+                );
+                let id = format!("settings-migrate-store-{}", preview.migration_id);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme().space.md)
+                    .child(
+                        div()
+                            .w(gpui::relative(0.4))
+                            .max_w(theme().size(320.0))
+                            .flex_none()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(theme().space.xs)
+                                    .child(
+                                        div()
+                                            .text_size(theme().type_scale.body)
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(theme().colors.text)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(theme().type_scale.body_small)
+                                            .text_color(theme().colors.muted)
+                                            .child(summary),
+                                    ),
+                            ),
+                    )
+                    .child(button(
+                        id,
+                        "Review & copy…",
+                        ButtonTone::Neutral,
+                        true,
+                        move |window, cx| {
+                            let preview = preview.clone();
+                            let _ = open.update(cx, |this, cx| {
+                                this.open_session_store_migration_from_settings(
+                                    preview, window, cx,
+                                )
+                            });
+                        },
+                    ))
+            }))
+        })
         .child(harness_profiles::render(app, entity.clone()))
         .child(mobile_pairing::render(entity.clone()))
         .child(toggle_setting(

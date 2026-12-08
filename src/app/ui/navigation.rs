@@ -287,6 +287,14 @@ impl FarcasterApp {
         self.sessions.pending_archive = None;
         self.sessions.pending_delete = None;
         self.sessions.import = None;
+        if !self
+            .sessions
+            .store_migration
+            .as_ref()
+            .is_some_and(crate::app::session::store_migration::SessionStoreMigrationDialog::is_copying)
+        {
+            self.sessions.store_migration = None;
+        }
         if self.overlays.view.project_trust {
             self.dismiss_project_trust(window, cx);
         }

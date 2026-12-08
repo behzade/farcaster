@@ -36,6 +36,10 @@ pub(in crate::app) struct SessionState {
     pub(in crate::app) pending_move: Option<session::lifecycle::PendingMove>,
     pub(in crate::app) import: Option<session::import::SessionImportDialog>,
     pub(in crate::app) import_generation: u64,
+    pub(in crate::app) store_migration: Option<session::store_migration::SessionStoreMigrationDialog>,
+    pub(in crate::app) available_store_migrations: Vec<crate::agents::SessionStoreMigrationPreview>,
+    pub(in crate::app) dismissed_store_migrations: std::collections::BTreeSet<String>,
+    pub(in crate::app) store_migration_task: Option<Task<()>>,
     pub(in crate::app) archived_expanded: bool,
     pub(in crate::app) _title_subscription: Subscription,
 }

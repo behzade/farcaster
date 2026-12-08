@@ -323,6 +323,21 @@ pub(super) trait BackendAdapter: Sync {
     ) -> Result<Option<PathBuf>, String> {
         self.delete_session(id, path)
     }
+    fn inspect_session_store_migration(
+        &self,
+        _config: &AgentLaunchConfig,
+    ) -> Result<Option<super::session_storage::SessionStoreMigrationPreview>, String> {
+        Ok(None)
+    }
+    fn run_session_store_migration(
+        &self,
+        _config: &AgentLaunchConfig,
+    ) -> Result<super::session_storage::SessionStoreMigrationReport, String> {
+        Err(format!(
+            "{} does not have a session store migration",
+            self.descriptor().name
+        ))
+    }
     fn validate_locator(&self, path: &Path) -> Result<Option<String>, String> {
         let backend = self.descriptor().id;
         main_session::external_session_locator(backend, path)
