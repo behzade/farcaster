@@ -76,7 +76,7 @@ fn groups_checkouts_by_project_across_local_and_cached_machines(cx: &mut gpui::T
                     assert!(settings.rows[0].matches("remote only"));
                     assert_eq!(settings.rows[0].machines[0].machine, Some(laptop.id()));
                     assert_eq!(settings.unavailable_machines(), ["Laptop"]);
-                    crate::app::mobile_sessions::forget_machine(laptop.id()).unwrap();
+                    crate::app::mobile_sessions::forget_device(laptop.id()).unwrap();
                     cache_machine(laptop.id(), &catalog).unwrap();
                     assert!(
                         !directory()

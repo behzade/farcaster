@@ -1,6 +1,56 @@
 use super::*;
 
 #[gpui::test]
+fn either_forget_button_removes_both_local_entries(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::either_forget_button_removes_both_local_entries"
+        ),
+        cx,
+        |cx, app, _, _| {
+            let base = directory().unwrap();
+            let devices = ["192.168.10.3:7434", "192.168.10.4:7434"].map(|address| {
+                let id = farcaster_pairing::DeviceKey::generate().public();
+                std::fs::write(base.join(format!("peer-{id}")), address).unwrap();
+                save_machine(&Peer::new(id, address.parse().unwrap()).unwrap()).unwrap();
+                std::fs::write(base.join(format!("checkouts-{id}.json")), "{}").unwrap();
+                id
+            });
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.open_settings(window, cx);
+                    app.settings.tab = crate::app::workspace::SettingsTab::Connections;
+                })
+            });
+            cx.simulate_resize(size(px(1100.), px(1800.)));
+            cx.run_until_parked();
+            for (id, remaining) in [("forget-paired-device", 1), ("forget-linked-machine", 0)] {
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let button = cx.debug_bounds(id).expect(id);
+                cx.simulate_click(button.center(), Default::default());
+                cx.run_until_parked();
+                let peers = saved_peers();
+                let machines = saved_machines();
+                assert_eq!(peers.len(), remaining);
+                assert_eq!(machines.len(), remaining);
+                for device in devices {
+                    let paired = peers.iter().any(|peer| peer.id() == device);
+                    assert_eq!(machines.iter().any(|(id, _)| *id == device), paired);
+                    assert_eq!(
+                        base.join(format!("checkouts-{device}.json")).is_file(),
+                        paired
+                    );
+                }
+            }
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(cx.debug_bounds("forget-paired-device").is_none());
+            assert!(cx.debug_bounds("forget-linked-machine").is_none());
+        },
+    );
+}
+
+#[gpui::test]
 fn settings_connections_toggles_mobile_pairing_qr_card(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(
         concat!(

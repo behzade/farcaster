@@ -41,7 +41,7 @@ fn forgetting_records_both_legacy_management_and_active_relay(cx: &mut gpui::Tes
             fs::write(&settings, RELAY_B).unwrap();
             assert!(saved_alias().is_none());
 
-            forget_peer(device).unwrap();
+            forget_device(device).unwrap();
 
             assert!(!paired(&base, device));
             assert_eq!(pending_urls(device), [RELAY_A, RELAY_B]);
@@ -69,8 +69,8 @@ fn forgetting_deduplicates_equivalent_relay_urls(cx: &mut gpui::TestAppContext) 
             save_alias("relay-a").unwrap();
             share_relay(device, true).unwrap();
 
-            forget_peer(device).unwrap();
-            forget_peer(device).unwrap();
+            forget_device(device).unwrap();
+            forget_device(device).unwrap();
 
             assert_eq!(pending_urls(device), [RELAY_A]);
             assert!(!base.join(format!("relay-offer-{device}")).exists());
@@ -108,8 +108,8 @@ fn switching_and_clearing_relay_preserves_urls_for_peers_at_the_time(
             assert!(!base.join("relay-url").exists());
             assert!(!base.join(format!("relay-offer-{second}")).exists());
             assert!(pending_revocations().is_empty());
-            forget_peer(first).unwrap();
-            forget_peer(second).unwrap();
+            forget_device(first).unwrap();
+            forget_device(second).unwrap();
             assert_eq!(pending_urls(first), [RELAY_A, RELAY_B]);
             assert_eq!(pending_urls(second), [RELAY_B]);
             assert!(!can_retry_revocations(&pending_revocations()));
@@ -135,7 +135,7 @@ fn forgetting_clears_voice_parts_for_only_the_forgotten_peer(cx: &mut gpui::Test
             fs::create_dir_all(target.join("recording")).unwrap();
             fs::create_dir_all(other.join("recording")).unwrap();
 
-            forget_peer(forgotten).unwrap();
+            forget_device(forgotten).unwrap();
 
             assert!(!target.exists());
             assert!(other.join("recording").is_dir());
@@ -213,7 +213,7 @@ fn replacing_or_removing_management_keeps_older_relay_obligations(cx: &mut gpui:
 
             assert!(!base.join("relay-management").exists());
             assert!(pending_revocations().is_empty());
-            forget_peer(device).unwrap();
+            forget_device(device).unwrap();
             assert_eq!(pending_urls(device), [RELAY_A, RELAY_B, RELAY_C]);
         },
     );
@@ -230,6 +230,8 @@ fn forgetting_keeps_other_revocations_when_one_write_fails(cx: &mut gpui::TestAp
         |_, _, _, _| {
             let base = directory().unwrap();
             let device = pair(&base);
+            save_machine(&Peer::new(device, "192.168.10.2:7434".parse().unwrap()).unwrap())
+                .unwrap();
             let settings = base.join("relay-url");
             fs::write(&settings, RELAY_A).unwrap();
             save_alias("relay-a").unwrap();
@@ -240,8 +242,9 @@ fn forgetting_keeps_other_revocations_when_one_write_fails(cx: &mut gpui::TestAp
             };
             fs::create_dir(blocked.path(&base)).unwrap();
 
-            assert!(forget_peer(device).is_err());
+            assert!(forget_device(device).is_err());
             assert!(!paired(&base, device));
+            assert!(saved_machines().is_empty());
             assert_eq!(pending_urls(device), [RELAY_B]);
         },
     );

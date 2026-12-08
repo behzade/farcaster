@@ -105,11 +105,11 @@ pub(in crate::app) fn set_machine_address(
     })
 }
 
-pub(in crate::app) fn forget_machine(device: DeviceId) -> Result<(), Error> {
+pub(super) fn remove_machine(device: DeviceId) -> Result<(), Error> {
     edit_machine(|base| {
         remove_pairing_file(format!("machine-{device}"))?;
-        remove_pairing_file(format!("checkouts-{device}.json"))?;
         MACHINES_REVISION.fetch_add(1, Ordering::Release);
+        remove_pairing_file(format!("checkouts-{device}.json"))?;
         let prefix = format!("git-status-{device}-");
         for entry in fs::read_dir(base)?.filter_map(Result::ok) {
             if entry

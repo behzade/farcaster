@@ -5,8 +5,8 @@ mod relay_control;
 pub(in crate::app) mod relay_management;
 mod setup;
 pub(in crate::app) use machines::{
-    cache_machine_data, fetch_relay_offer, forget_machine, machines_revision, request_machine,
-    save_machine, saved_machines, set_machine_address, verify_relay_offer,
+    cache_machine_data, fetch_relay_offer, machines_revision, request_machine, save_machine,
+    saved_machines, set_machine_address, verify_relay_offer,
 };
 pub(in crate::app) use relay::RelayDevice;
 pub(in crate::app) use relay::{
@@ -997,15 +997,23 @@ fn read_saved_peers(base: &Path) -> io::Result<Vec<Peer>> {
     Ok(peers)
 }
 
-pub(in crate::app) fn forget_peer(device: DeviceId) -> Result<(), Error> {
-    let remote = relay_management::record_revocation(device);
-    remove_pairing_file(format!("peer-{device}"))?;
+pub(in crate::app) fn forget_device(device: DeviceId) -> Result<(), Error> {
     let base = directory()?;
+    let remote = if paired(&base, device) {
+        relay_management::record_revocation(device)
+    } else {
+        Ok(())
+    };
+    let peer = remove_pairing_file(format!("peer-{device}"));
+    let machine = machines::remove_machine(device);
     let voice = remove_voice_recording(&base, &base.join("voice").join(device.to_string()));
+    peer?;
+    machine?;
     remove_pairing_file(format!("relay-offer-{device}"))?;
     remove_pairing_file(format!("relay-paused-{device}"))?;
     remove_pairing_file(format!("peer-route-{device}"))?;
-    remote.and(voice.map_err(Into::into))
+    voice?;
+    remote
 }
 
 fn remove_pairing_file(name: String) -> io::Result<()> {

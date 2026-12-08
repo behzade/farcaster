@@ -24,10 +24,10 @@ use crate::app::{
     FarcasterApp,
     agent_tasks::SETUP_RELAY,
     mobile_sessions::{
-        DevicePairing, directory, fetch_relay_offer, forget_machine, forget_peer, lan_address,
-        machine_name, machines_revision, offered_relay, peer_name, relay_management,
-        request_machine, save_device_name, save_machine, saved_machines, saved_peers,
-        saved_relay_url, set_machine_address, share_relay, verify_relay_offer,
+        DevicePairing, directory, fetch_relay_offer, forget_device, lan_address, machine_name,
+        machines_revision, offered_relay, peer_name, relay_management, request_machine,
+        save_device_name, save_machine, saved_machines, saved_peers, saved_relay_url,
+        set_machine_address, share_relay, verify_relay_offer,
     },
     ui::{
         primitives::ButtonPressExt as _,
@@ -89,7 +89,7 @@ struct PairingUiState {
     recovery: Option<(DeviceId, Task<()>)>,
     forget_error: Option<String>,
     relay_offer: Option<(DeviceId, String)>,
-    relay_operation: Option<Task<()>>,
+    relay_operation: Option<(DeviceId, Task<()>)>,
     relay_revocation: bool,
     has_relay: bool,
     relay_shares: HashSet<DeviceId>,
@@ -149,7 +149,7 @@ impl PairingUiState {
             let device = *device;
             let url = url.clone();
             self.forget_error = None;
-            self.relay_operation = Some(cx.spawn(async move |entity, cx| {
+            let task = cx.spawn(async move |entity, cx| {
                 let result = farcaster_pairing::run(verify_relay_offer(device, url, access)).await;
                 let result = result.and_then(|()| {
                     if saved_relay_url()? != previous {
@@ -168,7 +168,8 @@ impl PairingUiState {
                     state.forget_error = result.err().map(|error| error.to_string());
                     cx.notify();
                 });
-            }));
+            });
+            self.relay_operation = Some((device, task));
         } else {
             let result = app
                 .update(cx, |app, cx| app.set_session_relay(&input, cx))
@@ -583,7 +584,6 @@ impl RenderOnce for MobilePairingSection {
             })
             .children(model.peers.iter().map(|peer| {
                 let device = peer.id();
-                let entity = state.clone();
                 let sharing_state = state.clone();
                 let shared = model.relay_shares.contains(&device);
                 let id = device.to_string();
@@ -606,27 +606,7 @@ impl RenderOnce for MobilePairingSection {
                             });
                         }))
                 })
-                .child(pairing_button("forget-paired-device", "Forget").on_press(true, move |_, cx| {
-                    entity.update(cx, |state, cx| {
-                        match forget_peer(device) {
-                            Ok(()) => {
-                                state.peers.retain(|peer| peer.id() != device);
-                                state.relay_shares.remove(&device);
-                                state.forget_error = None;
-                                state.retry_relay_revocations(cx);
-                                if matches!(&state.phase, Phase::Paired(peer) if peer.id() == device) {
-                                    state.phase = Phase::Closed;
-                                }
-                            }
-                            Err(error) => {
-                                state.peers = saved_peers();
-                                state.reload_relay_shares();
-                                state.forget_error = Some(error.to_string());
-                            }
-                        }
-                        cx.notify();
-                    });
-                }))
+                .child(forget_button("forget-paired-device", device, state.clone(), self.app.clone()))
             }))
             .children(model.machines.iter().map(|(device, peer)| {
                 LinkedMachine {
@@ -663,8 +643,6 @@ impl RenderOnce for LinkedMachine {
         let find_input = address.clone();
         let find_state = self.state.clone();
         let find_app = self.app.clone();
-        let forget_state = self.state.clone();
-        let forget_app = self.app.clone();
         let can_find = !self.recovering;
         let offer_state = self.state.clone();
         let offer_app = self.app.clone();
@@ -692,54 +670,37 @@ impl RenderOnce for LinkedMachine {
                             let relay_input = relay_input.clone();
                             offer_state.update(cx, |state, cx| {
                                 state.forget_error = None;
-                                state.relay_operation =
-                                    Some(cx.spawn_in(window, async move |entity, cx| {
-                                        let result = farcaster_pairing::run(fetch_relay_offer(
-                                            device, access,
-                                        ))
-                                        .await;
-                                        let _ = entity.update_in(cx, |state, window, cx| {
-                                            state.relay_operation = None;
-                                            match result {
-                                                Ok(url) => {
-                                                    relay_input.update(cx, |input, cx| {
-                                                        input.set_value(url.clone(), window, cx)
-                                                    });
-                                                    state.relay_offer = Some((device, url));
-                                                }
-                                                Err(error) => {
-                                                    state.forget_error = Some(error.to_string())
-                                                }
+                                let task = cx.spawn_in(window, async move |entity, cx| {
+                                    let result =
+                                        farcaster_pairing::run(fetch_relay_offer(device, access))
+                                            .await;
+                                    let _ = entity.update_in(cx, |state, window, cx| {
+                                        state.relay_operation = None;
+                                        match result {
+                                            Ok(url) => {
+                                                relay_input.update(cx, |input, cx| {
+                                                    input.set_value(url.clone(), window, cx)
+                                                });
+                                                state.relay_offer = Some((device, url));
                                             }
-                                            cx.notify();
-                                        });
-                                    }));
+                                            Err(error) => {
+                                                state.forget_error = Some(error.to_string())
+                                            }
+                                        }
+                                        cx.notify();
+                                    });
+                                });
+                                state.relay_operation = Some((device, task));
                                 cx.notify();
                             });
                         },
                     ),
                 )
-                .child(pairing_button("forget-linked-machine", "Forget").on_press(
-                    true,
-                    move |_, cx| {
-                        forget_state.update(cx, |state, cx| {
-                            match forget_machine(device) {
-                                Ok(()) => {
-                                    if state.recovery.as_ref().is_some_and(|(id, _)| *id == device)
-                                    {
-                                        state.recovery = None;
-                                    }
-                                    state.machines.retain(|(id, _)| *id != device);
-                                    state.forget_error = None;
-                                    let _ = forget_app.update(cx, |app, _| {
-                                        app.remove_project_catalog_machine(device)
-                                    });
-                                }
-                                Err(error) => state.forget_error = Some(error.to_string()),
-                            }
-                            cx.notify();
-                        });
-                    },
+                .child(forget_button(
+                    "forget-linked-machine",
+                    device,
+                    self.state.clone(),
+                    self.app.clone(),
                 )),
             )
             .children(self.peer.addresses.iter().map(|&ip| {
@@ -924,6 +885,57 @@ fn pairing_field(id: &'static str, label: &'static str, input: &Entity<InputStat
         .w(theme().size(280.0))
         .max_w_full()
         .child(Input::new(input).aria_label(label).w_full())
+}
+
+fn forget_button(
+    id: &'static str,
+    device: DeviceId,
+    state: Entity<PairingUiState>,
+    app: gpui::WeakEntity<FarcasterApp>,
+) -> Button {
+    pairing_button(id, "Forget").on_press(true, move |_, cx| {
+        state.update(cx, |state, cx| {
+            state.forget_error = forget_device(device).err().map(|error| error.to_string());
+            state.peers = saved_peers();
+            state.reload_machines(machines_revision());
+            state.reload_relay_shares();
+            if !state.peers.iter().any(|peer| peer.id() == device)
+                && matches!(&state.phase, Phase::Paired(peer) if peer.id() == device)
+            {
+                state.phase = Phase::Closed;
+            }
+            if !state.machines.iter().any(|(id, _)| *id == device) {
+                if state.recovery.as_ref().is_some_and(|(id, _)| *id == device) {
+                    state.recovery = None;
+                }
+                if state
+                    .relay_offer
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == device)
+                {
+                    state.relay_offer = None;
+                }
+                if state
+                    .relay_operation
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == device)
+                {
+                    state.relay_operation = None;
+                }
+                let _ = app.update(cx, |app, cx| {
+                    app.remove_project_catalog_machine(device);
+                    app.refresh_device_listener(cx);
+                });
+            }
+            if relay_management::pending_revocations()
+                .iter()
+                .any(|entry| entry.device == device)
+            {
+                state.retry_relay_revocations(cx);
+            }
+            cx.notify();
+        });
+    })
 }
 
 fn pairing_button(id: &'static str, label: &'static str) -> Button {
