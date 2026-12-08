@@ -70,6 +70,7 @@ rustPlatform.buildRustPackage {
         "target"
         ".direnv"
         ".git"
+        "mobile"
       ]);
   };
   cargoLock = {
