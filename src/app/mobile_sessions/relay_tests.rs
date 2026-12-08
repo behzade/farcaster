@@ -8,6 +8,53 @@ use std::{
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
 };
 
+#[test]
+fn lan_invite_prefers_physical_lan_and_falls_back_to_a_lan_bridge() {
+    use netdev::{
+        Interface,
+        interface::{
+            flags::{IFF_RUNNING, IFF_UP},
+            types::InterfaceType,
+        },
+        ipnet::Ipv4Net,
+    };
+
+    let interface = |name: &str, address: &str, running| {
+        let mut interface = Interface::dummy();
+        interface.name = name.into();
+        interface.if_type = InterfaceType::Ethernet;
+        interface.flags = (IFF_UP | if running { IFF_RUNNING } else { 0 }) as u32;
+        interface.ipv4 = vec![address.parse::<Ipv4Net>().unwrap()];
+        interface
+    };
+    let candidates = [
+        interface("docker0", "172.17.0.1/16", true),
+        interface("br-deadbeef1234", "172.18.0.1/16", true),
+        interface("en0", "10.0.0.3/24", false),
+    ];
+    let select = |interfaces: Vec<Interface>| {
+        super::super::select_lan_address(interfaces, 7434)
+            .ok()
+            .map(|address| address.to_string())
+    };
+    assert_eq!(select(candidates.to_vec()), None);
+    let bridge = interface("br-lan", "192.168.10.1/24", true);
+    let physical = interface("en1", "192.168.10.3/24", true);
+    let mut fallback = candidates.to_vec();
+    fallback.push(bridge.clone());
+    assert_eq!(select(fallback).as_deref(), Some("192.168.10.1:7434"));
+    for pair in [
+        vec![bridge.clone(), physical.clone()],
+        vec![physical, bridge.clone()],
+    ] {
+        assert_eq!(select(pair).as_deref(), Some("192.168.10.3:7434"));
+    }
+    assert_eq!(
+        select(vec![interface("en1", "169.254.1.1/16", true), bridge]).as_deref(),
+        Some("192.168.10.1:7434"),
+    );
+}
+
 #[tokio::test]
 async fn relay_listener_transfers_ownership_and_obeys_shared_settings() {
     let directory = tempfile::tempdir().unwrap();

@@ -860,23 +860,46 @@ pub(in crate::app) fn directory() -> io::Result<PathBuf> {
 }
 
 pub(in crate::app) fn lan_address(port: u16) -> Result<SocketAddrV4, Error> {
-    netdev::get_interfaces()
+    select_lan_address(netdev::get_interfaces(), port)
+}
+
+fn select_lan_address(
+    interfaces: impl IntoIterator<Item = netdev::Interface>,
+    port: u16,
+) -> Result<SocketAddrV4, Error> {
+    interfaces
         .into_iter()
-        .filter(|interface| interface.is_up() && !interface.is_loopback())
+        .filter(|interface| {
+            interface.is_up()
+                && interface.is_running()
+                && !interface.is_loopback()
+                && !["docker", "virbr", "veth", "utun", "tailscale"]
+                    .iter()
+                    .any(|prefix| interface.name.starts_with(prefix))
+                && !interface.name.strip_prefix("br-").is_some_and(|id| {
+                    id.len() == 12 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+        })
         .flat_map(|interface| {
-            let preferred = matches!(
-                interface.if_type,
-                InterfaceType::Wireless80211
-                    | InterfaceType::Ethernet
-                    | InterfaceType::GigabitEthernet
-            );
+            let bridge_name = interface.name.starts_with("br-")
+                || interface.name.starts_with("bridge")
+                || interface.name.strip_prefix("br").is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+                });
+            let preferred = !bridge_name
+                && matches!(
+                    interface.if_type,
+                    InterfaceType::Wireless80211
+                        | InterfaceType::Ethernet
+                        | InterfaceType::GigabitEthernet
+                );
             interface
                 .ipv4
                 .into_iter()
                 .map(move |address| (preferred, address.addr()))
         })
         .filter(|(_, ip)| ip.is_private() || ip.is_link_local())
-        .min_by_key(|(preferred, ip)| (!*preferred, ip.is_link_local()))
+        .min_by_key(|(preferred, ip)| (ip.is_link_local(), !*preferred))
         .map(|(_, ip)| SocketAddrV4::new(ip, port))
         .ok_or(Error::InvalidAddress)
 }
