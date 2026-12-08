@@ -56,7 +56,9 @@ public final class PairingScannerActivity extends Activity implements SurfaceHol
         }
     };
     private SurfaceHolder preview;
+    private PreviewSurface surface;
     private Camera camera;
+    private Camera.Size previewSize;
     private int cameraOrientation;
     private int previewOrientation = -1;
     private Button flash;
@@ -75,10 +77,10 @@ public final class PairingScannerActivity extends Activity implements SurfaceHol
         }
         FrameLayout layout = new FrameLayout(this);
         layout.setBackgroundColor(Color.BLACK);
-        SurfaceView surface = new SurfaceView(this);
+        surface = new PreviewSurface();
         surface.getHolder().addCallback(this);
         layout.addView(surface, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
         layout.addView(new ReticleView(), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
@@ -190,6 +192,27 @@ public final class PairingScannerActivity extends Activity implements SurfaceHol
             int left, int top, int right, int bottom) {
         label.setPadding(left + dp(16), top + dp(24), right + dp(16), dp(24));
         controls.setPadding(left + dp(16), dp(12), right + dp(16), bottom + dp(16));
+    }
+
+    private final class PreviewSurface extends SurfaceView {
+        PreviewSurface() {
+            super(PairingScannerActivity.this);
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec);
+            int height = MeasureSpec.getSize(heightSpec);
+            if (previewSize == null) {
+                setMeasuredDimension(width, height);
+                return;
+            }
+            boolean rotated = previewOrientation == 90 || previewOrientation == 270;
+            int frameWidth = rotated ? previewSize.height : previewSize.width;
+            int frameHeight = rotated ? previewSize.width : previewSize.height;
+            double scale = Math.min((double) width / frameWidth, (double) height / frameHeight);
+            setMeasuredDimension((int) Math.round(frameWidth * scale), (int) Math.round(frameHeight * scale));
+        }
     }
 
     private final class ReticleView extends View {
@@ -336,8 +359,10 @@ public final class PairingScannerActivity extends Activity implements SurfaceHol
                 parameters.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
             }
             camera.setParameters(parameters);
+            previewSize = size;
             previewOrientation = displayOrientation();
             camera.setDisplayOrientation(previewOrientation);
+            surface.requestLayout();
             camera.setPreviewDisplay(preview);
             camera.setPreviewCallback((frame, active) -> {
                 long now = SystemClock.elapsedRealtime();
@@ -375,6 +400,7 @@ public final class PairingScannerActivity extends Activity implements SurfaceHol
         try {
             camera.setDisplayOrientation(orientation);
             previewOrientation = orientation;
+            surface.requestLayout();
         } catch (RuntimeException error) {
             closeCamera();
             fail("The camera could not rotate. Paste the pairing URL instead.");
