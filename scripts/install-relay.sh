@@ -23,7 +23,7 @@ label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
 
 [[ $(uname -s) == Linux && -d /run/systemd/system ]] || fail 'This installer requires Linux with systemd.'
 [[ $EUID -eq 0 ]] || fail 'Run this installer as root or through sudo.'
-for command in curl tar sha256sum flock ss systemctl; do
+for command in cmp curl tar sha256sum flock ip ss systemctl; do
     command -v "$command" >/dev/null || fail "Required command missing: $command"
 done
 
@@ -47,13 +47,33 @@ service=farcaster-relay.service
 config_dir=/etc/farcaster-relay
 bin_dir=/usr/local/lib/farcaster-relay
 unit=/etc/systemd/system/$service
+managed_installer=$bin_dir/install-relay.sh
+
+select_https_bind_addr() {
+    local ipv6=/proc/sys/net/ipv6 ipv4_addrs ipv6_addrs
+    https_bind_addr=0.0.0.0:443
+    if [[ ! -r $ipv6/bindv6only || ! -r $ipv6/conf/all/disable_ipv6 ||
+        ! -r $ipv6/conf/lo/disable_ipv6 || $(<"$ipv6/conf/all/disable_ipv6") == 1 ||
+        $(<"$ipv6/conf/lo/disable_ipv6") == 1 ]]; then
+        return
+    fi
+    case $(<"$ipv6/bindv6only") in
+        0) https_bind_addr='[::]:443' ;;
+        1)
+            # A v6-only socket serves an IPv6-only host, but cannot serve an IPv4 address.
+            ipv4_addrs=$(ip -o -4 address show up scope global)
+            ipv6_addrs=$(ip -o -6 address show up scope global)
+            if [[ -z $ipv4_addrs && -n $ipv6_addrs ]]; then https_bind_addr='[::]:443'; fi
+            ;;
+    esac
+}
 
 write_config() {
     printf 'http_bind_addr = "127.0.0.1:3340"\nenable_metrics = false\n'
     printf 'access.allowlist = [\n'
     printf '  "%s",\n' "$@"
     printf ']\n\n[tls]\n'
-    printf 'https_bind_addr = "[::]:443"\ncert_mode = "LetsEncrypt"\n'
+    printf 'https_bind_addr = "%s"\ncert_mode = "LetsEncrypt"\n' "$https_bind_addr"
     printf 'hostname = "%s"\ncontact = "%s"\ncert_dir = "/var/lib/farcaster-relay"\n' "$hostname" "$contact"
     printf '\n[limits.client.rx]\nbytes_per_second = 8388608\nmax_burst_bytes = 16777216\n'
 }
@@ -65,7 +85,8 @@ if [[ -n $revoked ]]; then
     entry='^  "([0-9a-f]{64})",$'
     hostname_line='^hostname = "([^"]+)"$'
     contact_line='^contact = "([^"]+)"$'
-    hostname= contact=
+    bind_line='^https_bind_addr = "(\[::\]|0\.0\.0\.0):443"$'
+    hostname= contact= https_bind_addr=
     while IFS= read -r line; do
         if [[ $line =~ $entry ]]; then
             allowlist+=("${BASH_REMATCH[1]}")
@@ -73,9 +94,11 @@ if [[ -n $revoked ]]; then
             hostname=${BASH_REMATCH[1]}
         elif [[ $line =~ $contact_line ]]; then
             contact=${BASH_REMATCH[1]}
+        elif [[ $line =~ $bind_line ]]; then
+            https_bind_addr=${BASH_REMATCH[1]}:443
         fi
     done <"$config"
-    (( ${#allowlist[@]} )) && write_config "${allowlist[@]}" | cmp -s -- "$config" - ||
+    [[ -n $https_bind_addr ]] && (( ${#allowlist[@]} )) && write_config "${allowlist[@]}" | cmp -s -- "$config" - ||
         fail 'The relay configuration has changes outside the installer.'
     [[ ${allowlist[0]} != "$revoked" ]] || fail 'The relay owner cannot be revoked remotely.'
     set --
@@ -84,12 +107,32 @@ if [[ -n $revoked ]]; then
     done
 fi
 
+hostname=${hostname,,}
 [[ ${#hostname} -le 253 && $hostname =~ ^$label(\.$label)+$ && ${hostname##*.} =~ [a-zA-Z] ]] ||
     fail 'Use a fully qualified DNS name, such as relay.example.com.'
 [[ $contact =~ ^[a-zA-Z0-9._%+-]+@$label(\.$label)+$ ]] || fail 'Use a valid email address for ACME.'
+declare -A seen_devices=()
+devices=()
 for device; do
     [[ $device =~ ^[0-9a-f]{64}$ ]] || fail 'Device IDs must be 64 lowercase hexadecimal characters.'
+    if [[ -z ${seen_devices[$device]:-} ]]; then
+        seen_devices[$device]=1
+        devices+=("$device")
+    fi
 done
+
+installer_source=
+if [[ -z $revoked ]]; then
+    select_https_bind_addr
+    if [[ -e $managed_installer || -L $managed_installer ]]; then
+        installer_source=${BASH_SOURCE[0]:-}
+        [[ -f $installer_source ]] || fail 'Run the installer from a file to update relay management.'
+    fi
+fi
+case "$https_bind_addr" in
+    '0.0.0.0:443') loopback=127.0.0.1 ;;
+    '[::]:443') loopback='[::1]' ;;
+esac
 
 if [[ ! -e $unit ]] && [[ -n $(ss -H -ltn 'sport = :443 or sport = :3340') ]]; then
     fail 'TCP port 443 or 3340 is in use. Choose a server with both ports free.'
@@ -152,6 +195,7 @@ if [[ -e $binary || -L $binary ]]; then
     printf '%s  %s\n' "$binary_digest" "$binary" | sha256sum --check --status ||
         fail 'The installed relay binary does not match the recorded checksum.'
 else
+    [[ -z $revoked ]] || fail 'The managed relay binary is missing. Run the relay installer.'
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
         --connect-timeout 10 --max-time 120 \
         --output "$work/$artifact" "https://github.com/n0-computer/iroh/releases/download/v$version/$artifact"
@@ -166,7 +210,7 @@ else
     install -m 0755 "$executable" "$binary"
 fi
 
-write_config "$@" >"$work/relay.toml"
+write_config "${devices[@]}" >"$work/relay.toml"
 config_digest=$(sha256sum <"$work/relay.toml")
 config_digest=${config_digest%% *}
 
@@ -196,8 +240,9 @@ ProtectControlGroups=yes
 RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
-MemoryMax=128M
-TasksMax=64
+Environment=TOKIO_WORKER_THREADS=2
+MemoryMax=256M
+TasksMax=256
 CPUQuota=80%
 LimitNOFILE=1024
 Restart=on-failure
@@ -208,18 +253,25 @@ WantedBy=multi-user.target
 EOF
 
 if systemctl is-active --quiet "$service"; then was_active=true; fi
-if systemctl is-enabled --quiet "$service"; then was_enabled=true; fi
+if [[ -z $revoked ]] && systemctl is-enabled --quiet "$service"; then was_enabled=true; fi
 mkdir "$work/previous"
 install -d -m 0755 "$config_dir"
-for destination in "$config_dir/relay.toml" "$unit"; do
+destinations=("$config_dir/relay.toml" "$unit")
+if [[ -n $installer_source ]]; then
+    cp -- "$installer_source" "$work/install-relay.sh"
+    destinations+=("$managed_installer")
+fi
+for destination in "${destinations[@]}"; do
     name=${destination##*/}
     source=$work/$name
+    mode=0644
+    if [[ $destination == "$managed_installer" ]]; then mode=0755; fi
     if ! cmp -s "$source" "$destination"; then
         if [[ -e $destination || -L $destination ]]; then
             cp -a -- "$destination" "$work/previous/$name"
         fi
         modified+=("$destination")
-        install -m 0644 "$source" "$destination.new"
+        install -m "$mode" "$source" "$destination.new"
         mv -f -- "$destination.new" "$destination"
     fi
 done
@@ -234,11 +286,13 @@ elif ! $was_active; then
 fi
 
 for (( attempt=0; attempt<12; attempt++ )); do
-    code=$(curl --silent --max-time 4 --noproxy '*' --resolve "$hostname:443:127.0.0.1" \
+    code=$(curl --silent --max-time 4 --noproxy '*' --resolve "$hostname:443:$loopback" \
         --output /dev/null --write-out '%{http_code}' "https://$hostname/ping") || code=
     if [[ $code == 200 ]]; then
-        enable_attempted=true
-        systemctl enable "$service"
+        if [[ -z $revoked ]]; then
+            enable_attempted=true
+            systemctl enable --quiet "$service"
+        fi
         verified=true
         if [[ -n $revoked ]]; then
             printf 'FARCASTER-REVOKED-v1 https://%s/ %s\n' "$hostname" "$revoked"
