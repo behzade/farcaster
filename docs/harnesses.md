@@ -27,4 +27,4 @@ Usage notes:
 - Claude uses `claude -p`. Anthropic's guidance has been mixed on whether this usage counts toward subscription limits or separate limits.
 - Antigravity's terms of service are unclear about using its harness in third-party apps. Use it at your own risk.
 
-Sources: [Pi](../src/modules/agents/adapter/pi/mod.rs), [Codex](../src/modules/agents/adapter/codex/mod.rs), [Cursor](../src/modules/agents/adapter/cursor/mod.rs), [OpenCode](../src/modules/agents/adapter/opencode/mod.rs), [Antigravity](../src/modules/agents/adapter/antigravity/mod.rs) ([shared ACP capabilities](../src/modules/agents/adapter/acp/backend.rs)), [Claude](../src/modules/agents/adapter/claude/mod.rs).
+Sources: [Pi](../crates/agents/src/adapter/pi/mod.rs), [Codex](../crates/agents/src/adapter/codex/mod.rs), [Cursor](../crates/agents/src/adapter/cursor/mod.rs), [OpenCode](../crates/agents/src/adapter/opencode/mod.rs), [Antigravity](../crates/agents/src/adapter/antigravity/mod.rs) ([shared ACP capabilities](../crates/agents/src/adapter/acp/backend.rs)), [Claude](../crates/agents/src/adapter/claude/mod.rs).
