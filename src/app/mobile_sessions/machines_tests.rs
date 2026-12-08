@@ -20,7 +20,7 @@ fn legacy_link_keeps_its_address_when_pairing_adds_another() {
     write_machine(base.path(), id, &machine).unwrap();
     assert!(matches!(
         remember_address(base.path(), id, old),
-        Err(Error::Denied)
+        Err(Error::Io(error)) if error.to_string().contains("LAN address was disabled")
     ));
     save_invite(
         base.path(),
@@ -41,4 +41,36 @@ fn legacy_link_keeps_its_address_when_pairing_adds_another() {
     fs::remove_file(legacy).unwrap();
     assert!(remember_address(base.path(), id, new).is_err());
     assert!(read_machine(base.path(), id).is_err());
+}
+
+#[gpui::test]
+fn verifying_a_relay_reports_local_pause_before_connecting(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::verifying_a_relay_reports_local_pause_before_connecting"
+        ),
+        cx,
+        |_, _, _, _| {
+            let base = directory().unwrap();
+            let device = DeviceKey::generate().public();
+            save_machine(&Peer::new(device, "192.168.10.2:7434".parse().unwrap()).unwrap())
+                .unwrap();
+
+            let verify = || {
+                futures::executor::block_on(farcaster_pairing::run(verify_relay_offer(
+                    device,
+                    "https://relay.example.invalid/".into(),
+                    Default::default(),
+                )))
+                .unwrap_err()
+                .to_string()
+            };
+            relay_control::set_paused(&base, true).unwrap();
+            assert!(verify().contains("Resume relay access on this desktop"));
+            relay_control::set_paused(&base, false).unwrap();
+            relay_control::set_peer_paused(&base, device, true).unwrap();
+            assert!(verify().contains("Resume relay access for this machine"));
+        },
+    );
 }

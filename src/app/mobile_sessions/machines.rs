@@ -10,7 +10,7 @@ use farcaster_pairing::{
     sessions::{Client, Ipv4Subnet, RemoteRequest, RemoteResponse},
 };
 
-use super::{directory, remove_pairing_file};
+use super::{directory, relay_control, remove_pairing_file};
 
 static MACHINES_REVISION: AtomicU64 = AtomicU64::new(0);
 
@@ -223,7 +223,9 @@ pub(in crate::app) async fn fetch_relay_offer(
                 .map(|url| url.to_string())
                 .ok_or(Error::InvalidRelayUrl)
         }
-        _ => Err(Error::Denied),
+        RemoteResponse::RelayOffer(None) => Err(unshared_offer()),
+        RemoteResponse::Rejected(reason) => Err(io::Error::other(reason).into()),
+        _ => Err(Error::Protocol),
     }
 }
 
@@ -233,31 +235,51 @@ pub(in crate::app) async fn verify_relay_offer(
     access: super::RelayAccess,
 ) -> Result<(), Error> {
     let (base, _, key) = relay_peer(id).await?;
-    let control = super::relay_control::RelayControl::active(&base).ok_or(Error::Denied)?;
+    let control = relay_control::RelayControl::active(&base)
+        .ok_or_else(|| io::Error::other("Resume relay access on this desktop before verifying."))?;
+    if relay_control::peer_paused(&base, id) {
+        return Err(
+            io::Error::other("Resume relay access for this machine before verifying.").into(),
+        );
+    }
     let url = farcaster_pairing::sessions::parse_relay_url(&url)?.ok_or(Error::InvalidRelayUrl)?;
     if super::relay::settings_match(&base.join("relay-url"), &url) {
         match access.request(&base, id, RemoteRequest::RelayOffer).await? {
             Some(RemoteResponse::RelayOffer(Some(offer)))
                 if farcaster_pairing::sessions::parse_relay_url(&offer)?.as_ref() == Some(&url) => {
             }
-            _ => return Err(Error::Denied),
+            Some(RemoteResponse::Rejected(reason)) => return Err(io::Error::other(reason).into()),
+            Some(RemoteResponse::RelayOffer(_)) => return Err(unshared_offer()),
+            Some(_) => return Err(Error::Protocol),
+            None => return Err(relay_settings_changed()),
         }
     } else {
         let relay = tokio::select! {
             result = farcaster_pairing::sessions::RelaySession::bind(key, url, false) => result?,
-            () = control.changed() => return Err(Error::Denied),
+            () = control.changed() => return Err(relay_settings_changed()),
         };
         let result = tokio::select! {
             result = relay.verify_offer(id) => result,
-            () = control.changed() => Err(Error::Denied),
+            () = control.changed() => Err(relay_settings_changed()),
         };
         relay.close().await;
-        result?;
+        result.map_err(|error| match error {
+            Error::Denied => unshared_offer(),
+            error => error,
+        })?;
     }
-    if !control.is_current() {
-        return Err(Error::Denied);
+    if !control.is_current() || relay_control::peer_paused(&base, id) {
+        return Err(relay_settings_changed());
     }
     recheck_relay_peer(base, id).await
+}
+
+fn unshared_offer() -> Error {
+    io::Error::other("This machine has not shared the requested relay URL.").into()
+}
+
+fn relay_settings_changed() -> Error {
+    io::Error::other("Relay settings changed on this desktop. Try verifying again.").into()
 }
 
 async fn relay_peer(id: DeviceId) -> Result<(PathBuf, ConfirmedPeer, DeviceKey), Error> {
@@ -280,7 +302,7 @@ async fn recheck_relay_peer(base: PathBuf, id: DeviceId) -> Result<(), Error> {
 fn remember_address(base: &Path, id: DeviceId, address: Ipv4Addr) -> Result<(), Error> {
     let mut latest = read_machine(base, id)?;
     if !latest.is_address_enabled(&address) {
-        return Err(Error::Denied);
+        return Err(io::Error::other("This LAN address was disabled on this desktop.").into());
     }
     if latest.add_address(address) {
         write_machine(base, id, &latest)?;

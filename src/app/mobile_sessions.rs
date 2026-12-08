@@ -484,10 +484,17 @@ impl FarcasterApp {
             can_stop: row.is_some(),
             ..Default::default()
         };
-        let saved = match saved_controls(id.abs(), row.and_then(|row| row.thinking_level.clone())) {
-            Ok(v) => v,
-            Err(e) => return Work::Ready(reject(&e)),
+        let Some(app_id) = id
+            .checked_abs()
+            .and_then(crate::sessions::AppSessionId::new)
+        else {
+            return Work::Ready(reject(UNAVAILABLE));
         };
+        let saved =
+            match saved_controls(app_id.get(), row.and_then(|row| row.thinking_level.clone())) {
+                Ok(v) => v,
+                Err(e) => return Work::Ready(reject(&e)),
+            };
         choices.selected = saved
             .0
             .as_ref()
@@ -515,11 +522,13 @@ impl FarcasterApp {
             if !choices.allows(&provider, &model, &effort) {
                 return Work::Ready(reject("This choice is no longer available."));
             }
-            let model = catalog
+            let Some(model) = catalog
                 .models
                 .into_iter()
                 .find(|m| m.provider == provider && m.id == model)
-                .unwrap();
+            else {
+                return Work::Ready(reject("This choice is no longer available."));
+            };
             choices.selected = Some((model.provider.clone(), model.id.clone()));
             choices.effort = effort.clone();
             if let Some(row) = row {
@@ -538,7 +547,6 @@ impl FarcasterApp {
                     },
                 );
             }
-            let app_id = crate::sessions::AppSessionId::new(id.abs()).unwrap();
             if let Err(error) = persistence::open()
                 .and_then(|mut s| s.save_app_session_controls(app_id, &model, effort))
             {

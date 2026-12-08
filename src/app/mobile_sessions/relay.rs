@@ -143,7 +143,7 @@ pub(in crate::app) fn share_relay(device: DeviceId, enabled: bool) -> Result<(),
     let path = base.join(format!("relay-offer-{device}"));
     if enabled {
         if !paired(&base, device) {
-            return Err(Error::Denied);
+            return Err(io::Error::other("This device is no longer paired.").into());
         }
         let url = read_relay_url(&base.join("relay-url"))?.ok_or(Error::InvalidRelayUrl)?;
         write_relay_url(&base, &path, &url)?;
