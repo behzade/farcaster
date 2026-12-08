@@ -162,7 +162,7 @@ class AppImagePackagingTests(unittest.TestCase):
         (self.root / "tools/curl").unlink()
         result = self.package(runtime_file=str(runtime))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads((self.root / "runtime.json").read_text()), str(runtime))
+        self.assertEqual(json.loads((self.root / "runtime.json").read_text()), str(runtime.resolve()))
         self.assertFalse((self.root / "download.json").exists())
 
     def test_missing_curl_reports_local_runtime_option(self):
