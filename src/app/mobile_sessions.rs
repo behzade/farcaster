@@ -71,12 +71,22 @@ pub(super) struct MobileSessions {
     relay_popover_open: bool,
     relay_devices: Vec<RelayDevice>,
     relay_status_task: Option<Task<()>>,
+    voice_cleanup_task: Option<Task<()>>,
 }
 
 impl FarcasterApp {
     pub(super) fn restore_mobile_sessions(&mut self, cx: &mut Context<Self>) {
         self.refresh_device_listener(cx);
         self.watch_relay_status(cx);
+        let executor = cx.background_executor().clone();
+        self.mobile_sessions.voice_cleanup_task = Some(executor.clone().spawn(async move {
+            loop {
+                if let Err(error) = directory().and_then(|base| prune_voice_recordings(&base)) {
+                    zlog::warn!("Could not clean up expired paired-device recordings: {error}");
+                }
+                executor.timer(Duration::from_secs(3600)).await;
+            }
+        }));
     }
 
     fn session_requests(&mut self, cx: &mut Context<Self>) -> async_channel::Sender<Envelope> {
@@ -318,9 +328,9 @@ impl FarcasterApp {
                 id,
                 mode,
                 text,
-            } => self.prepare_mobile_submission(session, id, mode, text, false, []),
+            } => self.prepare_mobile_submission(session, (device, id), mode, text, false, []),
             Request::StartChat { from, id, text } => {
-                self.prepare_mobile_submission(from, id, Delivery::Queue, text, true, [])
+                self.prepare_mobile_submission(from, (device, id), Delivery::Queue, text, true, [])
             }
             Request::ImagePrompt {
                 session,
@@ -331,7 +341,7 @@ impl FarcasterApp {
                 image,
             } => self.prepare_mobile_submission(
                 session,
-                id,
+                (device, id),
                 mode,
                 text,
                 new_chat,
@@ -346,7 +356,7 @@ impl FarcasterApp {
                 file,
             } => self.prepare_mobile_submission(
                 session,
-                id,
+                (device, id),
                 mode,
                 text,
                 new_chat,
@@ -360,7 +370,14 @@ impl FarcasterApp {
                 text,
                 new_chat,
                 attachments,
-            } => self.prepare_mobile_submission(session, id, mode, text, new_chat, attachments),
+            } => self.prepare_mobile_submission(
+                session,
+                (device, id),
+                mode,
+                text,
+                new_chat,
+                attachments,
+            ),
             Request::SaveVoicePart { id, index, pcm } => Work::VoicePart {
                 device,
                 id,
@@ -605,7 +622,7 @@ impl FarcasterApp {
     fn prepare_mobile_submission<const N: usize>(
         &mut self,
         id: i64,
-        nonce: [u8; 16],
+        (device, nonce): (DeviceId, [u8; 16]),
         mode: Delivery,
         text: String,
         new_chat: bool,
@@ -747,11 +764,15 @@ impl FarcasterApp {
         self.mobile_sessions
             .pending
             .insert(submission_id.clone(), (reply, started));
-        self.mobile_sessions.recent.push_back(submission_id);
+        self.mobile_sessions.recent.push_back(submission_id.clone());
         if self.mobile_sessions.recent.len() > 2048 {
             self.mobile_sessions.recent.pop_front();
         }
-        Work::Prompt(receipt)
+        Work::Prompt(PromptDelivery {
+            receipt,
+            device,
+            submission_id,
+        })
     }
 
     pub(super) fn mobile_prompt_result(
@@ -979,10 +1000,12 @@ fn read_saved_peers(base: &Path) -> io::Result<Vec<Peer>> {
 pub(in crate::app) fn forget_peer(device: DeviceId) -> Result<(), Error> {
     let remote = relay_management::record_revocation(device);
     remove_pairing_file(format!("peer-{device}"))?;
+    let base = directory()?;
+    let voice = remove_voice_recording(&base, &base.join("voice").join(device.to_string()));
     remove_pairing_file(format!("relay-offer-{device}"))?;
     remove_pairing_file(format!("relay-paused-{device}"))?;
     remove_pairing_file(format!("peer-route-{device}"))?;
-    remote
+    remote.and(voice.map_err(Into::into))
 }
 
 fn remove_pairing_file(name: String) -> io::Result<()> {
@@ -1150,6 +1173,63 @@ fn voice_part(dir: &Path, index: u64, pcm: Option<String>) -> io::Result<Respons
     })
 }
 
+fn lock_voice_storage(base: &Path) -> io::Result<fs::File> {
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(base.join("voice.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn remove_voice_directory(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn remove_voice_recording(base: &Path, path: &Path) -> io::Result<()> {
+    let _lock = lock_voice_storage(base)?;
+    remove_voice_directory(path)
+}
+
+fn prune_voice_recordings(base: &Path) -> io::Result<()> {
+    const RETENTION: Duration = Duration::from_secs(7 * 86400);
+    fn directories(path: &Path) -> impl Iterator<Item = fs::DirEntry> + use<> {
+        fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+    }
+    fn expired(path: &Path) -> bool {
+        fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age >= RETENTION))
+    }
+
+    let mut result = Ok(());
+    for recording in directories(&base.join("voice")).flat_map(|device| directories(&device.path()))
+    {
+        let path = recording.path();
+        if expired(&path) {
+            let _lock = lock_voice_storage(base)?;
+            if expired(&path) {
+                result = result.and(remove_voice_directory(&path));
+            }
+        }
+    }
+    result
+}
+
+struct PromptDelivery {
+    receipt: async_channel::Receiver<Response>,
+    device: DeviceId,
+    submission_id: String,
+}
+
 enum Work {
     Catalog {
         rows: Vec<(Session, PathBuf, Arc<str>)>,
@@ -1181,7 +1261,7 @@ enum Work {
     Controls(async_channel::Receiver<Result<(), String>>, Response),
     Answer(async_channel::Receiver<Result<(), String>>),
     Stop(async_channel::Receiver<Result<(), String>>),
-    Prompt(async_channel::Receiver<Response>),
+    Prompt(PromptDelivery),
     VoicePart {
         device: DeviceId,
         id: [u8; 16],
@@ -1274,10 +1354,29 @@ impl Work {
                 Ok(Err(error)) => reject(&error),
                 Err(_) => reject("Could not stop this run."),
             },
-            Self::Launch(receipt) | Self::Prompt(receipt) => {
-                receipt.recv().await.unwrap_or_else(|_| {
+            Self::Launch(receipt) => receipt.recv().await.unwrap_or_else(|_| {
+                reject("Delivery is unknown. Check the transcript before sending again.")
+            }),
+            Self::Prompt(PromptDelivery {
+                receipt,
+                device,
+                submission_id,
+            }) => {
+                let response = receipt.recv().await.unwrap_or_else(|_| {
                     reject("Delivery is unknown. Check the transcript before sending again.")
-                })
+                });
+                if matches!(response, Response::Submitted | Response::ChatStarted { .. })
+                    && let Err(error) = directory().and_then(|base| {
+                        let path = base
+                            .join("voice")
+                            .join(device.to_string())
+                            .join(submission_id);
+                        remove_voice_recording(&base, &path)
+                    })
+                {
+                    zlog::warn!("Could not remove a delivered paired-device recording: {error}");
+                }
+                response
             }
             Self::VoicePart {
                 device,
@@ -1286,6 +1385,13 @@ impl Work {
                 pcm,
             } => {
                 match directory().and_then(|base| {
+                    let _upload_lock = pcm
+                        .as_ref()
+                        .map(|_| lock_voice_storage(&base))
+                        .transpose()?;
+                    if !paired(&base, device) {
+                        return Ok(reject("This device is no longer paired."));
+                    }
                     voice_part(
                         &base
                             .join("voice")

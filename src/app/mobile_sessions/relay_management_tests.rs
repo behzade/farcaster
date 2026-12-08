@@ -118,6 +118,79 @@ fn switching_and_clearing_relay_preserves_urls_for_peers_at_the_time(
 }
 
 #[gpui::test]
+fn forgetting_clears_voice_parts_for_only_the_forgotten_peer(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::forgetting_clears_voice_parts_for_only_the_forgotten_peer"
+        ),
+        cx,
+        |_, _, _, _| {
+            let base = directory().unwrap();
+            let forgotten = pair(&base);
+            let kept = pair(&base);
+            let voice = base.join("voice");
+            let target = voice.join(forgotten.to_string());
+            let other = voice.join(kept.to_string());
+            fs::create_dir_all(target.join("recording")).unwrap();
+            fs::create_dir_all(other.join("recording")).unwrap();
+
+            forget_peer(forgotten).unwrap();
+
+            assert!(!target.exists());
+            assert!(other.join("recording").is_dir());
+        },
+    );
+}
+
+#[gpui::test]
+fn removes_delivered_and_expired_voice_parts_but_keeps_retryable_parts(
+    cx: &mut gpui::TestAppContext,
+) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::removes_delivered_and_expired_voice_parts_but_keeps_retryable_parts"
+        ),
+        cx,
+        |_, _, _, _| {
+            let base = directory().unwrap();
+            let device = pair(&base);
+            let voice = base.join("voice").join(device.to_string());
+            let send = |id, response| {
+                let submission_id = link::submission_key([id; 16]);
+                let path = voice.join(&submission_id);
+                fs::create_dir_all(&path).unwrap();
+                let (reply, receipt) = async_channel::bounded(1);
+                reply.try_send(response).unwrap();
+                futures::executor::block_on(
+                    Work::Prompt(PromptDelivery {
+                        receipt,
+                        device,
+                        submission_id,
+                    })
+                    .finish(),
+                );
+                path
+            };
+            let delivered = send(1, Response::Submitted);
+            let unsent = send(2, reject("The backend did not confirm delivery."));
+            let stale = voice.join(link::submission_key([3; 16]));
+            fs::create_dir_all(&stale).unwrap();
+            fs::File::open(&stale)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(8 * 86400))
+                .unwrap();
+
+            prune_voice_recordings(&base).unwrap();
+            assert!(!delivered.exists());
+            assert!(!stale.exists());
+            assert!(unsent.is_dir());
+        },
+    );
+}
+
+#[gpui::test]
 fn replacing_or_removing_management_keeps_older_relay_obligations(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(
         concat!(

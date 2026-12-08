@@ -178,7 +178,7 @@ impl Endpoint {
         stream
             .set_read_timeout(Some(Duration::from_secs(
                 if path.starts_with("/transcriptions?") {
-                    25
+                    45
                 } else if path.ends_with("/finish") {
                     125
                 } else {
