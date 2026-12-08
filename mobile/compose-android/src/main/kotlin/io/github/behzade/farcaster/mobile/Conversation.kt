@@ -509,7 +509,7 @@ private fun Composer(
         },
         modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             ComposerAttachButton(enabled && !editor.attachmentBusy, attachments.pick)
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 val selected = controls?.selected
@@ -532,10 +532,6 @@ private fun Composer(
                     color = colors.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1,
                 )
             }
-            VoiceButton(
-                model, key, enabled && !editor.attachmentBusy,
-                running, onError,
-            ) { editor.voiceBusy = it }
             val populated = editor.text.text.isNotBlank() || editor.attachment != null
             val canSend = enabled && !updating &&
                 !voiceBusy && !editor.attachmentBusy
@@ -573,6 +569,10 @@ private fun Composer(
                     ComposerSendButton(canSend) { model.submit(key, false) }
                 }
             }
+            VoiceButton(
+                model, key, enabled && !editor.attachmentBusy,
+                running, onError,
+            ) { editor.voiceBusy = it }
         }
     }
 }

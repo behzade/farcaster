@@ -461,7 +461,7 @@ internal fun ColumnScope.ProjectDraftSession(
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!repairing) ComposerAttachButton(draftReady && configure, attachments.pick)
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     if (!legacy) {
@@ -485,6 +485,16 @@ internal fun ColumnScope.ProjectDraftSession(
                             pickedEffort = it
                         }
                     }
+                }
+                if (repairing) {
+                    TextButton(onClick = closeRepair, enabled = !submitting) { Text("Cancel") }
+                    FilledTonalButton(
+                        enabled = configure && !missingCheckout && !loading &&
+                            !legacy && selectedHarness != null && selectedModel != null,
+                        onClick = { launch(launchOptions()) },
+                    ) { Text("Retry") }
+                } else ComposerSendButton(canSend, opening = submitting) {
+                    if (canSend) launch(if (legacy) null else launchOptions())
                 }
                 if (!repairing) RecordingButton(
                     key = draftProjectKey,
@@ -512,16 +522,6 @@ internal fun ColumnScope.ProjectDraftSession(
                     retryLabel = "Transcribe recording",
                     onBusy = { recording = it },
                 )
-                if (repairing) {
-                    TextButton(onClick = closeRepair, enabled = !submitting) { Text("Cancel") }
-                    FilledTonalButton(
-                        enabled = configure && !missingCheckout && !loading &&
-                            !legacy && selectedHarness != null && selectedModel != null,
-                        onClick = { launch(launchOptions()) },
-                    ) { Text("Retry") }
-                } else ComposerSendButton(canSend, opening = submitting) {
-                    if (canSend) launch(if (legacy) null else launchOptions())
-                }
             }
         }
         if (repairing) {
