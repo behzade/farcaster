@@ -10,7 +10,7 @@ use farcaster_pairing::{
     sessions::{Client, Ipv4Subnet, RemoteRequest, RemoteResponse},
 };
 
-use super::{directory, relay_control, remove_pairing_file};
+use super::{DeviceRoute, directory, relay_control, remove_pairing_file};
 
 static MACHINES_REVISION: AtomicU64 = AtomicU64::new(0);
 
@@ -68,13 +68,13 @@ fn save_invite(base: &Path, peer: &Peer) -> Result<(), Error> {
 }
 
 pub(in crate::app) fn saved_machines() -> Vec<(DeviceId, ConfirmedPeer)> {
-    let Ok(base) = directory() else {
-        return Vec::new();
-    };
-    let Ok(entries) = fs::read_dir(&base) else {
-        return Vec::new();
-    };
-    let mut machines = entries
+    directory()
+        .and_then(|base| read_saved_machines(&base))
+        .unwrap_or_default()
+}
+
+pub(super) fn read_saved_machines(base: &Path) -> io::Result<Vec<(DeviceId, ConfirmedPeer)>> {
+    let mut machines = fs::read_dir(base)?
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let id = entry
@@ -83,11 +83,11 @@ pub(in crate::app) fn saved_machines() -> Vec<(DeviceId, ConfirmedPeer)> {
                 .strip_prefix("machine-")?
                 .parse()
                 .ok()?;
-            Some((id, read_machine(&base, id).ok()?))
+            Some((id, read_machine(base, id).ok()?))
         })
         .collect::<Vec<_>>();
     machines.sort_by_key(|(_, peer)| peer.addresses[0]);
-    machines
+    Ok(machines)
 }
 
 pub(in crate::app) fn set_machine_address(
@@ -194,9 +194,16 @@ pub(in crate::app) async fn request_machine(
         | (false, RemoteResponse::ProjectGitStatus(_)) => {}
         _ => return Err(Error::Protocol),
     }
-    tokio::task::spawn_blocking(move || match address {
-        Some(address) => edit_machine(|base| remember_address(base, id, address)),
-        None => read_machine(&base, id).map(|_| ()),
+    tokio::task::spawn_blocking(move || {
+        let route = if let Some(address) = address {
+            edit_machine(|base| remember_address(base, id, address))?;
+            DeviceRoute::Direct
+        } else {
+            read_machine(&base, id)?;
+            DeviceRoute::Relay
+        };
+        let _ = relay_control::note_peer_activity(&base, id, route);
+        Ok::<(), Error>(())
     })
     .await
     .map_err(|error| Error::Runtime(error.to_string()))??;

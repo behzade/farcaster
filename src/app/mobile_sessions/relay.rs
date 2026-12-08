@@ -14,10 +14,11 @@ use farcaster_pairing::{
 use gpui::Context;
 
 use super::{
-    DeviceRoute, Envelope, FarcasterApp, RequestOrigin, directory, dispatch_request, paired,
-    peer_name,
+    DeviceRoute, Envelope, FarcasterApp, RequestOrigin, directory, dispatch_request,
+    machines::{read_machine, read_saved_machines},
+    paired, peer_name, read_saved_peers,
     relay_control::{self, RelayControl, RelayStatus},
-    relay_management, save_peer, saved_peers, serve_lan,
+    relay_management, save_peer, serve_lan,
 };
 
 #[path = "relay_ipc.rs"]
@@ -66,7 +67,14 @@ impl RelayAccess {
         }
         let response = match self.session() {
             Some(relay) => relay.connect(device).await?.request(request).await?,
-            None => ipc::request(base, device, request).await?,
+            None => ipc::request(base, device, request)
+                .await
+                .map_err(|error| match error {
+                    Error::Denied => {
+                        io::Error::other("Could not authenticate the local relay owner.").into()
+                    }
+                    error => error,
+                })?,
         };
         if !control.is_current()
             || relay_control::peer_paused(base, device)
@@ -178,6 +186,22 @@ pub(super) fn settings_match(path: &Path, url: &RelayUrl) -> bool {
     })
 }
 
+fn remove_relay_files(base: &Path, prefix: &str) -> io::Result<()> {
+    for entry in fs::read_dir(base)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(prefix))
+            && let Err(error) = fs::remove_file(entry.path())
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 fn has_pairing(base: &Path, prefixes: &[&str]) -> bool {
     fs::read_dir(base).is_ok_and(|entries| {
         entries.filter_map(Result::ok).any(|entry| {
@@ -215,8 +239,10 @@ impl FarcasterApp {
         cx: &mut Context<Self>,
     ) {
         let result = directory().and_then(|base| {
-            if !paired(&base, device) {
-                return Err(io::Error::other("This device is no longer paired."));
+            if !paired(&base, device) && read_machine(&base, device).is_err() {
+                return Err(io::Error::other(
+                    "This device is no longer paired or linked.",
+                ));
             }
             relay_control::set_peer_paused(&base, device, paused)
         });
@@ -237,10 +263,19 @@ impl FarcasterApp {
             let devices = directory().map_or_else(
                 |_| Vec::new(),
                 |base| {
-                    saved_peers()
+                    let mut listed = std::collections::HashSet::new();
+                    read_saved_peers(&base)
+                        .unwrap_or_default()
                         .into_iter()
-                        .map(|peer| {
-                            let id = peer.id();
+                        .map(|peer| (peer.id(), None))
+                        .chain(
+                            read_saved_machines(&base)
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|(id, machine)| (id, Some(machine.label()))),
+                        )
+                        .filter(|(id, _)| listed.insert(*id))
+                        .map(|(id, machine_label)| {
                             let paused = relay_control::peer_paused(&base, id);
                             let route =
                                 relay_control::recent_peer_route(&base, id).filter(|route| {
@@ -250,6 +285,7 @@ impl FarcasterApp {
                             RelayDevice {
                                 id,
                                 name: peer_name(id)
+                                    .or(machine_label)
                                     .unwrap_or_else(|| format!("Device {}", &id.to_string()[..8])),
                                 route,
                                 paused,
@@ -315,31 +351,25 @@ impl FarcasterApp {
             if let Ok(Some(previous)) = previous {
                 relay_management::preserve_relay_for_peers(&base, previous.as_str())?;
             }
-            for entry in fs::read_dir(&base)? {
-                let entry = entry?;
-                if entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with("relay-offer-"))
-                    && let Err(error) = fs::remove_file(entry.path())
-                    && error.kind() != io::ErrorKind::NotFound
-                {
-                    return Err(error.into());
-                }
-            }
+            remove_relay_files(&base, "relay-offer-")?;
         }
-        if let Some(url) = &url {
+        let result = if let Some(url) = &url {
             if !settings_match(&path, url) {
                 write_relay_url(&base, &path, url)?;
             }
-        } else if let Err(error) = fs::remove_file(path)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(error.into());
-        }
+            Ok(())
+        } else {
+            if let Err(error) = fs::remove_file(path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(error.into());
+            }
+            // Remove the URL before clearing pauses so paused devices cannot use the old relay.
+            remove_relay_files(&base, "relay-paused-").and(relay_control::set_paused(&base, false))
+        };
         self.refresh_device_listener(cx);
         self.refresh_relay_status(cx);
-        Ok(())
+        Ok(result?)
     }
 
     pub(in crate::app) fn refresh_device_listener(&mut self, cx: &mut Context<Self>) -> Sender<()> {

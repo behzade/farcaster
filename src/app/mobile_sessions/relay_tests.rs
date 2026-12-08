@@ -55,6 +55,63 @@ fn lan_invite_prefers_physical_lan_and_falls_back_to_a_lan_bridge() {
     );
 }
 
+#[gpui::test]
+fn relay_popover_lists_and_pauses_a_linked_machine(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::relay_popover_lists_and_pauses_a_linked_machine"
+        ),
+        cx,
+        |cx, app, _, _| {
+            let base = directory().unwrap();
+            fs::write(base.join("relay-url"), "https://relay.example.invalid/").unwrap();
+            relay_control::set_paused(&base, true).unwrap();
+            let device = DeviceKey::generate().public();
+            super::super::save_machine(
+                &Peer::new(device, "192.168.10.2:7434".parse().unwrap()).unwrap(),
+            )
+            .unwrap();
+            super::super::save_device_name(&format!("name-{device}"), "Linked desktop").unwrap();
+
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.set_relay_popover_open(true, cx);
+                    assert_eq!(app.relay_devices().len(), 1);
+                    assert_eq!(app.relay_devices()[0].name, "Linked desktop");
+                    assert!(!app.relay_devices()[0].paused);
+                    app.set_peer_relay_paused(device, true, cx);
+                    assert!(app.relay_devices()[0].paused);
+                    app.set_peer_relay_paused(device, false, cx);
+                    assert!(!app.relay_devices()[0].paused);
+                })
+            });
+        },
+    );
+}
+
+#[gpui::test]
+fn clearing_unconfigured_relay_recovers_a_persisted_pause(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::clearing_unconfigured_relay_recovers_a_persisted_pause"
+        ),
+        cx,
+        |cx, app, _, _| {
+            let base = directory().unwrap();
+            let device = DeviceKey::generate().public();
+            relay_control::set_paused(&base, true).unwrap();
+            relay_control::set_peer_paused(&base, device, true).unwrap();
+            assert!(RelayControl::active(&base).is_none());
+            cx.update(|_, cx| app.update(cx, |app, cx| app.set_session_relay("", cx)))
+                .unwrap();
+            assert!(RelayControl::active(&base).is_some());
+            assert!(!relay_control::peer_paused(&base, device));
+        },
+    );
+}
+
 #[tokio::test]
 async fn relay_listener_transfers_ownership_and_obeys_shared_settings() {
     let directory = tempfile::tempdir().unwrap();
