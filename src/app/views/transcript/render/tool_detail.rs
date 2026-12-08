@@ -125,8 +125,13 @@ fn render_fields<'a>(
         if let Some(values) = value.as_array().filter(|values| {
             !values.is_empty() && values.iter().take(MAX_FIELDS).all(Value::is_string)
         }) {
-            for (index, value) in values.iter().take(MAX_FIELDS).enumerate() {
-                let text = budget.take(value.as_str().unwrap());
+            for (index, value) in values
+                .iter()
+                .take(MAX_FIELDS)
+                .filter_map(Value::as_str)
+                .enumerate()
+            {
+                let text = budget.take(value);
                 body.push_str("- ");
                 body.push_str(&if path {
                     inline_code(&text)

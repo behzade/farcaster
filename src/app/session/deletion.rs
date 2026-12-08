@@ -10,6 +10,7 @@ use crate::{
 
 const SESSION_MESSAGE: &str =
     "This permanently deletes the session and all of its subagent sessions. This cannot be undone.";
+const FOLDER_MESSAGE: &str = "This permanently deletes every chat in the folder and all of their subagent sessions. This cannot be undone.";
 
 pub(in crate::app) struct PendingDelete {
     pub(in crate::app) focus: FocusHandle,
@@ -17,7 +18,6 @@ pub(in crate::app) struct PendingDelete {
     family_paths: HashSet<PathBuf>,
     drafts: Vec<String>,
     folder: Option<u64>,
-    message: &'static str,
     return_focus: Option<FocusHandle>,
 }
 
@@ -31,7 +31,11 @@ impl PendingDelete {
     }
 
     pub(in crate::app) fn message(&self) -> &'static str {
-        self.message
+        if self.folder.is_some() {
+            FOLDER_MESSAGE
+        } else {
+            SESSION_MESSAGE
+        }
     }
 }
 
@@ -51,15 +55,7 @@ impl FarcasterApp {
             .into_iter()
             .map(|session| session.path.clone())
             .collect();
-        self.open_delete_confirmation(
-            vec![path.clone()],
-            family_paths,
-            Vec::new(),
-            None,
-            SESSION_MESSAGE,
-            window,
-            cx,
-        );
+        self.open_delete_confirmation(vec![path], family_paths, Vec::new(), None, window, cx);
     }
 
     pub(in crate::app) fn request_folder_delete(
@@ -98,7 +94,6 @@ impl FarcasterApp {
             deletion.family_paths,
             deletion.drafts,
             Some(folder),
-            "This permanently deletes every chat in the folder and all of their subagent sessions. This cannot be undone.",
             window,
             cx,
         );
@@ -110,7 +105,6 @@ impl FarcasterApp {
         family_paths: HashSet<PathBuf>,
         drafts: Vec<String>,
         folder: Option<u64>,
-        message: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -121,7 +115,6 @@ impl FarcasterApp {
             family_paths,
             drafts,
             folder,
-            message,
             return_focus: window.focused(cx),
         };
         self.focus_overlay(&pending.focus, window, cx);

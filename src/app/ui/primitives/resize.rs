@@ -32,10 +32,6 @@ impl ResizeState {
         self.height.map(f32::from)
     }
 
-    pub(crate) fn height_or(&self, fallback: Pixels) -> Pixels {
-        self.height.unwrap_or(fallback)
-    }
-
     pub(crate) fn height(&self, bounds: ResizeBounds) -> Pixels {
         self.height
             .unwrap_or(bounds.height)
@@ -48,10 +44,6 @@ impl ResizeState {
 
     pub(crate) fn set_collapsed(&mut self, collapsed: bool) {
         self.collapsed = collapsed;
-    }
-
-    pub(crate) fn is_resizing(&self) -> bool {
-        self.resize_start.is_some()
     }
 
     pub(crate) fn begin_resize(&mut self, bounds: ResizeBounds, pointer_y: Pixels) {

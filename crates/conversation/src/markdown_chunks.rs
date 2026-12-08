@@ -143,11 +143,8 @@ pub fn markdown_chunks(
         let mut protected_end = 0;
         let mut merged: Vec<MarkdownChunk> = Vec::new();
         for chunk in chunks {
-            while protected
-                .peek()
-                .is_some_and(|range| range.start < chunk.start)
-            {
-                protected_end = protected_end.max(protected.next().unwrap().end);
+            while let Some(range) = protected.next_if(|range| range.start < chunk.start) {
+                protected_end = protected_end.max(range.end);
             }
             if let Some(previous) = merged.last_mut()
                 && previous.fence.is_none()

@@ -1,6 +1,8 @@
 use crate::{
     adapter::SqliteAdapter,
-    contract::{CompletionRequirement, EditAction, EditRequest, EditResult, SearchRequest, SearchResult},
+    contract::{
+        CompletionRequirement, EditAction, EditRequest, EditResult, SearchRequest, SearchResult,
+    },
     core::WorkGraph,
 };
 
@@ -92,7 +94,8 @@ fn sqlite_schema_coexists_with_gui_state_tables() {
     );
     assert_eq!(
         connection
-            .query_row("SELECT count(*) FROM projects", [], |row| row.get::<_, i64>(0))
+            .query_row("SELECT count(*) FROM projects", [], |row| row
+                .get::<_, i64>(0))
             .expect("GUI projects"),
         0
     );
@@ -151,7 +154,8 @@ fn version_two_upgrade_retains_legacy_rows_without_reinterpreting_them() {
     let connection = rusqlite::Connection::open(path).expect("database");
     assert_eq!(
         connection
-            .query_row("SELECT count(*) FROM wg_issues", [], |row| row.get::<_, i64>(0))
+            .query_row("SELECT count(*) FROM wg_issues", [], |row| row
+                .get::<_, i64>(0))
             .expect("legacy rows"),
         1
     );
@@ -197,22 +201,26 @@ fn concurrent_sqlite_claim_has_exactly_one_owner() {
         SqliteAdapter::open(&path).expect("second adapter"),
     ];
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
-    let handles = adapters.into_iter().enumerate().map(|(index, adapter)| {
-        let barrier = barrier.clone();
-        std::thread::spawn(move || {
-            let mut graph = WorkGraph::new(adapter);
-            barrier.wait();
-            graph.edit(&EditRequest {
-                project: "/project".into(),
-                idempotency_key: format!("claim-{index}"),
-                action: EditAction::ClaimTask {
-                    task,
-                    session_id: format!("session-{index}"),
-                    session_path: format!("/sessions/{index}.jsonl"),
-                },
+    let handles = adapters
+        .into_iter()
+        .enumerate()
+        .map(|(index, adapter)| {
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let mut graph = WorkGraph::new(adapter);
+                barrier.wait();
+                graph.edit(&EditRequest {
+                    project: "/project".into(),
+                    idempotency_key: format!("claim-{index}"),
+                    action: EditAction::ClaimTask {
+                        task,
+                        session_id: format!("session-{index}"),
+                        session_path: format!("/sessions/{index}.jsonl"),
+                    },
+                })
             })
         })
-    }).collect::<Vec<_>>();
+        .collect::<Vec<_>>();
     barrier.wait();
     let results = handles
         .into_iter()
@@ -293,5 +301,7 @@ fn sqlite_adapter_persists_plan_walk_and_session_across_instances() {
             walk: Some(walk.number),
         })
         .expect("read plan");
-    assert!(matches!(result, SearchResult::Plan(plan) if plan.nodes.len() == 1 && plan.sessions.len() == 1));
+    assert!(
+        matches!(result, SearchResult::Plan(plan) if plan.nodes.len() == 1 && plan.sessions.len() == 1)
+    );
 }

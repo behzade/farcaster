@@ -29,9 +29,7 @@ pub(in crate::app) fn application_has_active_work(
     sessions: &[SessionSummary],
     jobs: &[BackgroundJob],
 ) -> bool {
-    statuses
-        .values()
-        .any(|status| status_has_active_work(status))
+    statuses.values().any(status_has_active_work)
         || snapshot_has_active_work(snapshot)
         || !submissions.is_empty()
         || sessions.iter().any(|session| session.is_running)
@@ -50,7 +48,7 @@ pub(in crate::app) fn session_has_live_work(
 ) -> bool {
     statuses
         .get(&session_target(path))
-        .is_some_and(|status| status_has_active_work(status))
+        .is_some_and(status_has_active_work)
         || (snapshot
             .live_session
             .as_deref()

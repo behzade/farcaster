@@ -49,7 +49,7 @@ impl HeightIndex {
         for (row, height) in self.rows.iter().enumerate() {
             let slot = row + 1;
             self.fenwick[slot] += f32::from(height.value);
-            let parent = slot + (slot & slot.wrapping_neg());
+            let parent = slot + slot.isolate_lowest_one();
             if parent < self.fenwick.len() {
                 self.fenwick[parent] += self.fenwick[slot];
             }
@@ -59,7 +59,7 @@ impl HeightIndex {
     fn extend(&mut self, rows: impl IntoIterator<Item = RowHeight>) {
         for row in rows {
             let slot = self.len() + 1;
-            let block_start = slot - (slot & slot.wrapping_neg());
+            let block_start = slot - slot.isolate_lowest_one();
             let preceding = self.prefix(slot - 1) - self.prefix(block_start);
             self.rows.push(row);
             self.fenwick.push(f32::from(preceding + row.value));
@@ -76,7 +76,7 @@ impl HeightIndex {
         let mut slot = row + 1;
         while slot < self.fenwick.len() {
             self.fenwick[slot] += f32::from(height - previous);
-            slot += slot & slot.wrapping_neg();
+            slot += slot.isolate_lowest_one();
         }
     }
 

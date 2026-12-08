@@ -141,17 +141,16 @@ impl FarcasterApp {
                     return;
                 }
                 app.views.transcript.update(cx, |view, cx| {
-                    if view
+                    let Some(mut local) = view
                         .local
-                        .as_ref()
-                        .is_some_and(|local| local.request == request && local.matches(app))
-                    {
-                        let page = view.local_layout(prepared, &path, key);
-                        let local = view.local.as_mut().unwrap();
-                        local.stamp = stamp;
-                        local.page = page;
-                        cx.notify();
-                    }
+                        .take_if(|local| local.request == request && local.matches(app))
+                    else {
+                        return;
+                    };
+                    local.stamp = stamp;
+                    local.page = view.local_layout(prepared, &path, key);
+                    view.local = Some(local);
+                    cx.notify();
                 });
             });
         });

@@ -1015,7 +1015,8 @@ impl Client {
             !disabled.contains(&ip) && on_network(ip, network)
         });
         let mut dials = tokio::task::JoinSet::new();
-        for peer in eligible.cloned() {
+        for peer in eligible {
+            let peer = peer.clone();
             let identity = identity.clone();
             dials.spawn(async move { Self::connect_direct(identity, &peer).await });
         }

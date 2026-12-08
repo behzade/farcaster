@@ -166,10 +166,9 @@ fn coalesce_links(graph: &mut ProjectGraph) {
     for number in discarded_walks {
         if !graph.sessions.iter().any(|kept| kept.walk_number == number)
             && let Some(walk) = graph.walks.iter_mut().find(|walk| walk.number == number)
+            && walk.current_node.take().is_some()
         {
-            if walk.current_node.take().is_some() {
-                walk.version = walk.version.saturating_add(1);
-            }
+            walk.version = walk.version.saturating_add(1);
         }
     }
 }

@@ -158,13 +158,12 @@ pub(in crate::app) fn prepare(
             && (window.is_window_active() || (matches!(input, OverlayInput::Modal) && keep));
         let bounds = Bounds::new(window.bounds().origin, window.viewport_size());
         if visible
-            && existing.is_some_and(|popup| {
+            && let Some(popup) = existing.take_if(|popup| {
                 popup.read(cx).is_ok_and(|view| {
                     view.host.is_wayland() && view.owner_size != window.viewport_size()
                 })
             })
         {
-            let popup = existing.take().unwrap();
             let _ = popup.update(cx, |_, window, cx| {
                 focus = window.focused(cx).or(focus.take());
                 super::stack::close(window, cx);

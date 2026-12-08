@@ -248,8 +248,8 @@ fn review_source_then_rename(repo: &EditRepo) -> RepositoryEditReview {
             .iter()
             .any(|change| {
                 change.kind == ChangeKind::Renamed
-                    && change.relative_path == PathBuf::from("renamed")
-                    && change.original_relative_path == Some(PathBuf::from("selected"))
+                    && change.relative_path == Path::new("renamed")
+                    && change.original_relative_path.as_deref() == Some(Path::new("selected"))
             })
     );
     review

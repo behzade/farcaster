@@ -322,7 +322,9 @@ fn write_pending(
     let mut blocked = HashSet::new();
     let mut first_error = None;
     for _ in 0..pending.len() {
-        let update = pending.pop_front().unwrap();
+        let Some(update) = pending.pop_front() else {
+            break;
+        };
         let (target, source) = match &update {
             Update::Save(record) => (record.target.as_str(), None),
             Update::Delete(target) => (target.as_str(), None),
@@ -527,6 +529,7 @@ pub fn write(path: &Path, value: &(impl Serialize + ?Sized)) -> io::Result<()> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 #[path = "drafts_tests.rs"]
 mod tests;
 

@@ -194,7 +194,7 @@ fn theme_list(themes: &ThemeSettings, entity: WeakEntity<FarcasterApp>) -> AnyEl
                                 ),
                         ),
                 )
-                .child(theme_preview(index, &definition)),
+                .child(theme_preview(index, definition)),
         );
     }
     list.into_any_element()

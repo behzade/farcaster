@@ -28,8 +28,8 @@ use super::{
 use crate::{
     app::ui::assets::AppIcon,
     app::ui::primitives::{
-        AppIconSize, AppTooltip as _, ContextMenuTrigger, DeleteButton, IndicatorEdge,
-        ReorderPosition, ReorderTargetExt as _, app_icon, line_indicator,
+        AppIconSize, AppTooltip as _, ContextMenuTrigger, DeleteButton, ReorderPosition,
+        ReorderTargetExt as _, app_icon, line_indicator,
     },
     app::ui::theme::theme,
     app::{FarcasterApp, PickerScope, ProjectPickerIntent},
@@ -169,9 +169,7 @@ impl RenderOnce for SessionRow {
             .bg(theme().colors.panel)
             .selection_style(selected)
             .hover(|row| row.bg(theme().colors.highlight))
-            .when_some(color, |row, color| {
-                row.child(line_indicator(IndicatorEdge::Leading, color))
-            })
+            .when_some(color, |row, color| row.child(line_indicator(color)))
             .focus(|row| {
                 row.shadow(crate::app::ui::primitives::focus_outline(
                     theme().colors.indicator,

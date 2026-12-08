@@ -111,7 +111,7 @@ impl QrMatrix {
             bits.push(false);
         }
         let mut codewords = Vec::with_capacity(spec.data_codewords);
-        for chunk in bits.chunks_exact(8) {
+        for chunk in bits.as_chunks::<8>().0 {
             let mut byte = 0u8;
             for &bit in chunk {
                 byte = (byte << 1) | u8::from(bit);

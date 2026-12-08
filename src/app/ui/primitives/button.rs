@@ -166,16 +166,6 @@ pub(crate) fn icon_button(
     icon_button_with_size(id, icon, label, AppIconSize::Control, tone, on_press).into_any_element()
 }
 
-pub(crate) fn prominent_icon_button(
-    id: impl Into<ElementId>,
-    icon: impl IconNamed,
-    label: impl Into<SharedString>,
-    tone: ButtonTone,
-    on_press: impl Fn(&mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    icon_button_with_size(id, icon, label, AppIconSize::Prominent, tone, on_press)
-}
-
 pub(crate) fn icon_button_with_size(
     id: impl Into<ElementId>,
     icon: impl IconNamed,

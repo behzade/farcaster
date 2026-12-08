@@ -11,7 +11,7 @@ fn denied_or_unreadable_trust_never_invokes_repository_commands() {
     }
     assert!(matches!(
         observe_if_allowed(|| Ok(true), || Some(Ok(None))),
-        PrefetchResult::Scanned(Some(Ok(None)))
+        PrefetchResult::Scanned(Some(result)) if matches!(*result, Ok(None))
     ));
 }
 

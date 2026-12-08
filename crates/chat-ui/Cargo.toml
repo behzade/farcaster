@@ -12,3 +12,14 @@ gpui-base = "=0.8.1"
 
 [dev-dependencies]
 gpui = { package = "gpui-kit", version = "=0.8.1", default-features = false, features = ["component", "test-support"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+unwrap_used = "deny"

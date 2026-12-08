@@ -198,15 +198,16 @@ impl FarcasterApp {
                 models
                     .into_iter()
                     .map(|model| {
-                        let command =
-                            if model_efforts(model, &self.snapshot.thinking_levels).is_empty() {
-                                PickerCommand::SetRuntime {
-                                    model: model.clone(),
-                                    effort: None,
-                                }
-                            } else {
-                                PickerCommand::OpenScope(PickerScope::Efforts(model.clone()))
-                            };
+                        let command = if model_efforts(model, &self.snapshot.thinking_levels)
+                            .is_empty()
+                        {
+                            PickerCommand::SetRuntime {
+                                model: Box::new(model.clone()),
+                                effort: None,
+                            }
+                        } else {
+                            PickerCommand::OpenScope(PickerScope::Efforts(Box::new(model.clone())))
+                        };
                         let available = crate::agents::available_access_modes(
                             self.snapshot.harness,
                             Some(self.snapshot.catalog_model(model)),
@@ -336,7 +337,7 @@ fn effort_picker_rows(
                     |effort| format!("effort:some:{effort}"),
                 ),
                 PickerCommand::SetRuntime {
-                    model: model.clone(),
+                    model: Box::new(model.clone()),
                     effort: effort.clone(),
                 },
                 AppIcon::List,

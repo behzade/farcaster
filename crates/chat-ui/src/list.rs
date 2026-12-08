@@ -255,12 +255,12 @@ impl StateInner {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct TranscriptListState(Rc<RefCell<StateInner>>);
 
 impl TranscriptListState {
     pub fn new() -> Self {
-        Self(Rc::new(RefCell::new(StateInner::default())))
+        Self::default()
     }
 
     pub fn new_history_tail(loading_boundary: Option<usize>) -> Self {
@@ -942,19 +942,19 @@ impl<Observer: ListObserver + Clone> Element for TranscriptList<Observer> {
         });
         let focus_state = self.state.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-            if phase == DispatchPhase::Capture
-                && event.pressed_button == Some(MouseButton::Left)
-                && focus_state.0.borrow().selection_press.is_some()
-            {
-                let mut state = focus_state.0.borrow_mut();
-                let press = state.selection_press.unwrap();
-                state.selection_moved |= (event.position.x - press.x).abs() > px(2.)
-                    || (event.position.y - press.y).abs() > px(2.);
-                let jitter = !state.selection_moved;
-                drop(state);
-                if jitter {
-                    cx.stop_propagation();
-                }
+            if phase != DispatchPhase::Capture || event.pressed_button != Some(MouseButton::Left) {
+                return;
+            }
+            let mut state = focus_state.0.borrow_mut();
+            let Some(press) = state.selection_press else {
+                return;
+            };
+            state.selection_moved |= (event.position.x - press.x).abs() > px(2.)
+                || (event.position.y - press.y).abs() > px(2.);
+            let jitter = !state.selection_moved;
+            drop(state);
+            if jitter {
+                cx.stop_propagation();
             }
         });
         let focus_state = self.state.clone();

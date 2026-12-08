@@ -35,3 +35,14 @@ farcaster-pairing = { path = "../pairing", features = ["test-support"] }
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22.4"
 quircs = "0.10.3"
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+unwrap_used = "deny"

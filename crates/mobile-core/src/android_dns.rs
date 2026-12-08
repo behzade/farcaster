@@ -7,6 +7,8 @@ use jni::{
 };
 use std::sync::OnceLock;
 
+// The JVM resolves this symbol, and iroh requires raw JNI handles.
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_behzade_farcaster_mobile_AndroidDns_initialize<'local>(
     mut env: EnvUnowned<'local>,
@@ -16,7 +18,7 @@ extern "system" fn Java_io_github_behzade_farcaster_mobile_AndroidDns_initialize
     static INITIALIZED: OnceLock<()> = OnceLock::new();
     env.with_env(|env| -> jni::errors::Result<jboolean> {
         if application.is_null() {
-            return Ok(false.into());
+            return Ok(false);
         }
         if INITIALIZED.get().is_none() {
             let vm = env.get_java_vm()?;
@@ -31,7 +33,7 @@ extern "system" fn Java_io_github_behzade_farcaster_mobile_AndroidDns_initialize
                 }
             });
         }
-        Ok(true.into())
+        Ok(true)
     })
     .resolve::<LogErrorAndDefault>()
 }

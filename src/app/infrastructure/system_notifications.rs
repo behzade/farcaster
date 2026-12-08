@@ -67,7 +67,7 @@ pub(in crate::app) fn show(notification: SystemNotification, cx: &mut App) {
         );
     cx.spawn(async move |cx| {
         let authorized = receiver.recv().await.unwrap_or(false);
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             for notification in cx
                 .global_mut::<NotificationAuthorization>()
                 .resolve(authorized)

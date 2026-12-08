@@ -94,10 +94,10 @@ impl ExtensionUiState {
                         },
                     );
                 }
-                if request.is_blocking() && self.dialog.as_ref().is_some_and(|d| !d.is_blocking()) {
-                    if let Some(previous) = self.dialog.take() {
-                        self.queued_dialogs.push_front(previous);
-                    }
+                if request.is_blocking()
+                    && let Some(previous) = self.dialog.take_if(|d| !d.is_blocking())
+                {
+                    self.queued_dialogs.push_front(previous);
                 }
                 if self.dialog.is_none() {
                     self.dialog = Some(request);

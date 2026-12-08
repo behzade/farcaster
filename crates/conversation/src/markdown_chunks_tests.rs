@@ -12,12 +12,12 @@ fn a_table_larger_than_the_hard_limit_stays_in_one_chunk() {
         "before ".repeat(1400),
         "after ".repeat(1400)
     );
-    let start = text.find(&table).unwrap();
+    let start = text.find(&table).expect("table in fixture text");
     let end = start + table.trim_end().len();
     // Persisted indexes from versions before tables were indexed had no table field.
     let legacy = MarkdownStructure {
         tables: None,
-        ..MarkdownStructure::parse(&text).unwrap()
+        ..MarkdownStructure::parse(&text).expect("parse fixture markdown")
     };
     for structure in [None, Some(&legacy)] {
         let chunks = markdown_chunks(&text, structure, |_| false);
@@ -36,7 +36,7 @@ fn a_projected_reference_can_use_a_definition_from_a_later_chunk() {
         "[read more][source]\n\n{}\n\n[source]: https://example.com\n",
         "filler ".repeat(2400)
     );
-    let structure = MarkdownStructure::parse(&text).unwrap();
+    let structure = MarkdownStructure::parse(&text).expect("parse fixture markdown");
     let chunks = markdown_chunks(&text, Some(&structure), |_| false);
     assert!(chunks.len() > 1);
     assert!(

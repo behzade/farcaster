@@ -739,11 +739,7 @@ fn assert_untracked_symlink_totals(fifo: bool) {
 }
 
 fn jj_installed() -> bool {
-    if Command::new("jj").arg("--version").output().is_err() {
-        eprintln!("jj not installed, skipping");
-        return false;
-    }
-    true
+    Command::new("jj").arg("--version").output().is_ok()
 }
 
 fn run_git(repository: &Path, home: &Path, config: &Path, arguments: &[&str]) {

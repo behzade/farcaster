@@ -106,13 +106,16 @@ fn preview(
 ) -> AnyElement {
     let close = dismiss.clone();
     let copy = detail.text.clone();
-    let mut style = TextViewStyle::default();
-    style.code_block = gpui::StyleRefinement::default()
+    let mut code_block = gpui::StyleRefinement::default()
         .p_0()
         .border_0()
         .bg(theme().colors.panel);
-    style.code_block.text.font_size = Some(theme().type_scale.body_small.into());
-    style.code_block.text.line_height = Some(theme().type_scale.line_code.into());
+    code_block.text.font_size = Some(theme().type_scale.body_small.into());
+    code_block.text.line_height = Some(theme().type_scale.line_code.into());
+    let style = TextViewStyle {
+        code_block,
+        ..Default::default()
+    };
     modal(
         "command-detail",
         detail.title,

@@ -446,6 +446,10 @@ pub struct QueuedProject {
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Preserve the UniFFI record payload on Started"
+)]
 pub enum ProjectLaunchDelivery {
     Waiting,
     Started { start: ProjectStart },
@@ -1395,7 +1399,7 @@ impl MobileClient {
         attempt.queued = true;
         let owner = self.machine_id(&tab.machine)?;
         let session = attempt.local_session.unwrap_or_else(|| {
-            let nonce = u64::from_le_bytes(attempt.submission[..8].try_into().unwrap());
+            let nonce = u128::from_le_bytes(attempt.submission);
             i64::MIN + (nonce & ((1 << 48) - 1)) as i64
         });
         attempt.local_session = Some(session);
@@ -1503,8 +1507,7 @@ impl MobileClient {
                     .finish_project_launch(
                         tab.machine,
                         buffer,
-                        tab.draft_machine,
-                        tab.draft_buffer,
+                        (tab.draft_machine, tab.draft_buffer),
                         Some(tab.id),
                         &mut attempt,
                         chat,
@@ -1625,8 +1628,7 @@ impl MobileClient {
         self.finish_project_launch(
             machine,
             local,
-            draft_machine,
-            draft_project,
+            (draft_machine, draft_project),
             tab_id,
             &mut attempt,
             chat,
@@ -2047,8 +2049,7 @@ impl MobileClient {
         &self,
         machine: String,
         local: sessions::ProjectId,
-        draft_machine: String,
-        draft_project: Vec<u8>,
+        (draft_machine, draft_project): (String, Vec<u8>),
         tab_id: Option<Vec<u8>>,
         attempt: &mut ProjectLaunch,
         chat: Chat,

@@ -8,12 +8,14 @@ use std::rc::Rc;
 use super::{AppIconSize, ButtonTone, DropdownMenu as _, app_icon, dropdown_content_button};
 use crate::app::ui::{assets::AppIcon, theme::theme};
 
+type SelectAction = dyn Fn(&mut Window, &mut App);
+
 pub(crate) struct DropdownItem {
     label: SharedString,
     icon: Option<AppIcon>,
     selected: bool,
     disabled: bool,
-    on_select: Rc<dyn Fn(&mut Window, &mut App)>,
+    on_select: Rc<SelectAction>,
 }
 
 impl DropdownItem {
@@ -157,7 +159,7 @@ impl RenderOnce for Dropdown {
                                         .child(
                                             div()
                                                 .debug_selector(move || {
-                                                    format!("dropdown-menu-icon-{index}").into()
+                                                    format!("dropdown-menu-icon-{index}")
                                                 })
                                                 .flex_none()
                                                 .size(theme().icons.control)

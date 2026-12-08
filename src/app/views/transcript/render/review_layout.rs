@@ -71,7 +71,7 @@ fn finish(
             output.push(row);
         }
         if Some(position) == final_response {
-            output.extend(handoffs.drain(..));
+            output.append(&mut handoffs);
         }
     }
 }

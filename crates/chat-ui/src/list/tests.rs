@@ -1,8 +1,8 @@
 use super::*;
 use gpui::component as gpui_component;
 use gpui::{
-    AppContext as _, Context, InteractiveElement as _, ParentElement as _, Render, ScrollDelta,
-    Styled as _, TestAppContext, VisualTestContext, canvas, div, size,
+    AppContext as _, Context, ParentElement as _, Render, ScrollDelta, TestAppContext,
+    VisualTestContext, canvas, div, size,
 };
 
 struct FixedHeightView {
@@ -253,7 +253,7 @@ fn copy_resolves_highlight_within_a_message(cx: &mut TestAppContext) {
         focus.focus(window, cx);
         TextRows(state.clone(), text, focus)
     });
-    let focus = cx.update(|window, cx| window.focused(cx).unwrap());
+    let focus = cx.update(|window, cx| window.focused(cx).expect("transcript view has focus"));
     let start = point(px(10.), px(10.));
     let end = point(px(90.), px(10.));
     cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
@@ -490,7 +490,7 @@ fn history_tail_rechecks_measured_room_after_resize(cx: &mut TestAppContext) {
     wheel(cx, px(50.));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(!state.is_following_tail());
-    assert!(gap.borrow().unwrap() > px(1.));
+    assert!(gap.borrow().is_some_and(|gap| gap > px(1.)));
 }
 
 #[gpui::test]
@@ -503,7 +503,9 @@ fn scrolling_a_short_suffix_preserves_its_gap_at_handoff(cx: &mut TestAppContext
         page.splice_with_size_hints(0..0, [px(40.); 5]);
         draw_transcript(cx, &page, px(40.), px(240.));
         assert_eq!(
-            page.painted_history_top().unwrap().offset_in_item,
+            page.painted_history_top()
+                .expect("painted history position")
+                .offset_in_item,
             px(-120.)
         );
         wheel(cx, px(delta));
@@ -512,7 +514,9 @@ fn scrolling_a_short_suffix_preserves_its_gap_at_handoff(cx: &mut TestAppContext
             draw_transcript(cx, &page, px(40.), px(240.));
         }
 
-        let (top, following) = page.take_history_handoff_position().unwrap();
+        let (top, following) = page
+            .take_history_handoff_position()
+            .expect("history handoff position");
         assert!(!following);
         assert!(!page.has_pending_scroll());
         assert_eq!(top.item_ix, 2);
@@ -528,7 +532,9 @@ fn scrolling_a_short_suffix_preserves_its_gap_at_handoff(cx: &mut TestAppContext
         });
         for _ in 0..2 {
             draw_transcript(cx, &full, px(40.), px(240.));
-            let painted = full.painted_history_top().unwrap();
+            let painted = full
+                .painted_history_top()
+                .expect("painted full-history position");
             let safe_row_y =
                 px((first_safe_row - painted.item_ix) as f32 * 40.) - painted.offset_in_item;
             assert_eq!(safe_row_y, px(expected_gap));

@@ -1209,12 +1209,12 @@ impl MobileClient {
             drafts::write(&path, &pending)?;
             drafts.capture_current(ComposerSnapshot::default());
             drafts.set_upload(None);
-            if let Err(error) = futures_lite::future::block_on(drafts.flush()) {
-                if fs::remove_file(&path).is_ok() {
-                    drafts.capture_current(draft.into());
-                    drafts.set_upload(attachment);
-                    return Err(MobileError::message(error));
-                }
+            if let Err(error) = futures_lite::future::block_on(drafts.flush())
+                && fs::remove_file(&path).is_ok()
+            {
+                drafts.capture_current(draft.into());
+                drafts.set_upload(attachment);
+                return Err(MobileError::message(error));
             }
             Ok(key)
         })
@@ -2262,5 +2262,6 @@ fn machine(peer: &ConfirmedPeer) -> Machine {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 #[path = "client_tests.rs"]
 mod tests;

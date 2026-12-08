@@ -10,9 +10,8 @@ vendored modifications, is available from the matching tag at
 
 Portions of the native presentation structure, theme adapter, button/dialog
 primitives, responsive layout policy, focus handling, and off-thread update
-patterns were adapted from the local Issues project at:
+patterns were adapted from the Issues project.
 
-- Source: `/mnt/fast/Projects/issues`
 - Commit: `2df4b944983889305e4e196408b400d06f571bfd`
 - Upstream license: GPL-3.0-or-later
 
@@ -36,18 +35,18 @@ the SIL Open Font License 1.1. Its license is included at
 `THIRD_PARTY_LICENSES/VAZIRMATN-OFL.txt`. Upstream:
 <https://github.com/rastikerdar/vazirmatn>.
 
-The application uses crates.io GPUI Kit 0.7.0 and its `gpui-base` and
+The application uses crates.io GPUI Kit 0.8.1 and its `gpui-base` and
 `gpui-component` packages from Longbridge, distributed under Apache-2.0.
 The license is included at
 `THIRD_PARTY_LICENSES/GPUI-COMPONENT-APACHE-2.0.txt`.
 
-The application uses the crates.io `gpui-pre` 0.3.7 snapshot and related
-packages, built from Zed commit `1a28cff4b409169bac058bca40dfbfeb7621d19b`.
+The application uses the crates.io `gpui-pre` 0.3.10 snapshot and related
+packages, built from Zed commit `08cbb88a152c3751a43e853425a70e9f631a5918`.
 They declare Apache-2.0 and retain Copyright 2022 - 2025 Zed Industries, Inc.
 The Apache-2.0 license text is included at
 `THIRD_PARTY_LICENSES/GPUI-COMPONENT-APACHE-2.0.txt`.
 
-The `gpui-libghostty` dependency uses crates.io release `0.3.1` from
+The `gpui-libghostty` dependency uses crates.io release `0.4.1` from
 <https://github.com/behzade/gpui-libghostty>. It and the pinned Ghostty source
 are distributed under MIT. The local Neovim transport in
 `src/app/workspace/neovim.rs` is derived from that project's `gpui-neovim` 0.1.6.

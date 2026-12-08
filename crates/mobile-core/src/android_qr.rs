@@ -35,6 +35,8 @@ pub fn decode<'local>(
 }
 
 #[cfg(feature = "bindings")]
+// The JVM resolves this native method by its exported symbol.
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 extern "system" fn Java_io_github_behzade_farcaster_mobile_PairingScannerActivity_nativeDecodePairingQr<
     'local,

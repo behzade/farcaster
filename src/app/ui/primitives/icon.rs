@@ -11,7 +11,6 @@ use crate::app::ui::theme::theme;
 pub(crate) enum AppIconSize {
     Inline,
     Control,
-    Prominent,
 }
 
 impl AppIconSize {
@@ -19,7 +18,6 @@ impl AppIconSize {
         match self {
             Self::Inline => theme().icons.inline,
             Self::Control => theme().icons.control,
-            Self::Prominent => theme().icons.prominent,
         }
     }
 }

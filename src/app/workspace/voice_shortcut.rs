@@ -59,8 +59,9 @@ impl ModifierShortcut {
     }
 
     fn capture(&mut self) -> Option<&'static str> {
-        if let Some(key) = self.capture {
-            let required = modifier_binding(key).unwrap();
+        if let Some(key) = self.capture
+            && let Some(required) = modifier_binding(key)
+        {
             if self.modifiers == required {
                 return None;
             }

@@ -29,6 +29,8 @@ static REPOSITORY_OPERATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 pub(crate) use file_counts::{parse as parse_file_counts, untracked as untracked_file_counts};
 
+type SnapshotWithTotals = (WorkingCopySnapshot, Option<u64>, Option<u64>);
+
 #[derive(Default)]
 pub(crate) struct UntrackedTotals {
     pub additions: u64,
@@ -98,7 +100,7 @@ impl RepositoryBackend {
     pub fn try_snapshot_with_totals(
         &self,
         allowed: impl FnOnce() -> bool,
-    ) -> Result<Option<(WorkingCopySnapshot, Option<u64>, Option<u64>)>, RepositoryError> {
+    ) -> Result<Option<SnapshotWithTotals>, RepositoryError> {
         self.try_snapshot_with_totals_using(
             REPOSITORY_OPERATION_LOCK.get_or_init(|| Mutex::new(())),
             allowed,
@@ -109,7 +111,7 @@ impl RepositoryBackend {
         &self,
         lock: &Mutex<()>,
         allowed: impl FnOnce() -> bool,
-    ) -> Result<Option<(WorkingCopySnapshot, Option<u64>, Option<u64>)>, RepositoryError> {
+    ) -> Result<Option<SnapshotWithTotals>, RepositoryError> {
         let _operation = match lock.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::WouldBlock) => return Ok(None),

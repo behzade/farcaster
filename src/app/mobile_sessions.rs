@@ -1216,7 +1216,9 @@ impl Work {
                     more,
                 }
             }
-            Self::Projects(projects) => setup::projects(projects).unwrap_or_else(Response::Rejected),
+            Self::Projects(projects) => {
+                setup::projects(projects).unwrap_or_else(Response::Rejected)
+            }
             Self::ProjectCheckouts(paths) => crate::app::project::checkout_catalog(paths)
                 .map(Response::ProjectCheckouts)
                 .unwrap_or_else(Response::Rejected),

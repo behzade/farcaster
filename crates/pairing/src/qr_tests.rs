@@ -4,7 +4,9 @@ use crate::{DeviceKey, Invite};
 #[test]
 fn android_decoder_reads_the_qr_produced_by_settings() {
     let invite = Invite {
-        address: "192.168.100.242:57433".parse().unwrap(),
+        address: "192.168.100.242:57433"
+            .parse()
+            .expect("fixture IPv4 address"),
         inviter_id: DeviceKey::generate().public(),
         token: [42; 32],
     };

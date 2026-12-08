@@ -672,10 +672,7 @@ fn status_description(status: &CheckoutGitStatus, action: Option<GitSync>) -> St
         } else {
             format!("{} ahead · {} behind", comparison.ahead, comparison.behind)
         };
-        parts.push(format!(
-            "{target}
-{counts}"
-        ));
+        parts.push(format!("{target}\n{counts}"));
     } else {
         parts.push(
             if status.tracks_upstream {
@@ -707,10 +704,7 @@ fn status_description(status: &CheckoutGitStatus, action: Option<GitSync>) -> St
     } else if action == Some(GitSync::Rebase) {
         parts.push("Update rebases local commits onto the upstream".into());
     }
-    parts.join(
-        "
-",
-    )
+    parts.join("\n")
 }
 
 fn relative_time(timestamp: u64) -> String {

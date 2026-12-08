@@ -91,7 +91,7 @@ impl WorkGraphBoardView {
                 }
             }),
         ];
-        let view = Self {
+        Self {
             app,
             store,
             project,
@@ -110,8 +110,7 @@ impl WorkGraphBoardView {
             refresh: None,
             editing: false,
             _subscriptions: subscriptions,
-        };
-        view
+        }
     }
 
     pub(crate) fn refresh_for(

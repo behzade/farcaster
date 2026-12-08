@@ -567,7 +567,7 @@ impl ModelRequest {
             .and_then(|d| Some((find(&d.provider, &d.model)?, d.effort.clone())));
         let (model, effort) = saved
             .or(named_default)
-            .or_else(|| match models.as_slice() {
+            .or(match models.as_slice() {
                 [only] => Some((only, None)),
                 _ => None,
             })

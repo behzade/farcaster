@@ -7,7 +7,7 @@ fn open_connection(path: &std::path::Path) -> rusqlite::Connection {
 
 #[test]
 fn browsing_other_plans_preserves_the_session_plan() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::tempdir().expect("temporary directory");
     let database = directory.path().join("state.sqlite3");
     let mut connection = open_connection(&database);
     let project = directory.path().to_path_buf();
@@ -17,38 +17,39 @@ fn browsing_other_plans_preserves_the_session_plan() {
         "First".into(),
         "First task".into(),
     )
-    .unwrap();
-    let first = first.snapshot.unwrap();
+    .expect("create first plan");
+    let first = first.snapshot.expect("first plan snapshot");
     let (second, _) = create_plan(
         &mut connection,
         project.clone(),
         "Second".into(),
         "Second task".into(),
     )
-    .unwrap();
-    let second = second.snapshot.unwrap();
+    .expect("create second plan");
+    let second = second.snapshot.expect("second plan snapshot");
     link_session(
         &mut connection,
         project.clone(),
-        first.walk.as_ref().unwrap().number,
+        first.walk.as_ref().expect("first plan walk").number,
         "session".into(),
         "/session".into(),
     )
-    .unwrap();
+    .expect("link session to first plan");
     let browse = crate::load_selected_plan(
         &mut connection,
         project.clone(),
         Some("session"),
         Some(second.plan.number),
     )
-    .unwrap();
+    .expect("browse second plan");
+    let browsed = browse.snapshot.expect("browsed plan snapshot");
     assert_eq!(browse.plans.len(), 2);
+    assert_eq!(browsed.plan.number, second.plan.number);
+    assert_eq!(browsed.walk, second.walk);
     assert_eq!(
-        browse.snapshot.as_ref().unwrap().plan.number,
-        second.plan.number
+        browse.session_link.expect("session link").plan_number,
+        first.plan.number
     );
-    assert_eq!(browse.snapshot.as_ref().unwrap().walk, second.walk);
-    assert_eq!(browse.session_link.unwrap().plan_number, first.plan.number);
     let (edited, node) = add_node(
         &mut connection,
         project.clone(),
@@ -58,22 +59,21 @@ fn browsing_other_plans_preserves_the_session_plan() {
         None,
         Some("session".into()),
     )
-    .unwrap();
-    assert_eq!(
-        edited.snapshot.as_ref().unwrap().plan.number,
-        second.plan.number
-    );
-    assert!(
-        edited
-            .snapshot
-            .unwrap()
-            .nodes
-            .iter()
-            .any(|item| item.number == node)
-    );
+    .expect("add node to second plan");
+    let edited = edited.snapshot.expect("edited plan snapshot");
+    assert_eq!(edited.plan.number, second.plan.number);
+    assert!(edited.nodes.iter().any(|item| item.number == node));
     drop(connection);
-    let reopened = load_plan(&mut open_connection(&database), project, Some("session")).unwrap();
-    assert_eq!(reopened.snapshot.unwrap().plan.number, first.plan.number);
+    let reopened = load_plan(&mut open_connection(&database), project, Some("session"))
+        .expect("load linked plan after reopening");
+    assert_eq!(
+        reopened
+            .snapshot
+            .expect("reopened plan snapshot")
+            .plan
+            .number,
+        first.plan.number
+    );
 }
 
 #[test]

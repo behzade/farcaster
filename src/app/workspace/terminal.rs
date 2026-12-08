@@ -5,7 +5,15 @@ use gpui_libghostty::{TerminalConfiguration, TerminalOptions};
 
 use super::{AppSurface, FarcasterApp};
 
-gpui_libghostty::bind_gpui!(gpui);
+#[expect(
+    deprecated,
+    reason = "gpui-libghostty 0.4.1 uses GPUI's old scroll API"
+)]
+mod ghostty_adapter {
+    gpui_libghostty::bind_gpui!(gpui);
+}
+
+pub(in crate::app) use ghostty_adapter::Terminal;
 
 impl FarcasterApp {
     pub(in crate::app) fn show_terminal_surface(
@@ -112,7 +120,7 @@ impl FarcasterApp {
                 continue;
             }
             if let Err(error) = terminal.update(cx, |terminal, cx| {
-                terminal.update_theme(theme.clone())?;
+                terminal.update_theme(theme)?;
                 cx.notify();
                 Ok::<_, String>(())
             }) {

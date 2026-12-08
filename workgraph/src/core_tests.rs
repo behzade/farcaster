@@ -64,7 +64,9 @@ impl WorkGraphTransaction for MemoryTransaction<'_> {
         value: &StoredProject,
         _updated_at: i64,
     ) -> Result<(), PersistenceError> {
-        self.state.projects.insert(project.to_owned(), value.clone());
+        self.state
+            .projects
+            .insert(project.to_owned(), value.clone());
         Ok(())
     }
 
@@ -328,7 +330,10 @@ fn patch_cannot_move_the_session_to_another_graph() {
     else {
         panic!("session result");
     };
-    assert_eq!(link.expect("attached session").plan_number, attached.plan.number);
+    assert_eq!(
+        link.expect("attached session").plan_number,
+        attached.plan.number
+    );
     assert_ne!(attached.plan.number, other_plan);
 }
 

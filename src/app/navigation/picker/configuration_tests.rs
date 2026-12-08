@@ -26,7 +26,7 @@ fn runtime_selection_matches_model_identity_and_effort() {
             &mut commands,
             effort,
             PickerCommand::SetRuntime {
-                model: model.clone(),
+                model: Box::new(model.clone()),
                 effort: Some(effort.into()),
             },
             AppIcon::List,
@@ -139,10 +139,10 @@ fn direct_model_rows_still_select_a_non_reasoning_model_with_a_reported_level() 
             &mut commands,
             id,
             PickerCommand::SetRuntime {
-                model: Model {
+                model: Box::new(Model {
                     id: id.into(),
                     ..model.clone()
-                },
+                }),
                 effort: None,
             },
             AppIcon::List,

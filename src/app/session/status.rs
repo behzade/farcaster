@@ -23,7 +23,7 @@ pub(in crate::app) fn resolved_session_status(
         .find(|status| {
             *status != RunStatus::Invalid && (*status != RunStatus::Done || !waiting_for_descendant)
         })
-        .unwrap_or_else(|| {
+        .unwrap_or({
             if waiting_for_descendant {
                 RunStatus::Waiting
             } else if session.is_running {

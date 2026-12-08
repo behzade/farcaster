@@ -9,6 +9,12 @@ struct SwitchOrigin {
     key: Option<crate::sessions::SessionKey>,
 }
 
+struct SessionSelection {
+    target: SessionTarget,
+    key: Option<crate::sessions::SessionKey>,
+    reveal_worker: bool,
+}
+
 pub(in crate::app) struct SwitchRecovery {
     origin: SwitchOrigin,
     sent: HashMap<u64, SwitchOrigin>,
@@ -251,14 +257,14 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(recovery) = &mut self.lifecycle.switch_recovery else {
+        let Some(mut recovery) = self.lifecycle.switch_recovery.take() else {
             return;
         };
         recovery.rejected = true;
         if !recovery.sent.is_empty() {
+            self.lifecycle.switch_recovery = Some(recovery);
             return;
         }
-        let recovery = self.lifecycle.switch_recovery.take().unwrap();
         self.cancel_pending_session_switch();
         let SwitchOrigin {
             mut target,
@@ -691,6 +697,11 @@ impl FarcasterApp {
             harness: target.harness,
             profile,
         };
+        let mut selection = SessionSelection {
+            target,
+            key,
+            reveal_worker,
+        };
         if stage_local {
             let read = query.clone().read(resident, full, cx);
             let intent = self.lifecycle.navigation_intent;
@@ -707,7 +718,7 @@ impl FarcasterApp {
                     if app.project.pending_trust_command.is_some() {
                         return;
                     }
-                    let target = if let Some(key) = &key {
+                    if let Some(key) = &selection.key {
                         let Some(row) = app
                             .sessions
                             .all
@@ -717,11 +728,9 @@ impl FarcasterApp {
                         else {
                             return;
                         };
-                        row.target()
-                    } else {
-                        target
-                    };
-                    app.show_session(query, target, key, reveal_worker, Some(page), window, cx);
+                        selection.target = row.target();
+                    }
+                    app.show_session(query, selection, Some(page), window, cx);
                     // macOS can suspend display frames for an occluded window.
                     // Publish the saved selection to accessibility when its rows arrive.
                     crate::app::ui::accessibility::refresh_hidden_accessibility(window, cx);
@@ -729,20 +738,23 @@ impl FarcasterApp {
             }));
             return;
         }
-        self.show_session(query, target, key, reveal_worker, None, window, cx);
+        self.show_session(query, selection, None, window, cx);
     }
 
     fn show_session(
         &mut self,
         query: crate::app::views::DisplayQuery,
-        target: SessionTarget,
-        key: Option<crate::sessions::SessionKey>,
-        reveal_worker: bool,
+        selection: SessionSelection,
         prepared: Option<crate::app::views::DisplayRead>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         use crate::app::infrastructure::performance::SwitchPaintStage;
+        let SessionSelection {
+            target,
+            key,
+            reveal_worker,
+        } = selection;
         let path = query.path.clone();
         let project = query.project.clone();
         let previous_root = self.selected_rail_root();

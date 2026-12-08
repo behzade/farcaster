@@ -440,6 +440,7 @@ pub(crate) enum AppIcon {
     ChatCircle,
     ChatCircleDots,
     Chats,
+    #[cfg(test)]
     Chalkboard,
     Check,
     CheckCircle,
@@ -450,6 +451,7 @@ pub(crate) enum AppIcon {
     Cursor,
     Google,
     DotsThree,
+    #[cfg(test)]
     DownloadSimple,
     Eraser,
     Eye,
@@ -479,6 +481,7 @@ pub(crate) enum AppIcon {
     Question,
     Repeat,
     Shield,
+    #[cfg(test)]
     SidebarLeft,
     SignOut,
     SpinnerGap,
@@ -486,6 +489,7 @@ pub(crate) enum AppIcon {
     TerminalWindow,
     TextAa,
     Trash,
+    #[cfg(test)]
     UploadSimple,
     WarningCircle,
     WifiHigh,
@@ -548,6 +552,7 @@ impl IconNamed for AppIcon {
             Self::ChatCircle => "chat-circle",
             Self::ChatCircleDots => "chat-circle-dots",
             Self::Chats => "chats",
+            #[cfg(test)]
             Self::Chalkboard => "chalkboard",
             Self::Check => "check",
             Self::CheckCircle => "check-circle",
@@ -558,6 +563,7 @@ impl IconNamed for AppIcon {
             Self::Cursor => return "icons/workbench/cursor.svg".into(),
             Self::Google => return "icons/workbench/google.svg".into(),
             Self::DotsThree => "dots-three",
+            #[cfg(test)]
             Self::DownloadSimple => "download-simple",
             Self::Eraser => "eraser",
             Self::Eye => "eye",
@@ -591,6 +597,7 @@ impl IconNamed for AppIcon {
             Self::Question => "question",
             Self::Repeat => "repeat",
             Self::Shield => "shield",
+            #[cfg(test)]
             Self::SidebarLeft => "sidebar-simple",
             Self::SignOut => "sign-out",
             Self::SpinnerGap => "spinner-gap",
@@ -598,6 +605,7 @@ impl IconNamed for AppIcon {
             Self::TerminalWindow => "terminal-window",
             Self::TextAa => "text-aa",
             Self::Trash => "trash",
+            #[cfg(test)]
             Self::UploadSimple => "upload-simple",
             Self::WarningCircle => "warning-circle",
             Self::WifiHigh => "wifi-high",

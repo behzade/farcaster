@@ -127,17 +127,13 @@ fn name(snapshot: &AccountsSnapshot, connection: &AccountConnection) -> String {
         .unwrap_or_else(|| provider_name(connection).to_owned())
 }
 
-fn weekly(connection: &AccountConnection) -> Option<&AccountLimit> {
+fn weekly(connection: &AccountConnection) -> Option<(&AccountLimit, f64)> {
     connection
         .limits
         .iter()
         .filter(|limit| limit.duration_seconds == Some(604800))
-        .filter(|limit| limit.remaining_percent.is_some())
-        .min_by(|a, b| {
-            a.remaining_percent
-                .unwrap()
-                .total_cmp(&b.remaining_percent.unwrap())
-        })
+        .filter_map(|limit| limit.remaining_percent.map(|percent| (limit, percent)))
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
 }
 
 fn percent(limit: &AccountLimit) -> String {
@@ -154,12 +150,8 @@ fn sidebar_summary(
     connections
         .iter()
         .filter_map(|c| weekly(c).map(|l| (*c, l)))
-        .min_by(|(_, a), (_, b)| {
-            a.remaining_percent
-                .unwrap()
-                .total_cmp(&b.remaining_percent.unwrap())
-        })
-        .map(|(c, limit)| (c, Some(limit)))
+        .min_by(|(_, (_, a)), (_, (_, b))| a.total_cmp(b))
+        .map(|(c, (limit, _))| (c, Some(limit)))
         .or_else(|| connections.first().map(|c| (*c, None)))
 }
 
@@ -365,10 +357,13 @@ fn connection_row(
                 .into_any_element(),
         );
     }
-    let limits = if detail {
+    let limits: Vec<_> = if detail {
         connection.limits.iter().collect()
     } else {
-        weekly(connection).into_iter().collect::<Vec<_>>()
+        weekly(connection)
+            .into_iter()
+            .map(|(limit, _)| limit)
+            .collect()
     };
     let stale = connection.refresh_failed || connection.auth == AccountAuthState::Unknown;
     for limit in limits {

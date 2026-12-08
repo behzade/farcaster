@@ -13,7 +13,7 @@ fn assistant_image_only_reply_survives_history_and_message_end() {
         if live {
             state.reduce(&json!({"type":"message_end","message":message}));
         } else {
-            state.replace_history(&[message.clone()]);
+            state.replace_history(std::slice::from_ref(&message));
         }
         assert_eq!(state.items.len(), 1);
         assert_eq!(state.items[0].images.len(), 1);
@@ -40,7 +40,11 @@ fn tool_images_and_file_links_survive_live_and_history_without_urls_in_text() {
         assert_eq!(item.images.len(), 1);
         assert_eq!(item.files[0].path, std::path::Path::new("/tmp/a b.html"));
         assert_eq!(item.tool_output, "Done");
-        assert!(item.tool_details.as_ref().unwrap().result.is_some());
+        assert!(
+            item.tool_details
+                .as_ref()
+                .is_some_and(|details| details.result.is_some())
+        );
     }
 }
 
@@ -50,7 +54,8 @@ fn streamed_image_markdown_keeps_a_single_parse_until_completion() {
     state.reduce(&json!({"type":"message_start","message":{"role":"assistant","content":[]}}));
     let text = format!("![image](data:image/png;base64,{})", "A".repeat(12000));
     for part in text.as_bytes().chunks(300) {
-        state.reduce(&json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":std::str::from_utf8(part).unwrap()}}));
+        let delta = std::str::from_utf8(part).expect("ASCII markdown fragment");
+        state.reduce(&json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":delta}}));
     }
     assert_eq!(state.items[0].complete_text(), text);
     assert!(state.items[0].stream_chunks.is_empty());
@@ -83,7 +88,11 @@ fn wrapped_tool_attachments_survive_backend_neutral_live_and_history_paths() {
             assert_eq!(item.files.len(), 1);
             assert_eq!(item.tool_output, "App screenshot");
             assert_eq!(
-                item.tool_details.as_ref().unwrap().result.as_ref(),
+                item.tool_details
+                    .as_ref()
+                    .expect("tool attachment details")
+                    .result
+                    .as_ref(),
                 Some(&raw)
             );
         }

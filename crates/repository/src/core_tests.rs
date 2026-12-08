@@ -149,11 +149,11 @@ fn backend(
 #[test]
 fn busy_observation_returns_without_checking_authorization_or_running_operations() {
     let (backend, operations) = backend(false, false);
-    let _held = operations.lock.lock().unwrap();
+    let _held = operations.lock.lock().expect("lock repository operations");
     assert!(
         backend
             .try_snapshot_with_totals_using(&operations.lock, || panic!("lock is busy"))
-            .unwrap()
+            .expect("skip busy repository")
             .is_none()
     );
     assert_eq!(operations.calls.load(Ordering::Relaxed), 0);
@@ -171,7 +171,7 @@ fn denied_observation_checks_authorization_under_lock_and_releases_it() {
                 ));
                 false
             })
-            .unwrap()
+            .expect("skip unauthorized snapshot")
             .is_none()
     );
     assert_eq!(operations.calls.load(Ordering::Relaxed), 0);
@@ -189,8 +189,8 @@ fn allowed_observation_keeps_lock_through_snapshot_and_totals() {
             ));
             true
         })
-        .unwrap()
-        .unwrap();
+        .expect("observe repository")
+        .expect("working copy snapshot with totals");
     assert_eq!((additions, deletions), (Some(3), Some(2)));
     assert_eq!(
         snapshot.captured_at,
@@ -217,8 +217,8 @@ fn totals_error_preserves_snapshot_with_unknown_counts_and_releases_lock() {
     let (backend, operations) = backend(false, true);
     let (snapshot, additions, deletions) = backend
         .try_snapshot_with_totals_using(&operations.lock, || true)
-        .unwrap()
-        .unwrap();
+        .expect("observe repository with unavailable totals")
+        .expect("working copy snapshot");
     assert_eq!(snapshot.location, backend.location);
     assert_eq!((additions, deletions), (None, None));
     assert_eq!(operations.calls.load(Ordering::Relaxed), 2);

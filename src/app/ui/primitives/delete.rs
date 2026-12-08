@@ -8,12 +8,14 @@ use crate::app::ui::{assets::AppIcon, theme::theme};
 
 use super::icon::{AppIconSize, app_icon, icon_control};
 
+type DeleteAction = dyn Fn(&mut Window, &mut App);
+
 #[derive(IntoElement)]
 pub(crate) struct DeleteButton {
     id: ElementId,
     label: SharedString,
     reveal_group: Option<SharedString>,
-    action: Option<Box<dyn Fn(&mut Window, &mut App) + 'static>>,
+    action: Option<Box<DeleteAction>>,
 }
 
 impl DeleteButton {

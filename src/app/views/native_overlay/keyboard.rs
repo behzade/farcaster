@@ -136,10 +136,9 @@ pub(in crate::app) fn relay_keystroke(key: &Keystroke, window: &Window, cx: &mut
             if result.propagate
                 && key.modifiers.is_subset_of(&Modifiers::shift())
                 && let Some(text) = key.key_char.as_deref()
+                && let Some(mut input) = focused_input(window, cx)
             {
-                if let Some(mut input) = focused_input(window, cx) {
-                    input.replace_text_in_range(None, text, window, cx);
-                }
+                input.replace_text_in_range(None, text, window, cx);
             }
         });
     });

@@ -11,7 +11,7 @@ use crate::repository::{BackendPreference, RepositoryBackend};
 
 enum PrefetchResult {
     Untrusted,
-    Scanned(Option<ScanResult>),
+    Scanned(Option<Box<ScanResult>>),
 }
 
 fn observe_if_allowed(
@@ -23,7 +23,7 @@ fn observe_if_allowed(
     }
     let result = scan();
     if allowed().unwrap_or(false) {
-        PrefetchResult::Scanned(result)
+        PrefetchResult::Scanned(result.map(Box::new))
     } else {
         PrefetchResult::Untrusted
     }
@@ -193,7 +193,7 @@ impl FarcasterApp {
                 let PrefetchResult::Scanned(Some(scanned)) = scanned else {
                     return;
                 };
-                if let Some(observation) = RepositoryObservation::from_scan(preference, scanned) {
+                if let Some(observation) = RepositoryObservation::from_scan(preference, *scanned) {
                     this.project
                         .repository
                         .observations

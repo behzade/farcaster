@@ -27,7 +27,6 @@ mod tooltip;
 pub(crate) use button::{
     ButtonPressExt, ButtonTone, activates_button, button, dropdown_button, dropdown_content_button,
     icon_button, icon_button_with_size, on_press_control, preserve_pointer_focus,
-    prominent_icon_button,
 };
 pub(crate) use content::{
     DiffColumns, change_group_label, change_path_prefix, diff_count_columns, folder_change_summary,
@@ -41,7 +40,7 @@ pub(crate) use dropdown::{Dropdown, DropdownItem};
 pub(crate) use feedback::{FeedbackTone, feedback};
 pub(crate) use highlight::SyntaxKey;
 pub(crate) use icon::{AppIconSize, app_icon, icon_control};
-pub(crate) use indicator::{IndicatorEdge, focus_outline, line_indicator};
+pub(crate) use indicator::{focus_outline, line_indicator};
 pub(crate) use input::Input;
 pub(crate) use panel::Panel;
 pub(crate) use picker::{PickerDelegate, PickerRow};

@@ -28,6 +28,6 @@ fn readable_command_leaves_the_exact_invocation_in_inspection() {
     assert!(
         details
             .inspection_text()
-            .contains(&serde_json::to_string(&command).unwrap())
+            .contains(&serde_json::to_string(&command).expect("JSON-encoded command"))
     );
 }

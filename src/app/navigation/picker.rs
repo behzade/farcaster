@@ -55,7 +55,7 @@ pub(crate) enum PickerScope {
     Harnesses,
     Providers,
     Models(String),
-    Efforts(crate::protocol::Model),
+    Efforts(Box<crate::protocol::Model>),
     ArchivedSessions,
 }
 
@@ -122,7 +122,7 @@ enum PickerCommand {
     SetHarnessProfile(Backend, String),
     RetryConfiguration,
     SetRuntime {
-        model: crate::protocol::Model,
+        model: Box<crate::protocol::Model>,
         effort: Option<String>,
     },
     RestoreSession(crate::sessions::SessionKey),

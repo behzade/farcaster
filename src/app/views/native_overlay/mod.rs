@@ -224,7 +224,7 @@ fn synchronize(owner: WeakEntity<FarcasterApp>, window: &mut Window, cx: &mut Ap
     });
     let owner_active = window.is_window_active();
     if wanted
-        && existing.is_some_and(|popup| {
+        && let Some(popup) = existing.take_if(|popup| {
             popup.read(cx).is_ok_and(|view| {
                 (view.host.relays_input(view.input) || view.host.relays_input(input))
                     && (view.owner_size != window.viewport_size()
@@ -233,7 +233,6 @@ fn synchronize(owner: WeakEntity<FarcasterApp>, window: &mut Window, cx: &mut Ap
             })
         })
     {
-        let popup = existing.take().unwrap();
         let _ = popup.update(cx, |_, window, cx| stack::close(window, cx));
     }
     let result = if wanted {

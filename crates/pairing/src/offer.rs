@@ -1,7 +1,7 @@
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use iroh::{
@@ -95,7 +95,7 @@ impl PairingEndpoint {
         };
         let deadline = Instant::now() + APPROVAL_TTL;
         let canceled = CancellationToken::new();
-        *self.offer.lock().unwrap() = Some(Offer {
+        *self.offer.lock().map_err(|_| Error::InviteUnavailable)? = Some(Offer {
             invite: invite.clone(),
             deadline,
             canceled: canceled.clone(),
@@ -125,7 +125,7 @@ impl PairingEndpoint {
     /// ask the user to compare it with the joiner's code before approving.
     pub async fn accept_pairing(&self, invite: &Invite) -> Result<PendingApproval, Error> {
         let (deadline, canceled) = {
-            let current = self.offer.lock().unwrap();
+            let current = self.offer.lock().map_err(|_| Error::InviteUnavailable)?;
             let offer = current
                 .as_ref()
                 .filter(|offer| offer.invite.accepts(&invite.token))
@@ -146,7 +146,7 @@ impl PairingEndpoint {
         token: &[u8; 32],
         connection: &Connection,
     ) -> Result<(), Error> {
-        let mut current = self.offer.lock().unwrap();
+        let mut current = self.offer.lock().map_err(|_| Error::InviteUnavailable)?;
         let offer = current.as_mut().ok_or(Error::InviteUnavailable)?;
         if !offer.invite.accepts(&invite.token)
             || !offer.invite.accepts(token)
@@ -222,14 +222,14 @@ impl PairingEndpoint {
     }
 
     pub async fn close(&self) {
-        *self.offer.lock().unwrap() = None;
+        *self.offer.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.endpoint.close().await;
     }
 }
 
 impl Drop for PairingEndpoint {
     fn drop(&mut self) {
-        *self.offer.lock().unwrap() = None;
+        *self.offer.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -276,7 +276,7 @@ impl PendingApproval {
     }
 
     fn consume_invite(&self) -> Result<(), Error> {
-        let mut current = self.offer.lock().unwrap();
+        let mut current = self.offer.lock().map_err(|_| Error::InviteUnavailable)?;
         let offer = current
             .as_mut()
             .filter(|offer| self.matches(offer))
@@ -310,7 +310,7 @@ impl PendingApproval {
 impl Drop for PendingApproval {
     fn drop(&mut self) {
         close(&self.connection);
-        let mut current = self.offer.lock().unwrap();
+        let mut current = self.offer.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(offer) = current.as_mut()
             && self.matches(offer)
         {
@@ -320,7 +320,7 @@ impl Drop for PendingApproval {
 }
 
 fn cancel(current: &Mutex<Option<Offer>>, invite: &Invite) {
-    let mut current = current.lock().unwrap();
+    let mut current = current.lock().unwrap_or_else(PoisonError::into_inner);
     if current
         .as_ref()
         .is_some_and(|offer| offer.invite.accepts(&invite.token))

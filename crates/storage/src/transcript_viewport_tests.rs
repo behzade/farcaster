@@ -491,7 +491,10 @@ fn review_cards_stay_on_compact_viewport_and_v32_upgrade_rebuilds_null_rows()
         let offset = full.content.items.len() - compact.content.items.len();
         assert!(offset > 0);
         for (i, preview) in compact.content.items.iter().enumerate() {
-            assert!(viewport_item_matches(preview, &full.content.items[offset + i]));
+            assert!(viewport_item_matches(
+                preview,
+                &full.content.items[offset + i]
+            ));
         }
         let by_call = |call_id: &str| {
             compact

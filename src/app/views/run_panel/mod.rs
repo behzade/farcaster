@@ -275,7 +275,10 @@ impl FarcasterApp {
         let root = self.sidebar_worker_root();
         let root_key = root.map(|session| session.catalog_key());
         let mut cache = worker_view.prepared.borrow_mut();
-        if cache.as_ref().is_none_or(|cache| cache.root != root_key) {
+        let prepared = if let Some(prepared) = cache.as_ref().filter(|cache| cache.root == root_key)
+        {
+            prepared.clone()
+        } else {
             #[cfg(test)]
             worker_list::PREPARATIONS.with(|count| count.set(count.get() + 1));
             let started = std::time::Instant::now();
@@ -292,33 +295,28 @@ impl FarcasterApp {
                     })
                 })
                 .collect();
-            let visible: Vec<_> = rows
+            let (visible, keys) = rows
                 .iter()
-                .filter(|row| row.focus.is_some())
-                .cloned()
-                .collect();
-            let keys = visible
-                .iter()
-                .map(|row| {
-                    (
-                        format!("session:{:?}", row.session_key),
-                        row.focus.clone().unwrap(),
-                    )
+                .filter_map(|row| {
+                    let focus = row.focus.as_ref()?;
+                    let key = format!("session:{:?}", row.session_key);
+                    Some((row.clone(), (key, focus.clone())))
                 })
-                .collect();
+                .unzip();
             let older_by_key = rows
                 .iter()
                 .enumerate()
                 .skip(RECENT_WORKERS)
                 .map(|(i, row)| (row.session_key.clone(), i))
                 .collect();
-            *cache = Some(std::rc::Rc::new(worker_list::PreparedWorkers {
+            let prepared = std::rc::Rc::new(worker_list::PreparedWorkers {
                 root: root_key.clone(),
                 older_by_key,
                 rows,
                 visible: std::rc::Rc::new(visible),
                 keys: std::rc::Rc::new(keys),
-            }));
+            });
+            *cache = Some(prepared.clone());
             let elapsed = started.elapsed();
             if elapsed.as_millis() >= 16 {
                 zlog::warn!(
@@ -326,8 +324,8 @@ impl FarcasterApp {
                     elapsed.as_secs_f64() * 1000.0
                 );
             }
-        }
-        let prepared = cache.as_ref().unwrap().clone();
+            prepared
+        };
         drop(cache);
         let workers = &prepared.rows;
         let older_selected = selected

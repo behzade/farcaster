@@ -31,6 +31,7 @@ pub(in crate::app) struct CodeContext {
     pub anchor_column: usize,
     pub mode: String,
     pub text: String,
+    #[cfg(test)]
     pub modified: bool,
 }
 

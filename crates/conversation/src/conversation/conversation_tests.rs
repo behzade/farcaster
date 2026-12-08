@@ -1169,7 +1169,7 @@ fn unchanged_tool_metadata_preserves_snapshot_and_derived_edit_results() {
         state.items[0]
             .tool_presentation
             .as_ref()
-            .unwrap()
+            .expect("tool presentation after execution")
             .first_changed_line(),
         Some(7)
     );
@@ -1181,7 +1181,7 @@ fn unchanged_tool_metadata_preserves_snapshot_and_derived_edit_results() {
         state.items[0]
             .tool_presentation
             .as_ref()
-            .unwrap()
+            .expect("tool presentation after metadata update")
             .first_changed_line(),
         None
     );
@@ -1228,11 +1228,11 @@ fn tool_metadata_updates_argument_order_and_explicit_null_display() {
         let mut state = ConversationState::default();
         let mut start = json!({"type":"tool_execution_start", "toolCallId":"t", "toolName":name});
         if let Some(initial) = initial {
-            start["args"] = serde_json::from_str(initial).unwrap();
+            start["args"] = serde_json::from_str(initial).expect("initial fixture arguments");
         }
         state.reduce(&start);
         let original = state.items[0].clone();
-        let args: Value = serde_json::from_str(next).unwrap();
+        let args: Value = serde_json::from_str(next).expect("updated fixture arguments");
         assert_eq!(
             state.reduce(&json!({"type":"tool_metadata_changed", "toolCallId":"t", "args":args})),
             changed.then_some(0)

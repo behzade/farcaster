@@ -142,7 +142,8 @@ fn compact_viewport_with_review_cards_projects_and_hydrates_for_handoff() {
     let assistant_pos = page
         .rows
         .position(|row| {
-            page.presentation.items[row.key()].kind == crate::conversation::TranscriptKind::Assistant
+            page.presentation.items[row.key()].kind
+                == crate::conversation::TranscriptKind::Assistant
         })
         .expect("assistant reply row");
     assert!(review_positions.iter().all(|&pos| pos > assistant_pos));

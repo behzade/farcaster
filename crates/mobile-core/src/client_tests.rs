@@ -17,7 +17,8 @@ fn draft_offsets_round_trip_persian_and_supplementary_characters() {
         selection_end: 1,
     };
     let snapshot = ComposerSnapshot::from(draft);
-    assert_eq!(snapshot.restore_range(), 8..2);
+    let restored_range = snapshot.restore_range();
+    assert_eq!((restored_range.start, restored_range.end), (8, 2));
     let restored = Draft::from(snapshot);
     assert_eq!((restored.selection_start, restored.selection_end), (4, 1));
 }

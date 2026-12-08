@@ -2,26 +2,39 @@ use super::*;
 
 #[tokio::test]
 async fn discovery_recovers_when_its_port_becomes_available() {
-    let occupied = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let SocketAddr::V4(address) = occupied.local_addr().unwrap() else {
+    let occupied = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("occupy discovery port");
+    let SocketAddr::V4(address) = occupied.local_addr().expect("occupied socket address") else {
         unreachable!();
     };
-    let phone = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let phone = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("bind discovery client socket");
     let id = crate::DeviceKey::generate().public();
     let discovery =
         tokio_util::task::AbortOnDropHandle::new(tokio::spawn(serve_discovery(address, id)));
     let mut packet = [0; 48];
     packet[..8].copy_from_slice(DISCOVERY_TAG);
     packet[8..40].copy_from_slice(id.as_bytes());
-    phone.send_to(&packet, address).await.unwrap();
+    phone
+        .send_to(&packet, address)
+        .await
+        .expect("probe occupied port");
     let mut received = [0; 48];
-    occupied.recv_from(&mut received).await.unwrap();
+    occupied
+        .recv_from(&mut received)
+        .await
+        .expect("receive probe on occupied port");
     // Let the first bind fail before freeing the discovery port.
     tokio::time::sleep(Duration::from_millis(50)).await;
     drop(occupied);
     timeout(Duration::from_secs(4), async {
         loop {
-            phone.send_to(&packet, address).await.unwrap();
+            phone
+                .send_to(&packet, address)
+                .await
+                .expect("send discovery probe");
             if let Ok(Ok((length, sender))) =
                 timeout(Duration::from_millis(50), phone.recv_from(&mut received)).await
             {
@@ -33,7 +46,7 @@ async fn discovery_recovers_when_its_port_becomes_available() {
         }
     })
     .await
-    .unwrap();
+    .expect("discovery responds after the port is released");
     drop(discovery);
 }
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,21 +67,24 @@ async fn dial_skips_off_network_addresses_and_races_eligible_routes() {
         move |device| device == phone_id,
         |_, _| async { Response::Identified },
     ));
-    let live = address.await.unwrap();
+    let live = address.await.expect("receive live host address");
     let silent = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
         .await
-        .unwrap();
-    let SocketAddr::V4(stale) = silent.local_addr().unwrap() else {
+        .expect("bind silent route");
+    let SocketAddr::V4(stale) = silent.local_addr().expect("silent route address") else {
         unreachable!()
     };
-    let routes = [stale, live].map(|address| Peer::new(desktop_id, address).unwrap());
-    let other_network = [Ipv4Subnet::new(Ipv4Addr::new(192, 168, 250, 1), 24).unwrap()];
+    let routes =
+        [stale, live].map(|address| Peer::new(desktop_id, address).expect("construct peer route"));
+    let other_network =
+        [Ipv4Subnet::new(Ipv4Addr::new(192, 168, 250, 1), 24)
+            .expect("construct off-network subnet")];
     assert!(matches!(
         Client::connect_routes(phone.clone(), &routes, &[], Some(&other_network)).await,
         Err(Error::Connection)
     ));
 
-    let subnet = [Ipv4Subnet::new(Ipv4Addr::LOCALHOST, 32).unwrap()];
+    let subnet = [Ipv4Subnet::new(Ipv4Addr::LOCALHOST, 32).expect("construct loopback subnet")];
     let client = timeout(
         Duration::from_secs(2),
         with_relay_fallback(
@@ -78,7 +94,7 @@ async fn dial_skips_off_network_addresses_and_races_eligible_routes() {
     )
     .await
     .expect("the silent eligible address blocked a working address")
-    .unwrap();
+    .expect("dial live LAN route");
     assert_eq!(client.lan_address(), Some(live));
     assert!(matches!(
         client
@@ -86,7 +102,7 @@ async fn dial_skips_off_network_addresses_and_races_eligible_routes() {
                 name: "Phone".into()
             })
             .await
-            .unwrap(),
+            .expect("identify paired client"),
         RemoteResponse::Identified
     ));
     client.retire();
@@ -99,7 +115,8 @@ async fn dial_skips_off_network_addresses_and_races_eligible_routes() {
 
 #[test]
 fn subnet_matching_uses_the_actual_prefix_length() {
-    let subnet = Ipv4Subnet::new(Ipv4Addr::new(10, 22, 10, 41), 23).unwrap();
+    let subnet =
+        Ipv4Subnet::new(Ipv4Addr::new(10, 22, 10, 41), 23).expect("construct fixture subnet");
     assert!(subnet.contains(Ipv4Addr::new(10, 22, 11, 99)));
     assert!(!subnet.contains(Ipv4Addr::new(10, 22, 12, 1)));
     assert!(!subnet.contains(Ipv4Addr::new(192, 168, 1, 166)));
@@ -109,11 +126,11 @@ fn subnet_matching_uses_the_actual_prefix_length() {
 #[test]
 fn file_upload_preserves_binary_data_and_rejects_oversize_files() {
     let bytes = [0, 0xff, 0x81, 0x02];
-    let file = FileUpload::new("trace.zip", &bytes).unwrap();
-    let wire = serde_json::to_vec(&file).unwrap();
-    let parsed: FileUpload = serde_json::from_slice(&wire).unwrap();
+    let file = FileUpload::new("trace.zip", &bytes).expect("construct fixture file upload");
+    let wire = serde_json::to_vec(&file).expect("serialize file upload");
+    let parsed: FileUpload = serde_json::from_slice(&wire).expect("deserialize file upload");
     assert_eq!(parsed.name(), "trace.zip");
-    assert_eq!(parsed.bytes().unwrap(), bytes);
+    assert_eq!(parsed.bytes().expect("decode file upload"), bytes);
     assert!(FileUpload::new("oversized", &vec![0; MAX_FILE_BYTES + 1]).is_none());
 }
 
@@ -129,9 +146,10 @@ fn image_attachment_rejects_invalid_or_oversize_data() {
     assert!(ImageAttachment::jpeg(b"not a jpeg").is_none());
     assert!(ImageAttachment::jpeg(&jpeg_payload(MAX_IMAGE_BYTES + 1)).is_none());
     let bytes = jpeg_payload(MAX_IMAGE_BYTES);
-    let attachment = ImageAttachment::jpeg(&bytes).unwrap();
-    assert_eq!(attachment.bytes().unwrap(), bytes);
-    let invalid: ImageAttachment = serde_json::from_str(r#""invalid base64""#).unwrap();
+    let attachment = ImageAttachment::jpeg(&bytes).expect("construct maximum-size JPEG attachment");
+    assert_eq!(attachment.bytes().expect("decode JPEG attachment"), bytes);
+    let invalid: ImageAttachment =
+        serde_json::from_str(r#""invalid base64""#).expect("parse malformed attachment fixture");
     assert!(invalid.bytes().is_none());
 }
 
@@ -152,15 +170,21 @@ fn oversized_history_pages_keep_a_contiguous_suffix() {
         steering: Vec::new(),
         queued: Vec::new(),
     };
-    let response = page.into_response(None).unwrap();
-    assert!(serde_json::to_vec(&response).unwrap().len() <= MAX_RESPONSE_BYTES);
+    let response = page.into_response(None).expect("build transcript response");
+    assert!(
+        serde_json::to_vec(&response)
+            .expect("serialize transcript response")
+            .len()
+            <= MAX_RESPONSE_BYTES
+    );
     let Response::Transcript { revision, page } = response else {
         panic!("expected transcript")
     };
     assert_eq!((page.first, page.total, page.rows.len()), (19, 26, 1));
     assert!(page.rows[0].text.starts_with('Y'));
     assert!(matches!(
-        page.into_response(Some(revision)).unwrap(),
+        page.into_response(Some(revision))
+            .expect("check unchanged transcript revision"),
         Response::Current
     ));
 }
@@ -185,8 +209,13 @@ fn an_individually_oversized_row_preserves_the_history_index() {
         queued: Vec::new(),
     }
     .into_response(None)
-    .unwrap();
-    assert!(serde_json::to_vec(&response).unwrap().len() <= MAX_RESPONSE_BYTES);
+    .expect("build transcript response for oversized row");
+    assert!(
+        serde_json::to_vec(&response)
+            .expect("serialize transcript response")
+            .len()
+            <= MAX_RESPONSE_BYTES
+    );
     let Response::Transcript { page, .. } = response else {
         panic!("expected transcript")
     };
@@ -296,9 +325,15 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                     Request::Stop { session: 9 } => Response::StopRequested,
                     Request::Dictate { pcm } if pcm.is_empty() => Response::DictationReady,
                     Request::Dictate { pcm } => {
-                        let audio = decode_dictation(&pcm).unwrap();
+                        let audio = decode_dictation(&pcm).expect("decode dictation audio");
                         assert_eq!(audio.len(), 80_000);
-                        assert!(audio.chunks_exact(4).all(|chunk| chunk == [1, 2, 3, 4]));
+                        assert!(
+                            audio
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .all(|chunk| *chunk == [1, 2, 3, 4])
+                        );
                         entered.notify_one();
                         release.notified().await;
                         Response::Dictated {
@@ -331,7 +366,10 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                         ..
                     } => {
                         assert!(text.is_empty());
-                        assert_eq!(image.bytes().unwrap(), jpeg_payload(320 * 1024));
+                        assert_eq!(
+                            image.bytes().expect("decode image prompt attachment"),
+                            jpeg_payload(320 * 1024)
+                        );
                         Response::Submitted
                     }
                     Request::FilePrompt {
@@ -344,7 +382,10 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                     } => {
                         assert!(text.is_empty());
                         assert_eq!(file.name(), "trace.zip");
-                        assert_eq!(file.bytes().unwrap(), [0, 0xff].repeat(300 * 1024));
+                        assert_eq!(
+                            file.bytes().expect("decode file prompt attachment"),
+                            [0, 0xff].repeat(300 * 1024)
+                        );
                         Response::Submitted
                     }
                     _ => panic!("unexpected test request"),
@@ -352,22 +393,27 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
             }
         },
     ));
-    let address = address.await.unwrap();
-    let peer = Peer::new(server_id, address).unwrap();
+    let address = address.await.expect("receive fixture server address");
+    let peer = Peer::new(server_id, address).expect("construct fixture peer");
     let session_key = MachineSessionId::new(server_id, 9);
     let catalog = || RemoteRequest::Catalog {
         query: "farcaster".to_owned(),
         offset: 0,
     };
-    let stranger = Client::connect(DeviceKey::generate(), &peer).await.unwrap();
+    let stranger = Client::connect(DeviceKey::generate(), &peer)
+        .await
+        .expect("connect unpaired client to transport");
     assert!(stranger.request(catalog()).await.is_err());
-    let wrong_key = Peer::new(DeviceKey::generate().public(), address).unwrap();
+    let wrong_key = Peer::new(DeviceKey::generate().public(), address)
+        .expect("construct peer with mismatched key");
     assert!(
         Client::connect_direct(phone.clone(), &wrong_key)
             .await
             .is_err()
     );
-    let client = Client::connect_direct(phone, &peer).await.unwrap();
+    let client = Client::connect_direct(phone, &peer)
+        .await
+        .expect("connect paired client directly");
     assert!(matches!(
         client
             .request(RemoteRequest::SessionInfo {
@@ -377,7 +423,10 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
         Err(Error::Protocol)
     ));
     assert!(matches!(
-        client.request(catalog()).await.unwrap(),
+        client
+            .request(catalog())
+            .await
+            .expect("fetch session catalog"),
         RemoteResponse::Catalog { .. }
     ));
     assert!(matches!(
@@ -388,7 +437,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                 revision: Some(12)
             })
             .await
-            .unwrap(),
+            .expect("check current transcript revision"),
         RemoteResponse::Current
     ));
     let RemoteResponse::Transcript { revision, page } = client
@@ -398,7 +447,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
             revision: None,
         })
         .await
-        .unwrap()
+        .expect("fetch earlier transcript page")
     else {
         panic!("expected transcript page");
     };
@@ -421,7 +470,10 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
         Err(Error::Protocol)
     ));
     assert!(matches!(
-        client.request(answer(session_key)).await.unwrap(),
+        client
+            .request(answer(session_key))
+            .await
+            .expect("answer pending questions"),
         RemoteResponse::Submitted
     ));
     for mode in [Delivery::Steer, Delivery::Queue] {
@@ -430,11 +482,11 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                 .request(RemoteRequest::Prompt {
                     session: session_key,
                     mode,
-                    id: submission_id().unwrap(),
+                    id: submission_id().expect("generate prompt submission ID"),
                     text: "Review this".to_owned()
                 })
                 .await
-                .unwrap(),
+                .expect("submit prompt in requested delivery mode"),
             RemoteResponse::Submitted
         ));
     }
@@ -442,44 +494,48 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
         client
             .request(RemoteRequest::dictation_probe())
             .await
-            .unwrap(),
+            .expect("probe dictation support"),
         RemoteResponse::DictationReady
     ));
     assert!(matches!(
         client
             .request(RemoteRequest::ImagePrompt {
                 session: session_key,
-                id: submission_id().unwrap(),
+                id: submission_id().expect("generate image prompt submission ID"),
                 mode: Delivery::Queue,
                 text: String::new(),
                 new_chat: false,
-                image: ImageAttachment::jpeg(&jpeg_payload(320 * 1024)).unwrap(),
+                image: ImageAttachment::jpeg(&jpeg_payload(320 * 1024))
+                    .expect("construct image prompt attachment"),
             })
             .await
-            .unwrap(),
+            .expect("submit image prompt"),
         RemoteResponse::Submitted
     ));
     assert!(matches!(
         client
             .request(RemoteRequest::FilePrompt {
                 session: session_key,
-                id: submission_id().unwrap(),
+                id: submission_id().expect("generate file prompt submission ID"),
                 mode: Delivery::Queue,
                 text: String::new(),
                 new_chat: false,
-                file: FileUpload::new("trace.zip", &[0, 0xff].repeat(300 * 1024)).unwrap(),
+                file: FileUpload::new("trace.zip", &[0, 0xff].repeat(300 * 1024))
+                    .expect("construct file prompt attachment"),
             })
             .await
-            .unwrap(),
+            .expect("submit file prompt"),
         RemoteResponse::Submitted
     ));
     let clip = [1, 2, 3, 4].repeat(20_000); // 2.5 seconds of 16 kHz mono PCM.
     let (voice, during_voice) = tokio::join!(
-        client.request(RemoteRequest::dictation(&clip).unwrap()),
+        client.request(
+            RemoteRequest::dictation(&clip).expect("construct full-clip dictation request")
+        ),
         async {
             timeout(Duration::from_secs(5), voice_entered.notified())
                 .await
-                .unwrap();
+                .expect("dictation begins before the timeout");
             let result = timeout(
                 Duration::from_secs(5),
                 client.request(RemoteRequest::Transcript {
@@ -494,7 +550,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
         }
     );
     assert!(matches!(during_voice, Ok(Ok(RemoteResponse::Current))));
-    let RemoteResponse::Dictated { text } = voice.unwrap() else {
+    let RemoteResponse::Dictated { text } = voice.expect("get dictation result") else {
         panic!("expected full-clip transcription");
     };
     assert_eq!(text, "Fixture transcription");
@@ -502,18 +558,18 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
         client
             .request(RemoteRequest::Prompt {
                 session: session_key,
-                id: submission_id().unwrap(),
+                id: submission_id().expect("generate dictated prompt submission ID"),
                 mode: Delivery::Queue,
                 text,
             })
             .await
-            .unwrap(),
+            .expect("submit dictated prompt"),
         RemoteResponse::Submitted
     ));
     assert!(matches!(
         client.request(RemoteRequest::StartChat {
-            from: session_key, id: submission_id().unwrap(), text: "Start a chat".to_owned(),
-        }).await.unwrap(),
+            from: session_key, id: submission_id().expect("generate start-chat submission ID"), text: "Start a chat".to_owned(),
+        }).await.expect("start chat"),
         RemoteResponse::ChatStarted { session } if session.id == MachineSessionId::new(server_id, 12)
     ));
 
@@ -523,14 +579,14 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     let (prompt, interrupted) = tokio::join!(
         client.request(RemoteRequest::Prompt {
             session: session_key,
-            id: submission_id().unwrap(),
+            id: submission_id().expect("generate interruptible prompt submission ID"),
             mode: Delivery::Queue,
             text: "Wait for Stop".into(),
         }),
         async {
             timeout(Duration::from_secs(5), prompt_entered.notified())
                 .await
-                .unwrap();
+                .expect("prompt begins before the timeout");
             let result = timeout(Duration::from_secs(5), client.request(stop())).await;
             prompt_release.notify_one();
             result
@@ -555,13 +611,19 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
 #[test]
 fn full_voice_part_fits_the_wire_and_round_trips() {
     let audio = vec![42; VOICE_PART_BYTES];
-    let request = Request::voice_part([7; 16], 17, &audio).unwrap();
-    let length = serde_json::to_vec(&request).unwrap().len();
+    let request =
+        Request::voice_part([7; 16], 17, &audio).expect("build a full voice-part request");
+    let length = serde_json::to_vec(&request)
+        .expect("serialize voice-part request")
+        .len();
     assert!(length <= request.wire_limit() && length <= MAX_WIRE_REQUEST_BYTES);
     let Request::SaveVoicePart { pcm, index: 17, .. } = request else {
         panic!("expected dictation")
     };
-    assert_eq!(decode_dictation(&pcm).unwrap(), audio);
+    assert_eq!(
+        decode_dictation(&pcm).expect("decode voice-part audio"),
+        audio
+    );
     assert!(Request::voice_part([7; 16], 18, &vec![0; VOICE_PART_BYTES + 2]).is_err());
 }
 
@@ -570,13 +632,15 @@ async fn discovery_answers_only_for_its_own_machine_identity() {
     let id = DeviceKey::generate().public();
     let socket = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
         .await
-        .unwrap();
-    let SocketAddr::V4(address) = socket.local_addr().unwrap() else {
+        .expect("bind discovery responder");
+    let SocketAddr::V4(address) = socket.local_addr().expect("discovery responder address") else {
         unreachable!()
     };
     let server = tokio::spawn(answer_discovery(socket, id));
     assert_eq!(
-        discover_address(id, address, &[], None).await.unwrap(),
+        discover_address(id, address, &[], None)
+            .await
+            .expect("discover paired device address"),
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, SESSION_PORT)
     );
     assert!(
@@ -603,16 +667,20 @@ fn context_changes_invalidate_a_transcript_revision_and_old_pages_still_load() {
     let mut page: Transcript = serde_json::from_value(serde_json::json!({
         "first":0,"total":0,"running":false,"rows":[],"steering":[],"queued":[]
     }))
-    .unwrap();
+    .expect("deserialize legacy transcript");
     assert_eq!(page.context_percent, None);
     assert_eq!(page.status, None);
     page.context_percent = Some(42);
-    let Response::Transcript { mut page, revision } = page.into_response(None).unwrap() else {
+    let Response::Transcript { mut page, revision } = page
+        .into_response(None)
+        .expect("build original transcript response")
+    else {
         unreachable!()
     };
     page.context_percent = Some(43);
     assert!(matches!(
-        page.into_response(Some(revision)).unwrap(),
+        page.into_response(Some(revision))
+            .expect("build response after context changes"),
         Response::Transcript { .. }
     ));
 }
@@ -789,7 +857,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                             controls: Default::default(),
                         },
                         Request::StartChat { from: -7, text, .. } => {
-                            received.send(text).unwrap();
+                            received.send(text).expect("record new chat text");
                             Response::Submitted
                         }
                         Request::SessionInfo { session: 7 } => Response::SessionInfo {
@@ -810,7 +878,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                         Request::Prompt {
                             session: 7, text, ..
                         } => {
-                            received.send(text).unwrap();
+                            received.send(text).expect("record prompt text");
                             Response::Submitted
                         }
                         _ => panic!("unexpected session request"),
@@ -818,24 +886,33 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                 }
             },
         )));
-        let peer = Peer::new(machine, address.await.unwrap()).unwrap();
-        let client = Client::connect(phone.clone(), &peer).await.unwrap();
+        let peer = Peer::new(machine, address.await.expect("receive host address"))
+            .expect("construct peer for host");
+        let client = Client::connect(phone.clone(), &peer)
+            .await
+            .expect("connect to host");
         let RemoteResponse::SessionInfo { session, .. } = client
             .request(RemoteRequest::SessionInfo {
                 session: MachineSessionId::new(machine, 7),
             })
             .await
-            .unwrap()
+            .expect("fetch host session")
         else {
             panic!("missing session")
         };
-        let RemoteResponse::Projects { projects } =
-            client.request(RemoteRequest::Projects).await.unwrap()
+        let RemoteResponse::Projects { projects } = client
+            .request(RemoteRequest::Projects)
+            .await
+            .expect("fetch host projects")
         else {
             panic!("missing projects");
         };
         assert_eq!(
-            projects[0].locations.as_ref().unwrap().uid,
+            projects[0]
+                .locations
+                .as_ref()
+                .expect("shared project locations")
+                .uid,
             ProjectId([23; 16])
         );
         assert_eq!(projects[0].id.local, PROJECT);
@@ -844,7 +921,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
         let RemoteResponse::ProjectCheckouts(catalog) = client
             .request(RemoteRequest::ProjectCheckouts)
             .await
-            .unwrap()
+            .expect("fetch project checkouts")
         else {
             panic!("missing project checkouts");
         };
@@ -856,12 +933,19 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                 project: catalog.projects[0].uid,
             })
             .await
-            .unwrap()
+            .expect("fetch project Git status")
         else {
             panic!("missing Git status");
         };
         assert_eq!(status.checkouts[0].path, format!("/{title}/shared"));
-        assert_eq!(status.checkouts[0].comparison.as_ref().unwrap().behind, 1);
+        assert_eq!(
+            status.checkouts[0]
+                .comparison
+                .as_ref()
+                .expect("checkout comparison")
+                .behind,
+            1
+        );
         clients.push((client, session.id, projects[0].id, prompts));
     }
     let keys = [clients[0].1, clients[1].1];
@@ -879,10 +963,16 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
             Err(Error::Protocol)
         ));
         assert!(matches!(
-            client.request(prompt(*own, "right host")).await.unwrap(),
+            client
+                .request(prompt(*own, "right host"))
+                .await
+                .expect("submit prompt to its host"),
             RemoteResponse::Submitted
         ));
-        assert_eq!(incoming.try_recv().unwrap(), "right host");
+        assert_eq!(
+            incoming.try_recv().expect("receive host prompt"),
+            "right host"
+        );
         assert!(matches!(
             client
                 .request(RemoteRequest::NewProjectDraft {
@@ -899,16 +989,21 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
             client.request(harnesses(project_keys[1 - i])).await,
             Err(Error::Protocol)
         ));
-        let RemoteResponse::Harnesses { choices, preferred } =
-            client.request(harnesses(*project)).await.unwrap()
+        let RemoteResponse::Harnesses { choices, preferred } = client
+            .request(harnesses(*project))
+            .await
+            .expect("fetch project harnesses")
         else {
             panic!("missing harnesses")
         };
-        assert_eq!(choices[preferred.unwrap()].label, ["Laptop", "Desktop"][i]);
+        assert_eq!(
+            choices[preferred.expect("preferred project harness")].label,
+            ["Laptop", "Desktop"][i]
+        );
         let RemoteResponse::SessionInfo { session: draft, .. } = client
             .request(RemoteRequest::NewProjectDraft { project: *project })
             .await
-            .unwrap()
+            .expect("create project draft")
         else {
             panic!("missing project draft");
         };
@@ -921,10 +1016,15 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                     text: "first message on this host".into(),
                 })
                 .await
-                .unwrap(),
+                .expect("start chat on the draft host"),
             RemoteResponse::Submitted
         ));
-        assert_eq!(incoming.try_recv().unwrap(), "first message on this host");
+        assert_eq!(
+            incoming
+                .try_recv()
+                .expect("receive first message on the draft host"),
+            "first message on this host"
+        );
         assert!(incoming.try_recv().is_err());
     }
     for host in hosts {
@@ -937,12 +1037,14 @@ fn pending_question_arrival_and_dismissal_change_an_unchanged_transcripts_revisi
     let page: Transcript = serde_json::from_value(serde_json::json!({
         "first":0,"total":0,"running":true,"rows":[],"steering":[],"queued":[]
     }))
-    .unwrap();
+    .expect("deserialize running transcript");
     assert!(page.question.is_none());
     let Response::Transcript {
         mut page,
         revision: old,
-    } = page.into_response(None).unwrap()
+    } = page
+        .into_response(None)
+        .expect("build transcript before question arrives")
     else {
         panic!()
     };
@@ -951,12 +1053,16 @@ fn pending_question_arrival_and_dismissal_change_an_unchanged_transcripts_revisi
         blocking: false,
         questions: vec![],
     });
-    let Response::Transcript { mut page, revision } = page.into_response(Some(old)).unwrap() else {
+    let Response::Transcript { mut page, revision } = page
+        .into_response(Some(old))
+        .expect("build transcript with pending question")
+    else {
         panic!()
     };
     page.question = None;
     assert!(matches!(
-        page.into_response(Some(revision)).unwrap(),
+        page.into_response(Some(revision))
+            .expect("build transcript after question dismissal"),
         Response::Transcript { .. }
     ));
 }
@@ -973,7 +1079,7 @@ async fn first_submission_after_an_idle_close_reconnects_once_for_concurrent_req
         identity,
         SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
         move |addr| {
-            ready.send(addr).unwrap();
+            ready.send(addr).expect("publish reconnect fixture address");
         },
         move |id| id == allowed,
         move |_, message| {
@@ -981,7 +1087,7 @@ async fn first_submission_after_an_idle_close_reconnects_once_for_concurrent_req
             async move {
                 match message {
                     Request::StartChat { id, .. } => {
-                        receipts.send(id).unwrap();
+                        receipts.send(id).expect("record submission receipt");
                         Response::Submitted
                     }
                     _ => panic!("unexpected request"),
@@ -989,8 +1095,14 @@ async fn first_submission_after_an_idle_close_reconnects_once_for_concurrent_req
             }
         },
     ));
-    let peer = Peer::new(host, address.await.unwrap()).unwrap();
-    let client = Client::connect(phone, &peer).await.unwrap();
+    let peer = Peer::new(
+        host,
+        address.await.expect("receive reconnect fixture address"),
+    )
+    .expect("construct reconnect fixture peer");
+    let client = Client::connect(phone, &peer)
+        .await
+        .expect("connect before simulating idle close");
     let send = |id| {
         client.request(RemoteRequest::StartChat {
             from: MachineSessionId::new(host, -1),
@@ -998,7 +1110,7 @@ async fn first_submission_after_an_idle_close_reconnects_once_for_concurrent_req
             text: "once".into(),
         })
     };
-    let _ = send(1).await.unwrap();
+    let _ = send(1).await.expect("submit initial request");
     client
         .connection
         .lock()
@@ -1020,23 +1132,30 @@ async fn first_submission_after_an_idle_close_reconnects_once_for_concurrent_req
 #[tokio::test]
 #[ignore = "requires a local iroh relay at FARCASTER_TEST_RELAY_URL"]
 async fn configured_relay_keeps_device_authorization_in_both_directions() {
-    let url = parse_relay_url(&std::env::var("FARCASTER_TEST_RELAY_URL").unwrap())
-        .unwrap()
-        .unwrap();
+    let url = parse_relay_url(
+        &std::env::var("FARCASTER_TEST_RELAY_URL")
+            .expect("FARCASTER_TEST_RELAY_URL environment variable"),
+    )
+    .expect("parse test relay URL")
+    .expect("non-empty test relay URL");
     let first = DeviceKey::generate();
     let second = DeviceKey::generate();
     let first_id = first.public();
     let second_id = second.public();
-    let a = RelaySession::bind(first, url.clone(), true).await.unwrap();
-    let b = RelaySession::bind(second, url.clone(), true).await.unwrap();
+    let a = RelaySession::bind(first, url.clone(), true)
+        .await
+        .expect("bind first relay session");
+    let b = RelaySession::bind(second, url.clone(), true)
+        .await
+        .expect("bind second relay session");
     let other = RelaySession::bind(DeviceKey::generate(), url, false)
         .await
-        .unwrap();
+        .expect("bind unpaired relay session");
     for session in [&a, &b, &other] {
         assert!(session.transport.endpoint.bound_sockets().is_empty());
         timeout(Duration::from_secs(8), session.transport.endpoint.online())
             .await
-            .unwrap();
+            .expect("relay endpoint comes online");
     }
 
     let serve_a = tokio::spawn({
@@ -1071,13 +1190,21 @@ async fn configured_relay_keeps_device_authorization_in_both_directions() {
         a.connect(second_id).await.map(Some)
     })
     .await
-    .unwrap();
-    let b_to_a = b.connect(first_id).await.unwrap();
+    .expect("connect from first to second via relay fallback");
+    let b_to_a = b
+        .connect(first_id)
+        .await
+        .expect("connect from second to first via relay");
     for (client, expected) in [(a_to_b, "from second"), (b_to_a, "from first")] {
-        let connection = client.connection.lock().await.clone().unwrap();
+        let connection = client
+            .connection
+            .lock()
+            .await
+            .clone()
+            .expect("active relay connection");
         assert!(connection.paths().iter().any(|path| !path.is_ip()));
         assert!(matches!(
-            client.request(RemoteRequest::Projects).await.unwrap(),
+            client.request(RemoteRequest::Projects).await.expect("request projects over relay"),
             RemoteResponse::Rejected(reason) if reason == expected
         ));
     }
@@ -1102,24 +1229,28 @@ async fn configured_relay_keeps_device_authorization_in_both_directions() {
         }
     })
     .await
-    .unwrap();
+    .expect("relay owner drop closes the endpoint");
     tokio::join!(b.close(), other.close());
 }
 
 #[test]
 fn relay_url_parses_without_changing_lan_defaults() {
-    assert!(parse_relay_url("  ").unwrap().is_none());
+    assert!(
+        parse_relay_url("  ")
+            .expect("parse blank relay URL")
+            .is_none()
+    );
     assert_eq!(
         parse_relay_url(" https://relay.example.com ")
-            .unwrap()
-            .unwrap()
+            .expect("parse relay URL with whitespace")
+            .expect("non-empty relay URL with whitespace")
             .as_str(),
         "https://relay.example.com/",
     );
     assert_eq!(
         parse_relay_url("https://relay.example.com/prefix")
-            .unwrap()
-            .unwrap()
+            .expect("parse relay URL with path prefix")
+            .expect("non-empty relay URL with path prefix")
             .as_str(),
         "https://relay.example.com/prefix/",
     );

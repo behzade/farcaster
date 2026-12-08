@@ -82,7 +82,7 @@ pub(in crate::app::views) fn render(
                     if paste.file_name().starts_with("pasted-text-") {
                         "Pasted text".into()
                     } else {
-                        paste.file_name().into()
+                        paste.file_name()
                     },
                     format!(
                         "{} lines · {}",

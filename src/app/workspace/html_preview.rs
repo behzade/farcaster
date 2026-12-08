@@ -68,15 +68,13 @@ fn start() -> Result<Server, String> {
     std::thread::Builder::new()
         .name("html-preview".into())
         .spawn(move || {
-            for stream in listener.incoming() {
-                if let Ok(stream) = stream {
-                    let roots = request_roots.clone();
-                    let _ = std::thread::Builder::new()
-                        .name("html-preview-request".into())
-                        .spawn(move || {
-                            let _ = serve(stream, &roots);
-                        });
-                }
+            for stream in listener.incoming().flatten() {
+                let roots = request_roots.clone();
+                let _ = std::thread::Builder::new()
+                    .name("html-preview-request".into())
+                    .spawn(move || {
+                        let _ = serve(stream, &roots);
+                    });
             }
         })
         .map_err(|e| e.to_string())?;
