@@ -284,3 +284,35 @@ fn resumed_process_keeps_known_limits_only_after_matching_the_store_identity() {
     state.apply(resumed);
     assert!(state.connections[3].limits.is_empty());
 }
+
+#[test]
+fn antigravity_cli_store_supersedes_legacy_acp_store_while_keeping_bindings() {
+    let mut state = AccountsSnapshot::default();
+    let mut legacy = observation("ag@example.com", None, None, 100);
+    legacy.source.backend = Backend::Antigravity;
+    legacy.source.provider = "google".into();
+    legacy.source.credential_source = "native:/Users/test/.gemini/antigravity-acp".into();
+    state.apply(legacy.clone());
+    state.bind(
+        "old-run".into(),
+        &legacy.source,
+        100,
+        AccountBindingEvidence::ObservedAtStartup,
+    );
+    assert!(state.connections[0].available);
+
+    let mut current = legacy;
+    current.source.credential_source = "native:/Users/test/.gemini/antigravity-cli".into();
+    current.observed_at = 200;
+    state.apply(current);
+    assert_eq!(state.connections.len(), 2);
+    assert!(!state.connections[0].available);
+    assert!(state.connections[1].available);
+    assert_eq!(state.bindings.len(), 1);
+
+    // Also hides already-persisted legacy duplicates during normalize_connections
+    state.connections[0].available = true;
+    state.normalize_connections();
+    assert!(!state.connections[0].available);
+    assert!(state.connections[1].available);
+}

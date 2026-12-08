@@ -506,6 +506,7 @@ impl RuntimeOwner {
             RuntimeCommand::LoadConfiguration { .. }
             | RuntimeCommand::StartTask { .. }
             | RuntimeCommand::RefreshAccounts
+            | RuntimeCommand::RefreshStaleAccounts
             | RuntimeCommand::Shutdown => {}
         }
     }

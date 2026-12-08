@@ -2,7 +2,12 @@ use super::*;
 use agents::accounts::{
     AccountAuthState, AccountEvent, AccountsSnapshot, account_now, subscribe_accounts,
 };
+use std::collections::HashMap;
 use std::path::Path;
+
+const MANUAL_REFRESH_STALE_SECS: i64 = 60;
+const AUTO_REFRESH_STALE_SECS: i64 = 300;
+const TURN_REFRESH_STALE_SECS: i64 = 60;
 
 type ReadResult = (u64, Result<agents::accounts::AccountDiscovery, String>);
 
@@ -15,7 +20,9 @@ pub(super) struct AccountService {
     generation: u64,
     pending: HashSet<String>,
     awaiting_identity: HashSet<String>,
-    refresh_requested: bool,
+    last_checked: HashMap<String, i64>,
+    refresh_max_age: Option<i64>,
+    stale_scopes: HashMap<(Backend, Option<String>), i64>,
     dirty: bool,
     enabled: bool,
     project: Option<std::path::PathBuf>,
@@ -56,7 +63,9 @@ impl AccountService {
             generation: 0,
             pending: HashSet::new(),
             awaiting_identity: HashSet::new(),
-            refresh_requested: false,
+            last_checked: HashMap::new(),
+            refresh_max_age: None,
+            stale_scopes: HashMap::new(),
             dirty: true,
             enabled,
             project: None,
@@ -67,12 +76,25 @@ impl AccountService {
 
     pub(super) fn refresh(&mut self) {
         self.invalidate();
-        self.refresh_requested = true;
+        self.request_refresh(MANUAL_REFRESH_STALE_SECS);
+    }
+
+    pub(super) fn refresh_stale(&mut self) {
+        self.request_refresh(AUTO_REFRESH_STALE_SECS);
+    }
+
+    fn request_refresh(&mut self, max_age_secs: i64) {
+        self.refresh_max_age = Some(
+            self.refresh_max_age
+                .map_or(max_age_secs, |current| current.min(max_age_secs)),
+        );
     }
 
     pub(super) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.refresh_requested |= !self.pending.is_empty();
+        if !self.pending.is_empty() {
+            self.request_refresh(MANUAL_REFRESH_STALE_SECS);
+        }
     }
 
     fn await_identity(&mut self, matches: impl Fn(&agents::accounts::AccountConnection) -> bool) {
@@ -80,6 +102,7 @@ impl AccountService {
         for connection in &self.snapshot.connections {
             if matches(connection) {
                 self.awaiting_identity.insert(connection.id.clone());
+                self.last_checked.remove(&source_scope(&connection.source));
                 ids.insert(connection.id.clone());
             }
         }
@@ -99,6 +122,91 @@ impl AccountService {
         }) {
             self.awaiting_identity.remove(&connection.id);
         }
+    }
+
+    fn is_scope_stale(
+        &self,
+        backend: Backend,
+        profile_id: Option<&str>,
+        max_age_secs: i64,
+        now: i64,
+    ) -> bool {
+        let scope = scope_key(backend, profile_id);
+        let connections: Vec<_> = self
+            .snapshot
+            .connections
+            .iter()
+            .filter(|c| {
+                c.available
+                    && c.source.backend == backend
+                    && c.source.profile_id.as_deref() == profile_id
+            })
+            .collect();
+        if connections.is_empty() {
+            return self
+                .last_checked
+                .get(&scope)
+                .is_none_or(|checked| now.saturating_sub(*checked) >= max_age_secs);
+        }
+        if connections.iter().any(|c| {
+            self.awaiting_identity.contains(&c.id)
+                || matches!(
+                    c.auth,
+                    AccountAuthState::Unknown | AccountAuthState::NeedsAuth
+                )
+        }) {
+            return true;
+        }
+        if connections.iter().any(|c| c.refresh_failed) {
+            if max_age_secs <= MANUAL_REFRESH_STALE_SECS {
+                return true;
+            }
+            let last_attempt = connections
+                .iter()
+                .map(|c| c.last_attempt_at)
+                .max()
+                .unwrap_or(0);
+            if now.saturating_sub(last_attempt) >= MANUAL_REFRESH_STALE_SECS {
+                return true;
+            }
+        }
+        let expects_limits = agents::account_capabilities(backend).limits;
+        let base_connections: Vec<_> = connections
+            .iter()
+            .copied()
+            .filter(|c| c.source.incarnation.is_none())
+            .collect();
+        let active = if base_connections.is_empty() {
+            &connections
+        } else {
+            &base_connections
+        };
+        if expects_limits
+            && active
+                .iter()
+                .any(|c| c.auth == AccountAuthState::SignedIn && c.limits.is_empty())
+        {
+            return self
+                .last_checked
+                .get(&scope)
+                .is_none_or(|checked| now.saturating_sub(*checked) >= max_age_secs);
+        }
+        let freshest = connections
+            .iter()
+            .map(|c| {
+                if expects_limits && c.auth == AccountAuthState::SignedIn {
+                    c.limits
+                        .iter()
+                        .map(|limit| limit.observed_at)
+                        .max()
+                        .unwrap_or(c.observed_at)
+                } else {
+                    c.observed_at.max(c.last_attempt_at)
+                }
+            })
+            .max()
+            .unwrap_or(0);
+        now.saturating_sub(freshest) >= max_age_secs
     }
 
     pub(super) fn tick(
@@ -174,10 +282,22 @@ impl AccountService {
                     self.snapshot.observe_limits(&source, limits);
                     self.dirty = true;
                 }
+                AccountEvent::LimitsStale {
+                    backend,
+                    profile_id,
+                } => {
+                    let entry = self
+                        .stale_scopes
+                        .entry((backend, profile_id))
+                        .or_insert(TURN_REFRESH_STALE_SECS);
+                    *entry = (*entry).min(TURN_REFRESH_STALE_SECS);
+                }
                 AccountEvent::LoginChanged {
                     backend,
                     profile_id,
                 } => {
+                    self.last_checked
+                        .remove(&scope_key(backend, profile_id.as_deref()));
                     let stores: HashSet<_> = self
                         .snapshot
                         .connections
@@ -200,9 +320,11 @@ impl AccountService {
         while let Ok((scope, (generation, result))) = self.reads.try_recv() {
             self.pending.remove(&scope);
             if generation != self.generation {
-                self.refresh_requested = true;
+                self.request_refresh(MANUAL_REFRESH_STALE_SECS);
                 continue;
             }
+            let now = account_now();
+            self.last_checked.insert(scope.clone(), now);
             match result {
                 Ok(discovery) => {
                     let keys: HashSet<_> = discovery
@@ -218,8 +340,8 @@ impl AccountService {
                             connection.auth = AccountAuthState::SignedOut;
                             connection.account_id = None;
                             connection.limits.clear();
-                            connection.observed_at = account_now();
-                            connection.last_attempt_at = connection.observed_at;
+                            connection.observed_at = now;
+                            connection.last_attempt_at = now;
                             connection.refresh_failed = false;
                         }
                     }
@@ -230,7 +352,7 @@ impl AccountService {
                 Err(_) => {
                     for connection in &mut self.snapshot.connections {
                         if source_scope(&connection.source) == scope {
-                            connection.last_attempt_at = account_now();
+                            connection.last_attempt_at = now;
                             connection.refresh_failed = true;
                         }
                     }
@@ -238,20 +360,41 @@ impl AccountService {
             }
             self.dirty = true;
         }
-        if self.enabled && self.refresh_requested {
-            self.refresh_requested = false;
-            let profiles = self.profiles.clone();
-            let targets = Backend::ALL
-                .iter()
-                .copied()
-                .map(|b| (b, None))
-                .chain(profiles.into_iter().map(|p| (p.backend, Some(p.id))));
-            for (backend, profile_id) in targets {
+        if self.enabled && (self.refresh_max_age.is_some() || !self.stale_scopes.is_empty()) {
+            let now = account_now();
+            let mut targets: Vec<(Backend, Option<String>, i64)> = Vec::new();
+            if let Some(max_age) = self.refresh_max_age.take() {
+                let profiles = self.profiles.clone();
+                targets.extend(
+                    Backend::ALL
+                        .iter()
+                        .copied()
+                        .map(|b| (b, None, max_age))
+                        .chain(
+                            profiles
+                                .into_iter()
+                                .map(|p| (p.backend, Some(p.id), max_age)),
+                        ),
+                );
+            }
+            for ((backend, profile_id), max_age) in self.stale_scopes.drain() {
+                if let Some(existing) = targets
+                    .iter_mut()
+                    .find(|(b, p, _)| *b == backend && *p == profile_id)
+                {
+                    existing.2 = existing.2.min(max_age);
+                } else {
+                    targets.push((backend, profile_id, max_age));
+                }
+            }
+            for (backend, profile_id, max_age) in targets {
                 if !agents::account_capabilities(backend).discover {
                     continue;
                 }
-                let scope = serde_json::to_string(&(backend, &profile_id))
-                    .expect("account scope serializes");
+                if !self.is_scope_stale(backend, profile_id.as_deref(), max_age, now) {
+                    continue;
+                }
+                let scope = scope_key(backend, profile_id.as_deref());
                 if self.pending.contains(&scope) {
                     continue;
                 }
@@ -283,8 +426,12 @@ impl AccountService {
     }
 }
 
+fn scope_key(backend: Backend, profile_id: Option<&str>) -> String {
+    serde_json::to_string(&(backend, profile_id)).expect("account scope serializes")
+}
+
 fn source_scope(source: &agents::accounts::AccountSource) -> String {
-    serde_json::to_string(&(source.backend, &source.profile_id)).expect("account scope serializes")
+    scope_key(source.backend, source.profile_id.as_deref())
 }
 
 #[cfg(test)]

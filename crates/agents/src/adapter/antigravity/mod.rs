@@ -117,6 +117,35 @@ pub(super) fn account_identity(
     })
 }
 
+fn identity_cache()
+-> &'static std::sync::Mutex<std::collections::HashMap<String, crate::accounts::AccountIdentity>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, crate::accounts::AccountIdentity>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+pub(super) fn cache_identity(
+    source: &crate::accounts::AccountSource,
+    identity: &crate::accounts::AccountIdentity,
+) {
+    if let Ok(mut cache) = identity_cache().lock() {
+        cache.insert(source.key(), identity.clone());
+    }
+}
+
+pub(super) fn cached_identity(
+    source: &crate::accounts::AccountSource,
+) -> Option<crate::accounts::AccountIdentity> {
+    identity_cache().lock().ok()?.get(&source.key()).cloned()
+}
+
+pub(super) fn clear_cached_identity(source: &crate::accounts::AccountSource) {
+    if let Ok(mut cache) = identity_cache().lock() {
+        cache.remove(&source.key());
+    }
+}
+
 pub(super) fn load_configuration_cleaned(
     launch_config: &crate::AgentLaunchConfig,
     project: &std::path::Path,
@@ -157,6 +186,7 @@ pub(super) fn observe_account(
     let Some(source) = account_source(config, command, project) else {
         return;
     };
+    cache_identity(&source, &identity);
     let capabilities = auth::capabilities(command);
     publish_account_event(AccountEvent::Observed {
         observation: AccountObservation {
@@ -164,7 +194,7 @@ pub(super) fn observe_account(
             identity: Some(identity),
             auth: AccountAuthState::SignedIn,
             limits: Vec::new(),
-            complete_limits: true,
+            complete_limits: false,
             limits_failed: false,
             observed_at: account_now(),
             capabilities,

@@ -491,6 +491,10 @@ impl Supervisor {
                     self.accounts.refresh();
                     return true;
                 }
+                if matches!(command, RuntimeCommand::RefreshStaleAccounts) {
+                    self.accounts.refresh_stale();
+                    return true;
+                }
                 if matches!(command, RuntimeCommand::SystemWake) {
                     self.accounts.invalidate();
                     for actor in self.actors.values() {

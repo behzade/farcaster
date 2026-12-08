@@ -86,7 +86,7 @@ fn accounts_legacy_environment_records_remain_hidden_without_starting_discovery(
     snapshot.apply(old);
     state.with(|state| state.save_accounts(&snapshot)).unwrap();
     let service = AccountService::new(Some(state), false);
-    assert!(!service.refresh_requested);
+    assert!(service.refresh_max_age.is_none());
     assert!(!service.snapshot.connections[0].available);
 }
 
@@ -101,7 +101,7 @@ fn accounts_discard_late_refresh_and_schedule_a_replacement() {
     service.tick(&AgentLaunchConfig::default(), Path::new("/project"), &tx);
     assert!(service.snapshot.connections.is_empty());
     assert!(!service.pending.contains(&scope));
-    assert!(service.refresh_requested);
+    assert!(service.refresh_max_age.is_some());
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn accounts_native_limits_update_without_starting_background_reads() {
     service.invalidate();
     service.tick(&AgentLaunchConfig::default(), Path::new("/project"), &tx);
     assert!(service.pending.is_empty());
-    assert!(!service.refresh_requested);
+    assert!(service.refresh_max_age.is_none());
 
     let mut limit = initial.limits[0].clone();
     limit.remaining_percent = Some(10.);
@@ -277,7 +277,7 @@ fn accounts_native_limits_update_without_starting_background_reads() {
     for _ in 0..3 {
         service.tick(&AgentLaunchConfig::default(), Path::new("/project"), &tx);
         assert!(service.pending.is_empty());
-        assert!(!service.refresh_requested);
+        assert!(service.refresh_max_age.is_none());
     }
     assert_eq!(
         service.snapshot.connections[0].limits[0].remaining_percent,
@@ -315,7 +315,7 @@ fn persisted_account_facts_do_not_expire_and_old_processes_do_not_become_live() 
     assert!(service.snapshot.connections[0].available);
     assert!(service.snapshot.connections[1].available);
     assert!(service.snapshot.bindings[0].ended_at.is_some());
-    assert!(!service.refresh_requested);
+    assert!(service.refresh_max_age.is_none());
 }
 
 #[test]
@@ -341,7 +341,7 @@ fn worker_disconnect_keeps_observed_account_facts_while_ending_run_binding() {
     assert_eq!(connection.auth, AccountAuthState::SignedIn);
     assert_eq!(connection.limits, known.limits);
     assert!(service.snapshot.bindings[0].ended_at.is_some());
-    assert!(!service.refresh_requested);
+    assert!(service.refresh_max_age.is_none());
 }
 
 #[test]
@@ -369,7 +369,7 @@ fn native_auth_check_changes_no_facts_and_blocks_unattributed_limits_until_ident
         .unwrap();
     service.tick(&config, project, &tx);
     assert_eq!(service.snapshot, facts);
-    assert!(!service.refresh_requested);
+    assert!(service.refresh_max_age.is_none());
 
     known.observed_at = 200;
     known.complete_limits = false;
@@ -395,4 +395,76 @@ fn native_auth_check_changes_no_facts_and_blocks_unattributed_limits_until_ident
         .unwrap();
     service.tick(&config, project, &tx);
     assert_eq!(service.snapshot.connections[0].limits, vec![limit]);
+}
+
+#[test]
+fn staleness_skips_recently_updated_scopes_and_refreshes_missing_failed_or_aged_ones() {
+    let (mut service, events, tx, _) = service();
+    let now = account_now();
+
+    // Fresh Codex with recent live limits must NOT be considered stale
+    let codex = observation("me@example.com", now - 10);
+    service.snapshot.apply(codex.clone());
+    assert!(!service.is_scope_stale(Backend::Codex, None, MANUAL_REFRESH_STALE_SECS, now));
+    assert!(!service.is_scope_stale(Backend::Codex, None, AUTO_REFRESH_STALE_SECS, now));
+
+    // Once Codex limits age past manual threshold (60s), manual refresh includes it
+    // while auto-refresh (300s) still skips it
+    let old_codex = observation("me@example.com", now - 90);
+    service.snapshot = AccountsSnapshot::default();
+    service.snapshot.apply(old_codex);
+    assert!(service.is_scope_stale(Backend::Codex, None, MANUAL_REFRESH_STALE_SECS, now));
+    assert!(!service.is_scope_stale(Backend::Codex, None, AUTO_REFRESH_STALE_SECS, now));
+
+    // Antigravity with tier observed at startup but NO limits yet IS stale immediately
+    let mut ag = observation("ag@example.com", now - 2);
+    ag.source.backend = Backend::Antigravity;
+    ag.source.provider = "google".into();
+    ag.source.credential_source = "native:/tmp/antigravity-cli".into();
+    ag.limits.clear();
+    service.snapshot.apply(ag.clone());
+    assert!(service.is_scope_stale(Backend::Antigravity, None, AUTO_REFRESH_STALE_SECS, now));
+    assert!(service.is_scope_stale(Backend::Antigravity, None, TURN_REFRESH_STALE_SECS, now));
+
+    // Once Antigravity receives fresh limits, it is no longer stale
+    let mut ag_with_limits = ag;
+    ag_with_limits.observed_at = now - 1;
+    ag_with_limits.limits = vec![AccountLimit {
+        key: "gemini-weekly".into(),
+        label: "Gemini Models".into(),
+        pool_id: Some("Gemini Models".into()),
+        duration_seconds: Some(604_800),
+        remaining_percent: Some(66.0),
+        value: None,
+        resets_at: None,
+        observed_at: now - 1,
+    }];
+    service.snapshot.apply(ag_with_limits);
+    assert!(!service.is_scope_stale(Backend::Antigravity, None, MANUAL_REFRESH_STALE_SECS, now));
+    assert!(!service.is_scope_stale(Backend::Antigravity, None, AUTO_REFRESH_STALE_SECS, now));
+
+    // LoginChanged makes a fresh scope stale immediately
+    events
+        .send(AccountEvent::LoginChanged {
+            backend: Backend::Antigravity,
+            profile_id: None,
+        })
+        .unwrap();
+    service.tick(&AgentLaunchConfig::default(), Path::new("/project"), &tx);
+    assert!(service.is_scope_stale(Backend::Antigravity, None, AUTO_REFRESH_STALE_SECS, now));
+
+    // LimitsStale queues only that backend's scope without requesting a full refresh
+    let (mut scoped, scoped_events, scoped_tx, _) = self::service();
+    scoped_events
+        .send(AccountEvent::LimitsStale {
+            backend: Backend::Antigravity,
+            profile_id: None,
+        })
+        .unwrap();
+    scoped.tick(&AgentLaunchConfig::default(), Path::new("/project"), &scoped_tx);
+    assert!(scoped.refresh_max_age.is_none());
+    assert_eq!(
+        scoped.stale_scopes.get(&(Backend::Antigravity, None)),
+        Some(&TURN_REFRESH_STALE_SECS)
+    );
 }

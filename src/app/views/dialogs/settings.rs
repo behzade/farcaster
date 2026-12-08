@@ -123,6 +123,11 @@ fn settings_dialog(
                                                 this.workspace.voice.capturing_shortcut = false;
                                                 if page != SettingsTab::Accounts {
                                                     this.close_sign_in_terminal(None, cx);
+                                                } else {
+                                                    this.send(
+                                                        crate::runtime::RuntimeCommand::RefreshStaleAccounts,
+                                                        cx,
+                                                    );
                                                 }
                                                 this.settings.tab = page;
                                                 this.settings.tab_focus[page as usize]

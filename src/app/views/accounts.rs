@@ -228,12 +228,20 @@ pub(super) fn sidebar(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>) -> A
                     )
                 }),
         );
+    let on_open = entity.clone();
     div()
         .py(theme().space.xs)
         .child(
             Popover::new("accounts-popover")
                 .anchor(Anchor::BottomLeft)
                 .appearance(false)
+                .on_open_change(move |open, _, cx| {
+                    if *open {
+                        let _ = on_open.update(cx, |app, cx| {
+                            app.send(RuntimeCommand::RefreshStaleAccounts, cx)
+                        });
+                    }
+                })
                 .trigger(
                     dropdown_content_button(
                         "accounts-trigger",

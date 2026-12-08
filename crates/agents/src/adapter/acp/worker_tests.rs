@@ -867,6 +867,7 @@ fn inert_session() -> AcpWorkerSession {
     child.wait().expect("inert child exits before fixture use");
     AcpWorkerSession {
         profile: PROFILE.clone(),
+        profile_id: None,
         child,
         connection: AcpConnection::new(
             PendingReader,

@@ -44,6 +44,7 @@ pub enum DraftArchiveIdentity {
 #[allow(dead_code)]
 pub enum RuntimeCommand {
     RefreshAccounts,
+    RefreshStaleAccounts,
     Prompt {
         submission_id: String,
         target: String,

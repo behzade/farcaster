@@ -256,6 +256,19 @@ impl AccountsSnapshot {
                 connections.push(connection);
             }
         }
+        let active_antigravity_cli_profiles: std::collections::HashSet<Option<String>> =
+            connections
+                .iter()
+                .filter(|c| c.available && is_antigravity_store(&c.source, "antigravity-cli"))
+                .map(|c| c.source.profile_id.clone())
+                .collect();
+        for connection in &mut connections {
+            if is_antigravity_store(&connection.source, "antigravity-acp")
+                && active_antigravity_cli_profiles.contains(&connection.source.profile_id)
+            {
+                connection.available = false;
+            }
+        }
         self.connections = connections;
     }
 
@@ -354,6 +367,16 @@ impl AccountsSnapshot {
         connection.observed_at = observation.observed_at;
         connection.last_attempt_at = observation.observed_at;
         connection.refresh_failed = observation.limits_failed;
+        if is_antigravity_store(&connection.source, "antigravity-cli") {
+            let profile_id = connection.source.profile_id.clone();
+            for existing in &mut self.connections {
+                if is_antigravity_store(&existing.source, "antigravity-acp")
+                    && existing.source.profile_id == profile_id
+                {
+                    existing.available = false;
+                }
+            }
+        }
     }
 
     pub fn observe_limits(&mut self, source: &AccountSource, limits: Vec<AccountLimit>) {
@@ -451,6 +474,10 @@ pub enum AccountEvent {
         source: AccountSource,
         limits: Vec<AccountLimit>,
     },
+    LimitsStale {
+        backend: Backend,
+        profile_id: Option<String>,
+    },
     LoginChanged {
         backend: Backend,
         profile_id: Option<String>,
@@ -493,6 +520,19 @@ pub fn account_now() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
+}
+
+fn is_antigravity_store(source: &AccountSource, dir_name: &str) -> bool {
+    source.backend == Backend::Antigravity
+        && source
+            .credential_source
+            .strip_prefix("native:")
+            .is_some_and(|path| {
+                std::path::Path::new(path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    == Some(dir_name)
+            })
 }
 
 #[cfg(test)]

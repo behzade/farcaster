@@ -51,11 +51,20 @@ impl BackendAdapter for AntigravityAdapter {
     }
     fn account_capabilities(&self) -> crate::accounts::AccountCapabilities {
         crate::accounts::AccountCapabilities {
+            discover: true,
             identity: true,
+            limits: true,
             login: true,
             logout: true,
             ..Default::default()
         }
+    }
+    fn read_accounts(
+        &self,
+        config: &AgentLaunchConfig,
+        project: &Path,
+    ) -> Result<crate::accounts::AccountDiscovery, String> {
+        super::auth::read_accounts(config, &self.launch_configuration(config), project)
     }
     fn logout_account(
         &self,
@@ -75,6 +84,7 @@ impl BackendAdapter for AntigravityAdapter {
             );
         }
         super::auth::request(command, None, &false.into())?;
+        super::clear_cached_identity(source);
         publish_account_event(AccountEvent::Observed {
             observation: AccountObservation {
                 source: source.clone(),

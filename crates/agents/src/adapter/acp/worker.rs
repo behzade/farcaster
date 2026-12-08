@@ -257,6 +257,7 @@ fn spawn_session(
     Ok((
         AcpWorkerSession {
             profile: profile.clone(),
+            profile_id: command.profile_id.clone(),
             child,
             connection,
             session_id,
@@ -560,6 +561,7 @@ enum BackgroundReply {
 
 struct AcpWorkerSession {
     profile: AcpProfile,
+    profile_id: Option<String>,
     child: Child,
     connection: AcpConnection,
     session_id: String,
@@ -1339,6 +1341,12 @@ impl AcpWorkerSession {
             } else {
                 BackgroundTurn::None
             };
+            if self.profile.backend == Backend::Antigravity {
+                crate::accounts::publish_account_event(crate::accounts::AccountEvent::LimitsStale {
+                    backend: Backend::Antigravity,
+                    profile_id: self.profile_id.clone(),
+                });
+            }
             WorkerEvent::Settled { output }
         }
     }
