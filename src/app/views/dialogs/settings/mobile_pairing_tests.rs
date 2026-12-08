@@ -10,11 +10,18 @@ fn either_forget_button_removes_both_local_entries(cx: &mut gpui::TestAppContext
         cx,
         |cx, app, _, _| {
             let base = directory().unwrap();
+            cx.update(|_, cx| app.update(cx, |app, cx| app.set_relay_paused(true, cx)));
+            std::fs::write(base.join("relay-url"), "https://relay.example.invalid/").unwrap();
             let devices = ["192.168.10.3:7434", "192.168.10.4:7434"].map(|address| {
                 let id = farcaster_pairing::DeviceKey::generate().public();
                 std::fs::write(base.join(format!("peer-{id}")), address).unwrap();
                 save_machine(&Peer::new(id, address.parse().unwrap()).unwrap()).unwrap();
                 std::fs::write(base.join(format!("checkouts-{id}.json")), "{}").unwrap();
+                relay_management::tests::seed_legacy_removal(
+                    &base,
+                    id,
+                    "https://older.example.invalid/",
+                );
                 id
             });
             cx.update(|window, cx| {
@@ -27,11 +34,24 @@ fn either_forget_button_removes_both_local_entries(cx: &mut gpui::TestAppContext
             cx.run_until_parked();
             for (id, remaining) in [("forget-paired-device", 1), ("forget-linked-machine", 0)] {
                 cx.update(|window, cx| window.draw(cx).clear(cx));
+                let viewport = cx.debug_bounds("settings-content").unwrap();
+                cx.simulate_event(gpui::ScrollEvent {
+                    source: gpui::ScrollSource::Pointer,
+                    position: viewport.center(),
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+                    ..Default::default()
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
                 let button = cx.debug_bounds(id).expect(id);
+                assert!(
+                    viewport.contains(&button.center()),
+                    "{id} is outside the viewport"
+                );
                 cx.simulate_click(button.center(), Default::default());
                 cx.run_until_parked();
                 let peers = saved_peers();
                 let machines = saved_machines();
+                assert!(relay_management::pending_revocations().is_empty());
                 assert_eq!(peers.len(), remaining);
                 assert_eq!(machines.len(), remaining);
                 for device in devices {

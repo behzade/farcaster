@@ -18,7 +18,7 @@ use super::{
     machines::{read_machine, read_saved_machines},
     paired, peer_name, read_saved_peers,
     relay_control::{self, RelayControl, RelayStatus},
-    relay_management, save_peer, serve_lan,
+    save_peer, serve_lan,
 };
 
 #[path = "relay_ipc.rs"]
@@ -348,9 +348,6 @@ impl FarcasterApp {
         let path = base.join("relay-url");
         let previous = read_relay_url(&path);
         if !matches!(&previous, Ok(previous) if previous == &url) {
-            if let Ok(Some(previous)) = previous {
-                relay_management::preserve_relay_for_peers(&base, previous.as_str())?;
-            }
             remove_relay_files(&base, "relay-offer-")?;
         }
         let result = if let Some(url) = &url {

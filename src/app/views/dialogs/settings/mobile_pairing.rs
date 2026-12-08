@@ -563,9 +563,6 @@ impl RenderOnce for MobilePairingSection {
                         let input = edit_manager.read(cx).value().to_string();
                         manager_state.update(cx, |state, cx| {
                             state.forget_error = relay_management::save_alias(&input).err().map(|error| error.to_string());
-                            if state.forget_error.is_none() && relay_management::saved_alias().is_some() {
-                                state.retry_relay_revocations(cx);
-                            }
                             cx.notify();
                         });
                     })))
@@ -926,12 +923,6 @@ fn forget_button(
                     app.remove_project_catalog_machine(device);
                     app.refresh_device_listener(cx);
                 });
-            }
-            if relay_management::pending_revocations()
-                .iter()
-                .any(|entry| entry.device == device)
-            {
-                state.retry_relay_revocations(cx);
             }
             cx.notify();
         });

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt as _;
 
-use super::{directory, paired, read_saved_peers, relay::read_relay_url, saved_relay_url};
+use super::{directory, machines::read_machine, paired, relay::read_relay_url, saved_relay_url};
 
 #[derive(Deserialize, Serialize)]
 struct Management {
@@ -86,13 +86,6 @@ pub(in crate::app) fn save_alias(alias: &str) -> Result<(), Error> {
             alias: alias.into(),
         })
     };
-    if let Some(previous) = management(&base)
-        && config
-            .as_ref()
-            .is_none_or(|current| current.url != previous.url)
-    {
-        preserve_relay_for_peers(&base, &previous.url)?;
-    }
     match config {
         Some(config) => write_json(&base, &path, &config),
         None => match fs::remove_file(path) {
@@ -102,42 +95,25 @@ pub(in crate::app) fn save_alias(alias: &str) -> Result<(), Error> {
     }
 }
 
-fn write_revocation(base: &Path, url: String, device: DeviceId) -> Result<(), Error> {
-    let pending = PendingRevocation { url, device };
-    write_json(base, &pending.path(base), &pending)
-}
-
-pub(super) fn preserve_relay_for_peers(base: &Path, url: &str) -> Result<(), Error> {
-    // Keep the old URL for these peers. Records stay hidden from retry while paired.
-    for peer in read_saved_peers(base)? {
-        write_revocation(base, url.to_owned(), peer.id())?;
-    }
-    Ok(())
-}
-
-pub(super) fn record_revocation(device: DeviceId) -> Result<(), Error> {
-    // A settings read failure must never prevent local revocation.
-    let base = directory()?;
-    let mut urls = management(&base)
-        .map(|config| config.url)
-        .into_iter()
-        .collect::<Vec<_>>();
-    for path in [
-        base.join("relay-url"),
-        base.join(format!("relay-offer-{device}")),
-    ] {
-        if let Ok(Some(url)) = read_relay_url(&path) {
-            urls.push(url.to_string());
+// Older releases saved relay URLs while a device was still paired. Drop those
+// local records before unlinking can make them eligible for an SSH retry.
+pub(super) fn clear_legacy_removals(base: &Path, device: DeviceId) -> io::Result<()> {
+    let suffix = format!("-{device}");
+    for entry in fs::read_dir(base)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("relay-revoke-") && name.ends_with(&suffix))
+            && entry.file_type()?.is_file()
+        {
+            match fs::remove_file(entry.path()) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                result => result?,
+            }
         }
     }
-    urls.sort_unstable();
-    urls.dedup();
-    let mut result = Ok(());
-    for url in urls {
-        let write = write_revocation(&base, url, device);
-        result = result.and(write);
-    }
-    result
+    Ok(())
 }
 
 pub(in crate::app) fn pending_revocations() -> Vec<PendingRevocation> {
@@ -159,10 +135,18 @@ pub(in crate::app) fn pending_revocations() -> Vec<PendingRevocation> {
                 serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()?;
             (pending.path(&base) == entry.path()
                 && parse_relay_url(&pending.url).is_ok_and(|url| url.is_some())
-                && !paired(&base, pending.device))
+                && can_revoke(&base, pending.device))
             .then_some(pending)
         })
         .collect()
+}
+
+fn can_revoke(base: &Path, device: DeviceId) -> bool {
+    !paired(base, device)
+        && matches!(
+            read_machine(base, device),
+            Err(Error::Io(error)) if error.kind() == io::ErrorKind::NotFound
+        )
 }
 
 pub(in crate::app) fn can_retry_revocations(pending: &[PendingRevocation]) -> bool {
@@ -180,6 +164,9 @@ pub(in crate::app) async fn retry_revocations() -> Result<(), Error> {
         .into_iter()
         .filter(|entry| entry.url == config.url)
     {
+        if !pending.path(&base).is_file() || !can_revoke(&base, pending.device) {
+            continue;
+        }
         revoke(&config.alias, &pending).await?;
         match fs::remove_file(pending.path(&base)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -247,4 +234,4 @@ async fn revoke(alias: &str, pending: &PendingRevocation) -> Result<(), Error> {
 
 #[cfg(test)]
 #[path = "relay_management_tests.rs"]
-mod tests;
+pub(in crate::app) mod tests;

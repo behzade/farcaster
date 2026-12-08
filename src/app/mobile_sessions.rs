@@ -999,8 +999,10 @@ fn read_saved_peers(base: &Path) -> io::Result<Vec<Peer>> {
 
 pub(in crate::app) fn forget_device(device: DeviceId) -> Result<(), Error> {
     let base = directory()?;
-    let remote = if paired(&base, device) {
-        relay_management::record_revocation(device)
+    let legacy = if base.join(format!("peer-{device}")).is_file()
+        || base.join(format!("machine-{device}")).is_file()
+    {
+        relay_management::clear_legacy_removals(&base, device)
     } else {
         Ok(())
     };
@@ -1013,7 +1015,7 @@ pub(in crate::app) fn forget_device(device: DeviceId) -> Result<(), Error> {
     remove_pairing_file(format!("relay-paused-{device}"))?;
     remove_pairing_file(format!("peer-route-{device}"))?;
     voice?;
-    remote
+    Ok(legacy?)
 }
 
 fn remove_pairing_file(name: String) -> io::Result<()> {
