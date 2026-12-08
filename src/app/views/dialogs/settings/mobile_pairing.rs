@@ -61,7 +61,10 @@ fn relay_setup_inputs() -> Result<serde_json::Value, Error> {
             peers.entry(id).or_insert(label);
         }
     }
-    Ok(serde_json::json!({"local_device_id": local.public().to_string(), "paired_devices": peers}))
+    Ok(
+        serde_json::json!({"local_device_id": local.public().to_string(), "paired_devices": peers,
+        "release": env!("CARGO_PKG_VERSION"), "revision": option_env!("GITHUB_SHA")}),
+    )
 }
 
 pub(super) fn render(app: gpui::WeakEntity<FarcasterApp>) -> AnyElement {
@@ -105,6 +108,8 @@ struct PairingUiState {
     relay_offer: Option<(DeviceId, String)>,
     relay_operation: Option<(DeviceId, Task<()>)>,
     relay_revocation: bool,
+    deployment_busy: bool,
+    deployment: Option<(String, String, relay_management::Deployment)>,
     pending_revocations: Vec<relay_management::PendingRevocation>,
     can_retry_revocations: bool,
     relay_url: Option<RelayUrl>,
@@ -112,6 +117,41 @@ struct PairingUiState {
 }
 
 impl PairingUiState {
+    fn manage_deployment(&mut self, action: &'static str, cx: &mut Context<Self>) {
+        if self.deployment_busy {
+            return;
+        }
+        let (Some(alias), Some(url)) = (relay_management::saved_alias(), self.relay_url.clone())
+        else {
+            return;
+        };
+        self.deployment_busy = true;
+        self.forget_error = None;
+        cx.spawn(async move |entity, cx| {
+            let result = farcaster_pairing::run(relay_management::deployment(
+                alias.clone(),
+                url.clone(),
+                action,
+            ))
+            .await;
+            let _ = entity.update(cx, |state, cx| {
+                state.deployment_busy = false;
+                if state.relay_url.as_ref() == Some(&url)
+                    && relay_management::saved_alias().as_ref() == Some(&alias)
+                {
+                    match result {
+                        Ok(data) => state.deployment = Some((url.to_string(), alias, data)),
+                        Err(_) if action == "status" => {}
+                        Err(error) => state.forget_error = Some(error.to_string()),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn retry_relay_revocations(&mut self, cx: &mut Context<Self>) {
         if self.relay_revocation || !self.can_retry_revocations {
             return;
@@ -434,7 +474,7 @@ struct MobilePairingSection {
 impl RenderOnce for MobilePairingSection {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let revision = machines_revision();
-        let state = window.use_keyed_state("settings-mobile-pairing", cx, |_, _| {
+        let state = window.use_keyed_state("settings-mobile-pairing", cx, |_, cx| {
             let mut state = PairingUiState {
                 peers: saved_peers(),
                 machines: saved_machines(),
@@ -443,6 +483,7 @@ impl RenderOnce for MobilePairingSection {
             };
             state.reload_relay_shares();
             state.reload_revocations();
+            state.manage_deployment("status", cx);
             state
         });
         if state.read(cx).machines_revision != revision {
@@ -573,7 +614,7 @@ impl RenderOnce for MobilePairingSection {
                 )
             })
             .when(model.relay_url.is_some(), |section| {
-                section.child(setting_row("Relay management", "OpenSSH host for a restricted relay revocation key")
+                section.child(setting_row("Relay management", "OpenSSH host alias for the relay operator or revocation key")
                     .child(field_controls()
                         .child(pairing_field("relay-ssh-alias", "SSH host alias", &manager_input))
                         .child(pairing_button("save-relay-manager", "Save SSH host").disabled(model.relay_revocation).on_press(!model.relay_revocation, move |_, cx| {
@@ -584,6 +625,27 @@ impl RenderOnce for MobilePairingSection {
                                 cx.notify();
                             });
                         }))))
+            })
+            .when_some(relay_management::saved_alias(), |section, alias| {
+                let info = model.deployment.as_ref().filter(|(url, name, _)| {
+                    name == &alias && model.relay_url.as_ref().is_some_and(|relay| relay.as_str() == url)
+                }).map(|(_, _, data)| data);
+                let action = |id, label, verb| {
+                    let state = state.clone();
+                    pairing_button(id, label).disabled(model.deployment_busy).on_press(!model.deployment_busy, move |_, cx| {
+                        state.update(cx, |state, cx| state.manage_deployment(verb, cx));
+                    })
+                };
+                section.child(setting_row("Relay updates", "Check the version installed on the server")
+                    .child(field_controls()
+                        .when_some(info, |row, data| {
+                            let available = data.available.as_deref().unwrap_or("unknown");
+                            row.child(format!("Installed {} · Available {available}", data.installed))
+                                .when(data.upgrade, |row| row.child(action("upgrade-relay", "Upgrade", "upgrade")))
+                                .child(if data.automatic { action("relay-auto-off", "Turn off automatic updates", "auto-off") }
+                                    else { action("relay-auto-on", "Apply automatically", "auto-on") })
+                        })
+                        .child(action("check-relay", if model.deployment_busy { "Working…" } else { "Check for updates" }, "check"))))
             })
             .when(!model.pending_revocations.is_empty(), |section| {
                 section.child(relay_removal_settings(model, &state))

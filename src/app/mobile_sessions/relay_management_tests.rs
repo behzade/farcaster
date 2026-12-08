@@ -1,5 +1,6 @@
 use super::{
-    super::*, can_retry_revocations, capture_stderr, pending_revocations, save_alias, saved_alias,
+    super::*, can_retry_revocations, capture_stderr, new_update_notice, parse_relay_url,
+    pending_revocations, save_alias, saved_alias,
 };
 
 pub(in crate::app) fn seed_legacy_removal(base: &Path, device: DeviceId, url: &str) -> PathBuf {
@@ -217,4 +218,15 @@ fn removes_delivered_and_expired_voice_parts_but_keeps_retryable_parts(
             assert!(unsent.is_dir());
         },
     );
+}
+
+#[test]
+fn upgrade_notice_is_shown_once_for_each_relay_and_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = parse_relay_url("https://relay.example.com/")
+        .unwrap()
+        .unwrap();
+    assert!(new_update_notice(dir.path(), &relay, "v1.0.1"));
+    assert!(!new_update_notice(dir.path(), &relay, "v1.0.1"));
+    assert!(new_update_notice(dir.path(), &relay, "v1.0.2"));
 }

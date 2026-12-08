@@ -1,0 +1,14 @@
+[package]
+name = "farcaster-relay-probe"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+iroh-relay = { version = "=1.5.0", default-features = false, features = ["tls-ring"] }
+iroh-base = { version = "=1.5.0", features = ["key"] }
+iroh-dns = "=1.5.0"
+futures-util = { version = "0.3", features = ["sink"] }
+tokio = { version = "1", features = ["rt", "macros", "time"] }

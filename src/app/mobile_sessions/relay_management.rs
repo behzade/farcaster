@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use farcaster_pairing::{DeviceId, Error, sessions::parse_relay_url};
+use farcaster_pairing::{DeviceId, Error, RelayUrl, sessions::parse_relay_url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt as _;
@@ -187,39 +187,127 @@ pub(in crate::app) async fn retry_revocations() -> Result<(), Error> {
     Ok(())
 }
 
+fn start_ssh(alias: &str, words: &[&str]) -> io::Result<tokio::process::Child> {
+    let spawn = |executable| {
+        tokio::process::Command::new(executable)
+            .args([
+                "-T",
+                "-oBatchMode=yes",
+                "-oStrictHostKeyChecking=yes",
+                "-oClearAllForwardings=yes",
+                "-oForwardAgent=no",
+                "-oForwardX11=no",
+                "-oControlPath=none",
+                "-oPermitLocalCommand=no",
+                "-oConnectTimeout=8",
+                "-oServerAliveInterval=5",
+                "-oServerAliveCountMax=2",
+                "--",
+                alias,
+            ])
+            .args(words)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+    };
+    match spawn("ssh") {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => spawn("/usr/bin/ssh"),
+        result => result,
+    }
+}
+
+#[derive(Deserialize)]
+pub(in crate::app) struct Deployment {
+    pub installed: String,
+    pub available: Option<String>,
+    pub upgrade: bool,
+    pub automatic: bool,
+    hostname: String,
+}
+
+pub(super) async fn pending_update_notice() -> Option<String> {
+    let alias = saved_alias()?;
+    let url = saved_relay_url().ok()??;
+    let status = farcaster_pairing::run(deployment(alias.clone(), url.clone(), "status"))
+        .await
+        .ok()?;
+    let tag = status.available?;
+    if status.automatic
+        || !status.upgrade
+        || saved_alias()? != alias
+        || saved_relay_url().ok()?? != url
+    {
+        return None;
+    }
+    new_update_notice(&directory().ok()?, &url, &tag).then_some(tag)
+}
+
+fn new_update_notice(base: &Path, url: &RelayUrl, tag: &str) -> bool {
+    let path = base.join("relay-update-notice");
+    let notice = (url.as_str(), tag);
+    if fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<(String, String)>(&bytes).ok())
+        .is_some_and(|(url, tag)| (url.as_str(), tag.as_str()) == notice)
+    {
+        return false;
+    }
+    write_json(base, &path, &notice).is_ok()
+}
+
+pub(in crate::app) async fn deployment(
+    alias: String,
+    url: RelayUrl,
+    action: &'static str,
+) -> Result<Deployment, Error> {
+    let host = url.host_str().ok_or(Error::InvalidRelayUrl)?;
+    if !valid_alias(&alias)
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+        || !matches!(
+            action,
+            "check" | "upgrade" | "auto-on" | "auto-off" | "status"
+        )
+    {
+        return Err(Error::Protocol);
+    }
+    let mut child = start_ssh(&alias, &["FARCASTER-RELAY-v1", action, host])?;
+    let mut stdout = child.stdout.take().expect("piped stdout").take(4097);
+    let mut bytes = Vec::new();
+    let mut errors = Vec::new();
+    let stderr = child.stderr.take().expect("piped stderr");
+    let operation = async {
+        let (n, (), status) = tokio::try_join!(
+            stdout.read_to_end(&mut bytes),
+            capture_stderr(stderr, &mut errors),
+            child.wait()
+        )?;
+        if !status.success() || n > 4096 {
+            return Err(io::Error::other(
+                "Relay management failed. Check the operator SSH alias and the server update log.",
+            ));
+        }
+        let state: Deployment = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        if state.hostname != host {
+            return Err(io::Error::other("The SSH host manages a different relay."));
+        }
+        Ok(state)
+    };
+    Ok(tokio::time::timeout(Duration::from_secs(900), operation)
+        .await
+        .map_err(|_| {
+            io::Error::other("Relay management timed out. Check the installed version.")
+        })??)
+}
+
 async fn revoke(alias: &str, pending: &PendingRevocation) -> Result<(), Error> {
     let expected = format!("FARCASTER-REVOKED-v1 {} {}\n", pending.url, pending.device);
     let mut stderr = Vec::new();
     let attempt = async {
-        let spawn = |executable| {
-            tokio::process::Command::new(executable)
-                .args([
-                    "-T",
-                    "-oBatchMode=yes",
-                    "-oStrictHostKeyChecking=yes",
-                    "-oClearAllForwardings=yes",
-                    "-oForwardAgent=no",
-                    "-oForwardX11=no",
-                    "-oControlPath=none",
-                    "-oPermitLocalCommand=no",
-                    "-oConnectTimeout=8",
-                    "-oServerAliveInterval=5",
-                    "-oServerAliveCountMax=2",
-                    "--",
-                    alias,
-                    "FARCASTER-REVOKE-v1",
-                ])
-                .arg(pending.device.to_string())
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-        };
-        let mut ssh = match spawn("ssh") {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => spawn("/usr/bin/ssh")?,
-            result => result?,
-        };
+        let mut ssh = start_ssh(alias, &["FARCASTER-REVOKE-v1", &pending.device.to_string()])?;
         let mut response = Vec::new();
         let mut stdout = ssh
             .stdout

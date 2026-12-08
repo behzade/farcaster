@@ -72,6 +72,7 @@ pub(super) struct MobileSessions {
     relay_popover_open: bool,
     relay_devices: Vec<RelayDevice>,
     relay_status_task: Option<Task<()>>,
+    relay_update_task: Option<Task<()>>,
     voice_cleanup_task: Option<Task<()>>,
 }
 
@@ -88,6 +89,22 @@ impl FarcasterApp {
     pub(super) fn restore_mobile_sessions(&mut self, cx: &mut Context<Self>) {
         self.refresh_device_listener(cx);
         self.watch_relay_status(cx);
+        self.mobile_sessions.relay_update_task = Some(cx.spawn(async move |entity, cx| {
+            loop {
+                if let Some(tag) = relay_management::pending_update_notice().await {
+                    if entity.update(cx, |app, cx| {
+                        app.extensions.active.push_notification(
+                            "relay-update".into(), format!("Relay {tag} is available. Open Settings → Connections to upgrade."),
+                            crate::protocol::NotifyTone::Info,
+                        );
+                        app.sync_notification_expiries(cx);
+                        cx.notify();
+                    }).is_err() { break; }
+                }
+                cx.background_executor().timer(Duration::from_secs(24 * 3600)).await;
+            }
+        }));
+
         let executor = cx.background_executor().clone();
         self.mobile_sessions.voice_cleanup_task = Some(executor.clone().spawn(async move {
             loop {

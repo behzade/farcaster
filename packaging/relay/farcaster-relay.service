@@ -1,0 +1,33 @@
+[Unit]
+Description=Farcaster relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/nix/var/nix/profiles/farcaster-relay/bin/farcaster-relay serve
+LoadCredential=relay.toml:/etc/farcaster-relay/relay.toml
+LoadCredential=probe-ids:/var/lib/farcaster-relay-management/probe-ids
+DynamicUser=yes
+StateDirectory=farcaster-relay
+StateDirectoryMode=0700
+RuntimeDirectory=farcaster-relay
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+Environment=TOKIO_WORKER_THREADS=2
+MemoryMax=256M
+TasksMax=256
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

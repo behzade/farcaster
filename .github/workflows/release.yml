@@ -152,12 +152,60 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
+  relay-package:
+    name: Verify relay deployment (${{ matrix.system }})
+    strategy:
+      matrix:
+        include:
+          - { system: x86_64-linux, os: ubuntu-24.04 }
+          - { system: aarch64-linux, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: |
+          python3 packaging/relay/manage_tests.py
+          nix build --no-update-lock-file --no-write-lock-file --no-link .#checks.${{ matrix.system }}.relay-module
+          nix build --no-update-lock-file --no-write-lock-file .#farcaster-relay
+          bash packaging/relay/probe_test.sh ./result/bin/probe ./result/bin/iroh-relay --test-systemd
+          realpath result > "${{ matrix.system }}.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relay-store-${{ matrix.system }}
+          path: ${{ matrix.system }}.txt
+
+  relay-manifest:
+    name: Sign relay update manifest
+    needs: relay-package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: relay-store-*
+          merge-multiple: true
+      - uses: cachix/install-nix-action@v31
+      - run: nix build --no-update-lock-file --out-link "$RUNNER_TEMP/cosign" .#relay-signing-tool
+      - run: |
+          mkdir dist
+          jq -n --arg tag "$GITHUB_REF_NAME" --arg revision "$GITHUB_SHA" \
+            --arg x86 "$(cat x86_64-linux.txt)" --arg arm "$(cat aarch64-linux.txt)" \
+            '{tag:$tag,revision:$revision,packages:{"x86_64-linux":$x86,"aarch64-linux":$arm}}' > dist/relay.json
+          "$RUNNER_TEMP/cosign/bin/cosign" sign-blob --yes --bundle dist/relay.sigstore.json dist/relay.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-relay-manifest
+          path: dist/*
+
   draft:
     name: Prepare draft release
     if: >-
       ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
       && needs.linux.result == 'success' && needs.macos.result == 'success' }}
-    needs: [linux, macos, android]
+    needs: [linux, macos, android, relay-manifest]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -171,6 +219,10 @@ jobs:
       - name: Report missing Android asset
         if: needs.android.result != 'success'
         run: echo "::warning::The Android job did not produce a signed APK. Drafting the desktop release with the available assets."
+
+      - name: Report missing relay update
+        if: needs.relay-manifest.result != 'success'
+        run: echo "::warning::The relay build or verification failed. This release offers no relay upgrade."
 
       - name: Create draft release and upload assets
         env:

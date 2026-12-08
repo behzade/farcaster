@@ -49,6 +49,8 @@
         );
     in
     {
+      nixosModules.relay = import ./packaging/relay/module.nix self;
+
       packages = forLinuxSystems (
         system:
         let
@@ -64,6 +66,14 @@
         in
         {
           inherit farcaster;
+          relay-signing-tool = pkgs.cosign;
+          farcaster-relay = import ./packaging/relay {
+            inherit pkgs;
+            rustPlatform = pkgs.makeRustPlatform {
+              cargo = rustToolchain;
+              rustc = rustToolchain;
+            };
+          };
           default = farcaster;
         }
       );
@@ -81,6 +91,25 @@
           pkgs = pkgsFor system;
         in
         {
+          relay-module =
+            let
+              host = nixpkgs.lib.nixosSystem {
+                inherit system;
+                modules = [
+                  self.nixosModules.relay
+                  { services.farcaster-relay.enable = true; }
+                ];
+              };
+              generator = host.config.systemd.generators.farcaster-relay;
+            in
+            pkgs.runCommand "check-relay-module" { } ''
+              mkdir units
+              ${generator} "$PWD/units"
+              test -f units/farcaster-relay.service
+              test -f units/farcaster-relay-update.timer
+              grep -q '^Requires=farcaster-relay-prepare.service$' units/farcaster-relay.service.d/prepare.conf
+              touch "$out"
+            '';
           startup = pkgs.callPackage ./packaging/native-startup-test.nix {
             farcaster = self.packages.${system}.farcaster;
           };
