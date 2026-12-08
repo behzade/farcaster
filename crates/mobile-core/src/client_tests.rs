@@ -28,7 +28,7 @@ fn activity_tool_projects_review_state_and_the_presented_path() {
     let mut conversation = farcaster_conversation::ConversationState::default();
     conversation.reduce(&serde_json::json!({
         "type": "tool_execution_start", "toolCallId": "edit", "toolName": "edit",
-        "args": {"file_path": "src/main.rs"},
+        "args": {"file_path": "src/main.rs", "diff": "-old\n+one\n+two"},
     }));
     conversation.reduce(&serde_json::json!({
         "type": "tool_review_changed", "toolCallId": "edit", "state": "reviewing",
@@ -37,7 +37,8 @@ fn activity_tool_projects_review_state_and_the_presented_path() {
     let tool = ActivityTool::from_item(&conversation.items[0], &mut body).unwrap();
     assert_eq!(tool.status, Some(ActivityToolStatus::AwaitingApproval));
     assert_eq!(tool.targets, ["src/main.rs"]);
-    assert!(body.is_empty());
+    assert!(!body.contains("src/main.rs"));
+    assert_eq!((tool.additions, tool.deletions), (Some(2), Some(1)));
     conversation.reduce(&serde_json::json!({
         "type": "tool_review_changed", "toolCallId": "edit", "state": "blocked",
         "detail": "Approval declined.",
@@ -575,6 +576,14 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
                                 "type": "tool_execution_update", "toolCallId": "read",
                                 "partialResult": {"content": [{"type": "text", "text": "Path: main.rs"}]},
                             }));
+                            conversation.reduce(&serde_json::json!({
+                                "type": "message_end", "message": {
+                                    "role": "custom", "customType": "subagent-result", "content": "**Subagent findings**",
+                                },
+                            }));
+                            conversation.reduce(&serde_json::json!({
+                                "type": "peer_message", "from": "worker-1", "message": "**Peer report**",
+                            }));
                             sessions::Response::Transcript {
                                 revision: 31,
                                 page: sessions::Transcript {
@@ -688,12 +697,20 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
         assert_eq!(command.status, Some(ActivityToolStatus::Failed));
         assert_eq!(command.command.as_deref(), Some("echo hello"));
         assert_eq!(page.rows[1].text, "Timeout: 30");
-        assert_eq!(page.rows[1].output, "Timeout: 30");
+        assert!(page.rows[1].output.is_empty());
         let read = page.rows[2].tool.as_ref().unwrap();
         assert_eq!(read.status, Some(ActivityToolStatus::Running));
         assert_eq!(read.targets, ["main.rs"]);
         assert!(page.rows[2].text.is_empty());
         assert_eq!(page.rows[2].output, "Path: main.rs");
+        for (row, label, content) in [
+            (&page.rows[3], "Subagent result", "<strong>Subagent findings</strong>"),
+            (&page.rows[4], "Worker · worker-1", "<strong>Peer report</strong>"),
+        ] {
+            assert!(matches!(row.kind, RowKind::Assistant));
+            assert_eq!(row.label, label);
+            assert!(row.html.as_ref().is_some_and(|html| html.contains(content)));
+        }
         assert_eq!(
             activity_heading(
                 page.rows

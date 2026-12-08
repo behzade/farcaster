@@ -184,15 +184,15 @@ impl From<TranscriptKind> for RowKind {
     fn from(kind: TranscriptKind) -> Self {
         match kind {
             TranscriptKind::User => Self::User,
-            TranscriptKind::Assistant => Self::Assistant,
+            TranscriptKind::Assistant
+            | TranscriptKind::AgentResult
+            | TranscriptKind::PeerMessage => Self::Assistant,
             TranscriptKind::Thinking => Self::Thinking,
             TranscriptKind::Tool => Self::Tool,
             TranscriptKind::Error => Self::Error,
-            TranscriptKind::Notice
-            | TranscriptKind::Compaction(_)
-            | TranscriptKind::Custom
-            | TranscriptKind::AgentResult
-            | TranscriptKind::PeerMessage => Self::Notice,
+            TranscriptKind::Notice | TranscriptKind::Compaction(_) | TranscriptKind::Custom => {
+                Self::Notice
+            }
         }
     }
 }
@@ -228,6 +228,8 @@ pub struct ActivityTool {
     pub command: Option<String>,
     pub targets: Vec<String>,
     pub review_detail: Option<String>,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
 }
 
 impl ActivityTool {
@@ -250,7 +252,8 @@ impl ActivityTool {
         let command = details
             .and_then(|details| details.display_command())
             .map(|command| command.into_owned());
-        let path = item.tool_presentation.as_ref().map(|tool| tool.path());
+        let presentation = item.tool_presentation.as_ref();
+        let path = presentation.map(|tool| tool.path());
         let mut targets = Vec::new();
         for target in details
             .into_iter()
@@ -278,6 +281,8 @@ impl ActivityTool {
             command,
             targets,
             review_detail: review.and_then(|review| review.detail.clone()),
+            additions: presentation.map(|tool| tool.counts().0 as u64),
+            deletions: presentation.map(|tool| tool.counts().1 as u64),
         })
     }
 }
@@ -975,25 +980,24 @@ impl MobileClient {
                         .enumerate()
                         .map(|(index, row)| {
                             let mut text = row.complete_text();
-                            let output_in_original_body = row.tool_output == text;
                             let tool = ActivityTool::from_item(row, &mut text);
-                            let output = if output_in_original_body && row.tool_output == text {
+                            let output = if row.tool_output == text {
                                 String::new()
                             } else {
                                 row.tool_output.clone()
                             };
-                            let html = matches!(
-                                row.kind,
-                                TranscriptKind::Assistant | TranscriptKind::User
-                            )
-                            .then(|| self.history_markdown(&text))
-                            .flatten();
+                            let kind = RowKind::from(row.kind);
+                            let html = if matches!(kind, RowKind::Assistant | RowKind::User) {
+                                self.history_markdown(&text)
+                            } else {
+                                None
+                            };
                             let image = row.kind == TranscriptKind::User
                                 && (!row.images.is_empty()
                                     || row.label == sessions::ATTACHED_IMAGE_LABEL);
                             Row {
                                 index: (page.first + index) as u64,
-                                kind: row.kind.into(),
+                                kind,
                                 label: if image && row.label == sessions::ATTACHED_IMAGE_LABEL {
                                     String::new()
                                 } else {

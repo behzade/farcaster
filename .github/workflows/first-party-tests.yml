@@ -54,3 +54,6 @@ jobs:
 
       - name: Test every first-party package
         run: sh scripts/test.sh
+
+      - name: Test mobile Rust core with UniFFI bindings
+        run: cargo test --locked -p farcaster-mobile-core --features bindings
