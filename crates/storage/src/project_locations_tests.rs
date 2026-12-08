@@ -257,7 +257,14 @@ fn learns_git_identity_after_init_and_adding_origin() {
     fs::create_dir(&path).unwrap();
     let mut store = StateStore::open_at(&root.join("state.sqlite")).unwrap();
     let provisional = store.project_location(&path).unwrap();
+    assert!(!provisional.supports_worktrees);
     store.set_project_mode(provisional.uid, true, 123).unwrap();
+    let plain = store.project_location(&path).unwrap();
+    assert_eq!(plain.default_path, path);
+    assert_eq!(plain.mode_revision, 123);
+    assert!(plain.is_default);
+    assert!(!plain.supports_worktrees);
+    assert!(!plain.new_directory);
     repository(&path);
     let linked = root.join("linked");
     git(
@@ -284,6 +291,7 @@ fn learns_git_identity_after_init_and_adding_origin() {
             .contains(&provisional.uid)
     );
     assert_eq!(promoted.mode_revision, 123);
+    assert!(promoted.supports_worktrees);
     assert!(promoted.new_directory);
     assert_eq!(
         store.known_project_location(&linked).unwrap().unwrap().uid,
@@ -307,7 +315,10 @@ fn nested_default_worktree_keeps_its_directory_across_retry_and_archive() {
     projects::apply(&trust, &project, projects::TrustChoice::TrustProject).unwrap();
     let db = root.join("state.sqlite");
     let mut store = StateStore::open_at(&db).unwrap();
-    let uid = store.project_location(&project).unwrap().uid;
+    let registered = store.project_location(&project).unwrap();
+    assert_eq!(registered.default_path, source);
+    assert!(!registered.is_default && registered.supports_worktrees);
+    let uid = registered.uid;
     store.set_default_directory(uid, &project).unwrap();
     store.set_project_mode(uid, true, 1).unwrap();
     let launch = store.project_location(&project).unwrap();
@@ -436,6 +447,7 @@ fn linked_checkout_list_deduplicates_a_symlinked_path() {
     let mut store = StateStore::open_at(&root.join("state.sqlite")).unwrap();
     let checkout = store.project_location(&through_alias).unwrap();
     assert_eq!(checkout.default_path, source);
+    assert!(checkout.supports_worktrees);
     assert_eq!(
         store.available_project_directories(&checkout).unwrap(),
         [linked.clone(), source],

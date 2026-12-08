@@ -9,6 +9,7 @@ pub struct ProjectLocation {
     pub default_path: PathBuf,
     pub is_default: bool,
     pub remote: bool,
+    pub supports_worktrees: bool,
     pub new_directory: bool,
     pub mode_revision: i64,
 }
@@ -104,14 +105,21 @@ fn remote_identity(dir: &Path) -> Option<([u8; 16], String)> {
     Some((hash[..16].try_into().ok()?, dir_remote_name(&key)?))
 }
 
-fn location(row: &rusqlite::Row<'_>, path: &Path) -> rusqlite::Result<ProjectLocation> {
+fn location(
+    row: &rusqlite::Row<'_>,
+    path: &Path,
+    supports_worktrees: bool,
+) -> rusqlite::Result<ProjectLocation> {
     let default_path = sessions::normalize_session_path(Path::new(&row.get::<_, String>(2)?));
+    let new_directory: bool = row.get(3)?;
     Ok(ProjectLocation {
         is_default: path == default_path,
         uid: row.get(0)?,
         name: row.get(1)?,
         default_path,
-        new_directory: row.get(3)?,
+        supports_worktrees,
+        // Keep the stored preference so it can apply if this folder becomes a Git checkout.
+        new_directory: supports_worktrees && new_directory,
         mode_revision: row.get(4)?,
         remote: row.get(5)?,
     })
@@ -221,10 +229,10 @@ fn reconcile_project_identity(
 impl StateStore {
     pub fn known_project_location(&self, path: &Path) -> Result<Option<ProjectLocation>, String> {
         self.connection.query_row(
-            "SELECT i.uid,i.name,i.default_path,i.new_directory,i.mode_revision, NOT EXISTS(SELECT 1 FROM project_identity_aliases a WHERE a.previous_uid=i.uid AND a.project_uid=i.uid)
+            "SELECT i.uid,i.name,i.default_path,i.new_directory,i.mode_revision, NOT EXISTS(SELECT 1 FROM project_identity_aliases a WHERE a.previous_uid=i.uid AND a.project_uid=i.uid), l.root_path!=p.path
              FROM projects p JOIN project_locations l ON l.location_id=p.id
              JOIN project_roots r ON r.path=l.root_path JOIN project_identities i ON i.uid=r.project_uid
-             WHERE p.path=?1", [path.to_string_lossy().as_ref()], |row|location(row,path)
+             WHERE p.path=?1", [path.to_string_lossy().as_ref()], |row|location(row,path,row.get(6)?)
         ).optional().map_err(|e| e.to_string())
     }
 
@@ -241,7 +249,7 @@ impl StateStore {
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| e.to_string())?;
-            let current=tx.query_row("SELECT uid,name,default_path,new_directory,mode_revision,NOT EXISTS(SELECT 1 FROM project_identity_aliases WHERE previous_uid=?1 AND project_uid=?1) FROM project_identities WHERE uid=?1",[known.uid],|row|location(row,&path)).map_err(|e|e.to_string())?;
+            let current=tx.query_row("SELECT uid,name,default_path,new_directory,mode_revision,NOT EXISTS(SELECT 1 FROM project_identity_aliases WHERE previous_uid=?1 AND project_uid=?1) FROM project_identities WHERE uid=?1",[known.uid],|row|location(row,&path,known.supports_worktrees)).map_err(|e|e.to_string())?;
             let record = repair_missing_default(&tx, &path, current)?;
             tx.commit().map_err(|e| e.to_string())?;
             return Ok(record);
@@ -256,13 +264,21 @@ impl StateStore {
             .then(|| {
                 git(
                     &path,
-                    &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                    &[
+                        "rev-parse",
+                        "--path-format=absolute",
+                        "--git-common-dir",
+                        "--is-inside-work-tree",
+                    ],
                 )
                 .ok()
             })
             .flatten()
-            .map(PathBuf::from)
-            .and_then(|p| p.canonicalize().ok());
+            .and_then(|output| {
+                Path::new(output.strip_suffix("\ntrue")?)
+                    .canonicalize()
+                    .ok()
+            });
         let root = common.as_deref().unwrap_or(&path);
         let default_path = common
             .as_ref()
@@ -378,7 +394,7 @@ impl StateStore {
                     }),
             )?;
         }
-        let record = tx.query_row("SELECT uid,name,default_path,new_directory,mode_revision,NOT EXISTS(SELECT 1 FROM project_identity_aliases WHERE previous_uid=?1 AND project_uid=?1) FROM project_identities WHERE uid=?1",[uid],|row|location(row,&path)).map_err(|e|e.to_string())?;
+        let record = tx.query_row("SELECT uid,name,default_path,new_directory,mode_revision,NOT EXISTS(SELECT 1 FROM project_identity_aliases WHERE previous_uid=?1 AND project_uid=?1) FROM project_identities WHERE uid=?1",[uid],|row|location(row,&path,common.is_some())).map_err(|e|e.to_string())?;
         let record = repair_missing_default(&tx, &path, record)?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(record)

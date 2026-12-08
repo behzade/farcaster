@@ -1,5 +1,5 @@
 use crate::agents::{Backend, HarnessProfile};
-use gpui::{IntoElement, Styled as _, WeakEntity};
+use gpui::{InteractiveElement as _, IntoElement, Styled as _, WeakEntity};
 
 use crate::app::{
     FarcasterApp,
@@ -110,7 +110,10 @@ pub(super) fn directory_selector(
 ) -> impl IntoElement {
     let manual = !location.is_default;
     let mut items = Vec::new();
-    for (enabled, label) in [(false, "Open in default"), (true, "Open in new directory")] {
+    for (enabled, label) in [(false, "Open in default"), (true, "Open in new directory")]
+        .into_iter()
+        .filter(|(enabled, _)| !enabled || location.supports_worktrees)
+    {
         let entity = entity.clone();
         let default_path = location.default_path.clone();
         let uid = location.uid;
@@ -148,6 +151,7 @@ pub(super) fn directory_selector(
         "Default directory".into()
     };
     Dropdown::new("draft-directory", label, items)
+        .debug_selector(|| "draft-directory".into())
         .tone(ButtonTone::Quiet)
         .anchor(gpui::Anchor::BottomLeft)
         .auto_menu_width()

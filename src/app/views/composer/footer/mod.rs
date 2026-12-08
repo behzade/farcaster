@@ -37,7 +37,12 @@ impl FarcasterApp {
             .child(div().min_w_0().flex_1())
             .when_some(
                 self.editable_draft_project()
-                    .zip(self.project.launch.as_ref()),
+                    .zip(self.project.launch.as_ref())
+                    .filter(|(_, (location, dirs))| {
+                        location.supports_worktrees
+                            || !location.is_default
+                            || dirs.iter().any(|dir| *dir != location.default_path)
+                    }),
                 |footer, (path, (location, dirs))| {
                     footer.child(super::start::directory_selector(
                         &path,
