@@ -106,10 +106,10 @@ enum PickerCommand {
         project: ProjectId,
         folder: Option<u64>,
     },
-    ChangeDraftProject(PathBuf),
+    ChangeDraftProject(ProjectId),
     MoveSession {
         path: PathBuf,
-        project: PathBuf,
+        project: ProjectId,
     },
     SelectSession(SessionKey),
     ResumeDraft {
@@ -168,7 +168,7 @@ impl FarcasterApp {
         self.choose_project_folder(intent, window, cx);
     }
 
-    pub(in crate::app) fn refresh_new_session_picker(
+    pub(in crate::app) fn refresh_project_picker(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -176,10 +176,7 @@ impl FarcasterApp {
         let Some(picker) = self.navigation.picker.as_ref() else {
             return;
         };
-        let PickerScope::Projects(
-            ProjectPickerIntent::NewSession | ProjectPickerIntent::NewSessionInFolder(_),
-        ) = &picker.scope
-        else {
+        let PickerScope::Projects(_) = &picker.scope else {
             return;
         };
         let (rows, commands) = self.picker_rows(picker.scope.clone());
@@ -299,12 +296,7 @@ impl FarcasterApp {
                 self.overlays.sheet_return_focus = None;
             }
         }
-        if matches!(
-            scope,
-            PickerScope::Projects(
-                ProjectPickerIntent::NewSession | ProjectPickerIntent::NewSessionInFolder(_)
-            )
-        ) {
+        if matches!(scope, PickerScope::Projects(_)) {
             self.refresh_project_catalog(window, cx);
         }
         let (rows, commands) = self.picker_rows(scope.clone());
@@ -650,24 +642,23 @@ impl FarcasterApp {
                 self.open_session_import(window, cx);
             }
             PickerCommand::NewSession { project, folder } => {
-                if let Some(checkout) = self.project.catalog.local_checkout(project) {
-                    let path = std::iter::once(&checkout.default_path)
-                        .chain(&checkout.paths)
-                        .map(PathBuf::from)
-                        .find(|path| path.is_dir())
-                        .unwrap_or_else(|| PathBuf::from(&checkout.default_path));
+                if let Some(path) = self.local_checkout_path(project) {
                     self.close_picker(window, cx);
                     self.new_session_at_project(path, Some(project.0), folder, window, cx);
                 }
             }
             PickerCommand::ChangeDraftProject(project) => {
-                self.close_picker(window, cx);
-                self.change_draft_project(project, window, cx);
-                self.composer.focus.focus(window, cx);
+                if let Some(path) = self.local_checkout_path(project) {
+                    self.close_picker(window, cx);
+                    self.change_draft_project(path, window, cx);
+                    self.composer.focus.focus(window, cx);
+                }
             }
             PickerCommand::MoveSession { path, project } => {
-                self.close_picker(window, cx);
-                self.move_session(path, project, window, cx);
+                if let Some(target) = self.local_checkout_path(project) {
+                    self.close_picker(window, cx);
+                    self.move_session(path, target, window, cx);
+                }
             }
             PickerCommand::SelectSession(key) => {
                 self.close_picker(window, cx);
@@ -680,21 +671,20 @@ impl FarcasterApp {
         }
     }
 
-    fn new_session_project_rows(
+    fn local_checkout_path(&self, project: ProjectId) -> Option<PathBuf> {
+        let checkout = self.project.catalog.local_checkout(project)?;
+        Some(local_checkout_target_path(checkout))
+    }
+
+    fn project_picker_rows(
         &self,
         intent: ProjectPickerIntent,
         commands: &mut HashMap<String, PickerCommand>,
     ) -> Vec<PickerRow> {
-        let folder = match intent {
-            ProjectPickerIntent::NewSessionInFolder(folder) => Some(folder),
-            _ => None,
-        };
         let catalog = &self.project.catalog;
-        let active = self
-            .snapshot
-            .selected_session
-            .is_some()
-            .then_some(self.project.path.as_path());
+        let active = (!matches!(intent, ProjectPickerIntent::MoveSession { .. })
+            && self.snapshot.selected_session.is_some())
+        .then_some(self.project.path.as_path());
         let order: HashMap<_, _> =
             ordered_projects(&self.project_catalog_paths(), &self.sessions.all, active)
                 .into_iter()
@@ -734,13 +724,29 @@ impl FarcasterApp {
             let uid = project.uid;
             let id = format!("project:{:032x}", u128::from_be_bytes(uid.0));
             let row = if let Some(checkout) = project.local_checkout() {
+                let target = local_checkout_target_path(checkout);
+                if !project_is_available_for_intent(&intent, &target) {
+                    continue;
+                }
+                let command = match &intent {
+                    ProjectPickerIntent::NewSession => PickerCommand::NewSession {
+                        project: uid,
+                        folder: None,
+                    },
+                    ProjectPickerIntent::NewSessionInFolder(folder) => PickerCommand::NewSession {
+                        project: uid,
+                        folder: Some(*folder),
+                    },
+                    ProjectPickerIntent::ChangeDraft => PickerCommand::ChangeDraftProject(uid),
+                    ProjectPickerIntent::MoveSession { path, .. } => PickerCommand::MoveSession {
+                        path: path.clone(),
+                        project: uid,
+                    },
+                };
                 picker_row(
                     commands,
                     &id,
-                    PickerCommand::NewSession {
-                        project: uid,
-                        folder,
-                    },
+                    command,
                     AppIcon::Folder,
                     &project.name,
                     None,
@@ -780,58 +786,7 @@ impl FarcasterApp {
             | PickerScope::Models(_)
             | PickerScope::Efforts(_)
             | PickerScope::ArchivedSessions => self.configuration_picker_rows(scope, &mut commands),
-            PickerScope::Projects(
-                intent @ (ProjectPickerIntent::NewSession
-                | ProjectPickerIntent::NewSessionInFolder(_)),
-            ) => self.new_session_project_rows(intent, &mut commands),
-            PickerScope::Projects(intent) => {
-                let mut seen = std::collections::HashSet::new();
-                let moving = matches!(intent, ProjectPickerIntent::MoveSession { .. });
-                let mut paths =
-                    ordered_projects(&self.project.registered, &self.sessions.all, None);
-                if moving && let Some((_, dirs)) = &self.project.launch {
-                    paths.extend(dirs.iter().filter(|p| p.is_dir()).cloned());
-                }
-                paths
-                    .into_iter()
-                    .map(|path| {
-                        if moving {
-                            path
-                        } else {
-                            self.project.default_for(&path).to_owned()
-                        }
-                    })
-                    .filter(|path| seen.insert(path.clone()))
-                    .filter(|project| project_is_available_for_intent(&intent, project))
-                    .enumerate()
-                    .map(|(index, project)| {
-                        let command = match &intent {
-                            ProjectPickerIntent::NewSession
-                            | ProjectPickerIntent::NewSessionInFolder(_) => unreachable!(),
-                            ProjectPickerIntent::ChangeDraft => {
-                                PickerCommand::ChangeDraftProject(project.clone())
-                            }
-                            ProjectPickerIntent::MoveSession { path, .. } => {
-                                PickerCommand::MoveSession {
-                                    path: path.clone(),
-                                    project: project.clone(),
-                                }
-                            }
-                        };
-                        picker_row(
-                            &mut commands,
-                            &format!("project:{index}"),
-                            command,
-                            AppIcon::Folder,
-                            &project_label(&project),
-                            Some(project.display().to_string()),
-                            None,
-                            "project folder checkout",
-                        )
-                        .removable_project(project)
-                    })
-                    .collect::<Vec<_>>()
-            }
+            PickerScope::Projects(intent) => self.project_picker_rows(intent, &mut commands),
             PickerScope::Sessions => {
                 let mut entries = self
                     .sessions
@@ -994,10 +949,26 @@ fn sort_projects_by_recency(
     ordered
 }
 
+fn local_checkout_target_path(
+    checkout: &farcaster_pairing::sessions::ProjectCheckouts,
+) -> PathBuf {
+    std::iter::once(&checkout.default_path)
+        .chain(&checkout.paths)
+        .map(PathBuf::from)
+        .find(|path| path.is_dir())
+        .unwrap_or_else(|| PathBuf::from(&checkout.default_path))
+}
+
 fn project_is_available_for_intent(intent: &ProjectPickerIntent, project: &PathBuf) -> bool {
     !matches!(
         intent,
-        ProjectPickerIntent::MoveSession { source_project, .. } if source_project == project
+        ProjectPickerIntent::MoveSession { source_project, .. }
+            if source_project == project
+                || source_project
+                    .canonicalize()
+                    .ok()
+                    .as_ref()
+                    .is_some_and(|canonical| canonical == project)
     )
 }
 

@@ -284,6 +284,112 @@ fn new_session_uses_the_shared_project_id_and_current_machine_checkout(
 }
 
 #[gpui::test]
+fn move_session_uses_the_project_catalog_and_excludes_the_source_project(
+    cx: &mut gpui::TestAppContext,
+) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::move_session_uses_the_project_catalog_and_excludes_the_source_project"
+        ),
+        cx,
+        |cx, app, runtime, workspace| {
+            let root = workspace.canonicalize().unwrap();
+            let source = root.join("source-project");
+            let target = root.join("target-project");
+            let missing = root.join("deleted-temp-project");
+            std::fs::create_dir(&source).unwrap();
+            std::fs::create_dir(&target).unwrap();
+            for path in [&source, &target] {
+                crate::app::project::trust::apply(path, crate::projects::TrustChoice::TrustProject)
+                    .unwrap();
+            }
+            let session_path = crate::sessions::normalize_session_path(&source.join("session.jsonl"));
+            let mut session = SessionSummary::from_cached(
+                "session-1".into(),
+                session_path.clone(),
+                source.clone(),
+                "Move me".into(),
+                String::new(),
+                String::new(),
+                None,
+                UNIX_EPOCH,
+                0,
+                Default::default(),
+                false,
+                false,
+                String::new(),
+            )
+            .with_app_session_id(42);
+            session.harness = Backend::Codex;
+
+            let scope = PickerScope::Projects(ProjectPickerIntent::MoveSession {
+                path: session_path.clone(),
+                source_project: source.clone(),
+            });
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.sessions.all = vec![session.clone()].into();
+                    app.sessions.visible = vec![session].into();
+                    app.add_project(source.clone(), cx).unwrap();
+                    app.add_project(target.clone(), cx).unwrap();
+                    app.project.registered.push(missing.clone());
+                    app.project.registered.push(PathBuf::from("unknown"));
+                    app.open_picker(scope.clone(), window, cx);
+                });
+            });
+            cx.run_until_parked();
+
+            let mut store = crate::app::project::locations::open_store().unwrap();
+            let target_uid = store.project_location(&target).unwrap().uid;
+            let target_id = format!("project:{:032x}", u128::from_be_bytes(target_uid));
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    let (rows, commands) = app.picker_rows(scope);
+                    assert!(rows.iter().all(|row| row.label != "source-project"));
+                    assert!(rows.iter().all(|row| row.label != "deleted-temp-project"));
+                    assert!(rows.iter().all(|row| row.label != "unknown"));
+                    let target_row = rows
+                        .iter()
+                        .find(|row| row.id == target_id)
+                        .expect("target project is listed");
+                    assert_eq!(target_row.label, "target-project");
+                    assert_eq!(target_row.detail, None);
+                    assert_eq!(
+                        commands.get(&target_id),
+                        Some(&PickerCommand::MoveSession {
+                            path: session_path.clone(),
+                            project: ProjectId(target_uid),
+                        })
+                    );
+                    assert!(
+                        app.navigation
+                            .picker
+                            .as_ref()
+                            .unwrap()
+                            .commands
+                            .contains_key(&target_id)
+                    );
+                    app.execute_picker_row(&target_id, window, cx);
+                });
+            });
+            cx.run_until_parked();
+
+            let moved = std::iter::from_fn(|| runtime.try_recv_command()).find_map(|command| {
+                match command {
+                    RuntimeCommand::MoveSession {
+                        path,
+                        target_project,
+                    } => Some((path, target_project)),
+                    _ => None,
+                }
+            });
+            assert_eq!(moved, Some((session_path, target)));
+        },
+    );
+}
+
+#[gpui::test]
 fn action_picker_routes_themes_and_models_without_losing_parent_context(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -277,7 +277,7 @@ impl FarcasterApp {
                 if std::mem::take(&mut catalog.refresh_machines_on_load) {
                     app.refresh_paired_project_catalogs(window, cx);
                 }
-                app.refresh_new_session_picker(window, cx);
+                app.refresh_project_picker(window, cx);
                 app.refresh_project_panel(window, cx);
                 cx.notify();
             });
@@ -306,7 +306,7 @@ impl FarcasterApp {
                                 app.apply_paired_project_catalog(device, address, feed, window, cx);
                             } else {
                                 catalog.rebuild_rows();
-                                app.refresh_new_session_picker(window, cx);
+                                app.refresh_project_picker(window, cx);
                                 app.refresh_project_panel(window, cx);
                             }
                         }
@@ -347,7 +347,7 @@ impl FarcasterApp {
             });
         }
         catalog.rebuild_rows();
-        self.refresh_new_session_picker(window, cx);
+        self.refresh_project_picker(window, cx);
         self.refresh_project_panel(window, cx);
     }
 
@@ -378,7 +378,7 @@ impl FarcasterApp {
             machine.online = false;
         }
         catalog.rebuild_rows();
-        self.refresh_new_session_picker(window, cx);
+        self.refresh_project_picker(window, cx);
         self.refresh_project_panel(window, cx);
         cx.notify();
     }
