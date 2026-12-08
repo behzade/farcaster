@@ -6,6 +6,7 @@ const MAX_HISTORY: usize = 100;
 pub struct ComposerRecord<A> {
     pub target: String,
     pub text: String,
+    pub text_revision: Option<String>,
     pub cursor: usize,
     pub selection_start: usize,
     pub selection_end: usize,
@@ -17,6 +18,7 @@ impl<A> Default for ComposerRecord<A> {
     fn default() -> Self {
         Self {
             target: String::new(),
+            text_revision: None,
             text: String::new(),
             cursor: 0,
             selection_start: 0,
@@ -87,6 +89,7 @@ impl ComposerSnapshot {
 }
 
 struct SessionComposer<A> {
+    text_revision: uuid::Uuid,
     composer: ComposerSnapshot,
     attachments: Vec<A>,
     history: Arc<Vec<String>>,
@@ -97,6 +100,7 @@ struct SessionComposer<A> {
 impl<A> Default for SessionComposer<A> {
     fn default() -> Self {
         Self {
+            text_revision: uuid::Uuid::nil(),
             composer: ComposerSnapshot::default(),
             attachments: Vec::new(),
             history: Arc::default(),
@@ -109,6 +113,10 @@ impl<A> Default for SessionComposer<A> {
 impl<A: Clone + Eq> SessionComposer<A> {
     fn from_record(record: ComposerRecord<A>) -> Self {
         Self {
+            text_revision: record
+                .text_revision
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_default(),
             composer: ComposerSnapshot::new(
                 record.text,
                 record.cursor,
@@ -121,10 +129,18 @@ impl<A: Clone + Eq> SessionComposer<A> {
         }
     }
 
+    fn replace_snapshot(&mut self, snapshot: ComposerSnapshot) {
+        if self.composer.text != snapshot.text {
+            self.text_revision = uuid::Uuid::new_v4();
+        }
+        self.composer = snapshot;
+    }
+
     fn record(&self, target: String) -> ComposerRecord<A> {
         ComposerRecord {
             target,
             text: self.composer.text.clone(),
+            text_revision: Some(self.text_revision.to_string()),
             cursor: self.composer.cursor,
             selection_start: self.composer.selection.start,
             selection_end: self.composer.selection.end,
@@ -260,6 +276,35 @@ impl<A: Clone + Eq> ComposerSessions<A> {
             .unwrap_or_default()
     }
 
+    /// Compare and replace text without changing attachments, history or another buffer.
+    pub fn sync_text(
+        &mut self,
+        buffer: &str,
+        change: Option<(&str, &str)>,
+    ) -> (String, String, bool) {
+        let session = self.sessions.entry(buffer.to_owned()).or_default();
+        let mut changed = false;
+        if let Some((revision, text)) = change
+            && uuid::Uuid::parse_str(revision).ok() == Some(session.text_revision)
+            && session.composer.text != text
+        {
+            session.replace_snapshot(ComposerSnapshot::new(
+                text.into(),
+                text.len(),
+                text.len()..text.len(),
+            ));
+            session.history_index = None;
+            session.history_draft = None;
+            self.persistence.save(session.record(buffer.to_owned()));
+            changed = true;
+        }
+        (
+            session.text_revision.to_string(),
+            session.composer.text.clone(),
+            changed,
+        )
+    }
+
     pub fn resave_buffer(&self, target: &str) {
         if let Some(session) = self.sessions.get(target) {
             self.persistence.save(session.record(target.to_owned()));
@@ -272,7 +317,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
         if session.composer == snapshot {
             return;
         }
-        session.composer = snapshot;
+        session.replace_snapshot(snapshot);
         self.persistence.save(session.record(target));
     }
 
@@ -313,7 +358,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
         source.history_draft = None;
         let target = self.sessions.entry(to.clone()).or_default();
         if !source.composer.text.is_empty() || target.composer.text.is_empty() {
-            target.composer = source.composer;
+            target.replace_snapshot(source.composer);
         }
         if !source.history.is_empty() {
             target.history = source.history;
@@ -342,7 +387,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
         if session.composer.text != text {
             return false;
         }
-        session.composer = ComposerSnapshot::default();
+        session.replace_snapshot(ComposerSnapshot::default());
         session.history_index = None;
         session.history_draft = None;
         self.persistence.save(session.record(target.to_owned()));
@@ -359,7 +404,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
             return None;
         }
         let cursor = text.len();
-        session.composer = ComposerSnapshot::new(text, cursor, cursor..cursor);
+        session.replace_snapshot(ComposerSnapshot::new(text, cursor, cursor..cursor));
         self.persistence.save(session.record(target.to_owned()));
         Some(session.composer.clone())
     }
@@ -370,6 +415,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
             session.composer.text.push_str("\n\n");
         }
         session.composer.text.push_str(text);
+        session.text_revision = uuid::Uuid::new_v4();
         session.history_index = None;
         session.history_draft = None;
         self.persistence.save(session.record(target.to_owned()));
@@ -452,7 +498,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
         }
         session.history_index = Some(next);
         let text = session.history[next].clone();
-        session.composer = ComposerSnapshot::new(text, 0, 0..0);
+        session.replace_snapshot(ComposerSnapshot::new(text, 0, 0..0));
         self.persistence.save(session.record(target));
         Some(session.composer.clone())
     }
@@ -461,7 +507,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
         let target = self.current_buffer.clone();
         let session = self.sessions.get_mut(&target)?;
         let index = session.history_index?;
-        session.composer = if index == 0 {
+        let snapshot = if index == 0 {
             session.history_index = None;
             session.history_draft.take().unwrap_or_default()
         } else {
@@ -471,6 +517,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
             let cursor = text.len();
             ComposerSnapshot::new(text, cursor, cursor..cursor)
         };
+        session.replace_snapshot(snapshot);
         self.persistence.save(session.record(target));
         Some(session.composer.clone())
     }

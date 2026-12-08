@@ -60,6 +60,7 @@ enum RequestOrigin {
 
 #[derive(Default)]
 pub(super) struct MobileSessions {
+    window: Option<gpui::AnyWindowHandle>,
     listener: relay::DeviceListener,
     requests: Option<async_channel::Sender<Envelope>>,
     dispatcher: Option<Task<()>>,
@@ -72,6 +73,15 @@ pub(super) struct MobileSessions {
     relay_devices: Vec<RelayDevice>,
     relay_status_task: Option<Task<()>>,
     voice_cleanup_task: Option<Task<()>>,
+}
+
+impl MobileSessions {
+    pub(super) fn for_window(window: gpui::AnyWindowHandle) -> Self {
+        Self {
+            window: Some(window),
+            ..Self::default()
+        }
+    }
 }
 
 impl FarcasterApp {
@@ -214,6 +224,9 @@ impl FarcasterApp {
                     project: target.project,
                     query,
                 }
+            }
+            Request::ComposerDraft { session, change } => {
+                self.mobile_composer_draft(session, change, cx)
             }
             Request::SessionInfo { session } => self.mobile_controls(session, None),
             Request::Archive { session } => self.archive_mobile_session(session, cx),
@@ -436,6 +449,68 @@ impl FarcasterApp {
         Ok(draft)
     }
 
+    fn mobile_composer_draft(
+        &mut self,
+        session: i64,
+        change: Option<link::DraftEdit>,
+        cx: &mut Context<Self>,
+    ) -> Work {
+        let Some(row) = self.mobile_session(session) else {
+            return Work::Ready(reject(UNAVAILABLE));
+        };
+        let buffer = crate::sessions::session_buffer(row.harness, &row.path);
+        if change
+            .as_ref()
+            .is_some_and(|edit| edit.text.len() > MAX_PROMPT_BYTES)
+        {
+            return Work::Ready(reject("Draft is too long to sync."));
+        }
+        let current = self.composer.sessions.current_buffer() == buffer;
+        if current {
+            if self.composer.pending_restore.is_some() {
+                return Work::Ready(reject("The composer is switching chats."));
+            }
+            self.capture_composer_text(cx);
+        }
+        let edit = change
+            .as_ref()
+            .map(|edit| (edit.revision.as_str(), edit.text.as_str()));
+        let (revision, text, changed) = self.composer.sessions.sync_text(&buffer, edit);
+        if text.len() > MAX_PROMPT_BYTES {
+            return Work::Ready(reject("Draft is too long to sync."));
+        }
+        if changed && current {
+            let input = self.composer.input.clone();
+            let Some(handle) = self.mobile_sessions.window else {
+                return Work::Ready(reject(UNAVAILABLE));
+            };
+            if handle
+                .update(cx, |_, window, cx| {
+                    input.update(cx, |input, cx| {
+                        input.set_value(text.clone(), window, cx);
+                        input.set_selected_range(text.len()..text.len(), cx);
+                    })
+                })
+                .is_err()
+            {
+                return Work::Ready(reject(UNAVAILABLE));
+            }
+            cx.notify();
+        }
+        let response = Response::ComposerDraft(link::DraftEdit { revision, text });
+        if change.is_none() {
+            return Work::Ready(response);
+        }
+        let flush = self.composer.sessions.flush();
+        let (sender, receiver) = async_channel::bounded(1);
+        cx.spawn(async move |_, _| {
+            let result = flush.await.map_or_else(Response::Rejected, |()| response);
+            let _ = sender.send(result).await;
+        })
+        .detach();
+        Work::Launch(receiver)
+    }
+
     fn mobile_target(&self, id: i64) -> Option<MobileTarget> {
         if id < 0 {
             MobileTarget::draft(self.mobile_draft(id.checked_neg()?)?)
@@ -499,6 +574,7 @@ impl FarcasterApp {
         let mode = self.mobile_access_mode(&target, row);
         let mut choices = link::Controls {
             can_stop: row.is_some(),
+            composer_drafts: row.is_some(),
             ..Default::default()
         };
         let Some(app_id) = id

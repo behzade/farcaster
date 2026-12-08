@@ -585,6 +585,7 @@ impl ModelRequest {
             selected,
             effort,
             can_stop: false,
+            ..Default::default()
         }
     }
 }

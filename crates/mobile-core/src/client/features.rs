@@ -233,11 +233,18 @@ pub struct ModelOption {
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct SharedComposerDraft {
+    pub revision: String,
+    pub text: String,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct ChatControls {
     pub models: Vec<ModelOption>,
     pub selected: Option<ModelOption>,
     pub effort: Option<String>,
     pub can_stop: bool,
+    pub composer_drafts: bool,
 }
 
 impl From<sessions::Controls> for ChatControls {
@@ -259,6 +266,7 @@ impl From<sessions::Controls> for ChatControls {
             models: controls.models.iter().map(model).collect(),
             effort: controls.effort,
             can_stop: controls.can_stop,
+            composer_drafts: controls.composer_drafts,
         }
     }
 }

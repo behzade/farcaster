@@ -59,6 +59,69 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
             while runtime.try_recv_command().is_some() {}
 
             let relay = RequestOrigin::Relay(url, control);
+            let sync = |cx: &mut gpui::VisualTestContext, session, change| {
+                let (reply, result) = async_channel::bounded(1);
+                requests
+                    .try_send((
+                        device,
+                        relay.clone(),
+                        Request::ComposerDraft { session, change },
+                        reply,
+                    ))
+                    .unwrap();
+                cx.run_until_parked();
+                result.try_recv().expect("draft response")
+            };
+            assert!(matches!(sync(cx, -1, None), Response::Rejected(_)));
+            let Response::ComposerDraft(draft_base) = sync(cx, 42, None) else {
+                panic!("missing draft");
+            };
+            let Response::ComposerDraft(parked) = sync(
+                cx,
+                42,
+                Some(link::DraftEdit {
+                    revision: draft_base.revision.clone(),
+                    text: "parked edit".into(),
+                }),
+            ) else {
+                panic!("parked write failed");
+            };
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    let row = app.mobile_session(42).unwrap();
+                    let buffer = crate::sessions::session_buffer(row.harness, &row.path);
+                    app.switch_composer_target(buffer, window, cx);
+                    assert_eq!(app.composer.input.read(cx).value().as_ref(), "parked edit");
+                })
+            });
+            let Response::ComposerDraft(active) = sync(
+                cx,
+                42,
+                Some(link::DraftEdit {
+                    revision: parked.revision,
+                    text: "active edit".into(),
+                }),
+            ) else {
+                panic!("active write failed");
+            };
+            let Response::ComposerDraft(conflict) = sync(
+                cx,
+                42,
+                Some(link::DraftEdit {
+                    revision: draft_base.revision,
+                    text: "stale".into(),
+                }),
+            ) else {
+                panic!("expected conflict");
+            };
+            assert_eq!(conflict.revision, active.revision);
+            cx.update(|_, cx| {
+                assert_eq!(
+                    app.read(cx).composer.input.read(cx).value().as_ref(),
+                    "active edit"
+                )
+            });
+
             let prompt = |nonce| Request::Prompt {
                 session: 42,
                 id: [nonce; 16],

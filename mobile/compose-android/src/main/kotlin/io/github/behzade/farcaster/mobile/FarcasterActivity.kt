@@ -96,6 +96,10 @@ internal class Editor {
     var receipts by mutableIntStateOf(0)
     var lastSaved: Draft? = null
     val disk = Mutex()
+    var sharedSubmission = 0L
+    var sharedDrafts = false
+    val syncLock = Mutex()
+    var conflictingDraft by mutableStateOf<io.github.behzade.farcaster.mobile.core.SharedComposerDraft?>(null)
     var saveJob: Job? = null
 }
 
@@ -368,7 +372,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
                         editor.saveJob?.cancel()
                         editor.saveJob = viewModelScope.launch {
                             delay(300)
-                            save(key, editor, draft)
+                            if (save(key, editor, draft)) syncDraft(key, editor)
                         }
                     }
                 }
@@ -379,17 +383,22 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     fun transcript(key: ChatKey): ResidentHistory = checkNotNull(transcripts.get(key))
 
     fun forgetTranscripts(machine: String) {
+        sharedDrafts.forget(machine)
+        editors.filterKeys { it.machine == machine }.values.forEach { it.sharedDrafts = false }
         for (key in transcripts.snapshot().keys) {
             if (key.machine == machine) transcripts.remove(key)
         }
     }
 
     private suspend fun save(key: ChatKey, editor: Editor, snapshot: Draft? = null) = editor.disk.withLock {
-        val draft = snapshot ?: editor.text.toNativeDraft()
+        val current = editor.text.toNativeDraft()
+        if (snapshot != null && snapshot != current) return@withLock false
+        val draft = current
         if (editor.lastSaved == draft) return@withLock true
         withContext(NonCancellable) {
             var saved = false
             handling({ editor.savingError = it }) {
+                if (editor.sharedDrafts && draft.text != editor.lastSaved?.text) sharedDrafts.markPending(key)
                 local { saveDraft(key.machine, key.id, draft) }
                 editor.lastSaved = draft
                 editor.savingError = null
@@ -399,13 +408,60 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    val sharedDrafts = SharedDrafts(application)
+
+    suspend fun applySharedDraft(key: ChatKey, editor: Editor, expected: String, text: String): Boolean =
+        editor.disk.withLock {
+            if (editor.staging || !editor.sharedDrafts || editor.text.text.toString() != expected) return@withLock false
+            val end = text.length.toUInt()
+            val draft = Draft(text, end, end)
+            // Persist first. A crash before recording the base will compare the saved text again.
+            local { saveDraft(key.machine, key.id, draft) }
+            editor.lastSaved = draft
+            if (editor.staging || !editor.sharedDrafts || editor.text.text.toString() != expected) return@withLock false
+            editor.text.restore(draft)
+            true
+        }
+
+    fun resolveDraft(key: ChatKey, editor: Editor, desktop: io.github.behzade.farcaster.mobile.core.SharedComposerDraft, useDesktop: Boolean) {
+        viewModelScope.launch {
+            handling({ editor.savingError = it }) {
+                sharedDrafts.resolve(key, editor, desktop, useDesktop, this@ChatModel)
+            }
+        }
+    }
+
+    suspend fun retryDrafts() {
+        for (key in sharedDrafts.pending()) {
+            val editor = editor(key)
+            if (editor.conflictingDraft != null) continue
+            editor.sharedDrafts = true
+            handling({ editor.savingError = it }) { loadEditor(key, editor) }
+            syncDraft(key, editor)
+        }
+    }
+
+    fun flushEditor(key: ChatKey, editor: Editor) {
+        if (!editor.loaded || editor.staging) return
+        editor.saveJob?.cancel()
+        editor.saveJob = viewModelScope.launch { if (save(key, editor)) syncDraft(key, editor) }
+    }
+
+    fun syncDraft(key: ChatKey, editor: Editor) {
+        if (key.id <= 0 || !editor.sharedDrafts || !editor.loaded) return
+        viewModelScope.launch {
+            try {
+                sharedDrafts.sync(key, editor, this@ChatModel)
+            } catch (_: MobileException) {
+                // Local drafts stay available. Retry on resume or the next refresh.
+            }
+        }
+    }
+
     fun flushDrafts() {
         for (writer in projectDrafts.values) writer.flush?.complete(Unit)
         for ((key, editor) in editors) {
-            if (editor.loaded && !editor.staging) {
-                editor.saveJob?.cancel()
-                editor.saveJob = viewModelScope.launch { save(key, editor) }
-            }
+            flushEditor(key, editor)
         }
     }
 
@@ -548,6 +604,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         if (editor.staging || editor.dismissing || editor.attachmentBusy) return
         val draft = editor.text.toNativeDraft()
         val staging = StagingMessage(draft.text, editor.attachment, editor.attachmentImage)
+        editor.sharedSubmission++
         editor.stagingMessage = staging
         editor.savingError = null
         viewModelScope.launch {
@@ -559,6 +616,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
                             val submission = local { stageMessage(key.machine, key.id, draft, steer) }
                             staging.image?.let { editor.pendingImages[submission] = it }
                             transcripts.get(key)?.page?.total?.let { editor.unconfirmedEchoes[submission] = it }
+                            if (editor.sharedDrafts) sharedDrafts.staged(key, draft.text)
                             acknowledge(editor)
                             AndroidConnection.outboxChanged(key)
                             refreshPending(key, editor)

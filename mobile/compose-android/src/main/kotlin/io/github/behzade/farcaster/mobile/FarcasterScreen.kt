@@ -78,6 +78,15 @@ internal fun Farcaster(model: ChatModel) {
     var connecting by remember(chatKey) { mutableStateOf(false) }
     var count by remember(chatKey) { mutableStateOf<UInt?>(null) }
 
+    LaunchedEffect(model, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                model.retryDrafts()
+                delay(10_000)
+            }
+        }
+    }
+
     suspend fun reloadMachines() {
         machines = model.local { machines() }
     }

@@ -86,6 +86,7 @@ CREATE TABLE composer_sessions (
   selection_end INTEGER NOT NULL,
   history_json TEXT NOT NULL,
   attachments_json TEXT NOT NULL DEFAULT '[]',
+  text_revision TEXT,
   updated_ms INTEGER NOT NULL
 );
 CREATE TABLE session_ops (

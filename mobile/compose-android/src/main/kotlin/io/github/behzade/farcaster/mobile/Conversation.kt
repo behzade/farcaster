@@ -91,6 +91,19 @@ internal fun ColumnScope.Conversation(
         }
     }
 
+    DisposableEffect(key) { onDispose { model.flushEditor(key, editor) } }
+
+    LaunchedEffect(model, key, lifecycle, details?.controls?.composerDrafts, editor.loaded) {
+        editor.sharedDrafts = key.id > 0 && (details?.controls?.composerDrafts ?: model.sharedDrafts.known(key))
+        if (!editor.sharedDrafts || !editor.loaded) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                model.syncDraft(key, editor)
+                delay(3_000)
+            }
+        }
+    }
+
     LaunchedEffect(key, historyRetry, page == null, transcript.missing) {
         if (key.id > 0 && page == null && !transcript.missing) {
             delay(8_000)
@@ -395,6 +408,16 @@ internal fun ColumnScope.Conversation(
             listOfNotNull(steering.takeIf { it > 0 }?.let { "$it steering" }, queued.takeIf { it > 0 }?.let { "$it queued" }).joinToString(" · "),
             Modifier.padding(start = 16.dp, bottom = 4.dp), color = colors.muted, style = MaterialTheme.typography.bodySmall,
         )
+    }
+    editor.conflictingDraft?.let { desktop ->
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+            Text("This draft was also edited on the desktop.")
+            SelectionContainer { Text(desktop.text.ifEmpty { "(Empty draft)" }, Modifier.heightIn(max = 100.dp).verticalScroll(rememberScrollState())) }
+            Row {
+                TextButton(onClick = { model.resolveDraft(key, editor, desktop, useDesktop = false) }) { Text("Keep mine") }
+                TextButton(onClick = { model.resolveDraft(key, editor, desktop, useDesktop = true) }) { Text("Use desktop") }
+            }
+        }
     }
     Problem(editor.savingError, Modifier.padding(horizontal = 14.dp, vertical = 2.dp))
     Composer(model, key, editor, details?.controls, page?.contextPercent, running, transcript.missing, connecting,

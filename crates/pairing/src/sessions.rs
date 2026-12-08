@@ -328,6 +328,16 @@ pub enum SessionRequest<I, P> {
     Dictate {
         pcm: String,
     },
+    ComposerDraft {
+        session: I,
+        change: Option<DraftEdit>,
+    },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DraftEdit {
+    pub revision: String,
+    pub text: String,
 }
 
 impl<I, P> SessionRequest<I, P> {
@@ -410,6 +420,10 @@ impl RemoteRequest {
             },
             Self::SessionInfo { session } => Request::SessionInfo {
                 session: local(session)?,
+            },
+            Self::ComposerDraft { session, change } => Request::ComposerDraft {
+                session: local(session)?,
+                change,
             },
             Self::Archive { session } => Request::Archive {
                 session: local(session)?,
@@ -685,6 +699,8 @@ pub struct Controls {
     pub effort: Option<String>,
     #[serde(default)]
     pub can_stop: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub composer_drafts: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -848,6 +864,7 @@ pub enum SessionResponse<I, P> {
     },
     ApprovalRequired(String),
     Rejected(String),
+    ComposerDraft(DraftEdit),
 }
 
 impl Response {
@@ -897,6 +914,7 @@ impl Response {
             Self::CheckoutDiff { patch, truncated } => {
                 RemoteResponse::CheckoutDiff { patch, truncated }
             }
+            Self::ComposerDraft(draft) => RemoteResponse::ComposerDraft(draft),
             Self::Identified => RemoteResponse::Identified,
             Self::Transcript { revision, page } => RemoteResponse::Transcript { revision, page },
             Self::Current => RemoteResponse::Current,

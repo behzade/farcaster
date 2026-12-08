@@ -21,7 +21,7 @@ impl StateStore {
             .connection
             .prepare(
                 "SELECT s.id, s.client_key, s.locator, c.text, c.cursor, c.selection_start,
-                        c.selection_end, c.history_json, c.attachments_json, s.harness
+                        c.selection_end, c.history_json, c.attachments_json, s.harness, c.text_revision
                    FROM composer_sessions c
                    JOIN sessions s ON s.id = c.session_id",
             )
@@ -54,6 +54,7 @@ impl StateStore {
                 Ok(ComposerRecord {
                     target,
                     text: row.get(3)?,
+                    text_revision: row.get(10)?,
                     cursor: row.get::<_, u64>(4)?.try_into().unwrap_or(usize::MAX),
                     selection_start: row.get::<_, u64>(5)?.try_into().unwrap_or(usize::MAX),
                     selection_end: row.get::<_, u64>(6)?.try_into().unwrap_or(usize::MAX),
@@ -91,10 +92,11 @@ impl StateStore {
         self.connection
             .execute(
                 "INSERT INTO composer_sessions(
-                   session_id, text, cursor, selection_start, selection_end, history_json, updated_ms, attachments_json
-                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                   session_id, text, cursor, selection_start, selection_end, history_json, updated_ms, attachments_json, text_revision
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(session_id) DO UPDATE SET
                    text=excluded.text,
+                   text_revision=excluded.text_revision,
                    cursor=excluded.cursor,
                    selection_start=excluded.selection_start,
                    selection_end=excluded.selection_end,
@@ -110,6 +112,7 @@ impl StateStore {
                     history_json,
                     u64_to_i64(now_ms()),
                     attachments_json,
+                    &record.text_revision,
                 ],
             )
             .map(|_| ())

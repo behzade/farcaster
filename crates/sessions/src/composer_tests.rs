@@ -294,3 +294,33 @@ fn empty_composer_state_survives_switching_between_drafts() {
     assert_eq!(sessions.current(), ComposerSnapshot::default());
     assert!(sessions.clear_submitted_text("draft:one", ""));
 }
+
+#[test]
+fn shared_edits_survive_restart_and_stale_sends_preserve_retyped_text() {
+    let target = "session:one";
+    let mut store = sessions(target);
+    store.set_attachments(target, vec!["local image".into()]);
+    store.record_submission(target, "earlier");
+    let (base, _, _) = store.sync_text(target, None);
+    let (first, _, changed) = store.sync_text(target, Some((&base, "draft")));
+    assert!(changed);
+    let record = store.sessions[target].record(target.to_owned());
+    let mut store = ComposerSessions::new(
+        target.into(),
+        vec![record],
+        Box::new(super::NoopPersistence),
+    );
+    assert_eq!(
+        store.sync_text(target, None),
+        (first.clone(), "draft".into(), false)
+    );
+    let (next, _, _) = store.sync_text(target, Some((&first, "edited")));
+    let (latest, _, _) = store.sync_text(target, Some((&next, "draft")));
+    assert_ne!(first, latest);
+    assert_eq!(
+        store.sync_text(target, Some((&first, ""))),
+        (latest, "draft".into(), false)
+    );
+    assert_eq!(store.sessions[target].attachments, ["local image"]);
+    assert_eq!(store.sessions[target].history.as_slice(), ["earlier"]);
+}

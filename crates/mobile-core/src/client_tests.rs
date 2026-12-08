@@ -540,6 +540,10 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
                 let catalog_release = host_catalog_release.clone();
                 async move {
                     match request {
+                        HostRequest::ComposerDraft { session: 9, change } =>
+                            sessions::Response::ComposerDraft(change.unwrap_or_else(|| sessions::DraftEdit {
+                                revision: "base".into(), text: "host draft".into(),
+                            })),
                         HostRequest::Catalog { query, .. } => {
                             if query == "hold catalog" {
                                 catalog_entered.notify_one();
@@ -634,6 +638,14 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
         client.store().unwrap().peers.push(confirmed);
         client.clients.lock().await.insert(host_id, link.clone());
         let machine = host_id.to_string();
+
+        let draft = client.sync_composer_text(machine.clone(), 9, None).await.unwrap();
+        assert_eq!(draft.text, "host draft");
+        let updated = client.sync_composer_text(machine.clone(), 9, Some(SharedComposerDraft {
+            revision: draft.revision, text: "phone edit".into(),
+        })).await.unwrap();
+        assert_eq!(updated.text, "phone edit");
+        assert!(client.pending_messages(machine.clone(), 9).unwrap().is_empty());
 
         // Keep a route open without answering its handshake. The cached host
         // must still serve both its drawer and its transcript during that dial.

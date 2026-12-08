@@ -1032,6 +1032,30 @@ impl MobileClient {
         }
     }
 
+    pub async fn sync_composer_text(
+        &self,
+        machine: String,
+        session: i64,
+        change: Option<SharedComposerDraft>,
+    ) -> Result<SharedComposerDraft, MobileError> {
+        let client = self.connected(&machine).await?;
+        let session = MachineSessionId::new(client.machine(), session);
+        let change = change.map(|draft| sessions::DraftEdit {
+            revision: draft.revision,
+            text: draft.text,
+        });
+        match self
+            .rpc(client, Request::ComposerDraft { session, change })
+            .await?
+        {
+            Response::ComposerDraft(draft) => Ok(SharedComposerDraft {
+                revision: draft.revision,
+                text: draft.text,
+            }),
+            other => Err(MobileError::from_response(other)),
+        }
+    }
+
     pub fn draft(&self, machine: String, session: i64) -> Result<Draft, MobileError> {
         self.with_draft(&machine, session, |drafts| Ok(drafts.current().into()))
     }

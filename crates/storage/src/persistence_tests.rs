@@ -203,6 +203,7 @@ fn startup_draft_text_survives_quit_without_switching() -> Result<(), Box<dyn st
     let database = temp.path().join("gui.sqlite3");
     let project = temp.path().canonicalize()?;
     let record = ComposerRecord {
+        text_revision: Some("af6ad231-b52e-42ee-8f0d-e4bd23f65bf3".into()),
         target: "draft:startup".into(),
         text: "Unsent work before quitting".into(),
         cursor: 26,
@@ -833,6 +834,7 @@ fn registry_composer_and_outbox_survive_reopen() -> Result<(), Box<dyn std::erro
             &[PromptImage::new("aGVsbG8=".into(), "image/png".into())],
         )?;
         store.save_composer_session(&ComposerRecord {
+            text_revision: None,
             target: "draft:draft-one".into(),
             text: "draft text".into(),
             cursor: 6,
@@ -892,6 +894,7 @@ fn registry_composer_and_outbox_survive_reopen() -> Result<(), Box<dyn std::erro
     assert_eq!(
         store.load_composer_sessions()?,
         vec![ComposerRecord {
+            text_revision: None,
             target: format!("session:{}", session_path.canonicalize()?.display()),
             text: "draft text".into(),
             cursor: 6,
@@ -1782,6 +1785,7 @@ fn relocating_session_paths_preserves_application_identity_and_composer_state()
     let mut store = StateStore::open_at(&database)?;
     store.replace_sessions(std::slice::from_ref(&session))?;
     store.save_composer_session(&ComposerRecord {
+        text_revision: None,
         target: format!("session:{}", source.display()),
         text: "draft".into(),
         cursor: 5,
@@ -1844,6 +1848,7 @@ fn deleting_session_state_removes_the_family_and_preserves_other_sessions()
     store.replace_sessions(&sessions)?;
     for path in [&root, &child, &other] {
         store.save_composer_session(&ComposerRecord {
+            text_revision: None,
             target: format!("session:{}", path.display()),
             text: "draft".into(),
             cursor: 5,

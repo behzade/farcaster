@@ -50,7 +50,7 @@ impl StateStore {
                     migrate_v14_to_v15(&migration)?;
                 }
                 Some(14) => migrate_v14_to_v15(&migration)?,
-                Some(15..=25) => {}
+                Some(15..=25 | 33) => {}
                 Some(26..=27) => {
                     migration
                         .execute("DELETE FROM transcript_viewports", [])
@@ -68,6 +68,15 @@ impl StateStore {
                         "GUI state schema {version} is not supported by this build"
                     ));
                 }
+            }
+            let has_revision = migration.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('composer_sessions') WHERE name='text_revision')",
+                [], |row| row.get::<_, bool>(0),
+            ).map_err(|error| format!("read composer schema: {error}"))?;
+            if !has_revision {
+                migration
+                    .execute_batch("ALTER TABLE composer_sessions ADD COLUMN text_revision TEXT;")
+                    .map_err(|error| format!("add composer revision: {error}"))?;
             }
             super::migrate_v16::migrate(&migration)?;
             super::migrate_v17::migrate(&migration)?;

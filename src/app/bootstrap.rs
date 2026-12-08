@@ -199,7 +199,7 @@ impl FarcasterApp {
         );
 
         let mut this = Self {
-            mobile_sessions: Default::default(),
+            mobile_sessions: mobile_sessions::MobileSessions::for_window(window.window_handle()),
             runtime,
             accounts: Arc::default(),
             snapshot: Arc::new(RuntimeSnapshot {
