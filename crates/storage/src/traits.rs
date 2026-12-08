@@ -32,9 +32,10 @@ impl crate::sessions::SessionStore for StateStore {
     fn relocate(
         &mut self,
         paths: &[(PathBuf, PathBuf)],
+        ids: &[(String, String)],
         target_project: &Path,
     ) -> Result<(), String> {
-        self.relocate_session_paths(paths, target_project)
+        self.relocate_session_paths_with_ids(paths, ids, target_project)
     }
 
     fn delete(&mut self, paths: &[PathBuf]) -> Result<(), String> {

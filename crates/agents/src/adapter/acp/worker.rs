@@ -91,18 +91,23 @@ impl WorkerSessionFactory for AcpWorkerFactory {
             )?
             .with_slot(launch.slot.clone());
         caller_identity.set_harness_profile_id(command.profile_id.clone());
-        let resume = match &launch.context {
-            crate::WorkerContext::Fresh => None,
-            crate::WorkerContext::Session { .. } => {
-                return Err(format!(
-                    "{} does not advertise ACP session fork for inherited workers",
-                    self.profile.name
-                ));
+        let mode = match &launch.context {
+            crate::WorkerContext::Fresh => AcpStartMode::New,
+            crate::WorkerContext::Session { session_locator } => {
+                if self.profile.backend != Backend::Antigravity {
+                    return Err(format!(
+                        "{} does not advertise ACP session fork for inherited workers",
+                        self.profile.name
+                    ));
+                }
+                AcpStartMode::Fork(session_locator.as_str())
             }
-            crate::WorkerContext::Resume { session_locator } => Some(session_locator.as_str()),
+            crate::WorkerContext::Resume { session_locator } => {
+                AcpStartMode::Resume(session_locator.as_str())
+            }
         };
         let (mut session, _, _) =
-            spawn_session(&command, &self.profile, &launch.project, resume, None, None)?;
+            spawn_session_with_mode(&command, &self.profile, &launch.project, mode, None, None)?;
         if let Some(model) = launch.model.as_deref() {
             session.select_model(
                 launch
@@ -134,21 +139,33 @@ pub fn spawn_main(
     launch: &crate::SessionLaunch,
 ) -> Result<super::MainSession, String> {
     let caller_identity = crate::core::CallerRegistry::shared().issue_main_session(command, launch);
-    let resume = match &launch.start {
+    let locator_id = match &launch.start {
         crate::SessionStart::New(_) => None,
         crate::SessionStart::Resume(_) => Some(
             main_session::launch_session_locator(launch)
                 .ok_or_else(|| format!("{} resume requires a session id", profile.name))?,
         ),
         crate::SessionStart::Fork(_) => {
-            return Err(format!("{} does not expose ACP session fork", profile.name));
+            if profile.backend != Backend::Antigravity {
+                return Err(format!("{} does not expose ACP session fork", profile.name));
+            }
+            Some(
+                main_session::launch_session_locator(launch)
+                    .ok_or_else(|| format!("{} fork requires a session id", profile.name))?,
+            )
         }
     };
-    let (session, metadata, history) = spawn_session(
+    let mode = match (&launch.start, locator_id.as_deref()) {
+        (crate::SessionStart::New(_), _) => AcpStartMode::New,
+        (crate::SessionStart::Resume(_), Some(id)) => AcpStartMode::Resume(id),
+        (crate::SessionStart::Fork(_), Some(id)) => AcpStartMode::Fork(id),
+        _ => unreachable!("checked above"),
+    };
+    let (session, metadata, history) = spawn_session_with_mode(
         command,
         profile,
         &launch.project,
-        resume.as_deref(),
+        mode,
         Some(caller_identity.token()),
         launch.wake.clone(),
     )?;
@@ -163,11 +180,41 @@ pub fn spawn_main(
     ))
 }
 
+#[derive(Clone, Copy)]
+enum AcpStartMode<'a> {
+    New,
+    Resume(&'a str),
+    Fork(&'a str),
+}
+
+#[cfg(test)]
 fn spawn_session(
     command: &AgentLaunchConfig,
     profile: &AcpProfile,
     project: &std::path::Path,
     resume: Option<&str>,
+    caller_token: Option<&str>,
+    wake: Option<thread::Thread>,
+) -> Result<
+    (
+        AcpWorkerSession,
+        super::super::main_session::MainSessionMetadata,
+        Option<crate::DiscoveredHistory>,
+    ),
+    String,
+> {
+    let mode = match resume {
+        Some(id) => AcpStartMode::Resume(id),
+        None => AcpStartMode::New,
+    };
+    spawn_session_with_mode(command, profile, project, mode, caller_token, wake)
+}
+
+fn spawn_session_with_mode(
+    command: &AgentLaunchConfig,
+    profile: &AcpProfile,
+    project: &std::path::Path,
+    mode: AcpStartMode<'_>,
     caller_token: Option<&str>,
     wake: Option<thread::Thread>,
 ) -> Result<
@@ -206,7 +253,7 @@ fn spawn_session(
         &mut child,
         profile,
         project,
-        resume,
+        mode,
         caller_token,
         wake.clone(),
         &prepared,
@@ -304,7 +351,7 @@ fn setup_connection(
     child: &mut Child,
     profile: &AcpProfile,
     project: &std::path::Path,
-    resume: Option<&str>,
+    mode: AcpStartMode<'_>,
     caller_token: Option<&str>,
     wake: Option<thread::Thread>,
     command: &std::process::Command,
@@ -334,23 +381,60 @@ fn setup_connection(
         super::super::antigravity::SessionOptions::from_environment()?
             .apply(&mut params, &initialized)?;
     }
-    let response = if let Some(session_id) = resume {
-        connection.request_blocking(
+    let response = match mode {
+        AcpStartMode::New => connection.request_blocking("session/new", params)?,
+        AcpStartMode::Resume(session_id) => connection.request_blocking(
             profile.resume_method,
             merge(params, "sessionId", Value::String(session_id.into())),
-        )?
-    } else {
-        connection.request_blocking("session/new", params)?
+        )?,
+        AcpStartMode::Fork(session_id) => {
+            if !features.fork {
+                return Err(format!(
+                    "{} does not advertise ACP session fork; upgrade the CLI",
+                    profile.name
+                ));
+            }
+            connection.request_blocking(
+                "session/fork",
+                merge(params, "sessionId", Value::String(session_id.into())),
+            )?
+        }
     };
-    let session_id = response
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .or(resume)
-        .ok_or_else(|| format!("{} ACP agent did not provide a session id", profile.name))?
-        .to_owned();
-    if resume.is_some_and(|expected| expected != session_id) {
-        return Err(format!("{} resumed a different session", profile.name));
-    }
+    let session_id = match mode {
+        AcpStartMode::New => response
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{} ACP agent did not provide a session id", profile.name))?
+            .to_owned(),
+        AcpStartMode::Resume(expected) => {
+            let session_id = response
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or(expected)
+                .to_owned();
+            if expected != session_id {
+                return Err(format!("{} resumed a different session", profile.name));
+            }
+            session_id
+        }
+        AcpStartMode::Fork(source) => {
+            let session_id = response
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    format!("{} ACP fork did not provide a new session id", profile.name)
+                })?
+                .to_owned();
+            if session_id == source {
+                return Err(format!(
+                    "{} fork returned the source session id instead of a new session",
+                    profile.name
+                ));
+            }
+            session_id
+        }
+    };
     let runtime_key = super::configuration::AcpRuntimeKey::from_command(command);
     let catalog = super::configuration::model_catalog(&connection, profile, &runtime_key)?;
     let (mut metadata, config_ids) = super::configuration::metadata(profile, &response, catalog);
@@ -362,18 +446,20 @@ fn setup_connection(
     {
         metadata.commands = commands;
     }
-    let history = (resume.is_some() && profile.resume_method == "session/load").then(|| {
-        let mut history = super::catalog::discovered_history(
-            profile,
-            queued.iter().cloned(),
-            &response,
-            &session_id,
-        );
-        if let Some(model) = &config_ids.selected_model {
-            history.model = Some((profile.backend.into(), model.clone()));
-        }
-        history
-    });
+    let history = (matches!(mode, AcpStartMode::Resume(_))
+        && profile.resume_method == "session/load")
+        .then(|| {
+            let mut history = super::catalog::discovered_history(
+                profile,
+                queued.iter().cloned(),
+                &response,
+                &session_id,
+            );
+            if let Some(model) = &config_ids.selected_model {
+                history.model = Some((profile.backend.into(), model.clone()));
+            }
+            history
+        });
     if history.is_none() {
         connection.restore_queued(queued);
     }
@@ -458,21 +544,28 @@ fn acp_mcp_servers(caller_token: Option<&str>) -> Vec<Value> {
 
 struct AcpFeatures {
     close: bool,
+    fork: bool,
     embedded_context: bool,
     native_steer: bool,
 }
 
 impl AcpFeatures {
     fn from_initialize(value: &Value) -> Self {
+        let cap_enabled = |pointer: &str| {
+            value
+                .pointer(pointer)
+                .is_some_and(|cap| cap.is_object() || cap.as_bool() == Some(true))
+        };
         Self {
             embedded_context: value
                 .pointer("/agentCapabilities/promptCapabilities/embeddedContext")
                 .and_then(Value::as_bool)
                 == Some(true),
             native_steer: false,
-            close: value
-                .pointer("/agentCapabilities/sessionCapabilities/close")
-                .is_some_and(|cap| cap.is_object() || cap.as_bool() == Some(true)),
+            close: cap_enabled("/agentCapabilities/sessionCapabilities/close")
+                || cap_enabled("/agentCapabilities/session_capabilities/close"),
+            fork: cap_enabled("/agentCapabilities/sessionCapabilities/fork")
+                || cap_enabled("/agentCapabilities/session_capabilities/fork"),
         }
     }
 }

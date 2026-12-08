@@ -285,6 +285,7 @@ pub struct TransferMember {
 pub struct SessionTransfer {
     pub root: PathBuf,
     pub paths: HashMap<PathBuf, PathBuf>,
+    pub ids: HashMap<String, String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

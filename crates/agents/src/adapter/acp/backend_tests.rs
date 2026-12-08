@@ -14,11 +14,15 @@ fn external_agents_have_registered_workers_and_valid_session_identities() {
     assert_eq!(descriptor.name, profile.name);
     assert_eq!(
         descriptor.capabilities.sessions.fork,
-        CapabilitySupport::Unsupported
+        CapabilitySupport::Available
+    );
+    assert_eq!(
+        descriptor.capabilities.sessions.move_project,
+        CapabilitySupport::Available
     );
     assert_eq!(
         descriptor.capabilities.sessions.delete,
-        CapabilitySupport::Unsupported
+        CapabilitySupport::Available
     );
     let path = adapter::main_session::external_session_path(
         Path::new("/sessions"),

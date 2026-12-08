@@ -1,13 +1,17 @@
 use super::super::{
     acp,
-    backend::{BackendAdapter, program, reject_acp_fork, worker_transport},
+    backend::{BackendAdapter, program, worker_transport},
     queued_session::SteeringBoundary,
 };
 use crate::{
     AgentLaunchConfig, ConfigurationCatalog, DiscoveredHistory, DiscoveredSession, SessionLaunch,
     SessionTransport, WorkerSessionFactory, contract::AgentBackendDescriptor,
 };
-use std::{path::Path, sync::Arc};
+use farcaster_sessions::{SessionSummary, SessionTransfer};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(in crate::adapter) struct AntigravityAdapter;
 
@@ -143,11 +147,23 @@ impl BackendAdapter for AntigravityAdapter {
         config: &AgentLaunchConfig,
         launch: SessionLaunch,
     ) -> Result<Box<dyn SessionTransport>, String> {
-        reject_acp_fork(&launch)?;
         let command = self.launch_configuration(config);
+        let fork_history = match &launch.start {
+            crate::SessionStart::Fork(path) => {
+                Some(super::load_history(&command, path, &launch.project)?)
+            }
+            _ => None,
+        };
         let (worker, locator, metadata, history) =
             acp::spawn_main(&command, &super::PROFILE, &launch)?;
-        worker_transport(config, &launch, worker, locator, metadata, history)
+        worker_transport(
+            config,
+            &launch,
+            worker,
+            locator,
+            metadata,
+            history.or(fork_history),
+        )
     }
     fn discover(&self, root: &Path, query: &str) -> Result<Vec<DiscoveredSession>, String> {
         self.list(&Default::default(), root, query)
@@ -189,6 +205,23 @@ impl BackendAdapter for AntigravityAdapter {
             pending_question: None,
             prompt_deliveries: history.prompt_deliveries,
         })
+    }
+    fn move_family_with_config(
+        &self,
+        config: &AgentLaunchConfig,
+        family: &[SessionSummary],
+        project: &Path,
+    ) -> Result<SessionTransfer, String> {
+        super::transfer::move_family(&self.launch_configuration(config), family, project)
+    }
+    fn delete_session_with_config(
+        &self,
+        config: &AgentLaunchConfig,
+        id: &str,
+        _path: &Path,
+    ) -> Result<Option<PathBuf>, String> {
+        super::transfer::delete_session(&self.launch_configuration(config), id)?;
+        Ok(None)
     }
     fn inspect_session_store_migration(
         &self,

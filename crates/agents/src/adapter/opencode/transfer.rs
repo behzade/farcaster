@@ -89,6 +89,7 @@ fn move_with_client<T: OpenCodeHttpTransport>(
             .iter()
             .map(|session| (session.path.clone(), session.path.clone()))
             .collect(),
+        ids: Default::default(),
     })
 }
 

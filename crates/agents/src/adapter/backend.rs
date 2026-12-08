@@ -407,14 +407,3 @@ pub(super) fn launch_history(
         SessionStart::Resume(path) | SessionStart::Fork(path) => load(path).map(Some),
     }
 }
-
-pub(super) fn reject_acp_fork(launch: &SessionLaunch) -> Result<(), String> {
-    if matches!(launch.start, SessionStart::Fork(_)) {
-        Err(format!(
-            "{} ACP session fork is not supported",
-            launch.harness
-        ))
-    } else {
-        Ok(())
-    }
-}

@@ -37,22 +37,17 @@ pub fn supports_session_move(harness: Backend) -> bool {
 }
 
 pub fn validate_session_move(family: &[SessionSummary]) -> Result<(), String> {
-    let root = family.first().ok_or("session family is empty")?;
-    let profile_id = crate::profile_id_from_locator(&root.path);
-    if !supports_session_move(root.harness) {
-        return Err(format!(
-            "Moving {} sessions between projects is not supported",
-            root.harness
-        ));
+    if family.is_empty() {
+        return Err("session family is empty".into());
     }
     for session in family {
+        if !supports_session_move(session.harness) {
+            return Err(format!(
+                "Moving {} sessions between projects is not supported",
+                session.harness
+            ));
+        }
         validate_session_target(&session.target())?;
-        if session.harness != root.harness {
-            return Err("Moving a session family across harnesses is not supported".into());
-        }
-        if crate::profile_id_from_locator(&session.path) != profile_id {
-            return Err("Moving a session family across harness profiles is not supported".into());
-        }
     }
     Ok(())
 }
@@ -70,11 +65,38 @@ pub fn move_session_family_with_config(
     target_project: &Path,
 ) -> Result<SessionTransfer, String> {
     validate_session_move(family)?;
-    let root = &family[0];
-    let mut command = config.clone();
-    command.profile_id = crate::profile_id_from_locator(&root.path);
-    command.validate_profile_backend(root.harness)?;
-    for_backend(root.harness).move_family_with_config(&command, family, target_project)
+    let mut groups: Vec<(Backend, Option<String>, Vec<SessionSummary>)> = Vec::new();
+    for session in family {
+        let profile_id = crate::profile_id_from_locator(&session.path);
+        if let Some((_, _, members)) = groups
+            .iter_mut()
+            .find(|(harness, profile, _)| *harness == session.harness && *profile == profile_id)
+        {
+            members.push(session.clone());
+        } else {
+            groups.push((session.harness, profile_id, vec![session.clone()]));
+        }
+    }
+    let mut commands = Vec::with_capacity(groups.len());
+    for (harness, profile_id, _) in &groups {
+        let mut command = config.clone();
+        command.profile_id = profile_id.clone();
+        command.validate_profile_backend(*harness)?;
+        commands.push(command);
+    }
+    let mut paths = std::collections::HashMap::new();
+    let mut ids = std::collections::HashMap::new();
+    for ((harness, _, members), command) in groups.into_iter().zip(commands) {
+        let moved =
+            for_backend(harness).move_family_with_config(&command, &members, target_project)?;
+        paths.extend(moved.paths);
+        ids.extend(moved.ids);
+    }
+    let root = paths
+        .get(&family[0].path)
+        .cloned()
+        .unwrap_or_else(|| family[0].path.clone());
+    Ok(SessionTransfer { root, paths, ids })
 }
 
 pub fn delete_session_family(targets: &[SessionTarget]) -> Result<Vec<(PathBuf, String)>, String> {
@@ -88,14 +110,10 @@ pub fn delete_session_family_with_config(
     if targets.is_empty() {
         return Err("session family is empty".into());
     }
-    let mut command = config.clone();
-    command.profile_id = crate::profile_id_from_locator(&targets[0].path);
+    let mut commands = Vec::with_capacity(targets.len());
     for target in targets {
-        if crate::profile_id_from_locator(&target.path) != command.profile_id {
-            return Err(
-                "Deleting a session family across harness profiles is not supported".into(),
-            );
-        }
+        let mut command = config.clone();
+        command.profile_id = crate::profile_id_from_locator(&target.path);
         command.validate_profile_backend(target.harness)?;
         validate_session_target(target)?;
         if for_backend(target.harness)
@@ -110,11 +128,12 @@ pub fn delete_session_family_with_config(
                 target.harness
             ));
         }
+        commands.push(command);
     }
     let mut pi_paths = Vec::new();
-    for target in targets.iter().rev() {
+    for (target, command) in targets.iter().zip(commands.iter()).rev() {
         if let Some(path) = for_backend(target.harness).delete_session_with_config(
-            &command,
+            command,
             &target.id,
             &target.path,
         )? {

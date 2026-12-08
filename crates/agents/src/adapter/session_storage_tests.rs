@@ -29,7 +29,7 @@ fn unsupported_moves_never_touch_files_or_create_destination() {
     let contents = r#"{"type":"session","id":"root","cwd":"/project"}"#;
     std::fs::write(&source, contents).expect("test fixture");
     let destination = temp.path().join("destination");
-    for harness in [Backend::Cursor, Backend::Claude, Backend::Antigravity] {
+    for harness in [Backend::Cursor, Backend::Claude] {
         let session = summary(harness, source.clone(), "root");
         assert!(move_session_family(&[session], &destination).is_err());
         assert_eq!(
@@ -41,24 +41,72 @@ fn unsupported_moves_never_touch_files_or_create_destination() {
 }
 
 #[test]
-fn mixed_harness_move_fails_before_pi_mutation() {
+fn mixed_harness_move_with_unsupported_member_fails_before_pi_mutation() {
     let temp = tempfile::tempdir().expect("test fixture");
     let root = temp.path().join("root.jsonl");
     std::fs::write(&root, PI_HEADER).expect("test fixture");
     let family = [
         summary(Backend::Pi, root.clone(), "root"),
-        summary(Backend::Codex, temp.path().join("codex-cli/child"), "child"),
+        summary(
+            Backend::Cursor,
+            temp.path().join("cursor-cli/child"),
+            "child",
+        ),
     ];
     assert!(
         move_session_family(&family, &temp.path().join("destination"))
-            .expect_err("mixed family")
-            .contains("across harnesses")
+            .expect_err("mixed family with unsupported harness")
+            .contains("not supported")
     );
     assert_eq!(
         std::fs::read_to_string(root).expect("test fixture"),
         PI_HEADER
     );
     assert!(!temp.path().join("destination").exists());
+}
+
+#[test]
+fn mixed_harness_move_validates_all_profiles_before_pi_mutation() {
+    let temp = tempfile::tempdir().expect("test fixture");
+    let root = temp.path().join("root.jsonl");
+    std::fs::write(&root, PI_HEADER).expect("test fixture");
+    let missing_profile = uuid::Uuid::new_v4();
+    let family = [
+        summary(Backend::Pi, root.clone(), "root"),
+        summary(
+            Backend::Codex,
+            temp.path()
+                .join(format!("profiles/{missing_profile}/codex-cli/child")),
+            "child",
+        ),
+    ];
+    assert!(
+        move_session_family(&family, &temp.path().join("destination"))
+            .expect_err("mixed family with missing profile")
+            .contains("unknown harness profile")
+    );
+    assert_eq!(
+        std::fs::read_to_string(root).expect("test fixture"),
+        PI_HEADER
+    );
+    assert!(!temp.path().join("destination").exists());
+}
+
+#[test]
+fn mixed_supported_harness_family_passes_move_validation() {
+    let family = [
+        summary(
+            Backend::Antigravity,
+            PathBuf::from("/locators/antigravity-acp/root-1"),
+            "root-1",
+        ),
+        summary(
+            Backend::Codex,
+            PathBuf::from("/locators/project-hash/codex-cli/child-1"),
+            "child-1",
+        ),
+    ];
+    validate_session_move(&family).expect("supported cross-harness family can move");
 }
 
 #[test]

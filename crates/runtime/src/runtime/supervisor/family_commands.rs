@@ -337,7 +337,6 @@ impl Supervisor {
         };
         if self.selected != self.catalog_key
             || self.failed_actor_shutdowns.contains_key(selected_path)
-            || !selected_path.is_file()
         {
             return;
         }
@@ -351,6 +350,9 @@ impl Supervisor {
         else {
             return;
         };
+        if session.harness == agents::Backend::Pi && !selected_path.is_file() {
+            return;
+        }
         let session = session.clone();
         let key = self
             .actor_paths
@@ -448,11 +450,21 @@ impl Supervisor {
                 })
                 .and_then(|()| self.stop_session_family_work(path, None, false));
             if let Err(message) = result {
+                zlog::warn!(
+                    "Stop and move session {} to {} failed: {message}",
+                    path.display(),
+                    target_project.display()
+                );
                 let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
                     generation: self.catalog_generation,
                     message,
                 });
             } else if let Err(message) = self.discard_family_queue(path) {
+                zlog::warn!(
+                    "Stop and move session {} to {} failed while clearing queue: {message}",
+                    path.display(),
+                    target_project.display()
+                );
                 self.restore_selected_session_after_failed_move(path);
                 let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
                     generation: self.catalog_generation,
@@ -552,6 +564,7 @@ impl Supervisor {
                     }
                 }
                 Err(message) => {
+                    zlog::warn!("Delete session {} failed: {message}", path.display());
                     let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
                         generation: self.catalog_generation,
                         message,
@@ -641,11 +654,21 @@ impl Supervisor {
                     .iter()
                     .map(|(source, target)| (source.clone(), target.clone()))
                     .collect::<Vec<_>>();
+                let id_updates = moved
+                    .ids
+                    .iter()
+                    .map(|(source, target)| (source.clone(), target.clone()))
+                    .collect::<Vec<_>>();
                 let state_warning = state
-                    .with(|store| sessions::relocate_state(store, &path_updates, target_project))
+                    .with(|store| {
+                        sessions::relocate_state(store, &path_updates, &id_updates, target_project)
+                    })
                     .err();
                 let mut target = owned_family[0].target();
                 target.path = moved.root.clone();
+                if let Some(new_id) = moved.ids.get(&target.id) {
+                    target.id = new_id.clone();
+                }
                 Ok((moved, target, state_warning))
             })();
             match result {
@@ -668,6 +691,11 @@ impl Supervisor {
                     }
                 }
                 Err(message) => {
+                    zlog::warn!(
+                        "Move session {} to {} failed: {message}",
+                        path.display(),
+                        target_project.display()
+                    );
                     self.restore_selected_session_after_failed_move(path);
                     let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
                         generation: self.catalog_generation,

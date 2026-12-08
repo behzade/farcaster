@@ -27,6 +27,7 @@ pub trait SessionStore {
     fn relocate(
         &mut self,
         paths: &[(PathBuf, PathBuf)],
+        ids: &[(String, String)],
         target_project: &Path,
     ) -> Result<(), String>;
     fn delete(&mut self, paths: &[PathBuf]) -> Result<(), String>;
@@ -48,9 +49,10 @@ pub fn index(
 pub fn relocate(
     store: &mut impl SessionStore,
     paths: &[(PathBuf, PathBuf)],
+    ids: &[(String, String)],
     target_project: &Path,
 ) -> Result<(), String> {
-    store.relocate(paths, target_project)
+    store.relocate(paths, ids, target_project)
 }
 
 pub fn delete(store: &mut impl SessionStore, paths: &[PathBuf]) -> Result<(), String> {

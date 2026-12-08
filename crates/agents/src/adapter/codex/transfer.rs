@@ -69,6 +69,7 @@ fn move_via_server(
             .iter()
             .map(|session| (session.path.clone(), session.path.clone()))
             .collect(),
+        ids: Default::default(),
     })
 }
 

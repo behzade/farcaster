@@ -894,6 +894,7 @@ fn inert_session() -> AcpWorkerSession {
         config_ids: ConfigIds::default(),
         features: AcpFeatures {
             close: false,
+            fork: false,
             embedded_context: false,
             native_steer: false,
         },

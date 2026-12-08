@@ -413,6 +413,15 @@ impl StateStore {
         paths: &[(PathBuf, PathBuf)],
         target_project: &Path,
     ) -> Result<(), String> {
+        self.relocate_session_paths_with_ids(paths, &[], target_project)
+    }
+
+    pub fn relocate_session_paths_with_ids(
+        &mut self,
+        paths: &[(PathBuf, PathBuf)],
+        ids: &[(String, String)],
+        target_project: &Path,
+    ) -> Result<(), String> {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -462,6 +471,39 @@ impl StateStore {
                         )
                     })?;
             }
+        }
+        for (source_id, target_id) in ids {
+            if source_id == target_id {
+                continue;
+            }
+            transaction
+                .execute(
+                    "UPDATE sessions SET backend_id=?2 WHERE backend_id=?1 AND project_id=?3",
+                    params![source_id, target_id, project_id],
+                )
+                .map_err(|error| {
+                    format!("relocate session backend id {source_id} to {target_id}: {error}")
+                })?;
+            transaction
+                .execute(
+                    "UPDATE sessions SET parent_backend_id=?2 WHERE parent_backend_id=?1 AND project_id=?3",
+                    params![source_id, target_id, project_id],
+                )
+                .map_err(|error| {
+                    format!(
+                        "relocate session parent backend id {source_id} to {target_id}: {error}"
+                    )
+                })?;
+            transaction
+                .execute(
+                    "UPDATE sessions SET forked_from_backend_id=?2 WHERE forked_from_backend_id=?1 AND project_id=?3",
+                    params![source_id, target_id, project_id],
+                )
+                .map_err(|error| {
+                    format!(
+                        "relocate session fork source id {source_id} to {target_id}: {error}"
+                    )
+                })?;
         }
         transaction
             .commit()

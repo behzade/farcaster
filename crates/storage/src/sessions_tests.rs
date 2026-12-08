@@ -1872,3 +1872,99 @@ fn worker_family_keys_keep_equal_native_ids_in_separate_profiles() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn relocate_session_paths_with_ids_rewrites_backend_ids_and_preserves_app_id() -> Result<(), String>
+{
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let database = temp.path().join("state.sqlite3");
+    let source_project = temp.path().join("proj-a");
+    let target_project = temp.path().join("proj-b");
+    std::fs::create_dir_all(&source_project).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&target_project).map_err(|error| error.to_string())?;
+
+    let mut store = StateStore::open_at(&database)?;
+    let root_old = temp.path().join("locators/antigravity-acp/root-old");
+    let child_old = temp.path().join("locators/antigravity-acp/child-old");
+    let root_new = temp.path().join("locators/antigravity-acp/root-new");
+    let child_new = temp.path().join("locators/antigravity-acp/child-new");
+
+    let root = SessionSummary::from_cached_for_harness(
+        "root-old".into(),
+        Backend::Antigravity,
+        root_old.clone(),
+        source_project.clone(),
+        "Moved Antigravity session".into(),
+        String::new(),
+        "2026-12-08T12:00:00Z".into(),
+        None,
+        std::time::SystemTime::now(),
+        4,
+        Default::default(),
+        false,
+        false,
+        String::new(),
+    );
+    let child = SessionSummary::from_cached_for_harness(
+        "child-old".into(),
+        Backend::Antigravity,
+        child_old.clone(),
+        source_project.clone(),
+        "Child worker".into(),
+        String::new(),
+        "2026-12-08T12:00:01Z".into(),
+        Some("root-old".into()),
+        std::time::SystemTime::now(),
+        2,
+        Default::default(),
+        false,
+        false,
+        String::new(),
+    );
+    store.index_sessions(&[root, child], false)?;
+    let before = store.cached_sessions("")?;
+    let root_app_id = before
+        .iter()
+        .find(|s| s.id == "root-old")
+        .ok_or("missing root")?
+        .app_session_id;
+
+    store.relocate_session_paths_with_ids(
+        &[
+            (root_old.clone(), root_new.clone()),
+            (child_old.clone(), child_new.clone()),
+        ],
+        &[
+            ("root-old".into(), "root-new".into()),
+            ("child-old".into(), "child-new".into()),
+        ],
+        &target_project,
+    )?;
+
+    let after = store.cached_sessions("")?;
+    let moved_root = after
+        .iter()
+        .find(|s| s.app_session_id == root_app_id)
+        .ok_or("missing moved root")?;
+    assert_eq!(moved_root.id, "root-new");
+    assert_eq!(
+        moved_root.path,
+        crate::sessions::normalize_session_path(&root_new)
+    );
+    assert_eq!(
+        moved_root.project,
+        crate::sessions::normalize_session_path(&target_project)
+    );
+    assert_eq!(moved_root.title, "Moved Antigravity session");
+
+    let moved_child = after
+        .iter()
+        .find(|s| s.id == "child-new")
+        .ok_or("missing moved child")?;
+    assert_eq!(moved_child.parent_session.as_deref(), Some("root-new"));
+    assert_eq!(
+        moved_child.project,
+        crate::sessions::normalize_session_path(&target_project)
+    );
+    Ok(())
+}

@@ -862,6 +862,9 @@ impl FarcasterApp {
         for (source, target) in paths.iter() {
             if let Some(mut identity) = self.runtime.session_targets.remove(source) {
                 identity.path = target.clone();
+                if let Some((_, new_id)) = crate::agents::external_session_identity(target) {
+                    identity.id = new_id;
+                }
                 self.runtime
                     .session_targets
                     .insert(target.clone(), identity);

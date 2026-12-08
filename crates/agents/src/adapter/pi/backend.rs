@@ -206,16 +206,71 @@ impl BackendAdapter for PiAdapter {
         family: &[SessionSummary],
         project: &Path,
     ) -> Result<SessionTransfer, String> {
-        let root = &family[0];
-        let members = family
+        let member_ids: std::collections::HashSet<&str> =
+            family.iter().map(|session| session.id.as_str()).collect();
+        let roots: Vec<&SessionSummary> = family
             .iter()
-            .map(|session| TransferMember {
-                path: session.path.clone(),
-                id: session.id.clone(),
-                parent_id: session.parent_session.clone(),
+            .filter(|session| {
+                session
+                    .parent_session
+                    .as_deref()
+                    .is_none_or(|parent| !member_ids.contains(parent))
             })
-            .collect::<Vec<_>>();
-        super::transfer::move_to_project(&members, &root.id, project, &root.path)
+            .collect();
+        if roots.len() == 1 && roots[0].path == family[0].path && family[0].parent_session.is_none()
+        {
+            let root = &family[0];
+            let members = family
+                .iter()
+                .map(|session| TransferMember {
+                    path: session.path.clone(),
+                    id: session.id.clone(),
+                    parent_id: session.parent_session.clone(),
+                })
+                .collect::<Vec<_>>();
+            return super::transfer::move_to_project(&members, &root.id, project, &root.path);
+        }
+        let mut children_by_parent: std::collections::HashMap<&str, Vec<&SessionSummary>> =
+            std::collections::HashMap::new();
+        for session in family {
+            if let Some(parent) = session.parent_session.as_deref()
+                && member_ids.contains(parent)
+            {
+                children_by_parent.entry(parent).or_default().push(session);
+            }
+        }
+        let mut paths = std::collections::HashMap::new();
+        let mut ids = std::collections::HashMap::new();
+        for subtree_root in roots {
+            let mut members = Vec::new();
+            let mut queue = std::collections::VecDeque::from([subtree_root]);
+            while let Some(current) = queue.pop_front() {
+                let parent_id = (current.id != subtree_root.id)
+                    .then(|| current.parent_session.clone())
+                    .flatten();
+                members.push(TransferMember {
+                    path: current.path.clone(),
+                    id: current.id.clone(),
+                    parent_id,
+                });
+                if let Some(children) = children_by_parent.get(current.id.as_str()) {
+                    queue.extend(children.iter().copied());
+                }
+            }
+            let moved = super::transfer::move_to_project(
+                &members,
+                &subtree_root.id,
+                project,
+                &subtree_root.path,
+            )?;
+            paths.extend(moved.paths);
+            ids.extend(moved.ids);
+        }
+        let root = paths
+            .get(&family[0].path)
+            .cloned()
+            .unwrap_or_else(|| family[0].path.clone());
+        Ok(SessionTransfer { root, paths, ids })
     }
     fn validate_locator(&self, path: &Path) -> Result<Option<String>, String> {
         super::session_files::validate_session_file(path).map(|_| None)

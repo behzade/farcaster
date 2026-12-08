@@ -3,6 +3,7 @@ mod backend;
 mod history;
 mod migration;
 mod options;
+mod transfer;
 use super::acp::AcpProfile;
 use crate::Backend;
 pub(super) use backend::AntigravityAdapter;
@@ -23,6 +24,9 @@ pub(super) const PROFILE: AcpProfile = AcpProfile {
 pub(super) fn descriptor() -> crate::contract::AgentBackendDescriptor {
     use crate::contract::CapabilitySupport::Available;
     let mut descriptor = super::acp::backend::descriptor(&PROFILE, true);
+    descriptor.capabilities.sessions.fork = Available;
+    descriptor.capabilities.sessions.move_project = Available;
+    descriptor.capabilities.sessions.delete = Available;
     descriptor.capabilities.turns.steer = Available;
     descriptor.capabilities.interactions.questions = Available;
     descriptor.capabilities.observation.usage = Available;

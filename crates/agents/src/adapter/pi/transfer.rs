@@ -140,6 +140,7 @@ pub fn move_family(
             .expect("root has a destination")
             .clone(),
         paths: destinations,
+        ids: HashMap::new(),
     })
 }
 

@@ -154,16 +154,108 @@ pub fn load_history(
     )
 }
 
+pub(in crate::adapter) fn fork_session(
+    profile: &AcpProfile,
+    config: &AgentLaunchConfig,
+    source_id: &str,
+    destination: &Path,
+) -> Result<String, String> {
+    let source = source_id.to_owned();
+    with_connection_kind_with_caps(
+        profile,
+        config,
+        destination,
+        "session",
+        move |connection, profile, project, _, caps| {
+            if !caps.fork {
+                return Err(format!(
+                    "{} does not advertise ACP session fork; upgrade the CLI",
+                    profile.name
+                ));
+            }
+            let response = connection.request_blocking(
+                "session/fork",
+                json!({
+                    "sessionId": source,
+                    "cwd": project.to_string_lossy(),
+                    "mcpServers": [],
+                }),
+            )?;
+            let new_id = response
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    format!("{} ACP fork did not provide a new session id", profile.name)
+                })?
+                .to_owned();
+            if new_id == source {
+                return Err(format!(
+                    "{} fork returned the source session id instead of a new session",
+                    profile.name
+                ));
+            }
+            close_session(connection, &new_id);
+            Ok(new_id)
+        },
+    )
+}
+
+pub(in crate::adapter) fn try_delete_session(
+    profile: &AcpProfile,
+    config: &AgentLaunchConfig,
+    project: &Path,
+    session_id: &str,
+) -> Result<bool, String> {
+    let id = session_id.to_owned();
+    with_connection_kind_with_caps(
+        profile,
+        config,
+        project,
+        "session",
+        move |connection, _, _, _, caps| {
+            if !caps.delete {
+                return Ok(false);
+            }
+            connection.request_blocking("session/delete", json!({"sessionId": id}))?;
+            Ok(true)
+        },
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+struct CatalogCapabilities {
+    fork: bool,
+    delete: bool,
+}
+
+impl CatalogCapabilities {
+    fn from_initialize(value: &Value) -> Self {
+        let enabled = |pointer: &str| {
+            value
+                .pointer(pointer)
+                .is_some_and(|cap| cap.is_object() || cap.as_bool() == Some(true))
+        };
+        Self {
+            fork: enabled("/agentCapabilities/sessionCapabilities/fork")
+                || enabled("/agentCapabilities/session_capabilities/fork"),
+            delete: enabled("/agentCapabilities/sessionCapabilities/delete")
+                || enabled("/agentCapabilities/session_capabilities/delete"),
+        }
+    }
+}
+
 struct CatalogProcess {
     child: Option<Child>,
     connection: Option<AcpConnection>,
     launch: CatalogLaunch,
+    capabilities: CatalogCapabilities,
 }
 
 impl CatalogProcess {
-    fn take_parts(mut self) -> Option<(Child, AcpConnection)> {
+    fn take_parts(mut self) -> Option<(Child, AcpConnection, CatalogCapabilities)> {
         match (self.child.take(), self.connection.take()) {
-            (Some(child), Some(connection)) => Some((child, connection)),
+            (Some(child), Some(connection)) => Some((child, connection, self.capabilities)),
             (Some(mut child), None) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -244,6 +336,32 @@ fn with_connection_kind<T: Send + 'static>(
     + Send
     + 'static,
 ) -> Result<T, String> {
+    with_connection_kind_with_caps(
+        profile,
+        config,
+        project,
+        kind,
+        move |connection, profile, project, runtime_key, _| {
+            operation(connection, profile, project, runtime_key)
+        },
+    )
+}
+
+fn with_connection_kind_with_caps<T: Send + 'static>(
+    profile: &AcpProfile,
+    config: &AgentLaunchConfig,
+    project: &Path,
+    kind: &'static str,
+    operation: impl FnOnce(
+        &mut AcpConnection,
+        &AcpProfile,
+        &Path,
+        &super::configuration::AcpRuntimeKey,
+        CatalogCapabilities,
+    ) -> Result<T, String>
+    + Send
+    + 'static,
+) -> Result<T, String> {
     let key = (profile.backend, kind);
     let (command, launch) = catalog_command(profile, config, project)?;
     let slot = {
@@ -265,9 +383,12 @@ fn with_connection_kind<T: Send + 'static>(
     });
     let initialized = reused.is_some();
     let spawn_started = Instant::now();
-    let (mut child, connection) = match reused {
-        Some(parts) => parts,
-        None => spawn_catalog_child(profile, command)?,
+    let (mut child, connection, initial_caps) = match reused {
+        Some((child, connection, caps)) => (child, connection, Some(caps)),
+        None => {
+            let (child, connection) = spawn_catalog_child(profile, command)?;
+            (child, connection, None)
+        }
     };
     zlog::info!(
         "PERF operation=acp.catalog agent={} mode={} elapsed_ms={:.2}",
@@ -281,26 +402,31 @@ fn with_connection_kind<T: Send + 'static>(
     let result = run_catalog_operation(Duration::from_secs(30), move || {
         let mut connection = connection;
         let result = (|| {
-            if !initialized {
-                connection.initialize(&profile_owned)?;
-            } else {
+            let caps = if let Some(caps) = initial_caps {
                 connection.drain_queued()?;
-            }
-            operation(
+                caps
+            } else {
+                let init = connection.initialize(&profile_owned)?;
+                CatalogCapabilities::from_initialize(&init)
+            };
+            let value = operation(
                 &mut connection,
                 &profile_owned,
                 &project_owned,
                 &runtime_key,
-            )
+                caps,
+            )?;
+            Ok::<_, String>((value, caps))
         })();
         (result, connection)
     });
     match result {
-        Ok((Ok(value), connection)) => {
+        Ok((Ok((value, capabilities)), connection)) => {
             *cached = Some(CatalogProcess {
                 child: Some(child),
                 connection: Some(connection),
                 launch,
+                capabilities,
             });
             Ok(value)
         }
