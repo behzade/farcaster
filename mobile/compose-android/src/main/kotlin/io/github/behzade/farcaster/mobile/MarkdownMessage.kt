@@ -8,7 +8,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import android.content.ClipData
 import android.util.LruCache
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -23,11 +22,31 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.fromHtml
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 private val codeBlocks = Regex("""<pre><code(?: [^>]*)?>([\s\S]*?)</code></pre>""")
+private val textLines = Regex("[^\r\n]+")
+
+internal fun containsRtlText(text: CharSequence): Boolean = text.codePoints().anyMatch {
+    val direction = Character.getDirectionality(it)
+    direction == Character.DIRECTIONALITY_RIGHT_TO_LEFT ||
+        direction == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC
+}
+
+private fun AnnotatedString.withRtlFont(): AnnotatedString {
+    if (!containsRtlText(text)) return this
+    val styled = AnnotatedString.Builder(this)
+    for (line in textLines.findAll(text)) {
+        if (containsRtlText(line.value)) {
+            styled.addStyle(SpanStyle(fontFamily = vazirmatn), line.range.first, line.range.last + 1)
+        }
+    }
+    return styled.toAnnotatedString()
+}
+
 private data class MarkdownBlock(val content: String, val code: Boolean, val link: Color)
 private val renderedBlocks = object : LruCache<MarkdownBlock, AnnotatedString>(512 * 1024) {
     override fun sizeOf(key: MarkdownBlock, value: AnnotatedString) = key.content.length + value.length
@@ -37,14 +56,17 @@ private val renderedBlocks = object : LruCache<MarkdownBlock, AnnotatedString>(5
             if (key.code) key.content.replace("\n", "<br />").replace(" ", "&nbsp;") else key.content.trim(),
             linkStyles = TextLinkStyles(style = SpanStyle(color = key.link)),
         )
-        return if (key.code) rendered else rendered.subSequence(0, rendered.text.trimEnd('\n', '\r').length)
+        if (key.code) return rendered
+        return rendered.subSequence(0, rendered.text.trimEnd('\n', '\r').length).withRtlFont()
     }
 }
 
 @Composable
 internal fun MarkdownMessage(text: String, html: String?, tint: Color, style: TextStyle) {
+    val paragraph = style.copy(textDirection = TextDirection.ContentOrLtr)
     if (html == null) {
-        Text(text, color = tint, style = style)
+        val display = remember(text) { AnnotatedString(text).withRtlFont() }
+        Text(display, Modifier.fillMaxWidth(), color = tint, style = paragraph)
         return
     }
     val sections = remember(html) {
@@ -71,7 +93,8 @@ internal fun MarkdownMessage(text: String, html: String?, tint: Color, style: Te
                 Row(Modifier.fillMaxWidth().background(colors.panel, RoundedCornerShape(6.dp)),
                     verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(10.dp)) {
-                        Text(display, softWrap = false, fontFamily = lilex, fontSize = 12.sp, color = tint)
+                        Text(display, softWrap = false, fontFamily = lilex, fontSize = 12.sp, color = tint,
+                            style = TextStyle(textDirection = TextDirection.Ltr))
                     }
                     IconButton(onClick = {
                         scope.launch {
@@ -81,7 +104,7 @@ internal fun MarkdownMessage(text: String, html: String?, tint: Color, style: Te
                     }) { Glyph(R.drawable.fc_copy, "Copy code", size = 15.dp) }
                 }
             } else {
-                Text(display, color = tint, style = style)
+                Text(display, Modifier.fillMaxWidth(), color = tint, style = paragraph)
             }
         }
     }

@@ -183,7 +183,7 @@ internal fun Farcaster(model: ChatModel) {
         }
     }
 
-    LaunchedEffect(machineId, id, activeDraft?.id, refresh, lifecycle) {
+    LaunchedEffect(machineId, id, activeTabId, refresh, lifecycle) {
         if (machineId == null || id == null || transcript == null || activeDraft != null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             connecting = transcript.details == null && transcript.page == null
@@ -281,7 +281,10 @@ internal fun Farcaster(model: ChatModel) {
             },
         ) {
             Surface(color = colors.canvas, contentColor = colors.text) {
-                Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
+                Column(
+                    Modifier.fillMaxSize().imePadding().navigationBarsPadding()
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+                ) {
                     ChatHeader(
                         chat, machines.firstOrNull { it.id == current?.machine?.id } ?: current?.machine,
                         activeDraft, count, ::showDrawer, { checkout = true },
@@ -439,7 +442,6 @@ internal fun Farcaster(model: ChatModel) {
 private fun ChatHeader(chat: Chat?, machine: Machine?, draft: ProjectTab?, count: UInt?, open: () -> Unit, diff: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().background(colors.composer).statusBarsPadding()
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
             .heightIn(min = 56.dp).padding(horizontal = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,

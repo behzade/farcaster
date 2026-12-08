@@ -61,6 +61,10 @@ internal val plex = FontFamily(
     Font(R.font.plex_semibold, FontWeight.SemiBold),
 )
 internal val lilex = FontFamily(Font(R.font.lilex_regular))
+internal val vazirmatn = FontFamily(
+    Font(R.font.vazirmatn_regular), Font(R.font.vazirmatn_medium, FontWeight.Medium),
+    Font(R.font.vazirmatn_semibold, FontWeight.SemiBold), Font(R.font.vazirmatn_bold, FontWeight.Bold),
+)
 
 @Composable
 internal fun FarcasterTheme(name: String, content: @Composable () -> Unit) {

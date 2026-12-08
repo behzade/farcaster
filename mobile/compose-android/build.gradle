@@ -5,12 +5,6 @@ plugins {
 }
 
 def generated = layout.buildDirectory.dir('generated/farcaster')
-def scanner = tasks.register('copyPairingScanner', Sync) {
-    from('../android/src/main/java') {
-        include 'io/github/behzade/farcaster/mobile/PairingScannerActivity.java'
-    }
-    into generated.map { it.dir('scanner') }
-}
 
 def projectAssets = file('../../assets')
 def icons = [
@@ -36,9 +30,10 @@ def artwork = tasks.register('generateFarcasterArtwork', Sync) {
         into 'font'
         rename { 'lilex_regular.ttf' }
     }
-    from(new File(projectAssets, 'vazirmatn/Vazirmatn-Medium.ttf')) {
+    from(new File(projectAssets, 'vazirmatn')) {
         into 'font'
-        rename { 'vazirmatn_medium.ttf' }
+        include 'Vazirmatn-Regular.ttf', 'Vazirmatn-Medium.ttf', 'Vazirmatn-SemiBold.ttf', 'Vazirmatn-Bold.ttf'
+        rename { name -> name.replace('Vazirmatn-', 'vazirmatn_').toLowerCase() }
     }
     inputs.files(svgFiles.values())
     into generated.map { it.dir('resources') }
@@ -123,6 +118,13 @@ android {
         compose = true
     }
 
+    buildTypes {
+        release {
+            minifyEnabled = false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -130,17 +132,15 @@ android {
 
     sourceSets {
         main {
-            java.srcDir generated.map { it.dir('scanner') }
             kotlin.srcDir providers.gradleProperty('rustBindings').orElse(generated.map { it.dir('kotlin').asFile.path })
             jniLibs.srcDir providers.gradleProperty('nativeLibs').orElse(generated.map { it.dir('jniLibs').asFile.path })
-            res.srcDir '../android/src/main/res'
             res.srcDir generated.map { it.dir('resources') }
             assets.srcDir generated.map { it.dir('assets') }
         }
     }
 }
 
-tasks.named('preBuild').configure { dependsOn scanner, artwork, themeAssets }
+tasks.named('preBuild').configure { dependsOn artwork, themeAssets }
 
 kotlin {
     compilerOptions {
@@ -151,6 +151,7 @@ kotlin {
 dependencies {
     implementation platform('androidx.compose:compose-bom:2025.10.01')
     implementation 'androidx.activity:activity-compose:1.11.0'
+    implementation 'androidx.exifinterface:exifinterface:1.4.1'
     implementation 'androidx.compose.foundation:foundation'
     implementation 'androidx.compose.material3:material3'
     implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4'

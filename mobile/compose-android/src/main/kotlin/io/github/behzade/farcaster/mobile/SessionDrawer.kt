@@ -20,8 +20,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -83,7 +82,10 @@ internal fun SessionDrawer(
         drawerContainerColor = colors.composer,
         drawerContentColor = colors.text,
     ) {
-        Column(Modifier.fillMaxHeight().imePadding()) {
+        Column(
+            Modifier.fillMaxHeight().imePadding()
+                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -296,8 +298,6 @@ private fun SessionRow(
     }
 }
 
-private val vazirmatn = FontFamily(Font(R.font.vazirmatn_medium))
-
 @Composable
 private fun SessionTitle(title: String, modifier: Modifier) {
     val rtl = remember(title) { TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(title, 0, title.length) }
@@ -305,7 +305,8 @@ private fun SessionTitle(title: String, modifier: Modifier) {
     Text(
         title, modifier, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
         style = if (rtl) style.copy(
-            fontFamily = vazirmatn, textAlign = TextAlign.Right, textDirection = TextDirection.Rtl,
+            fontFamily = vazirmatn, fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Right, textDirection = TextDirection.Rtl,
         ) else style.copy(textDirection = TextDirection.Ltr),
     )
 }

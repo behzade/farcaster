@@ -7,11 +7,14 @@ import android.content.ContentResolver
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -39,10 +42,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.exifinterface.media.ExifInterface
 import io.github.behzade.farcaster.mobile.core.VoicePart
 import kotlinx.coroutines.*
 import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class NativeAttachment(val name: String, val data: ByteArray, val image: Boolean)
@@ -133,8 +138,21 @@ private fun readAttachment(resolver: ContentResolver, uri: Uri, imageOnly: Boole
             var sample = 1
             while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2048) sample *= 2
             val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size, options) ?: error(readError)
+            val decoded = BitmapFactory.decodeByteArray(data, 0, data.size, options) ?: error(readError)
+            var bitmap = decoded
             try {
+                val exif = try {
+                    ExifInterface(data.inputStream())
+                } catch (_: IOException) {
+                    null
+                }
+                if (exif != null && (exif.isFlipped || exif.rotationDegrees != 0)) {
+                    val transform = Matrix().apply {
+                        if (exif.isFlipped) setScale(-1f, 1f)
+                        postRotate(exif.rotationDegrees.toFloat())
+                    }
+                    bitmap = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, transform, true)
+                }
                 for (quality in listOf(90, 75, 58, 42)) {
                     val bytes = ByteArrayOutputStream().use { output ->
                         check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) { "Could not read the image." }
@@ -143,7 +161,10 @@ private fun readAttachment(resolver: ContentResolver, uri: Uri, imageOnly: Boole
                     if (bytes.size <= 768 * 1024) return NativeAttachment(name, bytes, true)
                 }
                 error("This image is too large to attach.")
-            } finally { bitmap.recycle() }
+            } finally {
+                if (bitmap !== decoded) bitmap.recycle()
+                decoded.recycle()
+            }
         }
     }
     if (imageOnly) error(readError)
@@ -201,6 +222,13 @@ internal fun RecordingButton(
     var saved by remember(key) { mutableStateOf(false) }
     var working by remember(key) { mutableStateOf(false) }
     var menu by remember(key) { mutableStateOf(false) }
+    val window = LocalActivity.current?.window
+    if (recording) {
+        DisposableEffect(window) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        }
+    }
 
     suspend fun refresh() {
         saved = load()

@@ -1,0 +1,4 @@
+-keep class com.sun.jna.** { *; }
+-keep class io.github.behzade.farcaster.mobile.core.** { *; }
+-keep class io.github.behzade.farcaster.mobile.AndroidDns { native <methods>; }
+-keep class io.github.behzade.farcaster.mobile.PairingScannerActivity { native <methods>; }

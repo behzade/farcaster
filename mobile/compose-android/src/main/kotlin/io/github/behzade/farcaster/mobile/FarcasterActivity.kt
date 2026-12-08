@@ -33,6 +33,7 @@ import io.github.behzade.farcaster.mobile.core.WaitingProjectLaunch
 import io.github.behzade.farcaster.mobile.core.openClient
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -101,6 +102,7 @@ internal class Editor {
 private class ProjectDraftWriter {
     val disk = Mutex()
     var pending: Job? = null
+    var flush: CompletableDeferred<Unit>? = null
 }
 
 private data class OutboxUpdate(val key: ChatKey, val result: SendResult?, val problem: String?)
@@ -398,6 +400,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun flushDrafts() {
+        for (writer in projectDrafts.values) writer.flush?.complete(Unit)
         for ((key, editor) in editors) {
             if (editor.loaded && !editor.staging) {
                 editor.saveJob?.cancel()
@@ -430,8 +433,10 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     ) {
         val writer = projectWriter(machine, project)
         writer.pending?.cancel()
+        val flush = CompletableDeferred<Unit>()
+        writer.flush = flush
         writer.pending = viewModelScope.launch {
-            if (!immediately) delay(300)
+            if (!immediately) withTimeoutOrNull(300) { flush.await() }
             writer.disk.withLock {
                 withContext(NonCancellable) {
                     handling(onError) { local { saveProjectDraft(machine, project, draft) } }
@@ -472,13 +477,8 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         draftMachine: String,
         project: ByteArray,
         draft: Draft,
-        correction: Boolean = false,
     ): Draft? {
         val writer = projectWriter(draftMachine, project)
-        if (correction) {
-            writer.pending?.join()
-            return call { correctProjectPreview(machine, draftMachine, project, draft) }
-        }
         writer.pending?.cancelAndJoin()
         return writer.disk.withLock {
             call {

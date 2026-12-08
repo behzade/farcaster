@@ -24,6 +24,7 @@ internal class AndroidLanNetwork(
     private val networkChanged: () -> Unit,
 ) : AutoCloseable {
     private var active = manager.activeNetwork
+    private var announced = active
     private var properties = active?.let(manager::getLinkProperties).networkProperties()
     private val snapshots = MutableStateFlow(
         LanNetwork(1uL, properties.routes),
@@ -39,7 +40,7 @@ internal class AndroidLanNetwork(
         }
 
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
-            update(network, properties.networkProperties())
+            linksChanged(network, properties)
         }
 
         override fun onLost(network: Network) {
@@ -69,10 +70,15 @@ internal class AndroidLanNetwork(
 
     @Synchronized
     private fun available(network: Network) {
-        if (active != network) update(network, null.networkProperties())
+        // Android follows onAvailable with the link properties for this network.
+        announced = network
     }
 
     @Synchronized
+    private fun linksChanged(network: Network, links: LinkProperties) {
+        if (network == announced) update(network, links.networkProperties())
+    }
+
     private fun update(network: Network?, incoming: NetworkProperties) {
         if (active == network && properties == incoming) return
         active = network
@@ -82,7 +88,9 @@ internal class AndroidLanNetwork(
 
     @Synchronized
     private fun forget(network: Network) {
-        if (network == active) update(null, null.networkProperties())
+        if (network != announced) return
+        announced = null
+        update(null, null.networkProperties())
     }
 
     override fun close() {

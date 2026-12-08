@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,6 +39,8 @@ internal fun ComposerBox(
     toolbar: @Composable ColumnScope.() -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val rtl by remember(text) { derivedStateOf { containsRtlText(text.text) } }
+    val body = MaterialTheme.typography.bodyLarge
     val shape = RoundedCornerShape(10.dp)
     Column(
         modifier.fillMaxWidth().shadow(8.dp, shape).clip(shape).background(colors.composer)
@@ -51,7 +54,11 @@ internal fun ComposerBox(
             readOnly = readOnly,
             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
             cursorBrush = SolidColor(colors.accent),
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.text, lineHeight = 22.sp),
+            textStyle = body.copy(
+                color = colors.text, lineHeight = 22.sp,
+                textDirection = TextDirection.ContentOrLtr,
+                fontFamily = if (rtl) vazirmatn else body.fontFamily,
+            ),
             modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp).padding(horizontal = 10.dp)
                 .onFocusChanged { focused = it.hasFocus }.then(receiver)
                 .semantics { contentDescription = "Message" },
@@ -105,10 +112,11 @@ internal fun <T> RowScope.ComposerMenu(
     options: List<T>,
     display: (T) -> String,
     enabled: Boolean,
+    modifier: Modifier = Modifier.weight(1f, fill = false),
     choose: (T) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Box(Modifier.weight(1f, fill = false)) {
+    Box(modifier) {
         Row(
             Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(7.dp))
                 .semantics { contentDescription = description }

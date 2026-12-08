@@ -48,6 +48,7 @@ internal class ResidentHistory {
     var answered by mutableStateOf<Questions?>(null)
     var questionForm: QuestionForm? = null
     val expandedActivity = mutableStateMapOf<ULong, Boolean>()
+    val expandedActivityItems = mutableStateMapOf<ULong, Boolean>()
     val first get() = rows.lastOrNull()?.index ?: page?.first ?: 0uL
     val segments by derivedStateOf { groupRows(rows) }
     val submissionIds by derivedStateOf {
@@ -79,6 +80,7 @@ internal fun ColumnScope.Conversation(
     var earlier by remember { mutableStateOf(false) }
     var discard by remember(key) { mutableStateOf<PendingMessage?>(null) }
     var deliveryDetails by remember(key) { mutableStateOf<PendingMessage?>(null) }
+    var pendingRetry by remember(key) { mutableStateOf<String?>(null) }
     var discardSavedVoice by remember(key) { mutableStateOf(false) }
     val jump by remember { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 80 } }
     val running = page?.running ?: (details?.chat?.running == true)
@@ -216,6 +218,10 @@ internal fun ColumnScope.Conversation(
         }
     }
     val echoedKeys = echoed.values.mapTo(hashSetOf()) { it.key }
+    val retryCandidate = unresolved.firstOrNull {
+        it.key == pendingRetry && it.key != sendingKey && !it.waitingForConnection && it.canRetry && !it.failed
+    }
+    val canChangeDelivery = editor.loaded && !editor.staging && !editor.dismissing && !editor.retrying
     fun actions(message: PendingMessage): @Composable RowScope.() -> Unit = {
         if (message.key == sendingKey) {
             Text(
@@ -224,12 +230,19 @@ internal fun ColumnScope.Conversation(
             )
         } else {
             PendingMessageActions(
-                queued = message.waitingForConnection,
+                status = when {
+                    message.waitingForConnection -> "Queued for delivery"
+                    message.failed -> "Message not sent"
+                    else -> "Delivery unconfirmed"
+                },
                 retry = if (!message.waitingForConnection && message.canRetry) {
-                    { model.retryMessage(key, message) }
+                    {
+                        if (message.failed) model.retryMessage(key, message)
+                        else pendingRetry = message.key
+                    }
                 } else null,
                 dismiss = { discard = message },
-                enabled = editor.loaded && !editor.staging && !editor.dismissing && !editor.retrying,
+                enabled = canChangeDelivery,
                 details = if (!message.waitingForConnection) {{ deliveryDetails = message }} else null,
             )
         }
@@ -237,6 +250,9 @@ internal fun ColumnScope.Conversation(
     LaunchedEffect(sendingKey) {
         if (discard?.key == sendingKey) discard = null
         if (deliveryDetails?.key == sendingKey) deliveryDetails = null
+    }
+    LaunchedEffect(retryCandidate == null) {
+        if (retryCandidate == null) pendingRetry = null
     }
     LaunchedEffect(staging) {
         if (staging != null) list.requestScrollToItem(0)
@@ -301,7 +317,7 @@ internal fun ColumnScope.Conversation(
                     }
                     if (recoveredVoice) item(key = "saved-voice") {
                         PendingMessageRow(
-                            "Voice message", null, null, false,
+                            "Voice message", null, null, "Recording saved",
                             retry = {
                                 retryingVoice = true
                                 scope.launch {
@@ -323,8 +339,12 @@ internal fun ColumnScope.Conversation(
                         if (group.first().isActivity()) {
                             val expanded = transcript.expandedActivity[id] == true
                             if (expanded) {
-                                items(group, key = { "activity-detail:${it.index}" }, contentType = { "activity-detail" }) {
-                                    ActivityDetail(it)
+                                items(group, key = { "activity-detail:${it.index}" }, contentType = { "activity-detail" }) { row ->
+                                    val showing = transcript.expandedActivityItems[row.index] == true
+                                    ActivityDetail(row, showing) {
+                                        if (showing) transcript.expandedActivityItems.remove(row.index)
+                                        else transcript.expandedActivityItems[row.index] = true
+                                    }
                                 }
                             }
                             item(key = id.toLong(), contentType = "activity-heading") {
@@ -379,6 +399,13 @@ internal fun ColumnScope.Conversation(
     Problem(editor.savingError, Modifier.padding(horizontal = 14.dp, vertical = 2.dp))
     Composer(model, key, editor, details?.controls, page?.contextPercent, running, transcript.missing, connecting,
         connectionProblem != null, reconnect, { transcript.details = it })
+
+    retryCandidate?.let { message ->
+        ConfirmDeliveryRetry(dismiss = { pendingRetry = null }, enabled = canChangeDelivery) {
+            pendingRetry = null
+            model.retryMessage(key, message)
+        }
+    }
 
     deliveryDetails?.let { details ->
         AlertDialog(
@@ -578,33 +605,71 @@ private fun ActivityHeading(group: List<TranscriptRow>, expanded: Boolean, toggl
 }
 
 @Composable
-private fun ActivityDetail(row: TranscriptRow) {
-    Column(Modifier.fillMaxWidth().padding(start = 16.dp)) {
-        if (row.label.isNotBlank()) Text(row.label, color = colors.muted, style = MaterialTheme.typography.labelLarge)
-        val tool = row.tool
-        val status = when (tool?.status) {
-            ActivityToolStatus.AWAITING_APPROVAL -> "Awaiting approval" to colors.warning
-            ActivityToolStatus.REJECTED -> "Rejected" to colors.warning
-            ActivityToolStatus.RUNNING -> "Running" to colors.indicator
-            ActivityToolStatus.SUCCEEDED -> "Succeeded" to colors.success
-            ActivityToolStatus.FAILED -> "Failed" to colors.error
-            null -> null
-        }
-        if (status != null) Text(status.first, color = status.second, style = MaterialTheme.typography.labelSmall)
-        if (tool != null) {
-            val details = remember(row) {
-                (listOfNotNull(tool.command) + tool.targets + listOfNotNull(tool.reviewDetail))
-                    .distinct().filter(String::isNotBlank)
+private fun ActivityDetail(row: TranscriptRow, expanded: Boolean, toggle: () -> Unit) {
+    val tool = row.tool
+    val status = when (tool?.status) {
+        ActivityToolStatus.AWAITING_APPROVAL -> "Awaiting approval" to colors.warning
+        ActivityToolStatus.REJECTED -> "Rejected" to colors.warning
+        ActivityToolStatus.RUNNING -> "Running" to colors.indicator
+        ActivityToolStatus.SUCCEEDED -> "Succeeded" to colors.success
+        ActivityToolStatus.FAILED -> "Failed" to colors.error
+        null -> null
+    }
+    val details = remember(tool) {
+        tool?.let { (listOfNotNull(it.command) + it.targets + listOfNotNull(it.reviewDetail)).distinct().filter(String::isNotBlank) }
+            .orEmpty()
+    }
+    val title = row.label.ifBlank { if (row.kind == RowKind.THINKING) "Thinking" else "Activity" }
+    val preview = tool?.command ?: tool?.targets?.firstOrNull()
+    val expandable = details.isNotEmpty() || row.text.isNotBlank() || row.output.isNotBlank() || row.attachments.isNotEmpty()
+    val label = if (expanded) "Collapse $title" else "Expand $title"
+    val additions = tool?.additions ?: 0uL
+    val deletions = tool?.deletions ?: 0uL
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp)) {
+        val disclosure = if (expandable) Modifier
+            .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+            .clickable(onClickLabel = label, role = Role.Button, onClick = toggle)
+        else Modifier
+        Row(
+            Modifier.fillMaxWidth().then(disclosure).heightIn(min = 40.dp).padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = colors.muted, style = MaterialTheme.typography.labelLarge)
+                if (!expanded && !preview.isNullOrBlank()) {
+                    Text(preview, color = colors.muted, style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (status != null) Text(status.first, color = status.second, style = MaterialTheme.typography.labelSmall)
             }
+            if (additions != 0uL || deletions != 0uL) {
+                Text("+$additions", color = colors.success, style = MaterialTheme.typography.labelSmall)
+                Text("−$deletions", color = colors.error, style = MaterialTheme.typography.labelSmall)
+            }
+            if (expandable) Glyph(if (expanded) R.drawable.fc_arrow_up else R.drawable.fc_caret_down, size = 14.dp)
+        }
+        if (expanded) {
             if (details.isNotEmpty()) SelectionContainer {
                 Text(details.joinToString("\n"), fontFamily = lilex, fontSize = 12.sp)
             }
-        }
-        Message(row)
-        if (row.output.isNotBlank()) {
-            SelectionContainer { Text(row.output, fontFamily = lilex, fontSize = 12.sp) }
+            if (row.text.isNotBlank() || row.attachments.isNotEmpty()) Message(row)
+            if (row.output.isNotBlank()) SelectionContainer {
+                Text(row.output, fontFamily = lilex, fontSize = 12.sp)
+            }
         }
     }
+}
+
+@Composable
+internal fun ConfirmDeliveryRetry(dismiss: () -> Unit, enabled: Boolean, retry: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Retry unconfirmed message?") },
+        text = { Text("The desktop may already have received this message. Check the chat before retrying.") },
+        confirmButton = { TextButton(onClick = retry, enabled = enabled) { Text("Retry") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -612,7 +677,7 @@ internal fun PendingMessageRow(
     message: String,
     attachment: String?,
     image: ByteArray?,
-    queued: Boolean,
+    status: String,
     retry: (() -> Unit)?,
     dismiss: () -> Unit,
     enabled: Boolean,
@@ -620,22 +685,22 @@ internal fun PendingMessageRow(
     dismissLabel: String = "Dismiss message",
 ) {
     PendingBubble(message, attachment, image) {
-        PendingMessageActions(queued, retry, dismiss, enabled, details, dismissLabel)
+        PendingMessageActions(status, retry, dismiss, enabled, details, dismissLabel)
     }
 }
 
 @Composable
-private fun PendingMessageActions(
-    queued: Boolean,
+private fun RowScope.PendingMessageActions(
+    status: String,
     retry: (() -> Unit)?,
     dismiss: () -> Unit,
     enabled: Boolean,
     details: (() -> Unit)?,
     dismissLabel: String = "Dismiss message",
 ) {
-    if (queued) {
-        Glyph(R.drawable.fc_hourglass, "Queued for delivery", 16.dp, colors.muted)
-    } else if (details != null) {
+    Text(status, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+        color = colors.muted, style = MaterialTheme.typography.bodySmall)
+    if (details != null) {
         IconButton(onClick = details, modifier = Modifier.size(36.dp)) {
             Glyph(R.drawable.fc_warning_circle, "Delivery details", 16.dp, colors.muted)
         }
@@ -680,7 +745,7 @@ private fun Message(
     val shape = RoundedCornerShape(12.dp)
     val bubble = if (user) Modifier.fillMaxWidth()
         .clip(shape).background(colors.highlight).border(1.dp, colors.border.copy(alpha = 0.35f), shape)
-        .padding(start = 14.dp, end = if (actions == null) 14.dp else 4.dp)
+        .padding(horizontal = 14.dp)
     else Modifier.fillMaxWidth().padding(horizontal = 4.dp)
     Row(bubble, verticalAlignment = Alignment.CenterVertically) {
         Column(
@@ -688,7 +753,7 @@ private fun Message(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (row.label.isNotBlank() && row.label != row.text &&
-                (row.kind == RowKind.ERROR || row.kind == RowKind.NOTICE || user && row.text.isBlank())
+                (row.kind == RowKind.ERROR || row.kind == RowKind.NOTICE || row.kind == RowKind.ASSISTANT || user && row.text.isBlank())
             ) Text(row.label, color = tint, style = MaterialTheme.typography.labelLarge)
             if (row.text.isNotBlank()) SelectionContainer {
                 val style = MaterialTheme.typography.bodyLarge
@@ -709,8 +774,8 @@ private fun Message(
                 Glyph(R.drawable.fc_paperclip, size = 14.dp, tint = colors.file)
                 Text(file, color = colors.file, style = MaterialTheme.typography.labelMedium)
             }
+            if (actions != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = actions)
         }
-        if (actions != null) actions()
     }
 }
 

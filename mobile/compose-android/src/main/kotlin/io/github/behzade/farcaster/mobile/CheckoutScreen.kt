@@ -67,7 +67,10 @@ internal fun CheckoutScreen(model: ChatModel, chat: ChatKey, close: () -> Unit) 
     ) {
         BackHandler(onBack = ::back)
         Surface(Modifier.fillMaxSize(), color = colors.canvas, contentColor = colors.text) {
-            Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+            Column(
+                Modifier.fillMaxSize().navigationBarsPadding()
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
+            ) {
                 Row(
                     Modifier.fillMaxWidth().background(colors.composer).statusBarsPadding().padding(end = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,

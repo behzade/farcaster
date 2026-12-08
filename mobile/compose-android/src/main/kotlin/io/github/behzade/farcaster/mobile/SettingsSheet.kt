@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun FarcasterSheet(
     title: String,
-    height: Dp,
+    preferredHeight: Dp,
     dismiss: () -> Unit,
     canDismiss: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
@@ -40,14 +40,19 @@ internal fun FarcasterSheet(
         contentColor = colors.text,
     ) {
         BackHandler(enabled = !canDismiss) {}
-        // Material measures the 48 dp drag handle outside this content.
-        Column(Modifier.fillMaxWidth().height(height - 48.dp).padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
-            Text(
-                title,
-                Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically),
-                style = MaterialTheme.typography.titleLarge,
-            )
-            content()
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = minOf(preferredHeight, maxHeight * 0.9f))
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    .padding(horizontal = 16.dp).padding(bottom = 16.dp),
+            ) {
+                Text(
+                    title,
+                    Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                content()
+            }
         }
     }
 }
@@ -147,7 +152,7 @@ internal fun SettingsSheet(
                 for (theme in themeFiles.keys) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val choose = {
-                            change { changed(model.call { setTheme(theme); appearance() }) }
+                            change { changed(model.local { setTheme(theme); appearance() }) }
                         }
                         RadioButton(selected = theme == currentTheme, onClick = choose)
                         TextButton(onClick = choose) { Text(theme) }
@@ -159,7 +164,7 @@ internal fun SettingsSheet(
                     Switch(
                         checked = settings?.groupByProject == true,
                         onCheckedChange = { enabled ->
-                            change { changed(model.call { setGrouping(enabled); appearance() }) }
+                            change { changed(model.local { setGrouping(enabled); appearance() }) }
                         },
                     )
                 }
@@ -194,7 +199,7 @@ internal fun SettingsSheet(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(alias, { alias = it }, Modifier.weight(1f), singleLine = true,
                             label = { Text("Paired machine name") })
-                        TextButton(onClick = { change { model.call { nameMachine(machine.id, alias) }; machinesChanged() } }) {
+                        TextButton(onClick = { change { model.local { nameMachine(machine.id, alias) }; machinesChanged() } }) {
                             Text("Save")
                         }
                     }
@@ -270,9 +275,7 @@ internal fun SettingsSheet(
                 Text("Scan the QR code in Farcaster Desktop → Settings → Connections to pair over your network.",
                     color = colors.muted, style = MaterialTheme.typography.bodyMedium)
                 Button(enabled = !pairing, onClick = {
-                    handlingScanner(context, { problem = it }) {
-                        scan.launch(Intent(context, PairingScannerActivity::class.java))
-                    }
+                    scan.launch(Intent(context, PairingScannerActivity::class.java))
                 }) { Text("Scan QR code") }
                 OutlinedTextField(link, { link = it }, Modifier.fillMaxWidth(), enabled = !pairing, singleLine = true,
                     label = { Text("Or paste the pairing URL") })
@@ -295,15 +298,6 @@ internal fun SettingsSheet(
             },
             dismissButton = { TextButton(onClick = { forget = false }) { Text("Cancel") } },
         )
-    }
-}
-
-private fun handlingScanner(context: android.content.Context, onError: (String) -> Unit, launch: () -> Unit) {
-    try {
-        System.loadLibrary("farcaster_mobile_core")
-        launch()
-    } catch (error: LinkageError) {
-        onError(error.message ?: context.getString(android.R.string.unknownName))
     }
 }
 
