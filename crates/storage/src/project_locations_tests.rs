@@ -405,6 +405,55 @@ fn nested_default_worktree_keeps_its_directory_across_retry_and_archive() {
     assert!(path.join("AGENTS.md").is_file());
 }
 
+#[cfg(unix)]
+#[test]
+fn linked_checkout_list_deduplicates_a_symlinked_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    trust_fixture(&root);
+    let source = root.join("source");
+    repository(&source);
+    let parent = root.join("checkouts");
+    fs::create_dir(&parent).unwrap();
+    let alias = root.join("symlink");
+    std::os::unix::fs::symlink(&parent, &alias).unwrap();
+    let linked = parent.join("linked worktree");
+    git(
+        &source,
+        &["worktree", "add", "--detach", linked.to_str().unwrap()],
+    )
+    .unwrap();
+    let through_alias = alias.join("linked worktree");
+    let git_dir = PathBuf::from(git(&linked, &["rev-parse", "--absolute-git-dir"]).unwrap());
+    fs::write(
+        git_dir.join("gitdir"),
+        format!("{}\n", through_alias.join(".git").display()),
+    )
+    .unwrap();
+    let listing = git(&source, &["worktree", "list", "--porcelain", "-z"]).unwrap();
+    assert!(listing.contains(&format!("worktree {}\0", through_alias.display())));
+
+    let mut store = StateStore::open_at(&root.join("state.sqlite")).unwrap();
+    let checkout = store.project_location(&through_alias).unwrap();
+    assert_eq!(checkout.default_path, source);
+    assert_eq!(
+        store.available_project_directories(&checkout).unwrap(),
+        [linked.clone(), source],
+    );
+
+    // Older databases may have stored a default as printed by Git.
+    store
+        .connection
+        .execute(
+            "UPDATE project_identities SET default_path=?1 WHERE uid=?2",
+            params![through_alias.to_str().unwrap(), checkout.uid],
+        )
+        .unwrap();
+    let saved = store.known_project_location(&linked).unwrap().unwrap();
+    assert_eq!(saved.default_path, linked);
+    assert!(saved.is_default);
+}
+
 #[test]
 fn deleting_a_chat_releases_its_checkout_with_only_nested_trust() {
     let dir = tempfile::tempdir().unwrap();

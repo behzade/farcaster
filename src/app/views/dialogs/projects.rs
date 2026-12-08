@@ -293,8 +293,15 @@ fn machine_section(
         report,
     );
     let local = machine.machine.is_none();
+    let machine_id = machine
+        .machine
+        .map_or_else(|| "local".to_owned(), |id| id.to_string());
     let unavailable = git.unavailable.get(&key);
     div()
+        .id(format!(
+            "project-machine-{machine_id}-{}",
+            machine.checkouts.default_path
+        ))
         .flex_none()
         .flex()
         .flex_col()
@@ -325,6 +332,7 @@ fn machine_section(
                     let saving = app.project.catalog.saving_defaults.contains_key(&uid);
                     checkout_row(
                         uid,
+                        &machine_id,
                         path,
                         status,
                         RowOptions {
@@ -400,6 +408,7 @@ struct RowOptions {
 
 fn checkout_row(
     project: ProjectId,
+    machine_id: &str,
     path: &str,
     status: Option<&CheckoutGitStatus>,
     options: RowOptions,
@@ -458,7 +467,7 @@ fn checkout_row(
         AppIcon::Folder
     };
     div()
-        .id(format!("checkout-{path}"))
+        .id(format!("checkout-{machine_id}-{path}"))
         .role(gpui::Role::Group)
         .aria_label(accessible_label)
         .flex()
@@ -522,7 +531,7 @@ fn checkout_row(
             options.busy || options.action.is_some(),
             |slot| {
                 slot.child(
-                    Button::new("sync-default-checkout")
+                    Button::new(format!("sync-default-checkout-{machine_id}-{path}"))
                         .secondary()
                         .w_full()
                         .accessibility_label(format!("{sync_label} {name}"))
@@ -543,7 +552,7 @@ fn checkout_row(
             },
         ))
         .child(
-            Button::new(format!("checkout-options-{path}"))
+            Button::new(format!("checkout-options-{machine_id}-{path}"))
                 .ghost()
                 .w(theme().controls.icon_button)
                 .h(theme().controls.icon_button)

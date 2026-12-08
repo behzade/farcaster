@@ -1,4 +1,4 @@
-use super::project_locations::{git, repository_allowed};
+use super::project_locations::{git, repository_allowed, worktree_paths};
 use super::*;
 use sha2::{Digest, Sha256};
 
@@ -32,10 +32,7 @@ fn is_project_directory(path: &Path) -> bool {
 impl Worktree {
     fn registered(&self) -> Result<bool, String> {
         let listing = git(&self.source, &["worktree", "list", "--porcelain", "-z"])?;
-        Ok(listing
-            .split('\0')
-            .filter_map(|line| line.strip_prefix("worktree "))
-            .any(|p| Path::new(p) == self.path))
+        Ok(worktree_paths(&listing).any(|path| path == self.path))
     }
 
     fn active_sessions(&self, conn: &Connection) -> Result<bool, String> {
@@ -439,3 +436,7 @@ pub(super) fn archive_worktree(
     .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "worktrees_tests.rs"]
+mod tests;

@@ -38,6 +38,12 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+pub(super) fn worktree_paths(list: &str) -> impl Iterator<Item = PathBuf> + '_ {
+    list.split('\0')
+        .filter_map(|line| line.strip_prefix("worktree "))
+        .map(|path| sessions::normalize_session_path(Path::new(path)))
+}
+
 fn remote_key(value: &str) -> Option<String> {
     let scp = !value.contains("://");
     let (url, relative) = if scp {
@@ -99,7 +105,7 @@ fn remote_identity(dir: &Path) -> Option<([u8; 16], String)> {
 }
 
 fn location(row: &rusqlite::Row<'_>, path: &Path) -> rusqlite::Result<ProjectLocation> {
-    let default_path = PathBuf::from(row.get::<_, String>(2)?);
+    let default_path = sessions::normalize_session_path(Path::new(&row.get::<_, String>(2)?));
     Ok(ProjectLocation {
         is_default: path == default_path,
         uid: row.get(0)?,
@@ -261,12 +267,7 @@ impl StateStore {
         let default_path = common
             .as_ref()
             .and_then(|_| git(&path, &["worktree", "list", "--porcelain", "-z"]).ok())
-            .and_then(|list| {
-                list.split('\0')
-                    .next()?
-                    .strip_prefix("worktree ")
-                    .map(PathBuf::from)
-            })
+            .and_then(|list| worktree_paths(&list).next())
             .filter(|p| p.is_dir() && p != root)
             .unwrap_or_else(|| path.clone());
         let candidate = common
@@ -452,12 +453,7 @@ impl StateStore {
                 && let Ok(list) = git(&checkout, &["worktree", "list", "--porcelain", "-z"])
             {
                 listed.insert(root);
-                discovered.extend(
-                    list.split('\0')
-                        .filter_map(|s| s.strip_prefix("worktree "))
-                        .map(PathBuf::from)
-                        .filter(|p| p.is_dir()),
-                );
+                discovered.extend(worktree_paths(&list).filter(|path| path.is_dir()));
             }
         }
         let managed = self.managed_worktree_roots()?;
