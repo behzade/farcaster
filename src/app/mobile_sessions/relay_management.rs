@@ -19,7 +19,7 @@ struct Management {
     alias: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(in crate::app) struct PendingRevocation {
     pub url: String,
     pub device: DeviceId,
@@ -149,6 +149,21 @@ fn can_revoke(base: &Path, device: DeviceId) -> bool {
         )
 }
 
+pub(in crate::app) fn dismiss_revocation(pending: &PendingRevocation) -> Result<(), Error> {
+    let base = directory()?;
+    if !can_revoke(&base, pending.device) {
+        return Err(io::Error::other("This device is paired or linked again.").into());
+    }
+    remove_revocation(&base, pending)
+}
+
+fn remove_revocation(base: &Path, pending: &PendingRevocation) -> Result<(), Error> {
+    match fs::remove_file(pending.path(base)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => Ok(result?),
+    }
+}
+
 pub(in crate::app) fn can_retry_revocations(pending: &[PendingRevocation]) -> bool {
     directory()
         .ok()
@@ -164,13 +179,9 @@ pub(in crate::app) async fn retry_revocations() -> Result<(), Error> {
         .into_iter()
         .filter(|entry| entry.url == config.url)
     {
-        if !pending.path(&base).is_file() || !can_revoke(&base, pending.device) {
-            continue;
-        }
-        revoke(&config.alias, &pending).await?;
-        match fs::remove_file(pending.path(&base)) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            result => result?,
+        if pending.path(&base).is_file() && can_revoke(&base, pending.device) {
+            revoke(&config.alias, &pending).await?;
+            remove_revocation(&base, &pending)?;
         }
     }
     Ok(())
@@ -178,47 +189,57 @@ pub(in crate::app) async fn retry_revocations() -> Result<(), Error> {
 
 async fn revoke(alias: &str, pending: &PendingRevocation) -> Result<(), Error> {
     let expected = format!("FARCASTER-REVOKED-v1 {} {}\n", pending.url, pending.device);
+    let mut stderr = Vec::new();
     let attempt = async {
-        let mut command = tokio::process::Command::new("/usr/bin/ssh");
-        if let Some(home) = std::env::var_os("HOME") {
-            let config = PathBuf::from(home)
-                .join(".ssh/farcaster-relays")
-                .join(format!("{alias}.conf"));
-            if config.is_file() {
-                command.arg("-F").arg(config);
-            }
-        }
-        let mut ssh = command
-            .args([
-                "-T",
-                "-oBatchMode=yes",
-                "-oStrictHostKeyChecking=yes",
-                "-oClearAllForwardings=yes",
-                "-oForwardAgent=no",
-                "-oForwardX11=no",
-                "-oControlPath=none",
-                "-oPermitLocalCommand=no",
-                "-oConnectTimeout=8",
-                "-oServerAliveInterval=5",
-                "-oServerAliveCountMax=2",
-                "--",
-                alias,
-                "FARCASTER-REVOKE-v1",
-            ])
-            .arg(pending.device.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?;
+        let spawn = |executable| {
+            tokio::process::Command::new(executable)
+                .args([
+                    "-T",
+                    "-oBatchMode=yes",
+                    "-oStrictHostKeyChecking=yes",
+                    "-oClearAllForwardings=yes",
+                    "-oForwardAgent=no",
+                    "-oForwardX11=no",
+                    "-oControlPath=none",
+                    "-oPermitLocalCommand=no",
+                    "-oConnectTimeout=8",
+                    "-oServerAliveInterval=5",
+                    "-oServerAliveCountMax=2",
+                    "--",
+                    alias,
+                    "FARCASTER-REVOKE-v1",
+                ])
+                .arg(pending.device.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+        };
+        let mut ssh = match spawn("ssh") {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => spawn("/usr/bin/ssh")?,
+            result => result?,
+        };
         let mut response = Vec::new();
-        ssh.stdout
+        let mut stdout = ssh
+            .stdout
             .take()
             .expect("SSH stdout is piped")
-            .take(expected.len() as u64 + 1)
-            .read_to_end(&mut response)
-            .await?;
-        if response == expected.as_bytes() && ssh.wait().await?.success() {
+            .take(expected.len() as u64 + 1);
+        let ssh_stderr = ssh.stderr.take().expect("SSH stderr is piped");
+        let ((), (), status) = tokio::try_join!(
+            async {
+                if stdout.read_to_end(&mut response).await? > expected.len() {
+                    return Err(io::Error::other(
+                        "The VPS sent an invalid relay removal confirmation.",
+                    ));
+                }
+                Ok(())
+            },
+            capture_stderr(ssh_stderr, &mut stderr),
+            ssh.wait(),
+        )?;
+        if response == expected.as_bytes() && status.success() {
             Ok(())
         } else {
             Err(io::Error::other(
@@ -226,10 +247,34 @@ async fn revoke(alias: &str, pending: &PendingRevocation) -> Result<(), Error> {
             ))
         }
     };
-    tokio::time::timeout(Duration::from_secs(120), attempt)
+    let result = tokio::time::timeout(Duration::from_secs(120), attempt)
         .await
-        .map_err(|_| io::Error::other("The request to remove relay access timed out."))??;
-    Ok(())
+        .unwrap_or_else(|_| {
+            Err(io::Error::other(
+                "The request to remove relay access timed out.",
+            ))
+        });
+    if let Err(error) = &result {
+        let stderr = String::from_utf8_lossy(&stderr);
+        zlog::warn!("Relay removal via SSH host {alias}: {error}. SSH stderr: {stderr:?}");
+    }
+    Ok(result?)
+}
+
+async fn capture_stderr(
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+    captured: &mut Vec<u8>,
+) -> io::Result<()> {
+    const LIMIT: usize = 4096;
+    let mut buffer = [0; LIMIT];
+    loop {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        // Drain the pipe even after reaching the log limit so SSH can finish.
+        captured.extend_from_slice(&buffer[..read.min(LIMIT - captured.len())]);
+    }
 }
 
 #[cfg(test)]

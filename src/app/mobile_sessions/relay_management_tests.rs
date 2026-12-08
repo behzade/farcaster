@@ -1,4 +1,6 @@
-use super::{super::*, can_retry_revocations, pending_revocations, save_alias, saved_alias};
+use super::{
+    super::*, can_retry_revocations, capture_stderr, pending_revocations, save_alias, saved_alias,
+};
 
 pub(in crate::app) fn seed_legacy_removal(base: &Path, device: DeviceId, url: &str) -> PathBuf {
     let record = super::PendingRevocation {
@@ -80,6 +82,67 @@ fn forget_is_local_after_relay_changes_and_with_legacy_removals(cx: &mut gpui::T
             assert!(!kept.exists());
             assert!(pending.is_file());
         },
+    );
+}
+
+#[tokio::test]
+async fn ssh_stderr_is_bounded_and_drained_to_end() {
+    use tokio::io::AsyncWriteExt as _;
+
+    let (reader, mut writer) = tokio::io::duplex(128);
+    let mut captured = Vec::new();
+    let (capture, write) = tokio::join!(capture_stderr(reader, &mut captured), async move {
+        writer.write_all(&[b'x'; 8000]).await
+    });
+    capture.unwrap();
+    write.unwrap();
+    assert_eq!(captured, [b'x'; 4096]);
+}
+
+#[tokio::test]
+async fn ssh_revocation_uses_path_without_overriding_host_config() {
+    use std::{os::unix::fs::PermissionsExt as _, process::Command};
+
+    const CHILD: &str = "FARCASTER_TEST_SSH_REVOCATION_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let pending = super::PendingRevocation {
+            url: RELAY_A.into(),
+            device: DeviceKey::generate().public(),
+        };
+        super::revoke("test-relay", &pending).await.unwrap();
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let old_config = temp.path().join(".ssh/farcaster-relays");
+    fs::create_dir_all(&old_config).unwrap();
+    fs::write(old_config.join("test-relay.conf"), "").unwrap();
+    let ssh = temp.path().join("ssh");
+    fs::write(
+        &ssh,
+        r#"#!/bin/sh
+while [ "$#" -gt 3 ]; do
+    [ "$1" != -F ] || exit 1
+    shift
+done
+[ "$1" = test-relay ] && [ "$2" = FARCASTER-REVOKE-v1 ] || exit 1
+printf 'FARCASTER-REVOKED-v1 https://relay-a.example.invalid/ %s\n' "$3"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "app::mobile_sessions::relay_management::tests::ssh_revocation_uses_path_without_overriding_host_config"])
+        .env(CHILD, "1")
+        .env("HOME", temp.path())
+        .env("PATH", temp.path())
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+        "{}\n{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
     );
 }
 

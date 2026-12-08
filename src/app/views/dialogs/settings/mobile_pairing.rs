@@ -1,12 +1,14 @@
 use std::{
     collections::{BTreeMap, HashSet},
+    fs, io,
     path::PathBuf,
     time::Duration,
 };
 
 use farcaster_pairing::{
     ConfirmedPeer, DeviceId, Error, Invite, PairingEndpoint, Peer, PendingApproval, QrMatrix,
-    sessions::{PAIRING_PORT, RemoteRequest, RemoteResponse},
+    RelayUrl,
+    sessions::{CheckoutCatalog, PAIRING_PORT, RemoteRequest, RemoteResponse},
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
@@ -14,7 +16,7 @@ use gpui::{
     point, prelude::FluentBuilder as _, px, rgb, size,
 };
 use gpui_component::{
-    Sizable as _, Size,
+    Disableable as _, Sizable as _, Size,
     button::{Button, ButtonVariants as _},
     input::{Input, InputState},
 };
@@ -36,17 +38,29 @@ use crate::app::{
 };
 
 fn relay_setup_inputs() -> Result<serde_json::Value, Error> {
-    let local = farcaster_pairing::load_or_create_identity(&directory()?.join("device.key"))?;
-    let peers = saved_machines()
-        .into_iter()
-        .map(|(device, _)| device)
-        .chain(saved_peers().into_iter().map(|peer| peer.id()))
-        .map(|device| {
-            let id = device.to_string();
+    let base = directory()?;
+    let local = farcaster_pairing::load_or_create_identity(&base.join("device.key"))?;
+    let mut peers = BTreeMap::new();
+    for (device, machine) in saved_machines() {
+        let label = peer_name(device)
+            .or_else(|| {
+                let bytes = fs::read(base.join(format!("checkouts-{device}.json"))).ok()?;
+                let catalog: CheckoutCatalog = serde_json::from_slice(&bytes).ok()?;
+                (!catalog.machine_name.trim().is_empty()).then_some(catalog.machine_name)
+            })
+            .unwrap_or_else(|| machine.label());
+        peers.insert(device.to_string(), label);
+    }
+    for peer in saved_peers() {
+        let device = peer.id();
+        let id = device.to_string();
+        if let Some(label) = peer_name(device) {
+            peers.insert(id, label);
+        } else {
             let label = format!("Paired device {}", &id[..8]);
-            (id, label)
-        })
-        .collect::<BTreeMap<_, _>>();
+            peers.entry(id).or_insert(label);
+        }
+    }
     Ok(serde_json::json!({"local_device_id": local.public().to_string(), "paired_devices": peers}))
 }
 
@@ -91,15 +105,15 @@ struct PairingUiState {
     relay_offer: Option<(DeviceId, String)>,
     relay_operation: Option<(DeviceId, Task<()>)>,
     relay_revocation: bool,
-    has_relay: bool,
+    pending_revocations: Vec<relay_management::PendingRevocation>,
+    can_retry_revocations: bool,
+    relay_url: Option<RelayUrl>,
     relay_shares: HashSet<DeviceId>,
 }
 
 impl PairingUiState {
     fn retry_relay_revocations(&mut self, cx: &mut Context<Self>) {
-        if self.relay_revocation
-            || !relay_management::can_retry_revocations(&relay_management::pending_revocations())
-        {
+        if self.relay_revocation || !self.can_retry_revocations {
             return;
         }
         self.relay_revocation = true;
@@ -107,6 +121,7 @@ impl PairingUiState {
             let result = farcaster_pairing::run(relay_management::retry_revocations()).await;
             let _ = entity.update(cx, |state, cx| {
                 state.relay_revocation = false;
+                state.reload_revocations();
                 state.forget_error = result.err().map(|error| error.to_string());
                 cx.notify();
             });
@@ -114,8 +129,14 @@ impl PairingUiState {
         .detach();
     }
 
+    fn reload_revocations(&mut self) {
+        self.pending_revocations = relay_management::pending_revocations();
+        self.can_retry_revocations =
+            relay_management::can_retry_revocations(&self.pending_revocations);
+    }
+
     fn reload_relay_shares(&mut self) {
-        self.has_relay = saved_relay_url().ok().flatten().is_some();
+        self.relay_url = saved_relay_url().ok().flatten();
         self.relay_shares = self
             .peers
             .iter()
@@ -153,7 +174,10 @@ impl PairingUiState {
                 let result = farcaster_pairing::run(verify_relay_offer(device, url, access)).await;
                 let result = result.and_then(|()| {
                     if saved_relay_url()? != previous {
-                        return Err(Error::Denied);
+                        return Err(io::Error::other(
+                            "Relay settings changed on this desktop. Try verifying again.",
+                        )
+                        .into());
                     }
                     app.update(cx, |app, cx| app.set_session_relay(&input, cx))
                         .map_err(|error| Error::Runtime(error.to_string()))?
@@ -164,6 +188,7 @@ impl PairingUiState {
                         state.relay_offer = offer;
                     } else {
                         state.reload_relay_shares();
+                        state.reload_revocations();
                     }
                     state.forget_error = result.err().map(|error| error.to_string());
                     cx.notify();
@@ -175,9 +200,8 @@ impl PairingUiState {
                 .update(cx, |app, cx| app.set_session_relay(&input, cx))
                 .map_err(|error| Error::Runtime(error.to_string()))
                 .and_then(|result| result);
-            if result.is_ok() {
-                self.reload_relay_shares();
-            }
+            self.reload_relay_shares();
+            self.reload_revocations();
             self.forget_error = result.err().map(|error| error.to_string());
         }
         cx.notify();
@@ -263,6 +287,8 @@ impl PairingUiState {
             let _ = weak.update(cx, |state, cx| {
                 if matches!(result, Ok(Phase::Paired(_))) {
                     state.peers = saved_peers();
+                    state.reload_relay_shares();
+                    state.reload_revocations();
                 }
                 state.phase = result.unwrap_or_else(|error| Phase::Failed(error.to_string()));
                 cx.notify();
@@ -343,6 +369,7 @@ impl PairingUiState {
     fn reload_machines(&mut self, revision: u64) {
         self.machines = saved_machines();
         self.machines_revision = revision;
+        self.reload_revocations();
     }
 
     fn find_machine(
@@ -415,6 +442,7 @@ impl RenderOnce for MobilePairingSection {
                 ..Default::default()
             };
             state.reload_relay_shares();
+            state.reload_revocations();
             state
         });
         if state.read(cx).machines_revision != revision {
@@ -425,7 +453,7 @@ impl RenderOnce for MobilePairingSection {
         });
         let edit_name = name_input.clone();
         let name_state = state.clone();
-        let current_relay = saved_relay_url().ok().flatten();
+        let current_relay = state.read(cx).relay_url.clone();
         let manager_key = format!(
             "pairing-relay-ssh-alias-{}",
             current_relay.as_ref().map_or("", |url| url.as_str())
@@ -443,15 +471,12 @@ impl RenderOnce for MobilePairingSection {
         });
         let edit_manager = manager_input.clone();
         let manager_state = state.clone();
-        let revoke_state = state.clone();
         let edit_relay = relay_input.clone();
         let relay_app = self.app.clone();
         let relay_state = state.clone();
         let setup_app = self.app.clone();
         let setup_state = state.clone();
         let model = state.read(cx);
-        let pending = relay_management::pending_revocations();
-        let can_retry = relay_management::can_retry_revocations(&pending);
         let relay_busy = model.relay_operation.is_some();
         let offered = model
             .relay_offer
@@ -461,15 +486,6 @@ impl RenderOnce for MobilePairingSection {
         let toggle_state = state.clone();
         let join_app = self.app.clone();
         let join_state = state.clone();
-        let field_controls = || {
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(theme().space.sm)
-        };
 
         div()
             .debug_selector(|| "settings-mobile-pairing".into())
@@ -523,7 +539,7 @@ impl RenderOnce for MobilePairingSection {
                 setting_row("Relay URL", "Use the same URL on each paired device for connections away from your local network.")
                     .child(field_controls()
                         .child(pairing_field("relay-url-field", "Relay URL", &relay_input))
-                        .child(pairing_button("save-relay-url", if offered { "Verify and save" } else { "Save" }).on_press(!relay_busy, move |_, cx| {
+                        .child(pairing_button("save-relay-url", if offered { "Verify and save" } else { "Save" }).disabled(relay_busy).on_press(!relay_busy, move |_, cx| {
                             let url = edit_relay.read(cx).value().to_string();
                             relay_state.update(cx, |state, cx| {
                                 state.save_relay(url, relay_app.clone(), cx);
@@ -556,28 +572,21 @@ impl RenderOnce for MobilePairingSection {
                         .child(render_phase(model, state.clone(), self.app.clone())),
                 )
             })
-            .when(model.has_relay, |section| {
+            .when(model.relay_url.is_some(), |section| {
                 section.child(setting_row("Relay management", "OpenSSH host for a restricted relay revocation key")
-                    .child(pairing_field("relay-ssh-alias", "SSH host alias", &manager_input))
-                    .child(pairing_button("save-relay-manager", "Save SSH host").on_press(!model.relay_revocation, move |_, cx| {
-                        let input = edit_manager.read(cx).value().to_string();
-                        manager_state.update(cx, |state, cx| {
-                            state.forget_error = relay_management::save_alias(&input).err().map(|error| error.to_string());
-                            cx.notify();
-                        });
-                    })))
+                    .child(field_controls()
+                        .child(pairing_field("relay-ssh-alias", "SSH host alias", &manager_input))
+                        .child(pairing_button("save-relay-manager", "Save SSH host").disabled(model.relay_revocation).on_press(!model.relay_revocation, move |_, cx| {
+                            let input = edit_manager.read(cx).value().to_string();
+                            manager_state.update(cx, |state, cx| {
+                                state.forget_error = relay_management::save_alias(&input).err().map(|error| error.to_string());
+                                state.reload_revocations();
+                                cx.notify();
+                            });
+                        }))))
             })
-            .when(!pending.is_empty(), |section| {
-                let ids = pending.iter().map(|item| format!("{} · {}", item.url, item.device)).collect::<Vec<_>>().join("\n");
-                section.child(setting_row("Relay removal pending", "Remove these devices from the VPS allowlist.")
-                    .child(div().child(ids))
-                    .child(pairing_button("retry-relay-removal", "Retry removal").on_press(
-                        !model.relay_revocation && can_retry,
-                        move |_, cx| revoke_state.update(cx, |state, cx| {
-                            state.retry_relay_revocations(cx);
-                            cx.notify();
-                        }),
-                    )))
+            .when(!model.pending_revocations.is_empty(), |section| {
+                section.child(relay_removal_settings(model, &state))
             })
             .children(model.peers.iter().map(|peer| {
                 let device = peer.id();
@@ -590,7 +599,7 @@ impl RenderOnce for MobilePairingSection {
                     "Paired device",
                 )
                 .id(id)
-                .when(model.has_relay, |row| {
+                .when(model.relay_url.is_some(), |row| {
                     row.child(pairing_button("share-relay", if shared { "Stop sharing URL" } else { "Share relay" })
                         .on_press(true, move |_, cx| {
                             sharing_state.update(cx, |state, cx| {
@@ -618,6 +627,72 @@ impl RenderOnce for MobilePairingSection {
             }))
             .children(model.forget_error.iter().map(|error| div().child(error.clone())))
     }
+}
+
+fn relay_removal_settings(model: &PairingUiState, state: &Entity<PairingUiState>) -> gpui::Div {
+    let enabled = !model.relay_revocation;
+    let can_retry = enabled && model.can_retry_revocations;
+    let retry = state.clone();
+    setting_row(
+        "Relay removal pending",
+        "Remove these devices from the VPS allowlist.",
+    )
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(theme().space.sm)
+            .children(model.pending_revocations.iter().map(|item| {
+                let pending = item.clone();
+                let dismiss = state.clone();
+                div()
+                    .id(format!("relay-removal-{}-{}", item.url, item.device))
+                    .child(
+                        field_controls()
+                            .w_full()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .overflow_hidden()
+                                    .child(format!("{} · {}", item.url, item.device)),
+                            )
+                            .child(
+                                pairing_button("dismiss-relay-removal", "Dismiss")
+                                    .accessibility_label(format!(
+                                        "Dismiss relay removal for {} from {}",
+                                        item.device, item.url
+                                    ))
+                                    .disabled(!enabled)
+                                    .on_press(enabled, move |_, cx| {
+                                        dismiss.update(cx, |state, cx| {
+                                            state.forget_error =
+                                                relay_management::dismiss_revocation(&pending)
+                                                    .err()
+                                                    .map(|error| error.to_string());
+                                            state.reload_revocations();
+                                            cx.notify();
+                                        })
+                                    }),
+                            ),
+                    )
+            }))
+            .child(
+                pairing_button("retry-relay-removal", "Retry removal")
+                    .disabled(!can_retry)
+                    .on_press(can_retry, move |_, cx| {
+                        retry.update(cx, |state, cx| {
+                            state.forget_error = None;
+                            state.reload_revocations();
+                            state.retry_relay_revocations(cx);
+                            cx.notify();
+                        })
+                    }),
+            ),
+    )
 }
 
 #[derive(gpui::IntoElement)]
@@ -656,9 +731,9 @@ impl RenderOnce for LinkedMachine {
                     "Linked project catalog",
                 )
                 .child(
-                    pairing_button("fetch-relay-offer", "Get shared relay").on_press(
-                        !self.relay_busy,
-                        move |window, cx| {
+                    pairing_button("fetch-relay-offer", "Get shared relay")
+                        .disabled(self.relay_busy)
+                        .on_press(!self.relay_busy, move |window, cx| {
                             let Some(access) =
                                 offer_app.upgrade().map(|app| app.read(cx).relay_access())
                             else {
@@ -690,8 +765,7 @@ impl RenderOnce for LinkedMachine {
                                 state.relay_operation = Some((device, task));
                                 cx.notify();
                             });
-                        },
-                    ),
+                        }),
                 )
                 .child(forget_button(
                     "forget-linked-machine",
@@ -735,9 +809,9 @@ impl RenderOnce for LinkedMachine {
                     .gap(theme().space.sm)
                     .child(Input::new(&address))
                     .child(
-                        pairing_button("find-linked-machine", "Find machine").on_press(
-                            can_find,
-                            move |window, cx| {
+                        pairing_button("find-linked-machine", "Find machine")
+                            .disabled(!can_find)
+                            .on_press(can_find, move |window, cx| {
                                 let address = find_input.read(cx).value().to_string();
                                 find_state.update(cx, |state, cx| {
                                     state.find_machine(
@@ -748,8 +822,7 @@ impl RenderOnce for LinkedMachine {
                                         cx,
                                     );
                                 });
-                            },
-                        ),
+                            }),
                     ),
             )
     }
@@ -874,6 +947,16 @@ fn pairing_result(message: String, entity: Entity<PairingUiState>) -> AnyElement
         .child(message)
         .child(new_invite_button(entity, "New QR"))
         .into_any_element()
+}
+
+fn field_controls() -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(theme().space.sm)
 }
 
 fn pairing_field(id: &'static str, label: &'static str, input: &Entity<InputState>) -> gpui::Div {

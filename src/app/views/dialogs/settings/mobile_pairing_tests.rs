@@ -134,3 +134,95 @@ fn settings_disables_only_the_selected_machine_address(cx: &mut gpui::TestAppCon
         },
     );
 }
+
+#[gpui::test]
+fn narrow_settings_fit_relay_management_and_dismiss_pending_removal(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::narrow_settings_fit_relay_management_and_dismiss_pending_removal"
+        ),
+        cx,
+        |cx, app, _, _| {
+            let base = directory().unwrap();
+            let device = farcaster_pairing::DeviceKey::generate().public();
+            let url = format!("https://relay.example.invalid/{}/", "a".repeat(120));
+            fs::write(base.join("relay-url"), &url).unwrap();
+            relay_management::tests::seed_legacy_removal(&base, device, &url);
+
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.open_settings(window, cx);
+                    app.settings.tab = crate::app::workspace::SettingsTab::Connections;
+                })
+            });
+            cx.simulate_resize(size(px(560.), px(820.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let viewport = cx.debug_bounds("settings-content").unwrap();
+            cx.simulate_event(gpui::ScrollEvent {
+                source: gpui::ScrollSource::Pointer,
+                position: viewport.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+
+            let panel = cx.debug_bounds("settings-mobile-pairing").unwrap();
+            for id in [
+                "relay-ssh-alias",
+                "save-relay-manager",
+                "retry-relay-removal",
+                "dismiss-relay-removal",
+            ] {
+                let control = cx.debug_bounds(id).expect(id);
+                assert!(
+                    control.right() <= panel.right(),
+                    "{id}: {control:?} in {panel:?}"
+                );
+            }
+            let dismiss = cx.debug_bounds("dismiss-relay-removal").unwrap();
+            assert!(viewport.contains(&dismiss.center()));
+            cx.simulate_click(dismiss.center(), Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(relay_management::pending_revocations().is_empty());
+            assert!(cx.debug_bounds("dismiss-relay-removal").is_none());
+        },
+    );
+}
+
+#[gpui::test]
+fn relay_setup_inputs_use_known_phone_and_desktop_names(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::relay_setup_inputs_use_known_phone_and_desktop_names"
+        ),
+        cx,
+        |_, _, _, _| {
+            let base = directory().unwrap();
+            let phone = farcaster_pairing::DeviceKey::generate().public();
+            let desktop = farcaster_pairing::DeviceKey::generate().public();
+            fs::write(base.join(format!("peer-{phone}")), "192.168.10.3:7434").unwrap();
+            save_device_name(&format!("name-{phone}"), "Travel phone").unwrap();
+            save_machine(&Peer::new(desktop, "192.168.10.4:7434".parse().unwrap()).unwrap())
+                .unwrap();
+            fs::write(
+                base.join(format!("checkouts-{desktop}.json")),
+                serde_json::to_vec(&CheckoutCatalog {
+                    machine_name: "Studio desktop".into(),
+                    projects: Vec::new(),
+                })
+                .unwrap(),
+            )
+            .unwrap();
+
+            let inputs = relay_setup_inputs().unwrap();
+            assert_eq!(inputs["paired_devices"][phone.to_string()], "Travel phone");
+            assert_eq!(
+                inputs["paired_devices"][desktop.to_string()],
+                "Studio desktop"
+            );
+        },
+    );
+}

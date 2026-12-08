@@ -853,11 +853,17 @@ fn proxy_field_click_focuses_text_without_clear(cx: &mut gpui::TestAppContext) {
             for initial in ["", "http://127.0.0.1:7890"] {
                 click(cx, "settings-tab-General");
                 click(cx, "settings-tab-Connections");
+                let viewport = cx.debug_bounds("settings-content").unwrap();
+                cx.simulate_event(gpui::ScrollEvent {
+                    source: gpui::ScrollSource::Pointer,
+                    position: viewport.center(),
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+                    ..Default::default()
+                });
+                draw(cx);
                 for edge in [0, 1, 2] {
                     cx.update(|window, cx| {
-                        if !initial.is_empty() {
-                            input.update(cx, |input, cx| input.set_value(initial, window, cx));
-                        }
+                        input.update(cx, |input, cx| input.set_value(initial, window, cx));
                         let focus = app.read(cx).settings.tab_focus
                             [SettingsTab::Connections as usize]
                             .clone();
@@ -865,6 +871,10 @@ fn proxy_field_click_focuses_text_without_clear(cx: &mut gpui::TestAppContext) {
                     });
                     draw(cx);
                     let bounds = cx.debug_bounds("network-proxy-input").unwrap();
+                    assert!(
+                        viewport.contains(&bounds.origin) && bounds.bottom() <= viewport.bottom(),
+                        "proxy field must be visible after scrolling: {bounds:?} in {viewport:?}"
+                    );
                     let click = match edge {
                         0 => bounds.center(),
                         1 => gpui::point(bounds.left() + gpui::px(2.), bounds.center().y),
