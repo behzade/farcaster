@@ -68,6 +68,13 @@ Send spoken prompts (including code context from the editor) using Hex by enabli
 - Requires Hex desktop running with its local API (Linux: Hex 3.3+; macOS: the Rust version of Hex).
 - Spoken replies (when outside chat) use `say` on macOS and `espeak-ng` on Linux (included in Nix, recommended by Debian, install separately for AppImage/Arch).
 
+### Experimental Features
+
+Device pairing and an experimental Android app are available on `main` and planned for v0.6.
+
+- Pair an Android phone or another desktop with Farcaster on your local network to read session transcripts and send prompts.
+- An optional self-hosted relay lets paired devices connect across networks. Session traffic stays end-to-end encrypted.
+
 ## Development
 
 Bug reports and focused pull requests are welcome; open an issue first for larger features. See [CONTRIBUTING.md](CONTRIBUTING.md).
