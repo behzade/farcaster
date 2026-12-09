@@ -307,6 +307,10 @@ fn spawn_session_with_mode(
             profile_id: command.profile_id.clone(),
             child,
             connection,
+            conversation_db: (profile.backend == Backend::Antigravity)
+                .then(|| super::super::antigravity::conversation_db(&prepared, &session_id))
+                .flatten(),
+            compact: None,
             session_id,
             current_prompt: None,
             current_inputs: PromptBatch::default(),
@@ -652,12 +656,18 @@ enum BackgroundReply {
     Draining(Instant),
 }
 
+struct ManualCompact {
+    previous_checkpoint: Option<i64>,
+}
+
 struct AcpWorkerSession {
     profile: AcpProfile,
     profile_id: Option<String>,
     child: Child,
     connection: AcpConnection,
     session_id: String,
+    conversation_db: Option<std::path::PathBuf>,
+    compact: Option<ManualCompact>,
     current_prompt: Option<AcpRequestId>,
     current_inputs: PromptBatch,
     next_steer: Option<(AcpRequestId, PromptBatch)>,
@@ -712,6 +722,10 @@ impl AcpWorkerSession {
     }
 
     fn start_prompt_request(&mut self, inputs: Vec<PendingPrompt>) -> Result<(), String> {
+        let compact =
+            matches!(inputs.as_slice(), [input] if self.is_compact(input)).then(|| ManualCompact {
+                previous_checkpoint: self.latest_checkpoint(),
+            });
         let id = self.request_prompt(&inputs)?;
         self.output.clear();
         self.thought_started = false;
@@ -733,16 +747,45 @@ impl AcpWorkerSession {
             && inputs
                 .first()
                 .is_some_and(|input| input.mode == WorkerSendMode::Steer);
-        self.current_inputs = inputs.into();
+        self.events.push_back(WorkerEvent::Started);
+        self.current_inputs = if compact.is_some() {
+            self.events
+                .push_back(WorkerEvent::Activity(WorkerActivity::CompactionStarted));
+            inputs
+                .into_iter()
+                .filter_map(|input| {
+                    input
+                        .submission_id
+                        .map(|submission_id| WorkerActivity::CommandCompleted { submission_id })
+                })
+                .collect::<Vec<_>>()
+                .into()
+        } else {
+            inputs.into()
+        };
+        self.compact = compact;
         if let Some(identity) = &self.caller_identity {
             identity.set_activity(WorkerActivityState::Working);
         }
         Ok(())
     }
 
+    fn is_compact(&self, input: &PendingPrompt) -> bool {
+        self.profile.backend == Backend::Antigravity
+            && input.images.is_empty()
+            && input.message.trim() == "/compact"
+    }
+
+    fn latest_checkpoint(&self) -> Option<i64> {
+        self.conversation_db
+            .as_deref()
+            .and_then(super::super::antigravity::latest_checkpoint)
+    }
+
     // Concurrent agy handlers can consume prompts out of wire order.
     fn dispatch_next_steer(&mut self) {
-        if self.next_steer.is_some()
+        if self.compact.is_some()
+            || self.next_steer.is_some()
             || !self.current_inputs.is_delivered()
             || self.pending_prompt_result.is_some()
             || self.cancel_deadline.is_some()
@@ -750,6 +793,10 @@ impl AcpWorkerSession {
             return;
         }
         while let Some(input) = self.waiting_steers.pop_front() {
+            if self.is_compact(&input) {
+                self.waiting_steers.push_front(input);
+                return;
+            }
             match self.request_prompt(std::slice::from_ref(&input)) {
                 Ok(id) => {
                     self.next_steer = Some((id, vec![input].into()));
@@ -787,9 +834,7 @@ impl AcpWorkerSession {
                 self.profile.name
             ));
         }
-        self.start_prompt_request(vec![input])?;
-        self.events.push_back(WorkerEvent::Started);
-        Ok(())
+        self.start_prompt_request(vec![input])
     }
 
     fn request_and_wait(&mut self, method: &str, params: Value) -> Result<(), String> {
@@ -1205,7 +1250,7 @@ impl AcpWorkerSession {
     }
 
     fn acknowledge_current_prompt_started(&mut self) {
-        if self.current_prompt.is_none() {
+        if self.current_prompt.is_none() || self.compact.is_some() {
             return;
         }
         self.current_inputs
@@ -1265,18 +1310,27 @@ impl AcpWorkerSession {
         if let Err(error) = self.start_prompt_request(handoff.inputs.clone()) {
             self.reject_inputs(handoff.inputs, error.as_str().into());
             self.events.push_back(WorkerEvent::Failed(error));
-            return;
         }
-        self.events.push_back(WorkerEvent::Started);
+    }
+
+    fn take_next_prompt_batch(&mut self) -> Vec<PendingPrompt> {
+        // agy interprets a slash command at the start of the entire request.
+        let Some(index) = self
+            .queued_prompts
+            .iter()
+            .position(|input| self.is_compact(input))
+        else {
+            return self.queued_prompts.take_all();
+        };
+        (0..index.max(1))
+            .filter_map(|_| self.queued_prompts.pop())
+            .collect()
     }
 
     fn start_next_queued_prompt(&mut self) {
         while let Some(steer) = self.waiting_steers.pop_front() {
             match self.start_prompt_request(vec![steer.clone()]) {
-                Ok(()) => {
-                    self.events.push_back(WorkerEvent::Started);
-                    return;
-                }
+                Ok(()) => return,
                 Err(error) => self.reject_unsent_steer(steer, error),
             }
         }
@@ -1286,13 +1340,11 @@ impl AcpWorkerSession {
             }
             return;
         }
-        let inputs = self.queued_prompts.take_all();
+        let inputs = self.take_next_prompt_batch();
         if let Err(error) = self.start_prompt_request(inputs.clone()) {
             self.reject_inputs(inputs, error.as_str().into());
             self.events.push_back(WorkerEvent::Failed(error));
-            return;
         }
-        self.events.push_back(WorkerEvent::Started);
     }
 
     fn update_proves_prompt_execution(params: &Value) -> bool {
@@ -1332,6 +1384,31 @@ impl AcpWorkerSession {
         self.post_reply_frames = 0;
         self.reply_deadline = Some(Instant::now() + POST_REPLY_TIMEOUT);
         let stop_reason = result.get("stopReason").and_then(Value::as_str);
+        if let Some(compact) = self.compact.take() {
+            let activity = match stop_reason {
+                Some("end_turn") => WorkerActivity::ManualCompactionEnded {
+                    confirmed: compact
+                        .previous_checkpoint
+                        .zip(self.latest_checkpoint())
+                        .is_some_and(|(before, after)| after > before),
+                },
+                Some("cancelled") => WorkerActivity::CompactionFinished {
+                    aborted: true,
+                    error: None,
+                },
+                reason => WorkerActivity::CompactionFinished {
+                    aborted: false,
+                    error: Some(format!(
+                        "Antigravity stopped with {}",
+                        reason.unwrap_or("no stop reason")
+                    )),
+                },
+            };
+            self.acknowledge_current_prompt_started();
+            self.events.push_back(WorkerEvent::Activity(activity));
+            self.advance_after_prompt_reply(id);
+            return;
+        }
         match stop_reason {
             Some("cancelled") => self
                 .mark_current_prompt_unknown("ACP prompt stopped before delivery acknowledgement"),
@@ -1814,10 +1891,9 @@ impl WorkerSession for AcpWorkerSession {
         if self.handoff.is_some() || self.queued_prompts.is_empty() {
             return Ok(());
         }
-        let inputs = self.queued_prompts.take_all();
+        let inputs = self.take_next_prompt_batch();
         let Some(interrupted_prompt) = self.current_prompt.clone() else {
             self.start_prompt_request(inputs)?;
-            self.events.push_back(WorkerEvent::Started);
             return Ok(());
         };
         if self.features.native_steer && self.cancel_deadline.is_none() {
@@ -1833,6 +1909,9 @@ impl WorkerSession for AcpWorkerSession {
     }
 
     fn compact(&mut self) -> Result<(), String> {
+        if self.profile.backend == Backend::Antigravity {
+            return self.send("/compact".into(), WorkerSendMode::Prompt);
+        }
         Err(format!(
             "{} does not expose ACP compaction",
             self.profile.name
@@ -2047,6 +2126,14 @@ impl WorkerSession for AcpWorkerSession {
                     }
                     let rejected_current_prompt = self.current_prompt.as_ref() == Some(&id);
                     if rejected_current_prompt {
+                        if self.compact.take().is_some() {
+                            self.events.push_back(WorkerEvent::Activity(
+                                WorkerActivity::CompactionFinished {
+                                    aborted: false,
+                                    error: Some(rejection.to_string()),
+                                },
+                            ));
+                        }
                         let inputs = std::mem::take(&mut self.current_inputs);
                         inputs.reject(rejection, &mut self.prompt_acks);
                         self.advance_after_prompt_reply(id);

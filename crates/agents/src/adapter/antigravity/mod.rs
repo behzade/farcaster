@@ -28,6 +28,7 @@ pub(super) fn descriptor() -> crate::contract::AgentBackendDescriptor {
     descriptor.capabilities.sessions.move_project = Available;
     descriptor.capabilities.sessions.delete = Available;
     descriptor.capabilities.turns.steer = Available;
+    descriptor.capabilities.turns.compact = Available;
     descriptor.capabilities.interactions.questions = Available;
     descriptor.capabilities.observation.usage = Available;
     descriptor
@@ -52,6 +53,43 @@ pub(super) fn app_data_dir(command: &std::process::Command) -> &'static str {
     }
 }
 
+fn valid_local_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+pub(super) fn conversation_db(
+    command: &std::process::Command,
+    id: &str,
+) -> Option<std::path::PathBuf> {
+    if !valid_local_id(id) {
+        return None;
+    }
+    Some(
+        gemini_home(command)?
+            .join(app_data_dir(command))
+            .join("conversations")
+            .join(format!("{id}.db")),
+    )
+}
+
+// Antigravity stores completed CHECKPOINT steps with type 23 and status 3.
+// Compare their indices across this request so an older checkpoint cannot confirm it.
+pub(super) fn latest_checkpoint(path: &std::path::Path) -> Option<i64> {
+    let db =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .ok()?;
+    db.busy_timeout(std::time::Duration::ZERO).ok()?;
+    db.query_row(
+        "SELECT COALESCE(MAX(idx), -1) FROM steps WHERE step_type = 23 AND status = 3",
+        [],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
 fn conversation_project_in(
     home: &std::path::Path,
     app_dir: &str,
@@ -73,12 +111,9 @@ pub(super) fn load_history(
     let id = super::main_session::external_session_locator(PROFILE.backend, path)
         .ok_or_else(|| format!("invalid Antigravity session locator: {}", path.display()))?;
     // A locator is decoded from the ACP identifier, not a local filesystem path.
-    let command = (!id.is_empty()
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
-    .then(|| config.command(fallback_project).ok())
-    .flatten();
+    let command = valid_local_id(&id)
+        .then(|| config.command(fallback_project).ok())
+        .flatten();
     let app_dir = command
         .as_ref()
         .map_or(migration::DEFAULT_APP_DATA_DIR, app_data_dir);
@@ -166,11 +201,7 @@ pub(super) fn load_configuration_cleaned(
             let Some(conversations) = cleanup_dir else {
                 return;
             };
-            if session_id.is_empty()
-                || !session_id
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-            {
+            if !valid_local_id(session_id) {
                 return;
             }
             for suffix in [".db", ".db-wal", ".db-shm", ".meta"] {

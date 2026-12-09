@@ -824,6 +824,9 @@ impl WorkerSessionTransport {
             WorkerActivity::CompactionStarted => json!({
                 "type": "compaction_start",
             }),
+            WorkerActivity::ManualCompactionEnded { confirmed } => json!({
+                "type": "compaction_end", "confirmed": confirmed,
+            }),
             WorkerActivity::CompactionFinished { aborted, error } => json!({
                 "type": "compaction_end",
                 "aborted": aborted,

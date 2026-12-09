@@ -857,6 +857,8 @@ fn render_compaction_row(
 ) -> AnyElement {
     let colors = theme.colors;
     let color = match state {
+        CompactionState::Completed => colors.success,
+        CompactionState::Unconfirmed => colors.muted,
         CompactionState::Failed => colors.error,
         CompactionState::Aborted | CompactionState::Interrupted => colors.muted,
     };

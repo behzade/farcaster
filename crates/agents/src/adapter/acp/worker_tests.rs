@@ -876,6 +876,8 @@ fn inert_session() -> AcpWorkerSession {
         )
         .expect("test operation should succeed"),
         session_id: "one".into(),
+        compact: None,
+        conversation_db: None,
         current_prompt: Some(AcpRequestId::Number(1)),
         current_inputs: PromptBatch::default(),
         next_steer: None,
@@ -1622,6 +1624,83 @@ fn acp_prompt_ack_uses_execution_evidence_and_rejects_unadmitted_errors() {
         let (id, result) = session.poll_prompt_ack().expect("correlated reply");
         assert_eq!(id, "submission");
         assert_eq!(result.is_ok(), accepted);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_compact_correlates_silent_replies_and_checks_for_a_new_checkpoint() {
+    for (stop, checkpoint, expected) in [
+        (
+            "end_turn",
+            true,
+            WorkerActivity::ManualCompactionEnded { confirmed: true },
+        ),
+        (
+            "end_turn",
+            false,
+            WorkerActivity::ManualCompactionEnded { confirmed: false },
+        ),
+        (
+            "cancelled",
+            false,
+            WorkerActivity::CompactionFinished {
+                aborted: true,
+                error: None,
+            },
+        ),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("one.db");
+        let db = rusqlite::Connection::open(&path).expect("database");
+        db.execute_batch(
+            "CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER);
+            INSERT INTO steps VALUES (1, 23, 3);",
+        )
+        .expect("old checkpoint");
+        let mut session = inert_session();
+        session.current_prompt = None;
+        session.profile = super::super::super::antigravity::PROFILE.clone();
+        session.conversation_db = Some(path);
+        assert!(
+            !session
+                .submit_prompt(
+                    "cmd".into(),
+                    "/compact".into(),
+                    WorkerSendMode::Prompt,
+                    vec![]
+                )
+                .expect("submit")
+        );
+        assert_eq!(session.poll(), Some(WorkerEvent::Started));
+        assert_eq!(
+            session.poll(),
+            Some(WorkerEvent::Activity(WorkerActivity::CompactionStarted))
+        );
+        if checkpoint {
+            db.execute("INSERT INTO steps VALUES (2, 23, 3)", [])
+                .expect("new checkpoint");
+        }
+        session
+            .connection
+            .restore_queued(VecDeque::from([AcpInbound::Response {
+                id: session.current_prompt.clone().expect("request"),
+                result: json!({"stopReason":stop}),
+            }]));
+        assert_eq!(
+            session.poll(),
+            Some(WorkerEvent::Activity(WorkerActivity::CommandCompleted {
+                submission_id: "cmd".into()
+            }))
+        );
+        assert_eq!(session.poll_prompt_ack(), Some(("cmd".into(), Ok(()))));
+        assert_eq!(session.poll(), Some(WorkerEvent::Activity(expected)));
+        assert_eq!(
+            session.poll(),
+            Some(WorkerEvent::Settled {
+                output: String::new()
+            })
+        );
     }
 }
 

@@ -117,6 +117,8 @@ pub enum TranscriptKind {
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompactionState {
+    Completed,
+    Unconfirmed,
     Aborted,
     Failed,
     Interrupted,
@@ -125,6 +127,8 @@ pub enum CompactionState {
 impl CompactionState {
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Completed => "Context compacted",
+            Self::Unconfirmed => "Compaction ended without a confirmed checkpoint",
             Self::Aborted => "Compaction cancelled",
             Self::Failed => "Compaction failed",
             Self::Interrupted => "Compaction interrupted",

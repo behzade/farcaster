@@ -90,6 +90,7 @@ impl PromptBatch {
 fn submission_id(input: &WorkerActivity) -> Option<&str> {
     match input {
         WorkerActivity::InputDelivered { submission_id, .. } => submission_id.as_deref(),
+        WorkerActivity::CommandCompleted { submission_id } => Some(submission_id),
         _ => None,
     }
 }

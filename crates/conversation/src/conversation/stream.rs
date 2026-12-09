@@ -132,8 +132,14 @@ impl ConversationState {
                     .filter(|error| !error.trim().is_empty());
                 let status = if event.get("aborted").and_then(Value::as_bool) == Some(true) {
                     Some(CompactionState::Aborted)
+                } else if error.is_some() {
+                    Some(CompactionState::Failed)
                 } else {
-                    error.map(|_| CompactionState::Failed)
+                    match event.get("confirmed").and_then(Value::as_bool) {
+                        Some(true) => Some(CompactionState::Completed),
+                        Some(false) => Some(CompactionState::Unconfirmed),
+                        None => None,
+                    }
                 };
                 compaction_changed = status.map(|status| self.compaction_notice(status, error));
             }

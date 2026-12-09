@@ -233,6 +233,9 @@ pub enum WorkerActivity {
     },
     RetryFinished,
     CompactionStarted,
+    ManualCompactionEnded {
+        confirmed: bool,
+    },
     CompactionFinished {
         aborted: bool,
         error: Option<String>,

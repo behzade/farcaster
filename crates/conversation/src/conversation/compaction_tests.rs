@@ -20,8 +20,18 @@ fn routine_compaction_only_changes_activity() {
 }
 
 #[test]
-fn compaction_keeps_failures_and_cancellations_distinct() {
+fn compaction_preserves_explicit_outcomes() {
     for (end, status, text) in [
+        (
+            json!({"confirmed":true}),
+            CompactionState::Completed,
+            "Context compacted",
+        ),
+        (
+            json!({"confirmed":false}),
+            CompactionState::Unconfirmed,
+            "Compaction ended without a confirmed checkpoint",
+        ),
         (
             json!({"errorMessage":"Provider unavailable"}),
             CompactionState::Failed,
