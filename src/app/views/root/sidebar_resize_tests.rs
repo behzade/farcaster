@@ -32,6 +32,7 @@ fn collapsed_sidebars_reopen_from_their_edge_buttons(cx: &mut gpui::TestAppConte
             cx.simulate_resize(gpui::size(px(1440.0), px(900.0)));
             cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
+                    app.views.workgraph_inspector_issue = Some(1);
                     if !app.workspace.session_rail_hidden {
                         app.toggle_session_rail(cx);
                     }
@@ -77,6 +78,12 @@ fn both_dividers_collapse_on_click_but_preserve_width_after_drags_and_holds(
         ),
         cx,
         |cx, app, _, _| {
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.views.workgraph_inspector_issue = Some(1);
+                    cx.notify();
+                })
+            });
             for sidebar in [Sidebar::Sessions, Sidebar::SourceControl] {
                 let selector = match sidebar {
                     Sidebar::Sessions => "session-rail-resize",

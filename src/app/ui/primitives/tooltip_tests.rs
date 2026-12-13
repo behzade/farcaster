@@ -84,6 +84,13 @@ fn tooltip_delay_cancellation_grace_and_click_dismissal(cx: &mut gpui::TestAppCo
         )
     });
     cx.simulate_click(bounds.center(), Default::default());
+    cx.simulate_mouse_move(point(px(300.), px(300.)), None, Default::default());
+    // A click can land on a row before the first hover event arrives.
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(SHOW_DELAY);
+    cx.run_until_parked();
     cx.update(|window, cx| {
         assert!(!overlay.read(cx).is_visible());
         overlay.update(cx, |state, cx| {

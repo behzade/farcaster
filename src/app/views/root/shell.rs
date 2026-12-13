@@ -34,6 +34,7 @@ impl FarcasterApp {
             .flatten();
 
         div()
+            .debug_selector(|| "run-chat-area".into())
             .key_context("FarcasterChat")
             .relative()
             .flex_1()
@@ -76,6 +77,7 @@ impl FarcasterApp {
         viewport_height: gpui::Pixels,
         request_focused: bool,
         obscured: bool,
+        run_panel_width: gpui::Pixels,
     ) -> AnyElement {
         let native_surface = matches!(
             self.workspace.surface,
@@ -108,16 +110,46 @@ impl FarcasterApp {
                 _ => self.render_chat_main(entity.clone(), viewport_height),
             }
         };
+        let inspector = shows_right_inline(mode) && self.inspecting_run();
         let shadows = [
             Some(RaisedEdge::Top),
             (shows_left_inline(mode) && !self.workspace.session_rail_hidden)
                 .then_some(RaisedEdge::Left),
-            (shows_right_inline(mode) && !self.workspace.run_panel_hidden)
-                .then_some(RaisedEdge::Right),
+            (inspector && !self.workspace.run_panel_hidden).then_some(RaisedEdge::Right),
         ]
         .into_iter()
         .flatten()
         .map(|edge| raised_edge_shadow(edge, native_surface && !native_surface_covered));
+
+        let content =
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .when(native_surface, |center| {
+                    center
+                        .when(
+                            shows_left_inline(mode) && self.workspace.session_rail_hidden,
+                            |center| center.pl(theme().size(SIDEBAR_EDGE_WIDTH)),
+                        )
+                        .when(inspector && self.workspace.run_panel_hidden, |center| {
+                            center.pr(theme().size(SIDEBAR_EDGE_WIDTH))
+                        })
+                })
+                .child(main)
+                .when(
+                    native_surface
+                        && self.extensions.active.dialog.is_some()
+                        && !self.modal_rendered_in_native_window(),
+                    |center| {
+                        center.child(
+                            div().absolute().left_0().right_0().bottom_0().child(
+                                self.render_composer_request(entity.clone(), request_focused),
+                            ),
+                        )
+                    },
+                );
 
         div()
             .flex_1()
@@ -131,36 +163,37 @@ impl FarcasterApp {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .when(native_surface, |center| {
-                        center
-                            .when(
-                                shows_left_inline(mode) && self.workspace.session_rail_hidden,
-                                |center| center.pl(theme().size(SIDEBAR_EDGE_WIDTH)),
-                            )
-                            .when(
-                                shows_right_inline(mode) && self.workspace.run_panel_hidden,
-                                |center| center.pr(theme().size(SIDEBAR_EDGE_WIDTH)),
-                            )
+                    .flex()
+                    .child(content)
+                    .when(shows_right_inline(mode) && !inspector, |body| {
+                        body.child(self.render_run_column(entity, run_panel_width))
                     })
-                    .child(main)
-                    .when(
-                        native_surface
-                            && self.extensions.active.dialog.is_some()
-                            && !self.modal_rendered_in_native_window(),
-                        |center| {
-                            center.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .bottom_0()
-                                    .child(self.render_composer_request(entity, request_focused)),
-                            )
-                        },
-                    )
                     .children(shadows),
             )
             .into_any_element()
+    }
+
+    fn render_run_column(
+        &self,
+        entity: WeakEntity<Self>,
+        width: gpui::Pixels,
+    ) -> impl gpui::IntoElement {
+        div()
+            .relative()
+            .flex_none()
+            .w(width)
+            .h_full()
+            .flex()
+            .flex_col()
+            .p(theme().space.md)
+            .gap(theme().space.md)
+            .child(self.render_run_controls(entity.clone()))
+            .when(self.show_run_cards(), |column| {
+                column.child(div().flex_1().min_h_0().child(self.views.run_panel.clone()))
+            })
+            .when(self.workspace.run_panels.has_expanded(), |column| {
+                column.child(resize_handle(Sidebar::SourceControl, entity))
+            })
     }
 
     pub(in crate::app) fn toggle_session_rail(&mut self, cx: &mut gpui::Context<Self>) {
@@ -170,6 +203,11 @@ impl FarcasterApp {
     }
 
     pub(in crate::app) fn toggle_run_panel(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.workspace.run_panels.has_expanded() {
+            self.workspace.run_panels = Default::default();
+            cx.notify();
+            return;
+        }
         self.workspace.run_panel_hidden = !self.workspace.run_panel_hidden;
         self.save_panel_layout();
         cx.notify();
@@ -205,6 +243,7 @@ impl FarcasterApp {
         run_panel_width: gpui::Pixels,
         accessibility_active: bool,
     ) -> AnyElement {
+        let inspector = shows_right_inline(mode) && self.inspecting_run();
         div()
             .relative()
             .size_full()
@@ -212,7 +251,6 @@ impl FarcasterApp {
             .when(
                 shows_left_inline(mode) && !self.workspace.session_rail_hidden,
                 |shell| {
-                    let resize = entity.clone();
                     shell.child(
                         div()
                             .relative()
@@ -231,76 +269,50 @@ impl FarcasterApp {
                                     ))
                                 },
                             )
-                            .child(resize_handle(
-                                "session-rail-resize",
-                                true,
-                                move |position, cx| {
-                                    let _ = resize.update(cx, |this, cx| {
-                                        this.begin_sidebar_resize(Sidebar::Sessions, position, cx);
-                                    });
-                                },
-                            )),
+                            .child(resize_handle(Sidebar::Sessions, entity.clone())),
                     )
                 },
             )
             .child(main)
-            .when(
-                shows_right_inline(mode) && !self.workspace.run_panel_hidden,
-                |shell| {
-                    let resize = entity.clone();
-                    shell.child(
-                        div()
-                            .relative()
-                            .w(run_panel_width)
-                            .min_w(theme().layout.run_panel_min)
-                            .max_w(theme().layout.run_panel_max)
-                            .flex_none()
-                            .bg(theme().colors.composer)
-                            .child(
-                                if self.modal_rendered_in_native_window() && self.overlays.view.run
-                                {
-                                    div().into_any_element()
-                                } else if self.views.workgraph_inspector_issue.is_some()
-                                    && self.visible_review().is_none()
-                                {
-                                    self.views.workgraph_detail.clone().into_any_element()
-                                } else {
-                                    cached_panel(self.views.run_panel.clone(), accessibility_active)
-                                },
-                            )
-                            .child(resize_handle(
-                                "run-panel-resize",
-                                false,
-                                move |position, cx| {
-                                    let _ = resize.update(cx, |this, cx| {
-                                        this.begin_sidebar_resize(
-                                            Sidebar::SourceControl,
-                                            position,
-                                            cx,
-                                        );
-                                    });
-                                },
-                            )),
-                    )
-                },
-            )
+            .when(inspector && !self.workspace.run_panel_hidden, |shell| {
+                shell.child(
+                    div()
+                        .relative()
+                        .w(run_panel_width)
+                        .min_w(theme().layout.run_panel_min)
+                        .max_w(theme().layout.run_panel_max)
+                        .flex_none()
+                        .bg(theme().colors.composer)
+                        .child(
+                            if self.modal_rendered_in_native_window() && self.overlays.view.run {
+                                div().into_any_element()
+                            } else if self.views.workgraph_inspector_issue.is_some()
+                                && self.visible_review().is_none()
+                            {
+                                self.views.workgraph_detail.clone().into_any_element()
+                            } else {
+                                cached_panel(self.views.run_panel.clone(), accessibility_active)
+                            },
+                        )
+                        .child(resize_handle(Sidebar::SourceControl, entity.clone())),
+                )
+            })
             .when(
                 shows_left_inline(mode) && self.workspace.session_rail_hidden,
                 |shell| shell.child(expand_sidebar_control(Sidebar::Sessions, entity.clone())),
             )
-            .when(
-                shows_right_inline(mode) && self.workspace.run_panel_hidden,
-                |shell| shell.child(expand_sidebar_control(Sidebar::SourceControl, entity)),
-            )
+            .when(inspector && self.workspace.run_panel_hidden, |shell| {
+                shell.child(expand_sidebar_control(Sidebar::SourceControl, entity))
+            })
             .into_any_element()
     }
 }
 
-fn resize_handle(
-    id: &'static str,
-    right: bool,
-    on_begin: impl Fn(gpui::Point<gpui::Pixels>, &mut gpui::App) + 'static,
-) -> impl gpui::IntoElement {
+fn resize_handle(sidebar: Sidebar, entity: WeakEntity<FarcasterApp>) -> impl gpui::IntoElement {
+    let (id, right) = match sidebar {
+        Sidebar::Sessions => ("session-rail-resize", true),
+        Sidebar::SourceControl => ("run-panel-resize", false),
+    };
     div()
         .id(id)
         .debug_selector(move || id.to_owned())
@@ -315,7 +327,9 @@ fn resize_handle(
         .group(id)
         .on_mouse_down(gpui::MouseButton::Left, move |event, _, cx| {
             cx.stop_propagation();
-            on_begin(event.position, cx);
+            let _ = entity.update(cx, |app, cx| {
+                app.begin_sidebar_resize(sidebar, event.position, cx)
+            });
         })
         .child(
             div()

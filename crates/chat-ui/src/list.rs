@@ -126,7 +126,7 @@ impl StateInner {
         start.min(end)..end.min(self.heights.len())
     }
 
-    fn begin_frame(&mut self, size: Size<Pixels>) -> (ListOffset, bool) {
+    fn begin_frame(&mut self, size: Size<Pixels>) -> (Pixels, bool) {
         self.viewport_height = size.height;
         self.clamp_scroll();
         if self
@@ -137,11 +137,14 @@ impl StateInner {
             self.heights.invalidate_all();
         }
 
+        // Newly visible rows may grow when measured at the current chat width.
+        // Keep the part of a downward scroll beyond the estimated end for this frame.
+        let remaining = (self.scroll_y - self.pending_scroll - self.maximum_scroll()).max(px(0.));
         let scrolled = self.apply_pending_scroll();
         if self.following_tail {
             self.scroll_y = self.maximum_scroll();
         }
-        (self.logical_scroll_top(), scrolled)
+        (remaining, scrolled)
     }
 
     fn apply_pending_scroll(&mut self) -> bool {
@@ -706,7 +709,8 @@ impl<Observer: ListObserver + Clone> Element for TranscriptList<Observer> {
     ) -> Self::PrepaintState {
         let prepaint_started = self.layout_started.map(|_| Instant::now());
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let (_, viewport_scrolled) = self.state.0.borrow_mut().begin_frame(bounds.size);
+        let (remaining_scroll, viewport_scrolled) =
+            self.state.0.borrow_mut().begin_frame(bounds.size);
         let (anchor, handler, following_before_layout) = {
             let mut state = self.state.0.borrow_mut();
             let anchor = state
@@ -774,6 +778,9 @@ impl<Observer: ListObserver + Clone> Element for TranscriptList<Observer> {
                     frame_rows.insert(row.index, row);
                 }
                 state.restore_anchor(anchor);
+                if remaining_scroll > px(0.) {
+                    state.scroll_y = state.constrained_scroll(state.scroll_y + remaining_scroll);
+                }
                 if state.following_tail {
                     state.scroll_y = state.maximum_scroll();
                 }

@@ -909,7 +909,6 @@ fn child_activity_event_invalidates_and_renders_the_real_run_sidebar(
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     app.sessions.selected_draft = None;
-                    app.open_run_sheet(window, cx);
                     app.drain_runtime(cx);
                 });
                 window.draw(cx).clear(cx);
@@ -930,9 +929,14 @@ fn child_activity_event_invalidates_and_renders_the_real_run_sidebar(
                 app.update(cx, |app, cx| app.drain_runtime(cx));
                 window.draw(cx).clear(cx);
             });
+            let agents = cx
+                .debug_bounds("run-control-Agents")
+                .expect("new worker appears in session controls");
+            cx.simulate_click(agents.center(), Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
             assert!(
                 cx.debug_bounds(card_selector).is_some(),
-                "the projected active child must render in the run sidebar"
+                "the projected active child must render in the Agents panel"
             );
             cx.update(|_, cx| {
                 let app = app.read(cx);

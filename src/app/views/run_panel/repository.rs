@@ -47,7 +47,9 @@ impl FarcasterApp {
 
         div()
             .debug_selector(|| "run-panel-repository".into())
-            .mt(theme().space.md + theme().space.sm)
+            .when(!self.show_run_cards(), |section| {
+                section.mt(theme().space.md + theme().space.sm)
+            })
             .flex_1()
             .min_h_0()
             .min_w_0()

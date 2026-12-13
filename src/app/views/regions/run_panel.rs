@@ -20,9 +20,7 @@ pub(crate) struct RunPanelView {
     worker_list: gpui::UniformListScrollHandle,
     worker_rows: std::cell::RefCell<super::super::run_panel::worker_list::WorkerKeys>,
     main_agent_focus: Option<gpui::FocusHandle>,
-    prepared_workers: std::cell::RefCell<
-        Option<std::rc::Rc<super::super::run_panel::worker_list::PreparedWorkers>>,
-    >,
+    pub(in crate::app::views) prepared_workers: super::super::run_panel::worker_list::WorkerCache,
     activity_anchor: ScrollAnchor,
     review_scroll: ScrollHandle,
     pub(crate) review_tree: super::super::run_panel::change_tree::ChangeTreeState,
@@ -236,6 +234,7 @@ impl Render for RunPanelView {
                     reveal_selected: reveal_worker,
                 },
                 &super::super::run_panel::RepositoryView {
+                    count,
                     state: &self.changes,
                     search,
                     query: &query,

@@ -31,6 +31,9 @@ impl Render for FarcasterApp {
         self.prepare_root_render(window, cx);
 
         let mode = layout_mode(window.viewport_size().width);
+        let session_rail_width = self.views.session_rail.read(cx).width();
+        let run_panel_width = self.views.run_panel.read(cx).width();
+        self.prepare_run_controls(mode, cx);
         let entity = cx.entity().downgrade();
         let key_context = if self.workspace.surface == AppSurface::Chat
             && !self.native_workspace_covered_by_overlay()
@@ -52,9 +55,8 @@ impl Render for FarcasterApp {
             window.viewport_size().height,
             self.composer_region_focused(window, cx),
             obscured,
+            run_panel_width,
         );
-        let session_rail_width = self.views.session_rail.read(cx).width();
-        let run_panel_width = self.views.run_panel.read(cx).width();
         let shell = self.render_inline_shell(
             entity.clone(),
             mode,

@@ -107,7 +107,9 @@ impl FarcasterApp {
         } else {
             px(0.0)
         };
-        let right = if shows_right_inline(mode) && !self.workspace.run_panel_hidden {
+        let right = if shows_right_inline(mode)
+            && (!self.inspecting_run() || !self.workspace.run_panel_hidden)
+        {
             self.views.run_panel.read(cx).width()
         } else {
             px(0.0)

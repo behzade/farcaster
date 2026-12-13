@@ -19,6 +19,7 @@ type Builder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 pub(crate) struct AppTooltips {
     content: Option<(Bounds<Pixels>, Builder)>,
     owner: Option<EntityId>,
+    clicked: Option<EntityId>,
     last_hide: Option<Instant>,
     show_task: Option<Task<()>>,
     hide_task: Option<Task<()>>,
@@ -58,6 +59,10 @@ impl AppTooltips {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A redraw after a click may report a new hover under the same pointer.
+        if self.clicked == Some(owner) {
+            return;
+        }
         self.owner = Some(owner);
         self.hide_task = None;
         self.show_task = None;
@@ -76,6 +81,9 @@ impl AppTooltips {
     }
 
     fn hide(&mut self, owner: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clicked == Some(owner) {
+            self.clicked = None;
+        }
         if self.owner != Some(owner) {
             return;
         }
@@ -93,7 +101,8 @@ impl AppTooltips {
         }));
     }
 
-    fn clear(&mut self, cx: &mut Context<Self>) {
+    fn dismiss_on_click(&mut self, owner: Option<EntityId>, cx: &mut Context<Self>) {
+        self.clicked = owner;
         self.show_task = None;
         self.hide_task = None;
         self.last_hide = None;
@@ -188,6 +197,7 @@ pub(crate) trait AppTooltip: InteractiveElement + ElementExt + Sized {
     fn app_tooltip_view(self, build: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
         let bounds = Rc::new(Cell::new((Bounds::default(), None)));
         let writer = bounds.clone();
+        let trigger = bounds.clone();
         let build: Builder = Rc::new(build);
         let mut element = self.on_prepaint(move |bounds, window, cx| {
             let owner = window.use_keyed_state("app-tooltip-trigger", cx, |_, _| ());
@@ -209,9 +219,11 @@ pub(crate) trait AppTooltip: InteractiveElement + ElementExt + Sized {
                     });
                 }
             });
-        element.on_mouse_down(MouseButton::Left, |_, window, cx| {
+        element.on_mouse_down(MouseButton::Left, move |_, window, cx| {
             if let Some(overlay) = tooltip_overlay(window, cx) {
-                overlay.update(cx, |overlay, cx| overlay.clear(cx));
+                overlay.update(cx, |overlay, cx| {
+                    overlay.dismiss_on_click(trigger.get().1, cx)
+                });
             }
         })
     }

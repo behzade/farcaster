@@ -186,7 +186,9 @@ fn typing_through_wrapping_keeps_composer_position_and_text_scroll_stable(
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let frame = cx.debug_bounds("composer-frame").expect("composer frame");
             let input = cx.update(|_, cx| app.read(cx).composer.input.clone());
-            for i in 0..350 {
+            // Wrap several lines without exceeding the draft's minimum height.
+            let chars = 300;
+            for i in 0..chars {
                 cx.simulate_input("w");
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 let current = cx.debug_bounds("composer-frame").expect("composer frame");
@@ -202,7 +204,7 @@ fn typing_through_wrapping_keeps_composer_position_and_text_scroll_stable(
             }
             cx.update(|_, cx| {
                 let input = input.read(cx);
-                assert_eq!(input.value().len(), 350);
+                assert_eq!(input.value().len(), chars);
                 assert!(input.input_bounds().size.height > input.line_height().unwrap());
             });
         },

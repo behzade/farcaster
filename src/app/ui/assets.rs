@@ -5,7 +5,7 @@ use gpui::{App, AssetSource, Result, SharedString};
 use gpui_component::IconNamed;
 
 const ICON_ROOT: &str = "icons/phosphor";
-const ICON_PATHS: [&str; 80] = [
+const ICON_PATHS: [&str; 81] = [
     "icons/phosphor/archive.svg",
     "icons/phosphor/arrows-clockwise.svg",
     "icons/phosphor/arrows-out.svg",
@@ -56,6 +56,7 @@ const ICON_PATHS: [&str; 80] = [
     "icons/phosphor/plus.svg",
     "icons/phosphor/question.svg",
     "icons/phosphor/repeat.svg",
+    "icons/phosphor/robot.svg",
     "icons/phosphor/shield.svg",
     "icons/phosphor/sidebar-simple.svg",
     "icons/phosphor/sign-in.svg",
@@ -316,6 +317,9 @@ impl AssetSource for AppAssets {
             "icons/phosphor/paint-roller.svg" => Some(include_bytes!(
                 "../../../assets/phosphor-icons/paint-roller.svg"
             )),
+            "icons/phosphor/robot.svg" => {
+                Some(include_bytes!("../../../assets/phosphor-icons/robot.svg"))
+            }
             "icons/phosphor/shield.svg" => {
                 Some(include_bytes!("../../../assets/phosphor-icons/shield.svg"))
             }
@@ -480,6 +484,7 @@ pub(crate) enum AppIcon {
     Plus,
     Question,
     Repeat,
+    Robot,
     Shield,
     #[cfg(test)]
     SidebarLeft,
@@ -596,6 +601,7 @@ impl IconNamed for AppIcon {
             Self::Plus => "plus",
             Self::Question => "question",
             Self::Repeat => "repeat",
+            Self::Robot => "robot",
             Self::Shield => "shield",
             #[cfg(test)]
             Self::SidebarLeft => "sidebar-simple",

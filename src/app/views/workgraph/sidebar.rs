@@ -31,6 +31,8 @@ pub(crate) struct WorkGraphSidebarView {
     session_id: Option<String>,
     session_goal: Option<crate::agents::SessionGoal>,
     state: PlanLoadState,
+    rows: Vec<PlanRow>,
+    progress: String,
     cache: HashMap<(PathBuf, String), Box<PlanData>>,
     cache_order: VecDeque<(PathBuf, String)>,
     refresh: Option<Task<()>>,
@@ -54,10 +56,34 @@ impl WorkGraphSidebarView {
             session_id: None,
             session_goal: None,
             state,
+            rows: Vec::new(),
+            progress: String::new(),
             cache: HashMap::new(),
             cache_order: VecDeque::new(),
             refresh: None,
         }
+    }
+
+    fn set_state(&mut self, state: PlanLoadState) {
+        self.rows = match &state {
+            PlanLoadState::Ready(data) => data
+                .snapshot
+                .as_ref()
+                .map(|snapshot| plan_rows(snapshot, &data.graph, ""))
+                .unwrap_or_default(),
+            PlanLoadState::Failed(_) => Vec::new(),
+        };
+        self.progress = if self.rows.is_empty() {
+            String::new()
+        } else {
+            let reached = self.rows.iter().filter(|row| row.reached).count();
+            format!("{reached}/{}", self.rows.len())
+        };
+        self.state = state;
+    }
+
+    pub(in crate::app::views) fn progress(&self) -> Option<String> {
+        sidebar_visible(&self.state, self.session_id.is_some()).then(|| self.progress.clone())
     }
 
     pub(crate) fn refresh_for(
@@ -85,11 +111,11 @@ impl WorkGraphSidebarView {
                 self.cache_order.push_back(key);
             }
             let needs_load = self.session_id.is_some();
-            self.state = match (&self.store, cached) {
+            self.set_state(match (&self.store, cached) {
                 (_, Some(data)) => PlanLoadState::Ready(data),
                 (Ok(_), None) => PlanLoadState::Ready(Box::default()),
                 (Err(error), None) => PlanLoadState::Failed(error.clone()),
-            };
+            });
             cx.notify();
             if needs_load {
                 self.refresh(cx);
@@ -152,7 +178,7 @@ impl WorkGraphSidebarView {
                     }
                 }
                 if this.state != state {
-                    this.state = state;
+                    this.set_state(state);
                     cx.notify();
                 }
             });
@@ -224,17 +250,13 @@ impl Render for WorkGraphSidebarView {
                                 },
                             ))
                             .into_any_element(),
-                        PlanLoadState::Ready(data) => {
-                            let rows = data
-                                .snapshot
-                                .as_ref()
-                                .map(|snapshot| plan_rows(snapshot, &data.graph, ""))
-                                .unwrap_or_default();
-                            let marker_width = plan_marker_width(&rows);
+                        PlanLoadState::Ready(_) => {
+                            let rows = &self.rows;
+                            let marker_width = plan_marker_width(rows);
                             div()
                                 .flex()
                                 .flex_col()
-                                .children(rows.into_iter().map(|row| {
+                                .children(rows.iter().cloned().map(|row| {
                                     render_sidebar_row(row, marker_width, self.app.clone())
                                 }))
                                 .into_any_element()

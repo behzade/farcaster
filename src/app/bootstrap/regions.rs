@@ -59,6 +59,11 @@ pub(super) fn create(
         )
     });
 
+    // Keep counts current even when the cards are closed.
+    cx.observe(&workgraph_sidebar, |_, _, cx| cx.notify())
+        .detach();
+    cx.observe(&run_panel, |_, _, cx| cx.notify()).detach();
+
     RegionViews {
         session_rail,
         archived_session_rail,

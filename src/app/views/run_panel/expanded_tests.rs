@@ -17,6 +17,97 @@ impl gpui::Render for PanelHarness {
 
 use crate::{app::FarcasterApp, sessions::SessionSummary};
 
+fn draw(cx: &mut gpui::VisualTestContext) {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn check_run_cards(cx: &mut gpui::VisualTestContext) {
+    let advance = |cx: &mut gpui::VisualTestContext, ms| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(ms));
+        draw(cx);
+    };
+    let click = |cx: &mut gpui::VisualTestContext, point| {
+        cx.simulate_click(point, Default::default());
+        draw(cx);
+    };
+    cx.simulate_resize(gpui::size(gpui::px(1240.), gpui::px(820.)));
+    draw(cx);
+    let chat = cx.debug_bounds("run-chat-area").unwrap();
+    let composer = cx.debug_bounds("composer-frame").unwrap();
+    let workspace = cx.debug_bounds("workspace-bar").unwrap();
+    let controls = cx.debug_bounds("run-controls").unwrap();
+    let agents = cx.debug_bounds("run-control-Agents").unwrap().center();
+    let changes = cx.debug_bounds("run-control-Changes").unwrap().center();
+    let jobs = cx
+        .debug_bounds("run-control-Background activity")
+        .unwrap()
+        .center();
+    assert_eq!(workspace.top(), gpui::px(0.));
+    assert_eq!(workspace.size.height, crate::app::ui::grid::header_height());
+    assert_eq!(
+        cx.debug_bounds("session-search-header").unwrap().top(),
+        workspace.bottom()
+    );
+    assert!(controls.top() > workspace.bottom());
+
+    // A delayed preview stays open while moving from its control to the card.
+    cx.simulate_mouse_move(agents, None, Default::default());
+    advance(cx, 250);
+    assert!(cx.debug_bounds("run-card-Agents").is_none());
+    advance(cx, 250);
+    let card = cx.debug_bounds("run-card-Agents").unwrap();
+    assert!(card.top() > controls.bottom());
+    assert!((card.center().x - controls.center().x).abs() <= gpui::px(1.));
+    assert!(chat.right() <= card.left());
+    assert_eq!(cx.debug_bounds("run-chat-area"), Some(chat));
+    cx.simulate_mouse_move(card.center(), None, Default::default());
+    advance(cx, 300);
+    assert_eq!(cx.debug_bounds("run-card-Agents"), Some(card));
+    cx.simulate_mouse_move(chat.center(), None, Default::default());
+    advance(cx, 300);
+    assert!(cx.debug_bounds("run-card-Agents").is_none());
+
+    // Closing a card suppresses hover until the pointer leaves the control.
+    cx.simulate_mouse_move(agents, None, Default::default());
+    click(cx, agents);
+    click(cx, agents);
+    advance(cx, 600);
+    assert!(cx.debug_bounds("run-card-Agents").is_none());
+    cx.simulate_mouse_move(chat.center(), None, Default::default());
+    cx.simulate_mouse_move(agents, None, Default::default());
+    advance(cx, 600);
+    assert_eq!(cx.debug_bounds("run-card-Agents"), Some(card));
+    click(cx, agents);
+    cx.simulate_mouse_move(changes, None, Default::default());
+    advance(cx, 600);
+    assert!(cx.debug_bounds("run-card-Changes").is_some());
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("run-card-Changes").is_none());
+    assert_eq!(cx.debug_bounds("run-card-Agents"), Some(card));
+
+    // Cards follow the control order, independent of click order.
+    click(cx, changes);
+    click(cx, jobs);
+    let activity = cx.debug_bounds("run-card-Background activity").unwrap();
+    let files = cx.debug_bounds("run-card-Changes").unwrap();
+    assert!(activity.top() > cx.debug_bounds("run-card-Agents").unwrap().bottom());
+    assert!(files.top() > activity.bottom());
+    assert!(files.bottom() <= chat.bottom());
+    assert_eq!(cx.debug_bounds("run-chat-area"), Some(chat));
+    assert_eq!(cx.debug_bounds("composer-frame"), Some(composer));
+    click(cx, jobs);
+    click(cx, chat.center());
+    assert!(cx.debug_bounds("run-card-Background activity").is_none());
+    assert!(cx.debug_bounds("run-card-Changes").is_some());
+    assert!(cx.debug_bounds("run-card-Agents").is_some());
+    click(cx, agents);
+    click(cx, changes);
+    assert_eq!(cx.debug_bounds("run-chat-area"), Some(chat));
+    assert_eq!(cx.debug_bounds("composer-frame"), Some(composer));
+}
+
 #[gpui::test]
 fn expanded_workers_keep_the_main_row_and_restore_sections_on_navigation(
     cx: &mut gpui::TestAppContext,
@@ -101,28 +192,11 @@ fn expanded_workers_keep_the_main_row_and_restore_sections_on_navigation(
                     cx.notify();
                 })
             });
-            cx.simulate_resize(gpui::size(gpui::px(1600.0), gpui::px(900.0)));
-            cx.update(|window, cx| {
-                window.draw(cx).clear(cx);
-            });
-            let header = crate::app::ui::grid::header_height();
-            let search = cx.debug_bounds("session-search-header").unwrap();
-            let main = cx.debug_bounds("run-panel-main-heading").unwrap();
-            let workspace = cx.debug_bounds("workspace-bar").unwrap();
-            assert_eq!(workspace.top(), gpui::px(0.0));
-            assert_eq!(workspace.size.height, header);
-            assert_eq!(search.top(), workspace.bottom());
-            assert_eq!(main.top(), search.top());
-            assert_eq!(main.size.height, search.size.height);
+            check_run_cards(cx);
             cx.update(|window, cx| {
                 let panel = app.read(cx).views.run_panel.clone();
                 window.replace_root(cx, |_, _| PanelHarness(panel, gpui::px(332.0)));
             });
-            let draw = |cx: &mut gpui::VisualTestContext| {
-                cx.update(|window, cx| {
-                    window.draw(cx).clear(cx);
-                })
-            };
             draw(cx);
             cx.update(|_, cx| {
                 let app = app.read(cx);

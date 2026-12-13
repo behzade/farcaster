@@ -1,7 +1,9 @@
 use crate::app::ui::primitives::SelectionStyle as _;
 pub(in crate::app) mod agents;
 mod background_jobs;
+mod controls;
 pub(crate) use crate::app::ui::change_tree;
+pub(in crate::app) use controls::RunPanels;
 #[cfg(test)]
 mod expanded_tests;
 #[cfg(test)]
@@ -38,6 +40,7 @@ use crate::{
 };
 
 pub(crate) struct RepositoryView<'a> {
+    pub(crate) count: usize,
     pub(crate) state: &'a change_tree::ChangeTreeState,
     pub(crate) search: &'a gpui::Entity<gpui_component::input::InputState>,
     pub(crate) query: &'a str,
@@ -48,7 +51,7 @@ pub(super) struct WorkerListView<'a> {
     pub scroll: &'a ScrollHandle,
     pub anchor: &'a ScrollAnchor,
     pub expanded: bool,
-    pub prepared: &'a std::cell::RefCell<Option<std::rc::Rc<worker_list::PreparedWorkers>>>,
+    pub prepared: &'a worker_list::WorkerCache,
     pub list: &'a gpui::UniformListScrollHandle,
     pub rows: &'a std::cell::RefCell<worker_list::WorkerKeys>,
     pub main_focus: &'a gpui::FocusHandle,
@@ -129,9 +132,9 @@ impl FarcasterApp {
         let is_selected = selected == Some(&root_key);
         let key_root = root_key.clone();
         let app = entity.clone();
-        let key_app = app.clone();
+        let key_app = entity;
         let main_panel = run_panel.clone();
-        let key_panel = run_panel.clone();
+        let key_panel = run_panel;
         let control = agents::conversation_row("run-panel-main-agent", is_selected)
             .track_focus(focus)
             .aria_selected(is_selected)
@@ -261,22 +264,14 @@ impl FarcasterApp {
             .root_for_row(self.sidebar_catalog_row(&self.sessions.all)?)
     }
 
-    pub(super) fn render_run_panel(
+    fn prepare_workers(
         &self,
-        entity: WeakEntity<Self>,
-        run_panel: WeakEntity<RunPanelView>,
-        worker_view: &WorkerListView<'_>,
-        browser: &RepositoryView<'_>,
-    ) -> impl IntoElement {
-        let expanded = worker_view.expanded;
-        let selected = self
-            .sidebar_catalog_row(&self.sessions.all)
-            .map(|row| row.catalog_key());
+        cache: &worker_list::WorkerCache,
+    ) -> std::rc::Rc<worker_list::PreparedWorkers> {
         let root = self.sidebar_worker_root();
         let root_key = root.map(|session| session.catalog_key());
-        let mut cache = worker_view.prepared.borrow_mut();
-        let prepared = if let Some(prepared) = cache.as_ref().filter(|cache| cache.root == root_key)
-        {
+        let mut cache = cache.borrow_mut();
+        if let Some(prepared) = cache.as_ref().filter(|cache| cache.root == root_key) {
             prepared.clone()
         } else {
             #[cfg(test)]
@@ -310,7 +305,10 @@ impl FarcasterApp {
                 .map(|(i, row)| (row.session_key.clone(), i))
                 .collect();
             let prepared = std::rc::Rc::new(worker_list::PreparedWorkers {
-                root: root_key.clone(),
+                root: root_key,
+                needs_input: rows.iter().any(|row| {
+                    row.activity.lifecycle == crate::agent_activity::AgentLifecycle::NeedsInput
+                }),
                 older_by_key,
                 rows,
                 visible: std::rc::Rc::new(visible),
@@ -325,8 +323,22 @@ impl FarcasterApp {
                 );
             }
             prepared
-        };
-        drop(cache);
+        }
+    }
+
+    fn render_agents(
+        &self,
+        entity: WeakEntity<Self>,
+        run_panel: WeakEntity<RunPanelView>,
+        worker_view: &WorkerListView<'_>,
+    ) -> (Option<gpui::AnyElement>, gpui::Stateful<gpui::Div>) {
+        let expanded = worker_view.expanded;
+        let selected = self
+            .sidebar_catalog_row(&self.sessions.all)
+            .map(|row| row.catalog_key());
+        let root = self.sidebar_worker_root();
+        let root_key = root.map(|session| session.catalog_key());
+        let prepared = self.prepare_workers(worker_view.prepared);
         let workers = &prepared.rows;
         let older_selected = selected
             .as_ref()
@@ -353,7 +365,7 @@ impl FarcasterApp {
                             )
                         }),
                 )
-                .when(!expanded && hidden_count > 0, |section| {
+                .when(hidden_count > 0, |section| {
                     section.child(
                         button(
                             "show-older-workers",
@@ -374,48 +386,103 @@ impl FarcasterApp {
                 })
                 .into_any_element()
         };
+        let main = root.map(|root| {
+            Self::main_agent_row(
+                root,
+                selected.as_ref(),
+                worker_view.main_focus,
+                entity,
+                run_panel,
+            )
+        });
         let activity = div()
             .id("run-panel-activity")
             .mx(-theme().space.xs)
             .px(theme().space.xs)
             .min_h_0()
-            .when(expanded, |activity| activity.flex_1())
-            .when(!expanded, |activity| {
-                activity.flex_none().max_h(theme().size(320.0))
-            })
+            .when(expanded, |activity| activity.flex_1().overflow_y_hidden())
             .when(!expanded, |activity| {
                 activity
                     .overflow_y_scroll()
                     .track_scroll(worker_view.scroll)
             })
-            .when(expanded, |activity| activity.overflow_y_hidden())
             .flex()
             .flex_col()
             .gap(theme().space.md)
-            .child(conversation)
-            .when(!expanded, |activity| {
-                activity.child(self.views.workgraph_sidebar.clone())
-            })
+            .child(conversation);
+        (main, activity)
+    }
+
+    fn render_background_activity(&self) -> gpui::Div {
+        inspector_section()
             .when_some(
                 self.lifecycle
                     .performance_monitor
                     .as_ref()
-                    .filter(|monitor| !expanded && monitor.is_detailed()),
+                    .filter(|monitor| monitor.is_detailed()),
                 |run, monitor| run.child(render_performance(&monitor.summary)),
             )
-            .when(
-                !expanded && !self.activity.background_jobs.is_empty(),
-                |run| {
-                    run.child(
-                        inspector_section()
-                            .child(section_heading(format!(
-                                "Background jobs ({})",
-                                self.activity.background_jobs.len()
-                            )))
-                            .children(self.activity.background_jobs.iter().map(background_job_row)),
-                    )
-                },
-            );
+            .when(!self.activity.background_jobs.is_empty(), |run| {
+                run.child(section_heading(format!(
+                    "Background jobs ({})",
+                    self.activity.background_jobs.len()
+                )))
+                .children(self.activity.background_jobs.iter().map(background_job_row))
+            })
+    }
+
+    pub(super) fn render_run_panel(
+        &self,
+        entity: WeakEntity<Self>,
+        run_panel: WeakEntity<RunPanelView>,
+        worker_view: &WorkerListView<'_>,
+        browser: &RepositoryView<'_>,
+    ) -> impl IntoElement {
+        let expanded = worker_view.expanded;
+        use controls::Section;
+        let panels = &self.workspace.run_panels;
+        if self.show_run_cards() {
+            let cards = panels.visible_sections().map(|section| {
+                let card = self.run_card(section, entity.clone());
+                match section {
+                    Section::Agents => {
+                        let (main, activity) =
+                            self.render_agents(entity.clone(), run_panel.clone(), worker_view);
+                        card.when(expanded, |card| card.flex_1().min_h(theme().size(156.)))
+                            .children(main)
+                            .child(activity)
+                    }
+                    Section::Plan => card
+                        .overflow_y_scroll()
+                        .max_h(theme().size(460.0))
+                        .child(self.views.workgraph_sidebar.clone()),
+                    Section::Jobs => card
+                        .overflow_y_scroll()
+                        .max_h(theme().size(380.0))
+                        .child(self.render_background_activity()),
+                    Section::Changes => card
+                        .flex_1()
+                        .min_h(theme().size(180.0))
+                        .max_h(theme().size(158. + 30. * browser.count.min(12) as f32))
+                        .child(self.render_repository(entity.clone(), run_panel.clone(), browser)),
+                }
+            });
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(theme().space.md)
+                .children(cards)
+                .into_any_element();
+        }
+        let (main, activity) = self.render_agents(entity.clone(), run_panel.clone(), worker_view);
+        let activity = activity.when(!expanded, |activity| {
+            activity
+                .flex_none()
+                .max_h(theme().size(320.0))
+                .child(self.views.workgraph_sidebar.clone())
+                .child(self.render_background_activity())
+        });
         let body = div()
             .flex_1()
             .min_h_0()
@@ -432,19 +499,11 @@ impl FarcasterApp {
                         window.start_window_move();
                     }),
             )
-            .when_some(root, |body, root| {
-                body.child(Self::main_agent_row(
-                    root,
-                    selected.as_ref(),
-                    worker_view.main_focus,
-                    entity.clone(),
-                    run_panel.clone(),
-                ))
-            })
+            .children(main)
             .child(activity.mt(theme().space.xs))
             .when(
                 !expanded && self.project.repository.backend.is_some(),
-                |run| run.child(self.render_repository(entity.clone(), run_panel.clone(), browser)),
+                |run| run.child(self.render_repository(entity, run_panel, browser)),
             );
         panel()
             .size_full()
@@ -452,6 +511,7 @@ impl FarcasterApp {
             .border_0()
             .bg(theme().colors.composer)
             .child(body)
+            .into_any_element()
     }
 }
 

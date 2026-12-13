@@ -14,8 +14,11 @@ pub(super) struct WorkerRow {
     pub focus: Option<FocusHandle>,
 }
 
+pub(in crate::app::views) type WorkerCache = RefCell<Option<Rc<PreparedWorkers>>>;
+
 pub(in crate::app::views) struct PreparedWorkers {
     pub(in crate::app::views) root: Option<crate::sessions::SessionKey>,
+    pub(super) needs_input: bool,
     pub(super) rows: Vec<Rc<WorkerRow>>,
     pub(super) older_by_key: std::collections::HashMap<crate::sessions::SessionKey, usize>,
     pub(super) visible: Rc<Vec<Rc<WorkerRow>>>,
