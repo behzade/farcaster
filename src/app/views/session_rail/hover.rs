@@ -57,7 +57,11 @@ pub(in crate::app) fn session_hover_details(
     }
 }
 
-pub(super) fn draft_hover_details(draft: &DraftSession, status: &str) -> SessionHoverDetails {
+pub(super) fn draft_hover_details(
+    draft: &DraftSession,
+    title: String,
+    status: &str,
+) -> SessionHoverDetails {
     let mut rows = vec![
         ("Project".into(), project_value(&draft.project)),
         ("State".into(), status.to_owned()),
@@ -66,7 +70,7 @@ pub(super) fn draft_hover_details(draft: &DraftSession, status: &str) -> Session
         rows.push(("Draft".into(), "submitted".into()));
     }
     SessionHoverDetails {
-        title: draft.title.clone().unwrap_or_else(|| "New session".into()),
+        title,
         rows,
         preview: None,
     }

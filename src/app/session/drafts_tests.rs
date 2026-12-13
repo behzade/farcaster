@@ -1370,3 +1370,60 @@ fn submitting_draft_waits_when_only_a_sibling_has_arrived(cx: &mut gpui::TestApp
         },
     );
 }
+
+#[gpui::test]
+fn discard_draft_requires_confirmation_only_for_content(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::discard_draft_requires_confirmation_only_for_content"
+        ),
+        cx,
+        |cx, app, _, project| {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.new_session(project.into(), window, cx);
+                    app.cancel_pending_session_switch();
+                    let first = app.sessions.selected_draft.clone().expect("draft");
+                    app.composer
+                        .input
+                        .update(cx, |input, cx| input.set_value("unfinished", window, cx));
+                    app.close_current_target(window, cx);
+                    assert!(
+                        app.sessions
+                            .pending_delete
+                            .as_ref()
+                            .is_some_and(|p| p.is_draft())
+                    );
+                    app.close_delete_confirmation(window, cx);
+                    assert_eq!(app.composer.input.read(cx).value().as_ref(), "unfinished");
+                    app.new_session(project.into(), window, cx);
+                    app.cancel_pending_session_switch();
+                    let second = app.sessions.selected_draft.clone().expect("second");
+                    assert_ne!(first, second);
+                    app.discard_draft(&first, window, cx);
+                    assert!(app.sessions.pending_delete.is_some());
+                    app.stop_and_delete_pending_session(window, cx);
+                    assert!(!app.sessions.drafts.iter().any(|d| d.id == first));
+                    assert_eq!(app.sessions.selected_draft.as_ref(), Some(&second));
+                    let target = draft_target(&second);
+                    let path = project.join("only-attachment.txt");
+                    std::fs::write(&path, "attachment").expect("write paste");
+                    app.composer.pastes.insert(
+                        target.clone(),
+                        vec![
+                            crate::app::composer::pastes::ComposerPaste::from_path(path)
+                                .expect("paste"),
+                        ],
+                    );
+                    app.discard_draft(&second, window, cx);
+                    assert!(app.close_delete_confirmation(window, cx).is_some());
+                    app.composer.pastes.remove(&target);
+                    app.discard_draft(&second, window, cx);
+                    assert!(app.sessions.pending_delete.is_none());
+                    assert!(!app.sessions.drafts.iter().any(|d| d.id == second));
+                })
+            });
+        },
+    );
+}

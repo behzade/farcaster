@@ -23,7 +23,7 @@ fn messages(name: &str, count: usize) -> Vec<Value> {
         .collect()
 }
 
-fn store_chat(project: &Path, path: &Path, harness: Backend, name: &str, count: usize) {
+fn store_chat(project: &Path, path: &Path, harness: Backend, history: &[Value]) {
     let repository = crate::app::persistence::shared().unwrap();
     assert!(
         repository
@@ -35,7 +35,7 @@ fn store_chat(project: &Path, path: &Path, harness: Backend, name: &str, count: 
                     profile_id: None
                 },
                 0,
-                &messages(name, count),
+                history,
                 &json!({}),
             )
             .unwrap()
@@ -113,6 +113,7 @@ fn wait_for_local_paint(
 
 fn with_saved_chat(
     name: &str,
+    history: &[Value],
     cx: &mut gpui::TestAppContext,
     check: impl FnOnce(&mut VisualTestContext, &Entity<FarcasterApp>, &TestRuntime, SessionSummary),
 ) {
@@ -121,7 +122,7 @@ fn with_saved_chat(
         cx,
         |project| {
             let project = project.canonicalize().unwrap();
-            store_chat(&project, &project.join("saved"), Backend::Pi, "saved", 2);
+            store_chat(&project, &project.join("saved"), Backend::Pi, history);
         },
         |cx, app, runtime, _| {
             let row = crate::app::persistence::open()
@@ -150,12 +151,71 @@ fn with_saved_chat(
 }
 
 #[gpui::test]
+fn history_search_opens_the_second_identical_reply(cx: &mut gpui::TestAppContext) {
+    let mut history = messages("saved", 60);
+    history[3]["content"][0]["text"] = json!("A142 installed");
+    history[13] = history[3].clone();
+    with_saved_chat(
+        concat!(
+            module_path!(),
+            "::history_search_opens_the_second_identical_reply"
+        ),
+        &history,
+        cx,
+        |cx, app, runtime, row| {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.sessions.visible = Default::default();
+                    app.navigation.search_focus.focus(window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.simulate_keystrokes("a 1 4 2 enter");
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_keystrokes("down enter");
+            wait_for_local_paint(cx, app, "A142 installed", "transcript-row-59");
+            let request = cx.update(|_, cx| {
+                app.read(cx)
+                    .lifecycle
+                    .awaiting_switch_route
+                    .expect("selection route")
+            });
+            runtime.send_event(RuntimeEvent::SelectionRouted(request));
+            runtime.send_event(RuntimeEvent::Snapshot {
+                generation: 1,
+                snapshot: snapshot(&row, &history),
+            });
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| app.drain_runtime(cx));
+                window.draw(cx).clear(cx);
+                let app = app.read(cx);
+                assert!(app.navigation.picker.is_none());
+                assert!(app.navigation.session_filter.is_empty());
+                assert_eq!(
+                    app.views
+                        .transcript
+                        .read(cx)
+                        .list
+                        .logical_scroll_top()
+                        .item_ix,
+                    13
+                );
+            });
+        },
+    );
+}
+
+#[gpui::test]
 fn saved_selection_supersedes_unresolved_catalog_retry(cx: &mut gpui::TestAppContext) {
     with_saved_chat(
         concat!(
             module_path!(),
             "::saved_selection_supersedes_unresolved_catalog_retry"
         ),
+        &messages("saved", 2),
         cx,
         |cx, app, runtime, saved| {
             let older = saved.project.join("older");
@@ -200,6 +260,7 @@ fn saved_selection_supersedes_unresolved_catalog_retry(cx: &mut gpui::TestAppCon
 fn forking_cancels_a_staged_saved_selection(cx: &mut gpui::TestAppContext) {
     with_saved_chat(
         concat!(module_path!(), "::forking_cancels_a_staged_saved_selection"),
+        &messages("saved", 2),
         cx,
         |cx, app, runtime, saved| {
             cx.update(|window, cx| {
@@ -244,9 +305,14 @@ fn saved_chat_paints_before_routing_and_ignores_superseded_reads(cx: &mut gpui::
         |project| {
             let project = project.canonicalize().unwrap();
             let shared = project.join("shared-locator");
-            store_chat(&project, &shared, Backend::Pi, "pi", 2);
-            store_chat(&project, &shared, Backend::Codex, "codex", 4);
-            store_chat(&project, &project.join("third"), Backend::Pi, "third", 6);
+            store_chat(&project, &shared, Backend::Pi, &messages("pi", 2));
+            store_chat(&project, &shared, Backend::Codex, &messages("codex", 4));
+            store_chat(
+                &project,
+                &project.join("third"),
+                Backend::Pi,
+                &messages("third", 6),
+            );
         },
         |cx, app, runtime, project| {
             cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(900.)));

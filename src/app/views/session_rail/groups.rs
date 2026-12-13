@@ -96,9 +96,9 @@ pub(super) fn session_rail_lists_for_roots<'a>(
     )
 }
 
-pub(super) fn active_session_rail_lists_for_roots<'a>(
+pub(super) fn active_session_rail_lists_for_roots<'a, 'd>(
     roots: impl IntoIterator<Item = &'a SessionSummary>,
-    drafts: &[DraftSession],
+    drafts: impl IntoIterator<Item = &'d DraftSession>,
     project_filter: impl Fn(&Path) -> bool,
     manual_order: &[i64],
     present_draft: impl Fn(&mut DraftSession),
@@ -113,14 +113,14 @@ pub(super) fn active_session_rail_lists_for_roots<'a>(
     )
 }
 
-pub(super) fn archived_session_rows_for_roots<'a>(
+pub(super) fn archived_session_rows_for_roots<'a, 'd>(
     roots: impl IntoIterator<Item = &'a SessionSummary>,
-    drafts: &[DraftSession],
+    drafts: impl IntoIterator<Item = &'d DraftSession>,
     project_filter: impl Fn(&Path) -> bool,
 ) -> Vec<ActiveSessionItem> {
     build_session_rail_lists(
         roots.into_iter().filter(|row| row.archived),
-        drafts.iter().filter(|draft| draft.archived),
+        drafts.into_iter().filter(|draft| draft.archived),
         project_filter,
         &[],
         true,

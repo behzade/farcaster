@@ -505,6 +505,7 @@ impl FarcasterApp {
                 view.finish_local_display(self, self.snapshot.saved_history.is_some())
             });
         }
+        self.reveal_message_hit(cx);
         self.sync_restored_dialog();
         self.sync_composer_history();
         dirty.active_rows_changed(self.reconcile_submitted_drafts(cx));

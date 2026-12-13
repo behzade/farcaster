@@ -1,10 +1,10 @@
 use crate::agents::Backend;
-use crate::app::ui::primitives::ContextMenuExt as _;
 use crate::app::ui::primitives::Input;
 use crate::app::ui::primitives::SelectionStyle as _;
+use crate::app::ui::primitives::{ContextMenuExt as _, DropdownMenu as _};
 use crate::{app::session::status::run_status_label, runtime::RunStatus};
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     time::{Duration, SystemTime},
 };
 
@@ -16,7 +16,7 @@ use gpui::{
 };
 use gpui_component::{
     input::{Escape, InputState},
-    menu::PopupMenuItem,
+    menu::{PopupMenu, PopupMenuItem},
 };
 
 use super::{
@@ -28,8 +28,8 @@ use super::{
 use crate::{
     app::ui::assets::AppIcon,
     app::ui::primitives::{
-        AppIconSize, AppTooltip as _, ContextMenuTrigger, DeleteButton, ReorderPosition,
-        ReorderTargetExt as _, app_icon, line_indicator,
+        AppIconSize, AppTooltip as _, ContextMenuTrigger, ReorderPosition, ReorderTargetExt as _,
+        app_icon, line_indicator,
     },
     app::ui::theme::theme,
     app::{FarcasterApp, PickerScope, ProjectPickerIntent},
@@ -140,14 +140,8 @@ impl RenderOnce for SessionRow {
             action_group.clone(),
             entity.clone(),
         );
-        let delete_action = is_archived.then(|| {
-            session_delete_action(
-                &identity,
-                session.path.clone(),
-                action_group.clone(),
-                entity.clone(),
-            )
-        });
+        let menu = item.menu(entity.clone());
+        let options = is_archived.then(|| archived_options(&identity, &action_group, menu.clone()));
         let row = div()
             .id(identity.clone())
             .role(Role::Button)
@@ -230,69 +224,62 @@ impl RenderOnce for SessionRow {
                     title_editor,
                     cancel_entity,
                 ),
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap(theme().size(3.0))
-                    .text_size(theme().type_scale.caption)
-                    .text_color(theme().colors.subtle)
-                    .child(
-                        div()
-                            .id(format!("{identity}:move-project"))
-                            .min_w_0()
-                            .when(
-                                crate::agents::supports_session_move(session.harness),
-                                |label| {
-                                    label
-                                        .role(Role::Button)
-                                        .aria_label("Move session to another project")
-                                        .tab_index(0)
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            crate::app::ui::primitives::preserve_pointer_focus,
-                                        )
-                                        .rounded(theme().radius)
-                                        .cursor(CursorStyle::PointingHand)
-                                        .hover(|icon| icon.text_color(theme().colors.indicator))
-                                        .focus(|icon| {
-                                            icon.border(theme().border)
-                                                .border_color(theme().colors.indicator)
-                                        })
-                                        .app_tooltip("Move to project…")
-                                        .on_click(move |_, window, cx| {
-                                            cx.stop_propagation();
-                                            let _ = move_entity.update(cx, |this, cx| {
-                                                this.open_picker(
-                                                    PickerScope::Projects(
-                                                        ProjectPickerIntent::MoveSession {
-                                                            path: move_path.clone(),
-                                                            source_project: move_project.clone(),
-                                                        },
-                                                    ),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        })
-                                },
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(project_label(&session.project)),
-                            ),
-                    )
-                    .into_any_element(),
+                project_metadata(
+                    div()
+                        .id(format!("{identity}:move-project"))
+                        .min_w_0()
+                        .when(
+                            crate::agents::supports_session_move(session.harness),
+                            |label| {
+                                label
+                                    .role(Role::Button)
+                                    .aria_label("Move session to another project")
+                                    .tab_index(0)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        crate::app::ui::primitives::preserve_pointer_focus,
+                                    )
+                                    .rounded(theme().radius)
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(|icon| icon.text_color(theme().colors.indicator))
+                                    .focus(|icon| {
+                                        icon.border(theme().border)
+                                            .border_color(theme().colors.indicator)
+                                    })
+                                    .app_tooltip("Move to project…")
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        let _ = move_entity.update(cx, |this, cx| {
+                                            this.open_picker(
+                                                PickerScope::Projects(
+                                                    ProjectPickerIntent::MoveSession {
+                                                        path: move_path.clone(),
+                                                        source_project: move_project.clone(),
+                                                    },
+                                                ),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    })
+                            },
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(project_label(&session.project)),
+                        )
+                        .into_any_element(),
+                    age,
+                ),
                 session_row_trailing(
                     session.harness,
                     session_status_icon(&identity, status),
-                    Some(archive_action),
-                    delete_action,
+                    archive_action,
+                    options,
                     action_group.clone(),
                 ),
             ));
@@ -301,13 +288,7 @@ impl RenderOnce for SessionRow {
         let hover_harness = session.harness;
         let hover_path = session.path.clone();
         let hover_project = session.project.clone();
-        let context_menu = session_context_menu(
-            session,
-            &identity,
-            target_kind,
-            entity,
-            row.into_any_element(),
-        );
+        let context_menu = row_context_menu(&identity, row.into_any_element(), menu);
 
         div()
             .id(format!("{identity}:hover"))
@@ -438,38 +419,64 @@ pub(super) fn archive_action(
         .into_any_element()
 }
 
-fn session_delete_action(
-    id: &str,
-    path: PathBuf,
-    action_group: String,
-    entity: WeakEntity<FarcasterApp>,
+pub(super) fn archived_options(
+    identity: &str,
+    group: &str,
+    menu: impl Fn(PopupMenu, &mut Window, &mut gpui::Context<PopupMenu>) -> PopupMenu + 'static,
 ) -> AnyElement {
-    DeleteButton::new(format!("delete-{id}"), "Delete session permanently")
-        .reveal_on(action_group)
-        .on_delete(move |window, cx| {
-            let _ = entity.update(cx, |this, cx| {
-                this.request_session_delete(path.clone(), window, cx);
-            });
-        })
+    ContextMenuTrigger::new(
+        format!("{identity}:options"),
+        div().child("⋯").into_any_element(),
+    )
+    .debug_selector(|| "session-archived-options".into())
+    .role(Role::Button)
+    .aria_label("Archived session options")
+    .tab_index(0)
+    .size(theme().controls.icon_button)
+    .flex_none()
+    .flex()
+    .items_center()
+    .justify_center()
+    .rounded(theme().radius)
+    .opacity(0.0)
+    .group_hover(group.to_owned(), |button| button.opacity(1.0))
+    .focus(|button| {
+        button
+            .opacity(1.0)
+            .border(theme().border)
+            .border_color(theme().colors.indicator)
+    })
+    .app_tooltip("Archived session options")
+    .dropdown_menu_with_anchor(gpui::Anchor::TopRight, menu)
+    .into_any_element()
+}
+
+pub(super) fn row_context_menu(
+    identity: &str,
+    row: AnyElement,
+    menu: impl Fn(PopupMenu, &mut Window, &mut gpui::Context<PopupMenu>) -> PopupMenu + 'static,
+) -> AnyElement {
+    ContextMenuTrigger::new(format!("{identity}:context-trigger"), row)
+        .size_full()
+        .context_menu(menu)
         .into_any_element()
 }
 
-fn session_context_menu(
-    session: &crate::sessions::SessionSummary,
-    identity: &str,
-    kind: SessionRailKind,
-    entity: WeakEntity<FarcasterApp>,
-    row: AnyElement,
-) -> AnyElement {
-    let path = session.path.clone();
-    let project = session.project.clone();
-    let title = session.title.clone();
-    let can_fork = crate::agents::supports_session_fork(session.harness);
-    let can_move = crate::agents::supports_session_move(session.harness);
-    let app_session_id = session.app_session_id;
-    ContextMenuTrigger::new(format!("{identity}:context-trigger"), row)
-        .size_full()
-        .context_menu(move |menu, window, cx| {
+impl SessionRailItem {
+    fn menu(
+        &self,
+        entity: WeakEntity<FarcasterApp>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut gpui::Context<PopupMenu>) -> PopupMenu + Clone + use<>
+    {
+        let session = &self.session;
+        let kind = self.kind;
+        let path = session.path.clone();
+        let project = session.project.clone();
+        let title = session.title.clone();
+        let can_fork = crate::agents::supports_session_fork(session.harness);
+        let can_move = crate::agents::supports_session_move(session.harness);
+        let app_session_id = session.app_session_id;
+        move |menu, window, cx| {
             let rename_path = path.clone();
             let rename_project = project.clone();
             let rename_title = title.clone();
@@ -597,8 +604,8 @@ fn session_context_menu(
                 );
             }
             menu
-        })
-        .into_any_element()
+        }
+    }
 }
 
 pub(super) fn session_accessible_label(title: &str, state: &str, age: &str) -> String {
@@ -608,82 +615,42 @@ pub(super) fn session_accessible_label(title: &str, state: &str, age: &str) -> S
 pub(super) fn session_row_trailing(
     harness: impl Into<Option<Backend>>,
     status: Option<AnyElement>,
-    archive: Option<AnyElement>,
-    delete: Option<AnyElement>,
+    action: AnyElement,
+    options: Option<AnyElement>,
     reveal_group: String,
 ) -> AnyElement {
+    let slot = || {
+        div()
+            .size(theme().controls.icon_button)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+    };
     div()
         .flex_none()
         .flex()
         .items_center()
         .gap(theme().space.xs)
-        .child(session_metadata_slot(
-            "session-status-slot",
-            theme().controls.icon_button,
-            div().children(status).into_any_element(),
-            archive,
-            &reveal_group,
-        ))
-        .child(session_metadata_slot(
-            "session-provider-slot",
-            theme().controls.icon_button,
-            app_icon(AppIcon::for_harness(harness), AppIconSize::Inline).into_any_element(),
-            delete.map(|action| {
-                div()
-                    .debug_selector(|| "session-delete-action".into())
-                    .child(action)
-                    .into_any_element()
-            }),
-            &reveal_group,
-        ))
-        .into_any_element()
-}
-
-fn session_metadata_slot(
-    selector: &'static str,
-    width: Pixels,
-    metadata: AnyElement,
-    action: Option<AnyElement>,
-    reveal_group: &str,
-) -> AnyElement {
-    div()
-        .debug_selector(move || selector.into())
-        .relative()
-        .w(width)
-        .h(theme().controls.icon_button)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
+        .children(options)
         .child(
-            div()
-                .id(format!("{reveal_group}-{selector}"))
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_center()
-                .text_size(theme().type_scale.caption)
-                .text_color(theme().colors.muted)
-                .when(action.is_some(), |metadata| {
-                    metadata.group_hover(reveal_group.to_owned(), |metadata| metadata.opacity(0.0))
-                })
-                .child(metadata),
+            slot()
+                .debug_selector(|| "session-status-slot".into())
+                .children(status),
         )
-        .when_some(action, |slot, action| {
-            slot.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(action),
-            )
-        })
+        .child(
+            slot()
+                .debug_selector(|| "session-provider-slot".into())
+                .relative()
+                .child(
+                    div()
+                        .id(format!("{reveal_group}-provider"))
+                        .text_color(theme().colors.muted)
+                        .group_hover(reveal_group, |icon| icon.opacity(0.0))
+                        .child(app_icon(AppIcon::for_harness(harness), AppIconSize::Inline)),
+                )
+                .child(div().absolute().inset_0().child(action)),
+        )
         .into_any_element()
 }
 
@@ -715,8 +682,43 @@ pub(super) fn run_status_visual(status: RunStatus) -> Option<(AppIcon, Rgba)> {
         RunStatus::Compacting => Some((AppIcon::ArrowsClockwise, theme().colors.indicator)),
         RunStatus::Retrying => Some((AppIcon::Repeat, theme().colors.indicator)),
         RunStatus::Stopped => Some((AppIcon::Stop, theme().colors.indicator)),
-        RunStatus::Draft => Some((AppIcon::Question, theme().colors.subtle)),
+        RunStatus::Draft => Some((AppIcon::PencilSimple, theme().colors.subtle)),
     }
+}
+
+pub(super) fn project_metadata(project: AnyElement, age: String) -> AnyElement {
+    // Let the whole age wrap out of view before truncating the project.
+    let height = theme().controls.icon_button;
+    div()
+        .debug_selector(|| "session-metadata".into())
+        .w_full()
+        .h(height)
+        .overflow_hidden()
+        .flex()
+        .flex_wrap()
+        .gap_x(theme().space.xs)
+        .text_size(theme().type_scale.caption)
+        .text_color(theme().colors.subtle)
+        .child(
+            div()
+                .min_w_0()
+                .max_w_full()
+                .h(height)
+                .flex()
+                .items_center()
+                .child(project),
+        )
+        .child(
+            div()
+                .debug_selector(|| "session-age".into())
+                .h(height)
+                .flex_none()
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .child(format!("· {age}")),
+        )
+        .into_any_element()
 }
 
 pub(super) fn project_badge(project: &Path) -> AnyElement {

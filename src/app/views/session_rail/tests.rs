@@ -150,6 +150,48 @@ fn zero_shortcut_selects_first_unsubmitted_draft(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
+fn typing_updates_the_visible_draft_without_renaming_it(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::typing_updates_the_visible_draft_without_renaming_it"
+        ),
+        cx,
+        |cx, app, _, project| {
+            crate::app::project::trust::apply(project, crate::projects::TrustChoice::TrustProject)
+                .expect("trust test project");
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.new_session(project.into(), window, cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+            cx.simulate_input("Fix rail");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(cx.debug_bounds("draft-row:Fix rail").is_some());
+            cx.simulate_input("\nMore");
+            cx.update(|window, cx| {
+                let app = app.read(cx);
+                let draft = app
+                    .sessions
+                    .drafts
+                    .iter()
+                    .find(|draft| Some(&draft.id) == app.sessions.selected_draft.as_ref())
+                    .expect("selected draft");
+                assert!(draft.title.is_none());
+                app.navigation.search_focus.clone().focus(window, cx);
+            });
+            cx.simulate_input("more");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(cx.debug_bounds("draft-row:Fix rail").is_some());
+            cx.simulate_input("z");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(cx.debug_bounds("draft-row:Fix rail").is_none());
+        },
+    );
+}
+
+#[gpui::test]
 fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppContext) {
     use gpui::{IntoElement as _, ParentElement as _, Styled as _};
     struct RowHarness {
@@ -230,13 +272,29 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
                         });
                         assert_eq!(
                             cx.debug_bounds("session-delete-action").is_some(),
-                            !submitted || archived,
+                            !submitted && !archived,
                             "draft={draft}, submitted={submitted}, compact={compact}, archived={archived}"
                         );
                         assert_eq!(
                             cx.debug_bounds("session-archive-action").is_some(),
                             submitted || archived
                         );
+                        assert_eq!(
+                            cx.debug_bounds("session-archived-options").is_some(),
+                            archived
+                        );
+                        assert_eq!(
+                            cx.debug_bounds("session-status-glyph").is_some(),
+                            draft || !archived
+                        );
+                        if compact && !archived {
+                            assert!(cx.debug_bounds("session-age").is_none());
+                        } else {
+                            let age = cx.debug_bounds("session-age").expect("age");
+                            let metadata = cx.debug_bounds("session-metadata").expect("metadata");
+                            assert!(age.bottom() <= metadata.bottom());
+                            assert!(age.right() <= metadata.right());
+                        }
                         assert_eq!(cx.debug_bounds("session-shortcut-1").is_some(), false);
                         let bounds =
                             slots.map(|selector| cx.debug_bounds(selector).expect(selector));
@@ -250,17 +308,17 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
                             assert_eq!(
                                 status.center().x,
                                 bounds[0].center().x,
-                                "status and archive share a center"
+                                "status stays in its own column"
                             );
                         }
                         if let Some(archive) = cx.debug_bounds("session-archive-action") {
-                            assert_eq!(archive, bounds[0], "archive/restore covers status");
+                            assert_eq!(archive, bounds[1], "archive/restore covers provider");
                         }
                         if let Some(delete) = cx.debug_bounds("session-delete-action") {
                             assert_eq!(delete, bounds[1], "delete/discard covers provider");
                         }
                         cx.simulate_mouse_move(
-                            bounds[0].center(),
+                            bounds[1].center(),
                             None,
                             gpui::Modifiers::default(),
                         );
@@ -351,6 +409,10 @@ fn session_rail_resize_stays_within_design_bounds() {
 
 #[test]
 fn session_states_use_semantic_icons() {
+    assert_eq!(
+        run_status_visual(RunStatus::Draft).map(|(icon, _)| icon),
+        Some(AppIcon::PencilSimple)
+    );
     assert_eq!(
         run_status_visual(RunStatus::Done).map(|(icon, _)| icon),
         Some(AppIcon::CheckCircle)

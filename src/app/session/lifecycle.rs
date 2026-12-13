@@ -115,6 +115,7 @@ impl FarcasterApp {
     }
 
     fn begin_navigation_intent(&mut self, cx: &mut Context<Self>) {
+        self.navigation.message_hit = None;
         self.lifecycle.navigation_intent += 1;
         self.lifecycle.opening_local = None;
         if self.sessions.error.as_deref() == Some(super::REFRESHING_SESSION_DETAILS) {
@@ -1035,9 +1036,7 @@ impl FarcasterApp {
             self.start_new_draft(&draft, window, cx);
         }
         self.restore_center_surface(project, window, cx);
-        self.navigation
-            .search
-            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.clear_session_filter(window, cx);
         self.close_sessions_sheet_after_selection(window, cx);
         self.show_chat_surface(window, cx);
         self.composer.focus.focus(window, cx);
@@ -1304,7 +1303,7 @@ impl FarcasterApp {
         cx.notify();
     }
 
-    pub(in crate::app) fn discard_draft(
+    pub(super) fn discard_confirmed_draft(
         &mut self,
         id: &str,
         window: &mut Window,

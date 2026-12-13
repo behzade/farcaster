@@ -50,10 +50,18 @@ impl FarcasterApp {
     }
 
     pub(in crate::app) fn capture_composer_session(&mut self, cx: &mut Context<Self>) {
-        let snapshot = input_snapshot(self.composer.input.read(cx));
+        self.capture_composer_edit(input_snapshot(self.composer.input.read(cx)), cx);
+    }
+
+    pub(in crate::app) fn capture_composer_edit(
+        &mut self,
+        snapshot: ComposerSnapshot,
+        cx: &mut Context<Self>,
+    ) {
         if !snapshot.text.is_empty() {
             self.engage_current_draft();
         }
+        self.notify_rail_for_draft_edit(&snapshot.text, cx);
         self.composer.sessions.capture_current(snapshot);
     }
 

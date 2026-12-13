@@ -34,10 +34,13 @@ pub(super) fn create(
     let search = cx.subscribe_in(
         &inputs.search,
         window,
-        |this, state, event: &InputEvent, _, cx| {
+        |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::Change) {
-                let query = state.read(cx).value().trim().to_owned();
-                this.send(RuntimeCommand::LoadSessions(query), cx);
+                this.update_session_filter(cx);
+            } else if matches!(event, InputEvent::PressEnter { .. })
+                && !this.navigation.session_filter.is_empty()
+            {
+                this.open_picker(crate::app::PickerScope::History, window, cx);
             }
         },
     );
@@ -105,12 +108,9 @@ fn subscribe_composer(
                 });
                 this.composer.sessions.exit_history();
                 let snapshot = input_snapshot(state.read(cx));
-                if !snapshot.text.is_empty() {
-                    this.engage_current_draft();
-                }
                 let has_mention =
                     file_mentions::query_at_cursor(&snapshot.text, snapshot.cursor).is_some();
-                this.composer.sessions.capture_current(snapshot);
+                this.capture_composer_edit(snapshot, cx);
                 if has_mention {
                     this.request_composer_project_files(cx);
                 }

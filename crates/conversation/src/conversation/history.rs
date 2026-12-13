@@ -177,6 +177,29 @@ pub(super) fn peer_transcript_item(peer: PeerMessage) -> TranscriptItem {
     }
 }
 
+/// Visible prompt and reply text, excluding tool calls, output and reasoning.
+pub fn searchable_text(message: &Value) -> Vec<String> {
+    match message.get("role").and_then(Value::as_str) {
+        Some("user") => project_message_items(message)
+            .into_iter()
+            .filter(|item| item.kind == TranscriptKind::User && !item.text.is_empty())
+            .map(|item| item.text)
+            .collect(),
+        Some("assistant") => match &message["content"] {
+            Value::String(text) => vec![text.clone()],
+            Value::Array(parts) => parts
+                .iter()
+                .filter(|part| part["type"] == "text")
+                .filter_map(|part| part["text"].as_str())
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
 pub(super) fn project_message_items(message: &Value) -> Vec<TranscriptItem> {
     let Some(role) = message.get("role").and_then(Value::as_str) else {
         return Vec::new();

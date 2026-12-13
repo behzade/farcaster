@@ -326,13 +326,30 @@ impl FarcasterApp {
             .collect()
     }
 
+    fn filtered_drafts(&self) -> impl Iterator<Item = &DraftSession> {
+        let query = &self.navigation.session_filter;
+        self.sessions.drafts.iter().filter(move |draft| {
+            query.is_empty()
+                || draft
+                    .title
+                    .as_deref()
+                    .is_some_and(|title| title.to_lowercase().contains(query))
+                || self
+                    .composer
+                    .sessions
+                    .text_for(&crate::sessions::draft_target(&draft.id))
+                    .to_lowercase()
+                    .contains(query)
+        })
+    }
+
     fn active_rail_lists(
         &self,
         project_filter: Option<&std::path::Path>,
     ) -> groups::SessionRailLists {
         groups::active_session_rail_lists_for_roots(
             self.sessions.visible.roots(),
-            &self.sessions.drafts,
+            self.filtered_drafts(),
             |path| {
                 project_filter.is_none_or(|filter| {
                     self.project.default_for(filter) == self.project.default_for(path)

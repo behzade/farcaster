@@ -60,7 +60,11 @@ pub(in crate::app::views) fn render(
                             ))
                             .child(button(
                                 "stop-and-delete-session",
-                                "Stop work and delete permanently",
+                                if pending.is_draft() {
+                                    "Discard draft"
+                                } else {
+                                    "Stop work and delete permanently"
+                                },
                                 ButtonTone::Danger,
                                 true,
                                 move |window, cx| {

@@ -312,6 +312,8 @@ impl FarcasterApp {
                 pending_model_access: None,
                 picker_return_focus: None,
                 search: inputs.search,
+                message_hit: None,
+                session_filter: String::new(),
                 search_focus: inputs.search_focus,
                 chat: ui::navigation::ChatNavigation {
                     focus: cx.focus_handle(),

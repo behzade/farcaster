@@ -246,6 +246,12 @@ impl<A: Clone + Eq> ComposerSessions<A> {
             .map(|(target, session)| (target, session.attachments.as_slice()))
     }
 
+    pub fn text_for(&self, target: &str) -> &str {
+        self.sessions
+            .get(target)
+            .map_or("", |session| session.composer.text.as_str())
+    }
+
     pub fn attachments_for(&self, target: &str) -> &[A] {
         self.sessions
             .get(target)

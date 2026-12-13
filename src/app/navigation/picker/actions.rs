@@ -66,6 +66,17 @@ impl FarcasterApp {
             .section("Session"),
             picker_row(
                 &mut commands,
+                "action:history",
+                PickerCommand::OpenScope(PickerScope::History),
+                AppIcon::MagnifyingGlass,
+                "Search conversation history…",
+                None,
+                None,
+                "messages full text prompts replies",
+            )
+            .section("Session"),
+            picker_row(
+                &mut commands,
                 "action:restore",
                 PickerCommand::OpenScope(PickerScope::ArchivedSessions),
                 AppIcon::Archive,

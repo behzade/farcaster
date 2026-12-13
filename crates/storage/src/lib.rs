@@ -36,6 +36,8 @@ mod draft_storage;
 mod editor_setting;
 mod identity;
 mod images;
+mod message_search;
+pub use message_search::MessageHit;
 mod migrate_legacy;
 mod migrate_v12;
 mod migrate_v16;

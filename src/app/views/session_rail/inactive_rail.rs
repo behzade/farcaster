@@ -189,7 +189,7 @@ impl FarcasterApp {
     pub(in crate::app::views) fn prepare_archived_rows(&self) -> PersistentVec<ArchivedRow> {
         archived_session_rows_for_roots(
             self.sessions.visible.roots(),
-            &self.sessions.drafts,
+            self.filtered_drafts(),
             |path| self.archive_project_matches(path),
         )
         .into_iter()

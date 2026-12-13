@@ -4,8 +4,9 @@ use gpui::{Context, FocusHandle, Window};
 
 use super::FarcasterApp;
 use crate::{
-    app::session_folders::folder_deletion, runtime::RuntimeCommand,
-    sessions::session_family_for_path,
+    app::session_folders::folder_deletion,
+    runtime::RuntimeCommand,
+    sessions::{draft_target, session_family_for_path},
 };
 
 const SESSION_MESSAGE: &str =
@@ -22,9 +23,15 @@ pub(in crate::app) struct PendingDelete {
 }
 
 impl PendingDelete {
+    pub(in crate::app) fn is_draft(&self) -> bool {
+        self.folder.is_none() && !self.drafts.is_empty()
+    }
+
     pub(in crate::app) fn title(&self) -> &'static str {
         if self.folder.is_some() {
             "Delete folder and its chats?"
+        } else if self.is_draft() {
+            "Discard draft?"
         } else {
             "Delete session permanently?"
         }
@@ -33,6 +40,8 @@ impl PendingDelete {
     pub(in crate::app) fn message(&self) -> &'static str {
         if self.folder.is_some() {
             FOLDER_MESSAGE
+        } else if self.is_draft() {
+            "You’ll lose the unsent message and any attachments."
         } else {
             SESSION_MESSAGE
         }
@@ -40,6 +49,45 @@ impl PendingDelete {
 }
 
 impl FarcasterApp {
+    pub(in crate::app) fn discard_draft(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.pending_trust_command.is_some() {
+            return;
+        }
+        let target = draft_target(id);
+        let composer = &self.composer;
+        let has_text = if composer.sessions.current_buffer() == target {
+            !composer.input.read(cx).value().is_empty()
+        } else {
+            !composer.sessions.text_for(&target).is_empty()
+        };
+        let has_attachments = !composer.sessions.attachments_for(&target).is_empty()
+            || composer
+                .images
+                .get(&target)
+                .is_some_and(|images| !images.is_empty())
+            || composer
+                .pastes
+                .get(&target)
+                .is_some_and(|pastes| !pastes.is_empty());
+        if has_text || has_attachments {
+            self.open_delete_confirmation(
+                Vec::new(),
+                HashSet::new(),
+                vec![id.to_owned()],
+                None,
+                window,
+                cx,
+            );
+        } else {
+            self.discard_confirmed_draft(id, window, cx);
+        }
+    }
+
     pub(in crate::app) fn request_session_delete(
         &mut self,
         path: PathBuf,
@@ -81,7 +129,7 @@ impl FarcasterApp {
                 .any(|draft| draft.id == *id && draft.submitted)
                 || crate::app::composer::submissions::has_pending_submission(
                     &self.composer.pending_submissions,
-                    &crate::app::composer::sessions::draft_target(id),
+                    &draft_target(id),
                 )
         }) {
             self.sessions.error =
@@ -140,7 +188,7 @@ impl FarcasterApp {
             return;
         };
         for draft in &pending.drafts {
-            self.discard_draft(draft, window, cx);
+            self.discard_confirmed_draft(draft, window, cx);
         }
         if let Some(folder) = pending.folder {
             if pending.roots.is_empty() {

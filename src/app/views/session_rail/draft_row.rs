@@ -1,17 +1,21 @@
 use crate::app::ui::primitives::SelectionStyle as _;
 use crate::{app::session::status::run_status_label, runtime::RunStatus};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, CursorStyle, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, StatefulInteractiveElement as _, Styled as _, WeakEntity,
     Window, div,
 };
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use std::time::{Duration, SystemTime};
 
 use super::{
     drag::DraggedSession,
     groups::SessionRailKind,
     hover::{draft_hover_details, session_tooltip_content},
     rows::{
-        archive_action, project_badge, project_label, session_row_content, session_row_height,
+        archive_action, archived_options, project_badge, project_label, project_metadata,
+        relative_age, row_context_menu, session_row_content, session_row_height,
         session_row_trailing, session_status_icon, session_title,
     },
 };
@@ -21,6 +25,51 @@ use crate::{
     app::ui::theme::theme,
     sessions::DraftSession,
 };
+
+fn prompt_line(text: &str) -> &str {
+    text.trim_start()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+}
+
+impl FarcasterApp {
+    pub(in crate::app) fn notify_rail_for_draft_edit(
+        &self,
+        text: &str,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let buffers = &self.composer.sessions;
+        if let Some(id) = crate::sessions::draft_id(buffers.current_target())
+            && !self.sessions.submitted_drafts.contains_key(id)
+        {
+            let previous = buffers.text_for(buffers.current_buffer());
+            if !self.navigation.session_filter.is_empty() && previous != text {
+                self.invalidate_active_rail_rows(cx);
+            } else if prompt_line(previous) != prompt_line(text) {
+                self.notify_session_rail_shell(cx);
+            }
+        }
+    }
+}
+
+fn draft_title(draft: &DraftSession, text: &str) -> String {
+    if let Some(title) = draft
+        .title
+        .as_ref()
+        .filter(|title| !title.trim().is_empty())
+    {
+        return title.clone();
+    }
+    if !draft.submitted {
+        let line = prompt_line(text);
+        if !line.is_empty() {
+            return line.chars().take(160).collect();
+        }
+    }
+    "New session".into()
+}
 
 fn archive_draft_action(
     id: &str,
@@ -66,7 +115,7 @@ impl DraftRow {
 }
 
 impl RenderOnce for DraftRow {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             draft,
             input:
@@ -80,16 +129,16 @@ impl RenderOnce for DraftRow {
             entity,
         } = self;
         let compact = compact && !archived;
-        let is_draft = status == RunStatus::Draft;
         let status_text = run_status_label(status);
         let id = draft.id.clone();
-        let identity = format!("draft:{id}");
-        let discard_id = id.clone();
+        let identity = crate::sessions::draft_target(&id);
         let project = draft.project.clone();
-        let discard_entity = entity.clone();
-        let archive_entity = entity.clone();
-        let archive_id = id.clone();
-        let title = draft.title.as_deref().unwrap_or("New session").to_owned();
+        let app = entity.upgrade();
+        let text = app
+            .as_ref()
+            .map_or("", |app| app.read(cx).composer.sessions.text_for(&identity));
+        let title = draft_title(&draft, text);
+        let age = relative_age(SystemTime::UNIX_EPOCH + Duration::from_millis(draft.created_ms));
         let target_app_session_id = draft.app_session_id;
         let drag = DraggedSession {
             app_session_id: target_app_session_id,
@@ -105,17 +154,50 @@ impl RenderOnce for DraftRow {
         let drop_entity = entity.clone();
         let drag_entity = entity.clone();
         let action_group = format!("draft-actions-{id}");
-        let hover_details = draft_hover_details(&draft, status_text);
+        let hover_details = draft_hover_details(&draft, title.clone(), status_text);
+        let discard_id = id.clone();
+        let discard_entity = entity.clone();
+        let discard = move |window: &mut Window, cx: &mut App| {
+            let _ = discard_entity.update(cx, |this, cx| {
+                this.discard_draft(&discard_id, window, cx);
+            });
+        };
+        let discard_menu = {
+            let discard = discard.clone();
+            move |menu: PopupMenu, _: &mut Window, _: &mut gpui::Context<PopupMenu>| {
+                let discard = discard.clone();
+                menu.item(
+                    PopupMenuItem::new("Discard draft")
+                        .icon(crate::app::ui::assets::AppIcon::Trash)
+                        .on_click(move |_, window, cx| discard(window, cx)),
+                )
+            }
+        };
+        let options =
+            archived.then(|| archived_options(&identity, &action_group, discard_menu.clone()));
+        let action = if draft.submitted || archived {
+            archive_draft_action(&id, archived, action_group.clone(), entity.clone())
+        } else {
+            div()
+                .debug_selector(|| "session-delete-action".into())
+                .child(
+                    DeleteButton::new(format!("discard-{id}"), "Discard draft")
+                        .reveal_on(action_group.clone())
+                        .on_delete(discard),
+                )
+                .into_any_element()
+        };
         div()
             .h(session_row_height(compact))
             .w_full()
             .child(
                 div()
                     .id(format!("session-{id}"))
+                    .debug_selector(|| format!("draft-row:{title}"))
                     .app_tooltip_element(move |_, _| session_tooltip_content(&hover_details))
                     .role(Role::Button)
                     .aria_label(format!(
-                        "Open {status_text} session in {}",
+                        "Open {status_text} session: {title} in {}",
                         project.display()
                     ))
                     .aria_selected(selected)
@@ -183,36 +265,19 @@ impl RenderOnce for DraftRow {
                     .child(session_row_content(
                         compact,
                         session_title(title, selected, archived).into_any_element(),
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .overflow_hidden()
-                            .child(project_badge(&draft.project))
-                            .into_any_element(),
+                        project_metadata(project_badge(&draft.project), age),
                         session_row_trailing(
                             draft.harness,
-                            session_status_icon(&identity, (!is_draft).then_some(status)),
-                            (draft.submitted || archived).then(|| {
-                                archive_draft_action(
-                                    &archive_id,
-                                    archived,
-                                    action_group.clone(),
-                                    archive_entity,
-                                )
-                            }),
-                            (!draft.submitted || archived).then(|| {
-                                DeleteButton::new(format!("discard-{discard_id}"), "Discard draft")
-                                    .reveal_on(action_group.clone())
-                                    .on_delete(move |window, cx| {
-                                        let _ = discard_entity.update(cx, |this, cx| {
-                                            this.discard_draft(&discard_id, window, cx);
-                                        });
-                                    })
-                                    .into_any_element()
-                            }),
-                            action_group.clone(),
+                            session_status_icon(&identity, Some(status)),
+                            action,
+                            options,
+                            action_group,
                         ),
-                    )),
+                    ))
+                    .into_any_element()
+                    .when(!draft.submitted || archived, |row| {
+                        row_context_menu(&identity, row, discard_menu)
+                    }),
             )
             .into_any_element()
     }

@@ -380,6 +380,20 @@ impl FarcasterApp {
                             ),
                     ),
             )
+            .when(!self.navigation.session_filter.is_empty(), |rail| {
+                let search = entity.clone();
+                rail.child(button(
+                    "search-history",
+                    "Search conversation history  ↵",
+                    ButtonTone::Quiet,
+                    true,
+                    move |window, cx| {
+                        let _ = search.update(cx, |app, cx| {
+                            app.open_picker(PickerScope::History, window, cx)
+                        });
+                    },
+                ))
+            })
             .when_some(notice, |rail, (source, detail)| {
                 let error = detail.to_owned();
                 if source.is_none() && error == crate::app::session::REFRESHING_SESSION_DETAILS {

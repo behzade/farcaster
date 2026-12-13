@@ -323,6 +323,59 @@ impl TranscriptView {
         }
     }
 
+    pub(in crate::app) fn reveal_message_hit(
+        &mut self,
+        hit: &crate::storage::MessageHit,
+        presentation: &TranscriptPresentation,
+    ) -> bool {
+        let items = &presentation.items;
+        let kind = if hit.user {
+            TranscriptKind::User
+        } else {
+            TranscriptKind::Assistant
+        };
+        let Some((index, offset)) = items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                if item.kind != kind {
+                    return None;
+                }
+                let text = if item.stream_chunks.is_empty() {
+                    std::borrow::Cow::Borrowed(item.text.as_str())
+                } else {
+                    std::borrow::Cow::Owned(item.complete_text())
+                };
+                if !text.starts_with(&hit.prefix) {
+                    return None;
+                }
+                text.find(&hit.excerpt).map(|offset| (index, offset))
+            })
+            .nth(hit.occurrence)
+        else {
+            return false;
+        };
+        let Some(item_ix) = self.rows.position(|row| {
+            row.key() == index
+                && match row {
+                    transcript::TranscriptRow::MessageChunk { end, last, .. } => {
+                        *last || *end > offset
+                    }
+                    _ => true,
+                }
+        }) else {
+            return false;
+        };
+        self.pending_reading_anchor = None;
+        self.following = false;
+        self.unseen = 0;
+        self.list.scroll_to(gpui::ListOffset {
+            item_ix,
+            offset_in_item: gpui::px(0.),
+        });
+        true
+    }
+
     pub(crate) fn jump_to_latest(&mut self) {
         if let Some(session) = &self.session
             && let Some(saved) = self

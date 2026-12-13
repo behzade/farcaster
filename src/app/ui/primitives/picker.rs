@@ -91,7 +91,12 @@ impl PickerRow {
     }
 }
 
+type SearchHandler =
+    Box<dyn Fn(&str, &mut Window, &mut Context<ListState<PickerDelegate>>) -> gpui::Task<()>>;
+
 pub(crate) struct PickerDelegate {
+    search_handler: Option<SearchHandler>,
+    search_task: Option<gpui::Task<()>>,
     all_rows: Vec<PickerRow>,
     visible_rows: Vec<PickerRow>,
     sections: Vec<Range<usize>>,
@@ -111,6 +116,8 @@ impl PickerDelegate {
         let confirmed_id = Rc::new(RefCell::new(None));
         let query = Rc::new(RefCell::new(String::new()));
         let mut delegate = Self {
+            search_handler: None,
+            search_task: None,
             visible_rows: Vec::new(),
             sections: Vec::new(),
             all_rows: rows,
@@ -129,6 +136,10 @@ impl PickerDelegate {
         )
     }
 
+    pub(crate) fn on_search(&mut self, handler: SearchHandler) {
+        self.search_handler = Some(handler);
+    }
+
     pub(crate) fn replace_rows(&mut self, rows: Vec<PickerRow>) -> Option<IndexPath> {
         let selected_id = self
             .selected_index
@@ -136,7 +147,11 @@ impl PickerDelegate {
             .map(|row| row.id.clone());
         self.all_rows = rows;
         let query = self.query.borrow().clone();
-        self.filter_rows(query.trim());
+        self.filter_rows(if self.search_handler.is_some() {
+            ""
+        } else {
+            query.trim()
+        });
         self.selected_index = self.preferred_index(
             selected_id.and_then(|id| self.visible_rows.iter().position(|row| row.id == id)),
         );
@@ -209,11 +224,24 @@ impl ListDelegate for PickerDelegate {
     fn perform_search(
         &mut self,
         query: &str,
-        _: &mut Window,
-        _: &mut Context<ListState<Self>>,
+        window: &mut Window,
+        cx: &mut Context<ListState<Self>>,
     ) -> gpui::Task<()> {
         *self.query.borrow_mut() = query.to_owned();
-        self.filter_rows(query.trim());
+        if let Some(handler) = &self.search_handler {
+            // ListState remembers the query only once perform_search completes.
+            // Keep the cancellable task here so backspacing can repeat a prior query.
+            self.search_task = (!query.is_empty()).then(|| handler(query, window, cx));
+            let label = if query.is_empty() {
+                "Type to search messages"
+            } else {
+                "Searching…"
+            };
+            let status = PickerRow::new("waiting", AppIcon::MagnifyingGlass, label, None, None, "");
+            self.replace_rows(vec![status.disabled(true)]);
+        } else {
+            self.filter_rows(query.trim());
+        }
         self.searching = true;
         gpui::Task::ready(())
     }

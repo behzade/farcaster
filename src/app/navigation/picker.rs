@@ -34,6 +34,7 @@ pub(crate) const PICKER_KEY_CONTEXT: &str = "Picker";
 
 mod actions;
 mod configuration;
+mod history;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ProjectPickerIntent {
@@ -51,6 +52,7 @@ pub(crate) enum PickerScope {
     Actions,
     Projects(ProjectPickerIntent),
     Sessions,
+    History,
     Sandbox,
     Harnesses,
     Providers,
@@ -66,6 +68,7 @@ impl PickerScope {
             Self::Projects(ProjectPickerIntent::MoveSession { .. }) => "Move session".into(),
             Self::Projects(_) => "Choose project".into(),
             Self::Sessions => "Find session".into(),
+            Self::History => "Search conversation history".into(),
             Self::Sandbox => "Sandbox".into(),
             Self::Harnesses => "Harnesses".into(),
             Self::Providers => "Providers".into(),
@@ -80,6 +83,7 @@ impl PickerScope {
             Self::Actions => "Search actions…",
             Self::Projects(_) => "Search projects…",
             Self::Sessions => "Search sessions…",
+            Self::History => "Search saved prompts and replies…",
             Self::Sandbox => "Search sandbox modes…",
             Self::Harnesses => "Search harnesses…",
             Self::Providers => "Search providers…",
@@ -112,6 +116,7 @@ enum PickerCommand {
         project: ProjectId,
     },
     SelectSession(SessionKey),
+    ShowMessage(crate::storage::MessageHit),
     ResumeDraft {
         id: String,
         project: PathBuf,
@@ -139,6 +144,19 @@ pub(in crate::app) struct PickerState {
 }
 
 impl PickerState {
+    fn replace_rows(
+        &self,
+        rows: Vec<PickerRow>,
+        window: &mut Window,
+        cx: &mut Context<FarcasterApp>,
+    ) {
+        self.list.update(cx, |list, cx| {
+            let selected = list.delegate_mut().replace_rows(rows);
+            list.set_selected_index(selected, window, cx);
+            cx.notify();
+        });
+    }
+
     fn pop_previous(&mut self) -> Option<Self> {
         self.previous.take().map(|previous| *previous)
     }
@@ -182,11 +200,7 @@ impl FarcasterApp {
         let (rows, commands) = self.picker_rows(picker.scope.clone());
         let picker = self.navigation.picker.as_mut().expect("picker is open");
         picker.commands = commands;
-        picker.list.update(cx, |list, cx| {
-            let selected = list.delegate_mut().replace_rows(rows);
-            list.set_selected_index(selected, window, cx);
-            cx.notify();
-        });
+        picker.replace_rows(rows, window, cx);
     }
 
     pub(in crate::app) fn refresh_configuration_picker(&mut self, cx: &mut Context<Self>) {
@@ -312,7 +326,11 @@ impl FarcasterApp {
                 .flatten(),
             active_profile_id.as_deref(),
         );
-        let (delegate, handles) = PickerDelegate::new(rows);
+        let (mut delegate, handles) = PickerDelegate::new(rows);
+        let history_query = (scope == PickerScope::History).then(|| {
+            history::configure(&mut delegate, cx.entity().downgrade());
+            self.navigation.search.read(cx).value()
+        });
         let selected = delegate.preferred_index(selected);
         let confirmed_id = handles.confirmed_id;
         let query = handles.query;
@@ -340,6 +358,9 @@ impl FarcasterApp {
                 },
             );
         list.update(cx, |list, cx| {
+            if let Some(query) = history_query {
+                list.set_query(&query, window, cx);
+            }
             list.set_selected_index(selected, window, cx);
             if let Some(selected) = selected {
                 list.scroll_to_item(selected, gpui::ScrollStrategy::Center, window, cx);
@@ -660,6 +681,10 @@ impl FarcasterApp {
                     self.move_session(path, target, window, cx);
                 }
             }
+            PickerCommand::ShowMessage(hit) => {
+                self.close_picker(window, cx);
+                self.open_message_hit(hit, window, cx);
+            }
             PickerCommand::SelectSession(key) => {
                 self.close_picker(window, cx);
                 self.select_rail_session(key, window, cx);
@@ -787,6 +812,7 @@ impl FarcasterApp {
             | PickerScope::Efforts(_)
             | PickerScope::ArchivedSessions => self.configuration_picker_rows(scope, &mut commands),
             PickerScope::Projects(intent) => self.project_picker_rows(intent, &mut commands),
+            PickerScope::History => Vec::new(),
             PickerScope::Sessions => {
                 let mut entries = self
                     .sessions
