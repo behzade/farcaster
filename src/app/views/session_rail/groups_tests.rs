@@ -404,6 +404,7 @@ fn prepared_active_rail_splices_archive_and_restore_in_display_order(
                             crate::runtime::RunStatus::Done,
                         ] {
                             runtime.send_event(crate::runtime::RuntimeEvent::SessionStatus {
+                                detail: None,
                                 target: crate::sessions::session_target(&fixture[0].path),
                                 session: Some(fixture[0].path.clone()),
                                 record: Some(crate::agent_activity::SessionStatusRecord::for_row(

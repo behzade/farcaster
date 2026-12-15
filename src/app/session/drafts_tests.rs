@@ -184,6 +184,7 @@ fn startup_idle_preserves_only_the_unresolved_normal_submission() {
     transfer_draft_status(
         &mut statuses,
         &mut HashMap::new(),
+        &mut HashMap::new(),
         "starting",
         session_key.clone(),
     );
@@ -569,7 +570,13 @@ fn promotion_transfers_working_status_to_one_canonical_session_key() {
     ]);
     let mut completions = HashMap::new();
 
-    transfer_draft_status(&mut statuses, &mut completions, "a", session_key.clone());
+    transfer_draft_status(
+        &mut statuses,
+        &mut HashMap::new(),
+        &mut completions,
+        "a",
+        session_key.clone(),
+    );
 
     assert_eq!(statuses.get(&session_key), Some(&RunStatus::Working));
     assert!(!statuses.contains_key(&draft_key));
@@ -1244,6 +1251,7 @@ fn submitting_draft_waits_when_only_a_sibling_has_arrived(cx: &mut gpui::TestApp
                         .update(cx, |input, cx| input.set_value("owner input", window, cx));
                     let native = SessionStatusRecord::Native(owner.activity_key());
                     runtime.send_event(RuntimeEvent::SessionStatus {
+                        detail: None,
                         record: Some(native.clone()),
                         target: key.clone(),
                         session: Some(path.clone()),
@@ -1289,6 +1297,7 @@ fn submitting_draft_waits_when_only_a_sibling_has_arrived(cx: &mut gpui::TestApp
                     );
                     assert_eq!(app.rail_row_status(&sibling, false), RunStatus::Done);
                     runtime.send_event(RuntimeEvent::SessionStatus {
+                        detail: None,
                         record: None,
                         target: key.clone(),
                         session: Some(path.clone()),

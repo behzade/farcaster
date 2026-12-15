@@ -274,7 +274,15 @@ impl SessionRuntimeHandle {
     }
 }
 
-type PublishedStatuses = HashMap<String, (Option<PathBuf>, RunStatus, Option<SessionStatusRecord>)>;
+#[derive(Clone, PartialEq, Eq)]
+struct PublishedStatus {
+    session: Option<PathBuf>,
+    status: RunStatus,
+    record: Option<SessionStatusRecord>,
+    detail: Option<Arc<str>>,
+}
+
+type PublishedStatuses = HashMap<String, PublishedStatus>;
 
 fn resident_status_record(
     published: &PublishedStatuses,
@@ -287,7 +295,11 @@ fn resident_status_record(
         return Some(SessionStatusRecord::App(id));
     }
     let path = path?;
-    if let Some((old_path, _, Some(previous))) = published.get(target)
+    if let Some(PublishedStatus {
+        session: old_path,
+        record: Some(previous),
+        ..
+    }) = published.get(target)
         && old_path.as_deref() == Some(path)
         && let Some(row) = previous.resolve(catalog)
         && row.path == path
@@ -331,59 +343,85 @@ fn resident_status_record(
     ))
 }
 
-fn publish_resident_status(
-    sender: &UiEventSender,
-    published: &mut PublishedStatuses,
-    catalog: &sessions::SessionCatalog,
-    target: &str,
-    snapshot: Option<&RuntimeSnapshot>,
-    status: RunStatus,
-) {
-    let session = snapshot.and_then(|s| s.live_session.as_ref().or(s.selected_session.as_ref()));
-    let record = resident_status_record(
-        published,
-        catalog,
-        target,
-        snapshot,
-        session.map(PathBuf::as_path),
-    );
-    if record.is_none()
-        && let Some(path) = session
-        && catalog.by_path(path).is_some()
-    {
-        if sessions::session_path(target).is_some() {
+impl Supervisor {
+    fn remove_dialog(&mut self, target: &str, id: &str) {
+        let Some(dialogs) = self.active_dialogs.get_mut(target) else {
             return;
+        };
+        dialogs.retain(|request| request.dialog_id() != Some(id));
+        if !dialogs.iter().any(ExtensionUiRequest::is_blocking) {
+            self.needs_input.remove(target);
         }
-        if sessions::draft_id(target).is_none()
-            || catalog.has_shared_path(path)
-            || status == RunStatus::Stopped
-        {
-            publish_session_status_if_changed(sender, published, target, None, status, None);
-            return;
+        if dialogs.is_empty() {
+            self.active_dialogs.remove(target);
         }
     }
-    publish_session_status_if_changed(sender, published, target, session.cloned(), status, record);
-}
 
-pub(super) fn publish_session_status_if_changed(
-    sender: &UiEventSender,
-    published: &mut PublishedStatuses,
-    target: &str,
-    session: Option<PathBuf>,
-    status: RunStatus,
-    record: Option<SessionStatusRecord>,
-) {
-    let next = (session.clone(), status, record.clone());
-    if published.get(target) == Some(&next) {
-        return;
+    fn publish_current_status(&mut self, target: &str) {
+        let status = if self.needs_input.contains(target) {
+            RunStatus::NeedsInput
+        } else if let Some(snapshot) = self.latest.get(target) {
+            if snapshot.history_preview && snapshot.live_status != RunStatus::Invalid {
+                snapshot.live_status
+            } else {
+                semantic_status(snapshot)
+            }
+        } else {
+            // A dialog can arrive and be dismissed before the first snapshot.
+            RunStatus::Working
+        };
+        self.publish_resident_status(target, status);
     }
-    published.insert(target.to_owned(), next);
-    let _ = sender.send(RuntimeEvent::SessionStatus {
-        target: target.to_owned(),
-        session,
-        status,
-        record,
-    });
+
+    fn publish_resident_status(&mut self, target: &str, status: RunStatus) {
+        let snapshot = self.latest.get(target).map(AsRef::as_ref);
+        let mut session =
+            snapshot.and_then(|s| s.live_session.as_ref().or(s.selected_session.as_ref()));
+        let record = resident_status_record(
+            &self.published_statuses,
+            &self.catalog_sessions,
+            target,
+            snapshot,
+            session.map(PathBuf::as_path),
+        );
+        if record.is_none()
+            && let Some(path) = session
+            && self.catalog_sessions.by_path(path).is_some()
+        {
+            if sessions::session_path(target).is_some() {
+                return;
+            }
+            if sessions::draft_id(target).is_none()
+                || self.catalog_sessions.has_shared_path(path)
+                || status == RunStatus::Stopped
+            {
+                session = None;
+            }
+        }
+        let detail = status::status_detail(
+            status,
+            self.active_dialogs.get(target).map_or(&[], Vec::as_slice),
+            snapshot,
+        );
+        let next = PublishedStatus {
+            session: session.cloned(),
+            status,
+            record,
+            detail,
+        };
+        if self.published_statuses.get(target) == Some(&next) {
+            return;
+        }
+        self.published_statuses
+            .insert(target.to_owned(), next.clone());
+        let _ = self.event_tx.send(RuntimeEvent::SessionStatus {
+            target: target.to_owned(),
+            session: next.session,
+            status,
+            record: next.record,
+            detail: next.detail,
+        });
+    }
 }
 
 fn cache_configuration_catalog(

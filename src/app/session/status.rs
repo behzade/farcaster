@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
+    sync::Arc,
 };
 
 use crate::runtime::RunStatus;
@@ -51,21 +52,23 @@ impl crate::app::FarcasterApp {
         &mut self,
         target: String,
         status: RunStatus,
+        detail: Option<&Arc<str>>,
         force_recent: bool,
     ) -> bool {
         if let Some(path) = crate::sessions::session_path(&target)
             && !self.sessions.all.has_shared_path(path)
             && let Some(row) = self.sessions.all.by_path(path)
         {
-            self.store_run_status(record_status_key(row), status, force_recent);
+            self.store_run_status(record_status_key(row), status, detail, force_recent);
         }
-        self.store_run_status(target, status, force_recent)
+        self.store_run_status(target, status, detail, force_recent)
     }
 
     pub(super) fn store_run_status(
         &mut self,
         target: String,
         status: RunStatus,
+        detail: Option<&Arc<str>>,
         force_recent: bool,
     ) -> bool {
         if let Some(id) = crate::sessions::AppSessionId::from_key(&target)
@@ -75,6 +78,7 @@ impl crate::app::FarcasterApp {
                 || native.resolve(&self.sessions.all).is_some())
         {
             let old_key = native.status_key();
+            self.activity.status_details.remove(&old_key);
             if let Some(previous) = self.activity.run_statuses.remove(&old_key) {
                 self.activity
                     .run_statuses
@@ -87,6 +91,15 @@ impl crate::app::FarcasterApp {
                     .entry(target.clone())
                     .or_insert(previous);
             }
+        }
+        if let Some(detail) = detail
+            && matches!(status, RunStatus::NeedsInput | RunStatus::Failed)
+        {
+            self.activity
+                .status_details
+                .insert(target.clone(), detail.clone());
+        } else {
+            self.activity.status_details.remove(&target);
         }
         let recent = match status {
             RunStatus::Done => {
@@ -114,7 +127,8 @@ impl crate::app::FarcasterApp {
         recent
     }
 
-    pub(super) fn clear_run_status(&mut self, target: &str) {
+    pub(in crate::app) fn clear_run_status(&mut self, target: &str) {
+        self.activity.status_details.remove(target);
         self.activity.run_statuses.remove(target);
         self.activity.recent_completions.remove(target);
         self.activity.recent_completion_expiries.remove(target);
@@ -130,6 +144,14 @@ pub(super) fn row_status(
     statuses: &HashMap<String, RunStatus>,
     row: &SessionSummary,
 ) -> Option<RunStatus> {
+    row_value(catalog, statuses, row).copied()
+}
+
+pub(in crate::app) fn row_value<'a, T>(
+    catalog: &SessionCatalog,
+    statuses: &'a HashMap<String, T>,
+    row: &SessionSummary,
+) -> Option<&'a T> {
     if statuses.is_empty() {
         return None;
     }
@@ -138,21 +160,19 @@ pub(super) fn row_status(
     if shared && row.app_session_id <= 0 && record.resolve(catalog).is_none() {
         return None;
     }
-    statuses.get(&record.status_key()).copied().or_else(|| {
+    statuses.get(&record.status_key()).or_else(|| {
         if row.app_session_id > 0 {
             let native = crate::agent_activity::SessionStatusRecord::Native(row.activity_key());
             if let Some(status) = statuses.get(&native.status_key())
                 && native.resolve(catalog).is_some()
             {
-                return Some(*status);
+                return Some(status);
             }
         }
         if shared {
             return None;
         }
-        statuses
-            .get(&crate::sessions::session_target(&row.path))
-            .copied()
+        statuses.get(&crate::sessions::session_target(&row.path))
     })
 }
 

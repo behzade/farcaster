@@ -1322,9 +1322,7 @@ impl FarcasterApp {
         self.sessions.draft_session_ids.remove(id);
         self.sessions.pending_draft_saves.remove(id);
         self.sessions.submitted_drafts.remove(id);
-        self.activity.run_statuses.remove(&target);
-        self.activity.recent_completions.remove(&target);
-        self.activity.recent_completion_expiries.remove(&target);
+        self.clear_run_status(&target);
         self.sessions.pending_folder_drafts.remove(id);
         if was_selected {
             self.begin_navigation_intent(cx);

@@ -220,6 +220,7 @@ impl Supervisor {
                 continue;
             }
             let _ = self.event_tx.send(RuntimeEvent::SessionStatus {
+                detail: None,
                 target,
                 session,
                 record,
@@ -235,6 +236,7 @@ impl Supervisor {
                         .send(RuntimeEvent::SessionUpdated(session.clone()));
                     let record = SessionStatusRecord::for_row(session);
                     let _ = self.event_tx.send(RuntimeEvent::SessionStatus {
+                        detail: None,
                         target: record.status_key(),
                         record: Some(record),
                         session: Some(session.path.clone()),
@@ -243,6 +245,7 @@ impl Supervisor {
                     continue;
                 }
                 let _ = self.event_tx.send(RuntimeEvent::SessionStatus {
+                    detail: None,
                     target: format!("session:{}", session.path.display()),
                     record: Some(SessionStatusRecord::for_row(session)),
                     session: Some(session.path.clone()),

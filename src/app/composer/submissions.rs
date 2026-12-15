@@ -273,7 +273,12 @@ impl FarcasterApp {
                 }
                 self.begin_draft_submission(&target);
                 if show_in_transcript {
-                    self.record_run_status(command_target.to_owned(), RunStatus::Working, false);
+                    self.record_run_status(
+                        command_target.to_owned(),
+                        RunStatus::Working,
+                        None,
+                        false,
+                    );
                 }
                 self.notify_session_rail(cx);
                 self.composer.sessions.record_submission(&target, &value);

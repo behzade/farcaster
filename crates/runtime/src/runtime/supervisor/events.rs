@@ -259,15 +259,6 @@ impl Supervisor {
                         .event_tx
                         .send(RuntimeEvent::SessionUpdated(session.clone()));
                 }
-                let status = session_status(&self.needs_input, &key, &snapshot);
-                publish_resident_status(
-                    &self.event_tx,
-                    &mut self.published_statuses,
-                    &self.catalog_sessions,
-                    &key,
-                    Some(&snapshot),
-                    status,
-                );
                 if let Some(path) = snapshot
                     .live_session
                     .clone()
@@ -277,6 +268,7 @@ impl Supervisor {
                     self.actor_paths.insert(path, harness, key.clone());
                 }
                 self.latest.insert(key.clone(), snapshot.clone());
+                self.publish_current_status(&key);
                 if key == self.selected {
                     self.selected_project = snapshot.project.clone();
                     self.selected_session = snapshot
@@ -290,26 +282,14 @@ impl Supervisor {
                 }
             }
             RuntimeEvent::ExtensionUiDismissed { id, .. } => {
-                if let Some(dialogs) = self.active_dialogs.get_mut(&key) {
-                    dialogs.retain(|request| request.dialog_id() != Some(id.as_str()));
-                    if !dialogs.iter().any(ExtensionUiRequest::is_blocking) {
-                        self.needs_input.remove(&key);
-                    }
-                    if dialogs.is_empty() {
-                        self.active_dialogs.remove(&key);
-                        self.needs_input.remove(&key);
-                    }
-                }
-                if let Some(snapshot) = self.latest.get(&key) {
-                    let status = session_status(&self.needs_input, &key, snapshot);
-                    publish_resident_status(
-                        &self.event_tx,
-                        &mut self.published_statuses,
-                        &self.catalog_sessions,
-                        &key,
-                        Some(snapshot),
-                        status,
-                    );
+                self.remove_dialog(&key, &id);
+                if self.latest.contains_key(&key)
+                    || self
+                        .published_statuses
+                        .get(&key)
+                        .is_some_and(|previous| previous.status == RunStatus::NeedsInput)
+                {
+                    self.publish_current_status(&key);
                 }
                 if key == self.selected {
                     let _ = self.event_tx.send(RuntimeEvent::ExtensionUiDismissed {
@@ -349,21 +329,7 @@ impl Supervisor {
                     if request.is_blocking() {
                         self.needs_input.insert(key.clone());
                     }
-                    publish_resident_status(
-                        &self.event_tx,
-                        &mut self.published_statuses,
-                        &self.catalog_sessions,
-                        &key,
-                        self.latest.get(&key).map(AsRef::as_ref),
-                        self.latest
-                            .get(&key)
-                            .map(|snapshot| session_status(&self.needs_input, &key, snapshot))
-                            .unwrap_or(if request.is_blocking() {
-                                RunStatus::NeedsInput
-                            } else {
-                                RunStatus::Working
-                            }),
-                    );
+                    self.publish_current_status(&key);
                 }
                 if key == self.selected {
                     let _ = self.event_tx.send(RuntimeEvent::ExtensionUi {
@@ -529,20 +495,6 @@ fn live_catalog_running(snapshot: &RuntimeSnapshot) -> Option<bool> {
         )
     } else {
         None
-    }
-}
-
-fn session_status(
-    needs_input: &HashSet<String>,
-    key: &str,
-    snapshot: &RuntimeSnapshot,
-) -> RunStatus {
-    if needs_input.contains(key) {
-        RunStatus::NeedsInput
-    } else if snapshot.history_preview && snapshot.live_status != RunStatus::Invalid {
-        snapshot.live_status
-    } else {
-        semantic_status(snapshot)
     }
 }
 

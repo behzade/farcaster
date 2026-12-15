@@ -2,6 +2,7 @@ use crate::{agents::Backend, runtime::RunStatus};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    sync::Arc,
 };
 
 use gpui::{Context, Window};
@@ -643,6 +644,7 @@ impl FarcasterApp {
         target: String,
         session: Option<PathBuf>,
         mut status: RunStatus,
+        detail: Option<&Arc<str>>,
         record: Option<&crate::agent_activity::SessionStatusRecord>,
     ) {
         let record_row = record.and_then(|record| record.resolve(&self.sessions.all));
@@ -706,10 +708,10 @@ impl FarcasterApp {
         }
 
         if let Some(record_key) = record_key {
-            let recent = self.store_run_status(record_key.clone(), status, false);
+            let recent = self.store_run_status(record_key.clone(), status, detail, false);
             let path_alias = session.as_deref().map(session_target);
             if unique_owner && let Some(alias) = &path_alias {
-                self.store_run_status(alias.clone(), status, recent);
+                self.store_run_status(alias.clone(), status, detail, recent);
             } else if let Some(alias) = &path_alias
                 && shared
             {
@@ -719,7 +721,7 @@ impl FarcasterApp {
                 if draft_id(&target).is_some() && unique_owner {
                     self.clear_run_status(&target);
                 } else {
-                    self.store_run_status(target, status, recent);
+                    self.store_run_status(target, status, detail, recent);
                 }
             }
             return;
@@ -737,14 +739,14 @@ impl FarcasterApp {
             let waiting_for_owner = record.is_none()
                 && id.is_some_and(|id| self.sessions.drafts.iter().any(|draft| draft.id == id));
             if waiting_for_owner || self.sessions.all.has_shared_path(&path) {
-                let recent = self.record_run_status(target, status, false);
+                let recent = self.record_run_status(target, status, detail, false);
                 if let Some(record) = record {
-                    self.record_run_status(record, status, recent);
+                    self.record_run_status(record, status, detail, recent);
                 }
                 return;
             }
             self.clear_run_status(&target);
-            self.record_run_status(session_target(&path), status, false);
+            self.record_run_status(session_target(&path), status, detail, false);
             return;
         }
 
@@ -760,14 +762,14 @@ impl FarcasterApp {
                     .map(super::status::record_status_key)
                     .collect();
                 for key in records {
-                    self.record_run_status(key, status, false);
+                    self.record_run_status(key, status, detail, false);
                 }
             }
             if let Some(alias) = &path_target {
                 self.clear_run_status(alias);
             }
             if path_target.as_ref() != Some(&target) {
-                self.record_run_status(target, status, false);
+                self.record_run_status(target, status, detail, false);
             }
             return;
         }
@@ -779,9 +781,9 @@ impl FarcasterApp {
                     .is_none_or(|id| row.app_session_id == id.get())
             });
         let alias = path_target.filter(|alias| alias != &target && same_owner);
-        let recent = self.record_run_status(target, status, false);
+        let recent = self.record_run_status(target, status, detail, false);
         if let Some(alias) = alias {
-            self.record_run_status(alias, status, recent);
+            self.record_run_status(alias, status, detail, recent);
         }
     }
 
@@ -896,13 +898,15 @@ impl FarcasterApp {
         };
         transfer_draft_status(
             &mut self.activity.run_statuses,
+            &mut self.activity.status_details,
             &mut self.activity.recent_completions,
             id,
             destination.clone(),
         );
         if !shared && let Some(status) = self.activity.run_statuses.get(&destination).copied() {
             let recent = self.activity.recent_completions.contains_key(&destination);
-            self.record_run_status(record, status, recent);
+            let detail = self.activity.status_details.get(&destination).cloned();
+            self.record_run_status(record, status, detail.as_ref(), recent);
         }
     }
 }
@@ -954,16 +958,21 @@ fn preserve_submission_working_status(
 
 fn transfer_draft_status(
     run_statuses: &mut HashMap<String, RunStatus>,
+    details: &mut HashMap<String, Arc<str>>,
     recent_completions: &mut HashMap<String, std::time::Instant>,
     id: &str,
     session_key: String,
 ) {
     let draft_key = draft_target(id);
+    let detail = details.remove(&draft_key);
     let draft_status = run_statuses.remove(&draft_key);
     let draft_completion = recent_completions.remove(&draft_key);
     if !run_statuses.contains_key(&session_key)
         && let Some(status) = draft_status
     {
+        if let Some(detail) = detail {
+            details.insert(session_key.clone(), detail);
+        }
         run_statuses.insert(session_key.clone(), status);
     }
     if !recent_completions.contains_key(&session_key)

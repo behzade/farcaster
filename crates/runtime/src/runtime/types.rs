@@ -322,6 +322,7 @@ pub enum RuntimeEvent {
         record: Option<crate::agent_activity::SessionStatusRecord>,
         session: Option<PathBuf>,
         status: RunStatus,
+        detail: Option<Arc<str>>,
     },
     ImportPreview {
         generation: u64,

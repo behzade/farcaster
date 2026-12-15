@@ -49,6 +49,7 @@ pub(in crate::app) struct ActivityState {
     pub(in crate::app) row_focus: HashMap<crate::agent_activity::WorkerActivityKey, FocusHandle>,
     pub(in crate::app) background_jobs: Vec<BackgroundJob>,
     pub(in crate::app) run_statuses: HashMap<String, RunStatus>,
+    pub(in crate::app) status_details: HashMap<String, Arc<str>>,
     pub(in crate::app) recent_completions: HashMap<String, Instant>,
     pub(in crate::app) recent_completion_expiries: HashMap<String, (Instant, Task<()>)>,
     pub(in crate::app) system_notification_targets: HashMap<String, (PathBuf, PathBuf)>,

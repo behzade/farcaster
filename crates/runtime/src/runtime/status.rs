@@ -20,6 +20,58 @@ pub(super) fn semantic_status(snapshot: &RuntimeSnapshot) -> RunStatus {
     }
 }
 
+// Only send the question or error summary to background rows. Dialog options,
+// editor contents and tool output stay in the session.
+pub(super) fn status_detail(
+    status: RunStatus,
+    dialogs: &[ExtensionUiRequest],
+    snapshot: Option<&RuntimeSnapshot>,
+) -> Option<Arc<str>> {
+    use crate::conversation::TranscriptKind;
+    let text = match status {
+        RunStatus::NeedsInput => {
+            let dialog = dialogs
+                .iter()
+                .find(|dialog| dialog.is_blocking())
+                .or_else(|| {
+                    snapshot?
+                        .pending_question
+                        .as_ref()
+                        .filter(|q| q.is_blocking())
+                })?;
+            match dialog {
+                ExtensionUiRequest::Questions(request) => &request.questions.first()?.prompt,
+                ExtensionUiRequest::WorkerModel { profile, .. } => {
+                    return Some(format!("Choose a model for {profile}").into());
+                }
+                ExtensionUiRequest::Confirm { title, message, .. } if title.trim().is_empty() => {
+                    message
+                }
+                ExtensionUiRequest::Confirm { title, .. }
+                | ExtensionUiRequest::Select { title, .. }
+                | ExtensionUiRequest::Input { title, .. }
+                | ExtensionUiRequest::Editor { title, .. } => title,
+                _ => return None,
+            }
+        }
+        RunStatus::Failed => {
+            let item = snapshot?.conversation.items.iter_rev().find(|item| {
+                !matches!(
+                    item.kind,
+                    TranscriptKind::Notice | TranscriptKind::Compaction(_)
+                )
+            })?;
+            if item.kind != TranscriptKind::Error {
+                return None;
+            }
+            return Some(failure_summary(&item.text).into());
+        }
+        _ => return None,
+    };
+    let text = text.trim();
+    (!text.is_empty()).then(|| truncate_chars(text, 240).into())
+}
+
 pub(super) fn failure_details(error: &str) -> String {
     let cleaned = error
         .chars()

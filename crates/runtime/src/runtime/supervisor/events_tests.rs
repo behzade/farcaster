@@ -554,7 +554,7 @@ fn draft_snapshot_cannot_publish_working_for_a_sibling_that_arrives_first() {
     );
     let events = fixture.drain();
     assert!(events.iter().any(|event| matches!(event,
-        RuntimeEvent::SessionStatus { target, session: Some(saved), record: None, status: RunStatus::Working }
+        RuntimeEvent::SessionStatus { target, session: Some(saved), record: None, status: RunStatus::Working, .. }
             if target == actor && saved == &path
     )));
     assert!(events.iter().any(|event| matches!(event,
@@ -1080,6 +1080,69 @@ fn dialog(id: &str) -> ExtensionUiRequest {
 }
 
 #[test]
+fn background_status_publishes_changes_to_identity_and_pending_prompt_only() {
+    let mut fixture = SupervisorFixture::new("selected", "/project".into(), None);
+    let key = "draft:other";
+    let supervisor = &mut fixture.supervisor;
+    supervisor.publish_resident_status(key, RunStatus::Working);
+    supervisor.publish_resident_status(key, RunStatus::Working);
+    for title in ["first", "next"] {
+        supervisor.handle_actor_event(
+            key.into(),
+            RuntimeEvent::ExtensionUi {
+                generation: 1,
+                request: dialog(title),
+                system_notification_target: None,
+            },
+        );
+    }
+    for id in ["first", "next"] {
+        supervisor.handle_actor_event(
+            key.into(),
+            RuntimeEvent::ExtensionUiDismissed {
+                generation: 1,
+                id: id.into(),
+            },
+        );
+    }
+    supervisor.latest.insert(
+        key.into(),
+        Arc::new(RuntimeSnapshot {
+            live_session: Some("/saved".into()),
+            ..Default::default()
+        }),
+    );
+    supervisor.publish_resident_status(key, RunStatus::Working);
+    supervisor.publish_current_status(key);
+    let statuses: Vec<_> = fixture
+        .drain()
+        .into_iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::SessionStatus {
+                session,
+                status,
+                detail,
+                ..
+            } => Some((session, status, detail)),
+            RuntimeEvent::ExtensionUi { .. } => panic!("a background dialog took focus"),
+            _ => None,
+        })
+        .collect();
+    let saved = Some(PathBuf::from("/saved"));
+    assert_eq!(
+        statuses,
+        [
+            (None, RunStatus::Working, None),
+            (None, RunStatus::NeedsInput, Some("first".into())),
+            (None, RunStatus::NeedsInput, Some("next".into())),
+            (None, RunStatus::Working, None),
+            (saved.clone(), RunStatus::Working, None),
+            (saved, RunStatus::Done, None),
+        ]
+    );
+}
+
+#[test]
 fn concurrent_questions_do_not_block_and_resolving_approval_restores_working_status() {
     let mut fixture = SupervisorFixture::new("selected", PathBuf::from("/project"), None);
     let snapshot = Arc::make_mut(fixture.supervisor.latest.get_mut("selected").unwrap());
@@ -1099,7 +1162,7 @@ fn concurrent_questions_do_not_block_and_resolving_approval_restores_working_sta
     );
     assert!(!fixture.supervisor.needs_input.contains("selected"));
     assert_eq!(
-        fixture.supervisor.published_statuses["selected"].1,
+        fixture.supervisor.published_statuses["selected"].status,
         RunStatus::Working
     );
     fixture.supervisor.handle_actor_event(
@@ -1120,7 +1183,7 @@ fn concurrent_questions_do_not_block_and_resolving_approval_restores_working_sta
     );
     assert!(!fixture.supervisor.needs_input.contains("selected"));
     assert_eq!(
-        fixture.supervisor.published_statuses["selected"].1,
+        fixture.supervisor.published_statuses["selected"].status,
         RunStatus::Working
     );
     assert_eq!(fixture.supervisor.active_dialogs["selected"].len(), 1);
@@ -1164,7 +1227,7 @@ fn answering_a_concurrent_question_does_not_restart_a_finished_session() {
         .unwrap();
     assert!(fixture.supervisor.process_next_command());
     assert_eq!(
-        fixture.supervisor.published_statuses["selected"].1,
+        fixture.supervisor.published_statuses["selected"].status,
         RunStatus::Done
     );
     assert!(!fixture.supervisor.active_dialogs.contains_key("selected"));
@@ -1194,7 +1257,7 @@ fn selected_dismissal_uses_supervisor_generation_and_clears_needs_input_last() {
     assert!(fixture.supervisor.needs_input.contains("selected"));
     assert_eq!(fixture.supervisor.active_dialogs["selected"].len(), 1);
     assert_eq!(
-        fixture.supervisor.published_statuses["selected"].1,
+        fixture.supervisor.published_statuses["selected"].status,
         RunStatus::NeedsInput
     );
     let first = fixture.drain();
@@ -1213,7 +1276,7 @@ fn selected_dismissal_uses_supervisor_generation_and_clears_needs_input_last() {
     assert!(!fixture.supervisor.needs_input.contains("selected"));
     assert!(!fixture.supervisor.active_dialogs.contains_key("selected"));
     assert_ne!(
-        fixture.supervisor.published_statuses["selected"].1,
+        fixture.supervisor.published_statuses["selected"].status,
         RunStatus::NeedsInput
     );
     assert!(fixture.drain().iter().any(|event| matches!(

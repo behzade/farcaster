@@ -682,6 +682,7 @@ fn promoted_draft_completion_clears_status_and_saved_attachments(cx: &mut gpui::
                 String::new(),
             );
             runtime.send_event(RuntimeEvent::SessionStatus {
+                detail: None,
                 record: None,
                 target: target.into(),
                 session: Some(path.clone()),
@@ -716,6 +717,7 @@ fn promoted_draft_completion_clears_status_and_saved_attachments(cx: &mut gpui::
                 });
             });
             runtime.send_event(RuntimeEvent::SessionStatus {
+                detail: None,
                 record: None,
                 target: target.into(),
                 session: Some(path.clone()),

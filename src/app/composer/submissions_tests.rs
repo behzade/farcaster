@@ -446,7 +446,7 @@ fn existing_session_submit_keeps_working_until_the_prompt_result(cx: &mut gpui::
                     snapshot.selected_session = Some(path.clone());
                     snapshot.history_preview = true;
                     snapshot.live_status = RunStatus::Done;
-                    app.record_run_status(target.clone(), RunStatus::Done, true);
+                    app.record_run_status(target.clone(), RunStatus::Done, None, true);
                     app.submit("Continue".into(), PromptMode::Normal, window, cx);
                     assert_eq!(app.activity.run_statuses[&target], RunStatus::Working);
                     assert!(!app.activity.recent_completions.contains_key(&target));
@@ -463,6 +463,7 @@ fn existing_session_submit_keeps_working_until_the_prompt_result(cx: &mut gpui::
                     .clone()
             });
             runtime.send_event(RuntimeEvent::SessionStatus {
+                detail: None,
                 record: None,
                 target: target.clone(),
                 session: Some(path.clone()),
@@ -481,6 +482,7 @@ fn existing_session_submit_keeps_working_until_the_prompt_result(cx: &mut gpui::
                 session: Some(path.clone()),
             });
             runtime.send_event(RuntimeEvent::SessionStatus {
+                detail: None,
                 record: None,
                 target: target.clone(),
                 session: Some(path),

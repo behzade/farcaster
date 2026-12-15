@@ -659,6 +659,7 @@ fn shared_locator_keeps_the_clicked_record_through_close_and_confirmation(
                         });
                     assert_eq!(stop_key, Some(a.catalog_key()));
                     runtime.send_event(RuntimeEvent::SessionStatus {
+                        detail: None,
                         record: None,
                         target: crate::sessions::AppSessionId::new(11).unwrap().to_key(),
                         session: Some(a.path.clone()),
@@ -723,6 +724,7 @@ fn path_only_stop_clears_every_matching_running_row(cx: &mut gpui::TestAppContex
                     app.sessions.visible = rows.into();
                     assert_eq!(app.sessions.all.running().count(), 3);
                     runtime.send_event(RuntimeEvent::SessionStatus {
+                        detail: None,
                         record: None,
                         target: crate::sessions::session_target(&a.path),
                         session: Some(a.path),

@@ -54,6 +54,7 @@ fn a_new_row_at_a_working_locator_keeps_its_own_badge_and_archive_decision(
                         };
                         let record = crate::agent_activity::SessionStatusRecord::for_row(&a);
                         runtime.send_event(RuntimeEvent::SessionStatus {
+                            detail: None,
                             record: Some(record.clone()),
                             target: actor.clone(),
                             session: Some(a.path.clone()),
@@ -95,6 +96,7 @@ fn a_new_row_at_a_working_locator_keeps_its_own_badge_and_archive_decision(
                             assert_eq!(app.rail_row_status(&a, false), RunStatus::Working);
                         }
                         runtime.send_event(RuntimeEvent::SessionStatus {
+                            detail: None,
                             record: Some(record.clone()),
                             target: actor.clone(),
                             session: Some(a.path.clone()),
@@ -111,6 +113,7 @@ fn a_new_row_at_a_working_locator_keeps_its_own_badge_and_archive_decision(
                         b.is_running = true;
                         runtime.send_event(RuntimeEvent::SessionUpdated(b.clone()));
                         runtime.send_event(RuntimeEvent::SessionStatus {
+                            detail: None,
                             target: actor,
                             record: Some(record),
                             session: Some(a.path.clone()),
@@ -262,23 +265,33 @@ fn completion_badge_does_not_restart_on_repeated_done_or_survive_new_work(
             cx.update(|_, cx| {
                 app.update(cx, |app, _| {
                     let target = "session:completion".to_owned();
-                    assert!(!app.record_run_status(target.clone(), RunStatus::Done, false));
+                    assert!(!app.record_run_status(target.clone(), RunStatus::Done, None, false));
                     assert!(!app.activity.run_statuses.contains_key(&target));
-                    assert!(!app.record_run_status(target.clone(), RunStatus::Working, false));
-                    assert!(app.record_run_status(target.clone(), RunStatus::Done, false));
+                    assert!(!app.record_run_status(
+                        target.clone(),
+                        RunStatus::Working,
+                        None,
+                        false
+                    ));
+                    assert!(app.record_run_status(target.clone(), RunStatus::Done, None, false));
                     let completed = std::time::Instant::now() - std::time::Duration::from_secs(1);
                     app.activity
                         .recent_completions
                         .insert(target.clone(), completed);
-                    assert!(app.record_run_status(target.clone(), RunStatus::Done, false));
+                    assert!(app.record_run_status(target.clone(), RunStatus::Done, None, false));
                     assert_eq!(app.activity.recent_completions[&target], completed);
-                    assert!(!app.record_run_status(target.clone(), RunStatus::Working, false));
+                    assert!(!app.record_run_status(
+                        target.clone(),
+                        RunStatus::Working,
+                        None,
+                        false
+                    ));
                     assert!(!app.activity.recent_completions.contains_key(&target));
                     assert_eq!(app.activity.run_statuses[&target], RunStatus::Working);
                     let alias = "session:alias".to_owned();
-                    assert!(app.record_run_status(alias.clone(), RunStatus::Done, true));
+                    assert!(app.record_run_status(alias.clone(), RunStatus::Done, None, true));
                     assert!(app.activity.recent_completions.contains_key(&alias));
-                    assert!(!app.record_run_status(alias.clone(), RunStatus::Failed, false));
+                    assert!(!app.record_run_status(alias.clone(), RunStatus::Failed, None, false));
                     assert_eq!(app.activity.run_statuses[&alias], RunStatus::Failed);
                     assert!(!app.activity.recent_completions.contains_key(&alias));
                 });

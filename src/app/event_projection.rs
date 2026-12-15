@@ -757,9 +757,7 @@ impl FarcasterApp {
             self.composer.pending_submissions.retain(|_, pending| {
                 sessions::composer_command_target(&pending.submitted_target) != target
             });
-            self.activity.run_statuses.remove(&target);
-            self.activity.recent_completions.remove(&target);
-            self.activity.recent_completion_expiries.remove(&target);
+            self.clear_run_status(&target);
         }
         for id in &deleted_draft_ids {
             let target = draft_target(id);
@@ -774,9 +772,7 @@ impl FarcasterApp {
             self.sessions.submitted_drafts.remove(id);
             self.sessions.draft_session_ids.remove(id);
             self.sessions.pending_draft_saves.remove(id);
-            self.activity.run_statuses.remove(&target);
-            self.activity.recent_completions.remove(&target);
-            self.activity.recent_completion_expiries.remove(&target);
+            self.clear_run_status(&target);
         }
         if !deleted_draft_ids.is_empty() {
             self.sessions
@@ -888,6 +884,11 @@ impl FarcasterApp {
                 self.activity
                     .run_statuses
                     .insert(target_target.clone(), status);
+            }
+            if let Some(detail) = self.activity.status_details.remove(&source_target) {
+                self.activity
+                    .status_details
+                    .insert(target_target.clone(), detail);
             }
             if let Some(completion) = self.activity.recent_completions.remove(&source_target) {
                 self.activity
@@ -1002,6 +1003,7 @@ impl FarcasterApp {
                     })
                 })
         {
+            self.activity.status_details.remove(&target);
             self.activity
                 .run_statuses
                 .insert(target.clone(), RunStatus::Failed);
@@ -1279,6 +1281,7 @@ impl FarcasterApp {
                 session,
                 status,
                 record,
+                detail,
             } => {
                 let record = record.or_else(|| {
                     sessions::AppSessionId::from_key(&target)
@@ -1345,7 +1348,13 @@ impl FarcasterApp {
                 if status == RunStatus::Stopped {
                     self.code_tasks_stopped(&target, session.as_deref(), cx);
                 }
-                self.record_session_status(target, session, status, record.as_ref());
+                self.record_session_status(
+                    target,
+                    session,
+                    status,
+                    detail.as_ref(),
+                    record.as_ref(),
+                );
                 dirty.active_rows_changed(self.reconcile_submitted_drafts(cx));
             }
             RuntimeEvent::ImportPreview {

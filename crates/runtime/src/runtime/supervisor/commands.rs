@@ -608,29 +608,17 @@ impl Supervisor {
                     {
                         return true;
                     }
-                    if let Some(dialogs) = self.active_dialogs.get_mut(&self.selected) {
-                        dialogs.retain(|request| request.dialog_id() != Some(id));
-                        if !dialogs.iter().any(ExtensionUiRequest::is_blocking) {
-                            self.needs_input.remove(&self.selected);
-                        }
-                        if dialogs.is_empty() {
-                            self.active_dialogs.remove(&self.selected);
-                            self.needs_input.remove(&self.selected);
-                        }
-                    }
-                    publish_resident_status(
-                        &self.event_tx,
-                        &mut self.published_statuses,
-                        &self.catalog_sessions,
-                        &self.selected,
-                        self.latest.get(&self.selected).map(AsRef::as_ref),
-                        if self.needs_input.contains(&self.selected) {
+                    let target = self.selected.clone();
+                    self.remove_dialog(&target, id);
+                    self.publish_resident_status(
+                        &target,
+                        if self.needs_input.contains(&target) {
                             RunStatus::NeedsInput
                         } else if agents::is_child_input_id(id)
                             || matches!(response, ExtensionUiResponse::Questions(_))
                         {
                             self.latest
-                                .get(&self.selected)
+                                .get(&target)
                                 .map_or(RunStatus::Done, |snapshot| semantic_status(snapshot))
                         } else {
                             RunStatus::Working

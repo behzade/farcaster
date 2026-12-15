@@ -659,44 +659,6 @@ fn persisted_submitted_draft_selects_its_session() {
 }
 
 #[test]
-fn session_status_publication_deduplicates_but_tracks_session_changes() {
-    let (events_tx, events_rx) = mpsc::channel();
-    let (wake_tx, _wake_rx) = async_channel::bounded(1);
-    let sender = UiEventSender {
-        events: events_tx,
-        wake: wake_tx,
-    };
-    let mut published = HashMap::new();
-
-    publish_session_status_if_changed(
-        &sender,
-        &mut published,
-        "target",
-        None,
-        RunStatus::Working,
-        None,
-    );
-    publish_session_status_if_changed(
-        &sender,
-        &mut published,
-        "target",
-        None,
-        RunStatus::Working,
-        None,
-    );
-    publish_session_status_if_changed(
-        &sender,
-        &mut published,
-        "target",
-        Some(PathBuf::from("session.jsonl")),
-        RunStatus::Working,
-        None,
-    );
-
-    assert_eq!(events_rx.try_iter().count(), 2);
-}
-
-#[test]
 fn session_documents_follow_interaction_archive_and_rpc_lifecycle() {
     let mut session = SessionSummary::from_cached(
         "one".into(),

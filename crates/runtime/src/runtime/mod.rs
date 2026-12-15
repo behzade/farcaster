@@ -89,9 +89,8 @@ pub use supervisor::TestRuntime;
 use supervisor::{SessionEventSender, SessionRuntimeHandle};
 #[cfg(test)]
 use supervisor::{
-    SupervisorSessionAction, UiEventSender, actor_key_for_command, initial_draft_command,
-    is_view_only_selection, publish_session_status_if_changed, route_session_discovery,
-    target_command_needs_actor_message,
+    SupervisorSessionAction, actor_key_for_command, initial_draft_command, is_view_only_selection,
+    route_session_discovery, target_command_needs_actor_message,
 };
 pub use types::{
     ArchiveRequest, ArchiveTarget, ConfigurationStatus, DraftArchiveIdentity, RunStatus,

@@ -287,6 +287,7 @@ impl FarcasterApp {
                 row_focus: HashMap::new(),
                 background_jobs: Vec::new(),
                 run_statuses: HashMap::new(),
+                status_details: HashMap::new(),
                 recent_completions: HashMap::new(),
                 recent_completion_expiries: HashMap::new(),
                 system_notification_targets: HashMap::new(),
