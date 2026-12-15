@@ -7,7 +7,6 @@ use gpui::{
     Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
     UniformListScrollHandle, WeakEntity, div, point, px, uniform_list,
 };
-use gpui_component::scroll::Scrollbar;
 
 use super::{
     FarcasterApp,
@@ -301,7 +300,7 @@ impl FarcasterApp {
             .flex_col()
             .overflow_y_hidden()
             .child(body)
-            .child(Scrollbar::vertical(&section_scrollbar));
+            .child(super::rendering::session_scrollbar(&section_scrollbar));
         session_section_drop_target(section, kind, drop_entity).into_any_element()
     }
 }

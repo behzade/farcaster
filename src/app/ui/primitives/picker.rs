@@ -140,6 +140,10 @@ impl PickerDelegate {
         self.search_handler = Some(handler);
     }
 
+    pub(crate) fn row_count(&self) -> usize {
+        self.all_rows.len()
+    }
+
     pub(crate) fn replace_rows(&mut self, rows: Vec<PickerRow>) -> Option<IndexPath> {
         let selected_id = self
             .selected_index
@@ -301,6 +305,12 @@ impl ListDelegate for PickerDelegate {
                         )
                         .child(
                             div()
+                                .id("picker-row-label")
+                                .role(gpui::Role::Label)
+                                .aria_value(match &row.detail {
+                                    Some(detail) => format!("{} · {detail}", row.label),
+                                    None => row.label.clone(),
+                                })
                                 .min_w_0()
                                 .flex_1()
                                 .flex()

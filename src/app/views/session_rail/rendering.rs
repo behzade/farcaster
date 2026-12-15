@@ -5,16 +5,35 @@ use gpui::{
 
 use super::{FarcasterApp, drag::DraggedSession, groups::SessionRailKind};
 use crate::app::ui::{
-    primitives::{PanelSlot, ReorderPosition},
+    primitives::{Panel, PanelSlot, ReorderPosition},
     theme::theme,
 };
 
 pub(super) const ARCHIVED_OPEN_ROWS: usize = 5;
 
+pub(super) fn session_scrollbar(
+    handle: &(impl gpui_base::ScrollbarHandle + Clone),
+) -> gpui_base::Scrollbar {
+    gpui_base::Scrollbar::vertical(handle)
+        .mode(gpui_base::ScrollbarMode::Always)
+        .styles(|styles| {
+            styles.thumb(|thumb| {
+                thumb
+                    .width(theme().size(3.0))
+                    .inset(theme().size(1.0))
+                    .bg(theme().colors.subtle.opacity(0.35))
+            })
+        })
+}
+
+pub(super) fn section_header_height() -> Pixels {
+    theme().controls.icon_button + theme().space.sm
+}
+
 pub(super) fn session_section_header() -> Div {
     div()
         .w_full()
-        .h(theme().controls.icon_button + theme().space.sm)
+        .h(section_header_height())
         .pt(theme().space.sm)
         .flex_none()
         .flex()
@@ -96,12 +115,12 @@ pub(super) fn session_section_drop_target(
 }
 
 pub(super) fn archived_panel_height(rows: usize) -> Pixels {
-    theme().controls.icon_button + super::session_row_height() * rows as f32
+    Panel::header_height() + super::session_row_height() * rows as f32
 }
 
 pub(super) fn archived_panel_slot(archived: usize, collapsed: bool) -> PanelSlot {
     if collapsed {
-        return PanelSlot::new(theme().controls.icon_button, theme().controls.icon_button);
+        return PanelSlot::new(Panel::header_height(), Panel::header_height());
     }
     PanelSlot::new(
         archived_panel_height(1),
@@ -109,9 +128,8 @@ pub(super) fn archived_panel_slot(archived: usize, collapsed: bool) -> PanelSlot
     )
 }
 
-#[cfg(test)]
 pub(super) fn archived_panel_rows(height: Pixels) -> usize {
-    ((height - theme().controls.icon_button) / super::session_row_height()).max(0.0) as usize
+    ((height - Panel::header_height()) / super::session_row_height()).max(0.0) as usize
 }
 
 #[cfg(test)]

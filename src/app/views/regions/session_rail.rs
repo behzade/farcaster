@@ -9,7 +9,9 @@ use gpui::{
 use super::super::session_rail::session_row_height;
 use super::super::{
     FarcasterApp, SessionRailKind,
-    session_rail::{ArchivedRow, RailActivity, reconcile_archived_rows, remap_archived_scroll},
+    session_rail::{
+        ArchivedRow, RailActivity, RailLayout, reconcile_archived_rows, remap_archived_scroll,
+    },
 };
 use crate::app::infrastructure::performance::{OperationKind, OperationTiming, Timing};
 use crate::app::ui::theme::theme;
@@ -294,17 +296,30 @@ impl Render for SessionRailView {
             return gpui::div().into_any_element();
         };
         self.sync_error_expiry(&app, cx);
-        let prepared = self.prepared_rows(app.read(cx));
+        let app = app.read(cx);
+        let prepared = self.prepared_rows(app);
         let activity = self
             .activity
-            .get_or_insert_with(|| Rc::new(app.read(cx).rail_activity()))
+            .get_or_insert_with(|| Rc::new(app.rail_activity()))
             .clone();
+        let viewport = window.viewport_size();
+        let width = if app.overlays.view.sessions {
+            theme()
+                .layout
+                .dialog_width
+                .min(viewport.width - theme().space.md * 2.)
+        } else {
+            self.width
+        };
         let content = app
-            .read(cx)
             .render_sessions(
                 self.app.clone(),
-                cx.has_active_drag(),
-                window.is_a11y_active(),
+                RailLayout {
+                    width,
+                    height: viewport.height,
+                    dragging: cx.has_active_drag(),
+                    accessibility_active: window.is_a11y_active(),
+                },
                 self.list.clone(),
                 prepared,
                 activity,

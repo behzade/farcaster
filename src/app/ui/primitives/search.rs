@@ -17,6 +17,7 @@ pub(crate) struct SearchField {
     accessible_label: Option<SharedString>,
     trailing: Option<AnyElement>,
     inset: gpui::Pixels,
+    height: gpui::Pixels,
 }
 
 impl SearchField {
@@ -27,11 +28,17 @@ impl SearchField {
             accessible_label: None,
             trailing: None,
             inset: theme().size(10.0),
+            height: theme().size(36.0),
         }
     }
 
     pub(crate) fn accessible_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessible_label = Some(label.into());
+        self
+    }
+
+    pub(crate) fn height(mut self, height: gpui::Pixels) -> Self {
+        self.height = height;
         self
     }
 
@@ -54,13 +61,14 @@ impl RenderOnce for SearchField {
             accessible_label,
             trailing,
             inset,
+            height,
         } = self;
         crate::app::ui::accessibility::observe_accessible_input(&input, window, cx);
         let focus_input = input.clone();
         let focused = input.read(cx).focus_handle(cx).is_focused(window);
         div()
             .id(id)
-            .h(theme().size(36.0))
+            .h(height)
             .flex_none()
             .flex()
             .gap(theme().space.xs)

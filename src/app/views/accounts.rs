@@ -6,7 +6,7 @@ use crate::app::{
     FarcasterApp, RuntimeCommand,
     ui::{
         assets::AppIcon,
-        primitives::{AppIconSize, ButtonTone, Popover, app_icon, button, dropdown_content_button},
+        primitives::{AppIconSize, AppTooltip as _, ButtonTone, Popover, app_icon, button},
         theme::theme,
     },
     workspace::SettingsTab,
@@ -15,7 +15,10 @@ use gpui::{
     Anchor, AnyElement, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, div, prelude::FluentBuilder as _,
 };
-use gpui_component::ThemeStyled as _;
+use gpui_component::{
+    ThemeStyled as _,
+    button::{Button, ButtonVariants as _},
+};
 
 fn provider_name(connection: &AccountConnection) -> &str {
     match connection.source.provider.as_str() {
@@ -155,82 +158,83 @@ fn sidebar_summary(
         .or_else(|| connections.first().map(|c| (*c, None)))
 }
 
-pub(super) fn sidebar(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>) -> AnyElement {
+pub(super) fn sidebar(
+    app: &FarcasterApp,
+    entity: WeakEntity<FarcasterApp>,
+    compact: bool,
+) -> AnyElement {
     let summary = sidebar_summary(&app.accounts);
+    let provider = summary.map_or("Accounts", |(connection, _)| provider_name(connection));
+    let identity = summary.map(|(connection, _)| name(&app.accounts, connection));
+    let label = identity.as_ref().map_or_else(
+        || "Accounts".to_owned(),
+        |name| format!("Accounts · {provider} · {name}"),
+    );
+    let detail = summary
+        .and_then(|(_, limit)| limit)
+        .and_then(|limit| limit.remaining_percent)
+        .map(|percent| {
+            if compact {
+                format!("{percent:.0}%")
+            } else {
+                format!("{percent:.0}% left this week")
+            }
+        })
+        .or_else(|| identity.filter(|name| name != provider));
     let content = div()
+        .debug_selector(|| "accounts-summary".into())
+        .text_size(theme().type_scale.body)
         .w_full()
+        .min_w_0()
         .flex()
-        .flex_col()
-        .gap(theme().space.xs)
-        .items_start()
+        .items_center()
+        .gap(theme().space.sm)
+        .text_color(theme().colors.text)
+        .when(!compact, |row| {
+            row.when_some(summary, |row, (connection, _)| {
+                row.child(app_icon(provider_icon(connection), AppIconSize::Control))
+            })
+        })
         .child(
             div()
-                .debug_selector(|| "accounts-heading".into())
-                .h(theme().type_scale.line_body)
-                .w_full()
-                .text_size(theme().type_scale.caption)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme().colors.muted)
-                .child("Accounts"),
-        )
-        .child(
-            div()
-                .debug_selector(|| "accounts-summary".into())
-                .h(theme().type_scale.line_body * 2.0)
-                .w_full()
+                .flex_1()
                 .min_w_0()
                 .flex()
-                .items_start()
-                .gap(theme().space.xs)
-                .when_some(summary, |row, (connection, value)| {
-                    row.child(
-                        crate::app::ui::grid::icon_slot()
-                            .child(app_icon(provider_icon(connection), AppIconSize::Control)),
-                    )
-                    .child(
+                .flex_col()
+                .line_height(theme().type_scale.line_body)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme().space.xs)
+                        .child(
+                            div()
+                                .debug_selector(|| "accounts-provider".into())
+                                .min_w_0()
+                                .text_ellipsis()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(provider.to_owned()),
+                        )
+                        .child(
+                            app_icon(AppIcon::CaretDown, AppIconSize::Inline)
+                                .text_color(theme().colors.muted),
+                        ),
+                )
+                .when_some(detail, |text, detail| {
+                    text.child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(theme().space.sm)
-                                    .child(
-                                        div()
-                                            .debug_selector(|| "accounts-provider".into())
-                                            .flex_1()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(provider_name(connection).to_owned()),
-                                    )
-                                    .when_some(value, |row, limit| {
-                                        row.child(
-                                            div()
-                                                .flex_none()
-                                                .text_size(theme().type_scale.caption)
-                                                .text_color(theme().colors.muted)
-                                                .whitespace_nowrap()
-                                                .child(percent(limit)),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| "accounts-identity".into())
-                                    .text_size(theme().type_scale.caption)
-                                    .text_color(theme().colors.muted)
-                                    .text_ellipsis()
-                                    .overflow_hidden()
-                                    .child(name(&app.accounts, connection)),
-                            ),
+                            .debug_selector(|| "accounts-detail".into())
+                            .text_size(theme().type_scale.caption)
+                            .text_color(theme().colors.muted)
+                            .text_ellipsis()
+                            .child(detail),
                     )
                 }),
         );
     let on_open = entity.clone();
     div()
-        .py(theme().space.xs)
+        .flex_1()
+        .min_w_0()
         .child(
             Popover::new("accounts-popover")
                 .anchor(Anchor::BottomLeft)
@@ -243,18 +247,20 @@ pub(super) fn sidebar(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>) -> A
                     }
                 })
                 .trigger(
-                    dropdown_content_button(
-                        "accounts-trigger",
-                        "Accounts",
-                        content,
-                        ButtonTone::Quiet,
-                        true,
-                    )
-                    .w_full()
-                    .px(crate::app::ui::grid::sidebar_inset())
-                    .py(theme().space.xs)
-                    .h(theme().type_scale.line_body * 3.0 + theme().space.xs * 3.0)
-                    .debug_selector(|| "accounts-trigger".into()),
+                    Button::new("accounts-trigger")
+                        .ghost()
+                        .accessibility_label(label.clone())
+                        .app_tooltip(label)
+                        .child(content)
+                        .w_full()
+                        .min_w_0()
+                        .px(if compact {
+                            theme().space.xs
+                        } else {
+                            theme().space.sm
+                        })
+                        .h(theme().type_scale.line_body * 2.0 + theme().space.md)
+                        .debug_selector(|| "accounts-trigger".into()),
                 )
                 .content(move |state, window, cx| {
                     let Some(app) = entity.upgrade() else {

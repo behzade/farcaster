@@ -235,7 +235,7 @@ fn new_session_uses_the_shared_project_id_and_current_machine_checkout(
                     let shared: Vec<_> = rows.iter().filter(|row| row.label == "shared").collect();
                     assert_eq!(shared.len(), 1);
                     assert_eq!(shared[0].id, id);
-                    assert_eq!(shared[0].detail, None);
+                    assert_eq!(shared[0].detail.as_deref(), Some("0 sessions"));
                     assert_eq!(
                         commands[&id],
                         PickerCommand::NewSession {
@@ -279,6 +279,75 @@ fn new_session_uses_the_shared_project_id_and_current_machine_checkout(
                 );
                 assert!(primary.is_dir() && second.is_dir());
             });
+        },
+    );
+}
+
+#[gpui::test]
+fn project_switch_opens_the_most_recent_unarchived_chat(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::project_switch_opens_the_most_recent_unarchived_chat"
+        ),
+        cx,
+        |cx, app, runtime, workspace| {
+            let other = workspace.canonicalize().unwrap().join("other");
+            std::fs::create_dir(&other).unwrap();
+            crate::app::project::trust::apply(&other, crate::projects::TrustChoice::TrustProject)
+                .unwrap();
+            let session = |name: &str, time, archived| {
+                SessionSummary::from_cached(
+                    name.into(),
+                    other.join(format!("{name}.jsonl")),
+                    other.clone(),
+                    name.into(),
+                    String::new(),
+                    String::new(),
+                    None,
+                    UNIX_EPOCH + Duration::from_secs(time),
+                    0,
+                    Default::default(),
+                    archived,
+                    false,
+                    String::new(),
+                )
+            };
+            let recent = session("recent", 2, false);
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.add_project(other.clone(), cx).unwrap();
+                    app.sessions.project_filter = Some(workspace.into());
+                    app.sessions.all = vec![
+                        session("old", 1, false),
+                        recent.clone(),
+                        session("archived", 3, true),
+                    ]
+                    .into();
+                    app.sessions.visible = app.sessions.all.clone().into();
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+            });
+
+            let project = cx.debug_bounds("open-projects").unwrap();
+            cx.simulate_click(project.center(), Default::default());
+            cx.run_until_parked();
+            cx.simulate_input("other");
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                assert!(app.read(cx).sessions.project_filter.is_none());
+            });
+            let selected =
+                std::iter::from_fn(|| runtime.try_recv_command()).find_map(
+                    |command| match command {
+                        RuntimeCommand::SelectSession { path, .. } => Some(path),
+                        _ => None,
+                    },
+                );
+            assert_eq!(selected, Some(recent.path));
         },
     );
 }

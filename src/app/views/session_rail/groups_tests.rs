@@ -47,8 +47,12 @@ fn sidebar_prepares_session_lists_once_for_both_panels(cx: &mut gpui::TestAppCon
                         .read(cx)
                         .render_sessions(
                             app.downgrade(),
-                            false,
-                            false,
+                            super::super::RailLayout {
+                                width: px(330.0),
+                                height: px(820.0),
+                                dragging: false,
+                                accessibility_active: false,
+                            },
                             list,
                             prepared,
                             std::rc::Rc::new(app.read(cx).rail_activity()),

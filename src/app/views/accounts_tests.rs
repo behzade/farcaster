@@ -65,26 +65,28 @@ fn accounts_sidebar_stays_fixed_and_popup_stays_bounded(cx: &mut gpui::TestAppCo
                 let footer = cx
                     .debug_bounds("session-sidebar-footer")
                     .expect("sidebar footer");
-                assert_eq!(bounds.left(), footer.left());
-                assert_eq!(bounds.right(), footer.right());
+                let settings = cx.debug_bounds("sidebar-settings-control").unwrap();
+                assert!(bounds.left() >= footer.left());
+                assert!(bounds.right() <= settings.left());
+                assert_eq!(bounds.center().y, footer.center().y);
                 assert_eq!(
                     *previous.get_or_insert(bounds),
                     bounds,
                     "account discovery cannot move the sidebar footer"
                 );
-                let heading = cx
-                    .debug_bounds("accounts-heading")
-                    .expect("accounts heading");
                 let summary = cx
                     .debug_bounds("accounts-summary")
                     .expect("account summary");
-                assert_eq!(heading.left(), crate::app::ui::grid::sidebar_inset());
-                assert_eq!(summary.left(), heading.left());
-                assert!(summary.top() >= heading.bottom());
+                assert_eq!(
+                    summary.left(),
+                    footer.left() + crate::app::ui::grid::sidebar_inset()
+                );
+                assert!(summary.right() <= bounds.right());
                 if count > 0 {
                     let provider = cx.debug_bounds("accounts-provider").expect("provider");
-                    let identity = cx.debug_bounds("accounts-identity").expect("identity");
-                    assert_eq!(provider.left(), identity.left());
+                    let detail = cx.debug_bounds("accounts-detail").expect("weekly quota");
+                    assert_eq!(provider.left(), detail.left());
+                    assert!(detail.top() >= provider.bottom());
                 }
             }
             cx.simulate_click(previous.unwrap().center(), Default::default());

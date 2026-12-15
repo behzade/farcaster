@@ -3,7 +3,7 @@ use farcaster_pairing::sessions::ProjectId;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, UNIX_EPOCH},
 };
@@ -27,7 +27,7 @@ use crate::{
     },
     app::ui::theme::theme,
     runtime::RuntimeCommand,
-    sessions::{SessionKey, SessionSummary},
+    sessions::{DraftSession, SessionKey, SessionSummary},
 };
 
 pub(crate) const PICKER_KEY_CONTEXT: &str = "Picker";
@@ -38,6 +38,7 @@ mod history;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ProjectPickerIntent {
+    Switch,
     NewSession,
     NewSessionInFolder(u64),
     ChangeDraft,
@@ -45,6 +46,15 @@ pub(crate) enum ProjectPickerIntent {
         path: PathBuf,
         source_project: PathBuf,
     },
+}
+
+impl ProjectPickerIntent {
+    fn opens_session(&self) -> bool {
+        matches!(
+            self,
+            Self::Switch | Self::NewSession | Self::NewSessionInFolder(_)
+        )
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,6 +76,10 @@ impl PickerScope {
         match self {
             Self::Actions => "Actions".into(),
             Self::Projects(ProjectPickerIntent::MoveSession { .. }) => "Move session".into(),
+            Self::Projects(ProjectPickerIntent::Switch) => "Switch project".into(),
+            Self::Projects(
+                ProjectPickerIntent::NewSession | ProjectPickerIntent::NewSessionInFolder(_),
+            ) => "New session in…".into(),
             Self::Projects(_) => "Choose project".into(),
             Self::Sessions => "Find session".into(),
             Self::History => "Search conversation history".into(),
@@ -110,6 +124,7 @@ enum PickerCommand {
         project: ProjectId,
         folder: Option<u64>,
     },
+    SwitchProject(ProjectId),
     ChangeDraftProject(ProjectId),
     MoveSession {
         path: PathBuf,
@@ -445,10 +460,19 @@ impl FarcasterApp {
     pub(in crate::app) fn render_picker(
         &self,
         entity: WeakEntity<Self>,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let picker = self.navigation.picker.as_ref()?;
         let list = picker.list.clone();
+        let t = theme();
+        let (picker_width, list_height) = if matches!(&picker.scope, PickerScope::Projects(intent) if intent.opens_session())
+        {
+            let count = list.read(cx).delegate().row_count().max(1);
+            let height = t.size(36.) + t.controls.utility_row * count as f32;
+            (t.size(416.), height.min(t.size(480.)))
+        } else {
+            (t.size(640.), t.size(480.))
+        };
         let focus = picker.focus.clone();
         let back_label = picker
             .previous
@@ -495,7 +519,7 @@ impl FarcasterApp {
                 },
                 |surface| {
                     surface
-                        .w(theme().size(640.0))
+                        .w(picker_width)
                         .max_w_full()
                         .overflow_hidden()
                         .child(
@@ -536,8 +560,8 @@ impl FarcasterApp {
                                 .child(
                                     List::new(&list)
                                         .search_placeholder(picker.scope.placeholder())
-                                        .h(theme().size(480.0))
-                                        .max_h(theme().size(480.0)),
+                                        .h(list_height)
+                                        .max_h(list_height),
                                 )
                                 .child(
                                     div()
@@ -668,6 +692,10 @@ impl FarcasterApp {
                     self.new_session_at_project(path, Some(project.0), folder, window, cx);
                 }
             }
+            PickerCommand::SwitchProject(project) => {
+                self.close_picker(window, cx);
+                self.switch_project(project, window, cx);
+            }
             PickerCommand::ChangeDraftProject(project) => {
                 if let Some(path) = self.local_checkout_path(project) {
                     self.close_picker(window, cx);
@@ -696,6 +724,71 @@ impl FarcasterApp {
         }
     }
 
+    fn open_project_sessions(&self) -> impl Iterator<Item = &SessionSummary> {
+        self.sessions.all.roots().filter(|s| !s.archived)
+    }
+
+    fn open_project_drafts(&self) -> impl Iterator<Item = &DraftSession> {
+        self.sessions
+            .drafts
+            .iter()
+            .filter(|d| !d.archived && d.session_path.is_none())
+    }
+
+    fn project_session_counts(&self) -> HashMap<&Path, usize> {
+        let mut counts = HashMap::new();
+        let sessions = self.open_project_sessions().map(|s| s.project.as_path());
+        let drafts = self.open_project_drafts().map(|d| d.project.as_path());
+        for project in sessions.chain(drafts) {
+            *counts.entry(project).or_default() += 1;
+        }
+        counts
+    }
+
+    fn switch_project(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(checkout) = self.project.catalog.local_checkout(project) else {
+            return;
+        };
+        let belongs = |path: &Path| checkout.paths.iter().any(|p| path == Path::new(p));
+        if (self.sessions.selected_draft.is_some() || self.sidebar_session_path().is_some())
+            && belongs(&self.workspace_project())
+        {
+            return;
+        }
+        let session = self
+            .open_project_sessions()
+            .filter(|s| belongs(&s.project))
+            .max_by_key(|s| s.modified)
+            .map(|s| (s.modified, s.catalog_key()));
+        let draft = self
+            .open_project_drafts()
+            .filter(|d| belongs(&d.project))
+            .max_by_key(|d| d.created_ms)
+            .filter(|d| {
+                session.as_ref().is_none_or(|(time, _)| {
+                    UNIX_EPOCH + Duration::from_millis(d.created_ms) > *time
+                })
+            })
+            .map(|d| (d.id.clone(), d.project.clone()));
+
+        let clear_project = self
+            .sessions
+            .project_filter
+            .as_deref()
+            .is_some_and(|p| !belongs(p));
+        if clear_project {
+            self.set_session_project_filter(None, cx);
+        }
+        self.clear_session_filter(window, cx);
+        if let Some((id, path)) = draft {
+            self.resume_draft_and_focus(id, path, window, cx);
+        } else if let Some((_, key)) = session {
+            self.select_rail_session(key, window, cx);
+        } else if let Some(path) = self.local_checkout_path(project) {
+            self.new_session_at_project(path, Some(project.0), None, window, cx);
+        }
+    }
+
     fn local_checkout_path(&self, project: ProjectId) -> Option<PathBuf> {
         let checkout = self.project.catalog.local_checkout(project)?;
         Some(local_checkout_target_path(checkout))
@@ -707,9 +800,13 @@ impl FarcasterApp {
         commands: &mut HashMap<String, PickerCommand>,
     ) -> Vec<PickerRow> {
         let catalog = &self.project.catalog;
+        let counts = intent
+            .opens_session()
+            .then(|| self.project_session_counts());
+        let current = self.workspace_project();
         let active = (!matches!(intent, ProjectPickerIntent::MoveSession { .. })
-            && self.snapshot.selected_session.is_some())
-        .then_some(self.project.path.as_path());
+            && (counts.is_some() || self.snapshot.selected_session.is_some()))
+        .then_some(current.as_path());
         let order: HashMap<_, _> =
             ordered_projects(&self.project_catalog_paths(), &self.sessions.all, active)
                 .into_iter()
@@ -754,6 +851,7 @@ impl FarcasterApp {
                     continue;
                 }
                 let command = match &intent {
+                    ProjectPickerIntent::Switch => PickerCommand::SwitchProject(uid),
                     ProjectPickerIntent::NewSession => PickerCommand::NewSession {
                         project: uid,
                         folder: None,
@@ -768,17 +866,36 @@ impl FarcasterApp {
                         project: uid,
                     },
                 };
-                picker_row(
+                let detail = counts.as_ref().map(|counts| {
+                    if checkout.paths.iter().any(|p| Path::new(p) == current) {
+                        return "Current project".to_owned();
+                    }
+                    let n: usize = checkout
+                        .paths
+                        .iter()
+                        .filter_map(|p| counts.get(Path::new(p)))
+                        .sum();
+                    if n == 1 {
+                        "1 session".to_owned()
+                    } else {
+                        format!("{n} sessions")
+                    }
+                });
+                let row = picker_row(
                     commands,
                     &id,
                     command,
                     AppIcon::Folder,
                     &project.name,
-                    None,
+                    detail,
                     None,
                     "project",
-                )
-                .removable_project(PathBuf::from(&checkout.default_path))
+                );
+                if intent == ProjectPickerIntent::Switch {
+                    row
+                } else {
+                    row.removable_project(PathBuf::from(&checkout.default_path))
+                }
             } else {
                 let machines = project
                     .machines
@@ -797,6 +914,18 @@ impl FarcasterApp {
                 .disabled(true)
             };
             rows.push(row);
+        }
+        if intent == ProjectPickerIntent::Switch {
+            rows.push(picker_row(
+                commands,
+                "manage-projects",
+                PickerCommand::OpenProjectsPanel,
+                AppIcon::GearSix,
+                "Manage projects",
+                None,
+                None,
+                "checkouts",
+            ));
         }
         rows
     }

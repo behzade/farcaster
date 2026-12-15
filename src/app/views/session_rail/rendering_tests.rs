@@ -38,7 +38,7 @@ fn the_archive_resizes_freely_up_to_the_room_the_stack_measured() {
 
 #[test]
 fn a_minimized_panel_is_only_its_header() {
-    let header = theme().controls.icon_button;
+    let header = Panel::header_height();
     let archived = archived_panel_slot(3, true);
     assert_eq!(archived.floor, header);
     assert_eq!(archived.preferred, header);

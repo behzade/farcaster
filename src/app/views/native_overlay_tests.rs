@@ -709,12 +709,8 @@ fn native_tooltip_preserves_owner_focus_and_expires(cx: &mut gpui::TestAppContex
                 window.draw(cx).clear(cx);
                 focus
             });
-            let bar = cx.debug_bounds("workspace-bar").unwrap();
-            cx.simulate_mouse_move(
-                point(bar.right() - px(29.0), bar.center().y),
-                None,
-                Default::default(),
-            );
+            let terminal = cx.debug_bounds("show-terminal-surface").unwrap();
+            cx.simulate_mouse_move(terminal.center(), None, Default::default());
             cx.run_until_parked();
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(400));

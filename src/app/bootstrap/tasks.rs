@@ -83,7 +83,7 @@ pub(super) fn spawn(
     });
     let worker_notices = cx.spawn(async move |weak, cx| {
         let mut refresh = match weak.update(cx, |this, _| NoticeRefresh {
-            active: !this.worker_notices.snapshot(&this.project.path).is_empty(),
+            active: this.worker_notices.count(&this.project.path) > 0,
         }) {
             Ok(refresh) => refresh,
             Err(_) => return,
@@ -99,9 +99,8 @@ pub(super) fn spawn(
             }
             if weak
                 .update(cx, |this, cx| {
-                    let active = !this.worker_notices.snapshot(&this.project.path).is_empty();
+                    let active = this.worker_notices.count(&this.project.path) > 0;
                     if refresh.update(active) {
-                        this.notify_session_rail_shell(cx);
                         cx.notify();
                     }
                 })

@@ -5,13 +5,21 @@ use crate::app::ui::theme::theme;
 pub(crate) fn chat_column() -> Div {
     div()
         .w_full()
-        .max_w(theme().size(680.0 + 2.0 * 40.0))
+        .max_w(theme().layout.conversation_width)
         .mx_auto()
         .px(theme().size(40.0))
 }
 
+fn transcript_padding() -> Pixels {
+    theme().size(40.) - super::grid::transcript_inset()
+}
+
 pub(crate) fn transcript_column() -> Div {
-    chat_column().px(theme().size(40.0) - super::grid::transcript_inset())
+    chat_column().px(transcript_padding())
+}
+
+pub(crate) fn transcript_column_inset(width: Pixels) -> Pixels {
+    transcript_padding() + (width - theme().layout.conversation_width).max(gpui::px(0.)) / 2.
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

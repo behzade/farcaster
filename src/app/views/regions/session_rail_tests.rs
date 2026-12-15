@@ -646,10 +646,8 @@ fn switching_grouping_remeasures_session_rows(cx: &mut gpui::TestAppContext) {
                         .bounds_for_item(usize::from(grouped))
                         .expect("session bounds");
                     assert_eq!(bounds.size.height, session_row_height());
-                    assert_eq!(
-                        rail.rows.borrow().iter().any(|row| row == "new-folder"),
-                        !grouped
-                    );
+                    assert_eq!(rail.rows.borrow().len(), 1 + usize::from(grouped));
+                    assert_eq!(rail.list.viewport_bounds().bottom(), bounds.bottom());
                 });
             }
         },
@@ -782,11 +780,17 @@ fn working_icons_share_existing_frames_without_refreshing_the_rail(cx: &mut gpui
             let rail = cx.update(|window, cx| {
                 let rail = app.update(cx, |app, cx| {
                     app.workspace.session_rail_hidden = false;
-                    let mut draft = DraftSession::with_id(None, "busy".into(), project.into());
-                    draft.submitted = true;
-                    app.sessions.drafts = vec![draft];
+                    // Exercise the idle state with an overflowing list and its scrollbar.
+                    app.sessions.drafts = (1..=25)
+                        .map(|id| {
+                            let mut draft =
+                                DraftSession::new(None, id.to_string(), id, project.into(), 0);
+                            draft.submitted = true;
+                            draft
+                        })
+                        .collect();
                     app.record_run_status(
-                        crate::sessions::draft_target("busy"),
+                        crate::sessions::draft_target("25"),
                         RunStatus::Working,
                         None,
                         false,
@@ -831,7 +835,7 @@ fn working_icons_share_existing_frames_without_refreshing_the_rail(cx: &mut gpui
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     app.record_run_status(
-                        crate::sessions::draft_target("busy"),
+                        crate::sessions::draft_target("25"),
                         RunStatus::Done,
                         None,
                         false,
@@ -924,7 +928,9 @@ fn status_view_restores_scroll_or_reveals_the_new_selection(cx: &mut gpui::TestA
             draw(cx);
             let before = cx.update(|_, cx| rail.read(cx).list.logical_scroll_top());
             assert_eq!(before.item_ix, 12);
-            let menu = cx.debug_bounds("session-view-menu").expect("menu");
+            let menu = cx
+                .debug_bounds("session-project-scope")
+                .expect("project filter");
             let shortcut = cx
                 .debug_bounds("session-status-shortcut")
                 .expect("show failed");

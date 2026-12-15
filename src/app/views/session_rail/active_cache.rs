@@ -34,13 +34,9 @@ impl FarcasterApp {
         );
         let lists = self.active_rail_lists(self.sessions.project_filter.as_deref());
         let mut active_count = lists.active.len();
-        let mut rows = self.session_folder_rows(lists.active);
+        let rows = self.session_folder_rows(lists.active);
         if self.sessions.status_filter.is_some() {
             active_count = rows.len();
-        } else if !self.settings.group_sessions_by_project
-            && self.navigation.session_filter.is_empty()
-        {
-            rows.push(FolderRow::New);
         }
         reconcile_list_rows(
             list,
@@ -50,7 +46,6 @@ impl FarcasterApp {
                     FolderRow::Session(item) => active_item_identity(item),
                     FolderRow::Header(folder) => format!("folder:{}", folder.id),
                     FolderRow::Project { path, .. } => format!("project:{}", path.display()),
-                    FolderRow::New => "new-folder".into(),
                 })
                 .collect(),
         );

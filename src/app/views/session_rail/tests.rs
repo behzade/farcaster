@@ -15,7 +15,7 @@ use super::{
 use crate::{
     app::session_folders::{SessionFolder, SessionFolders},
     app::ui::assets::AppIcon,
-    app::ui::primitives::panel_bounds,
+    app::ui::primitives::{Panel, panel_bounds},
     app::ui::theme::theme,
     sessions::{DraftSession, SessionSummary, UsageSummary},
 };
@@ -76,9 +76,9 @@ fn numbers_follow_visible_order_and_skip_unsubmitted_drafts() {
         .into_iter()
         .filter_map(|row| match row {
             super::folders::FolderRow::Session(item) => Some(*item),
-            super::folders::FolderRow::Header(_)
-            | super::folders::FolderRow::Project { .. }
-            | super::folders::FolderRow::New => None,
+            super::folders::FolderRow::Header(_) | super::folders::FolderRow::Project { .. } => {
+                None
+            }
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -166,9 +166,17 @@ fn typing_updates_the_visible_draft_without_renaming_it(cx: &mut gpui::TestAppCo
                 });
                 window.draw(cx).clear(cx);
             });
+            let title = cx.debug_bounds("workspace-session-title").unwrap();
             cx.simulate_input("Fix rail");
             cx.update(|window, cx| window.draw(cx).clear(cx));
             assert!(cx.debug_bounds("draft-row:Fix rail").is_some());
+            assert!(
+                cx.debug_bounds("workspace-session-title")
+                    .unwrap()
+                    .size
+                    .width
+                    < title.size.width
+            );
             cx.simulate_input("\nMore");
             cx.update(|window, cx| {
                 let app = app.read(cx);
@@ -353,7 +361,7 @@ fn minimal_row_reconciliation_preserves_equal_prefix_and_suffix() {
 fn the_archive_panel_opens_at_five_rows_and_stops_at_the_room_it_was_given() {
     let room = theme().size(700.0);
     let bounds = panel_bounds(room, archived_panel_slot(100, false));
-    let header = f32::from(theme().controls.icon_button);
+    let header = f32::from(Panel::header_height());
     let row = f32::from(super::session_row_height());
     assert_eq!(f32::from(bounds.height), header + row * 5.0);
     assert_eq!(f32::from(bounds.min_height), header + row);
@@ -591,6 +599,53 @@ fn unbound_rail_keys_keep_locator_scope_and_bound_keys_survive_metadata_changes(
 }
 
 #[gpui::test]
+fn folders_can_be_created_from_the_menu_without_displacing_the_archive(
+    cx: &mut gpui::TestAppContext,
+) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::folders_can_be_created_from_the_menu_without_displacing_the_archive"
+        ),
+        cx,
+        |cx, app, _, _| {
+            let draw = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| window.draw(cx).clear(cx))
+            };
+            cx.simulate_resize(gpui::size(px(1240.), px(820.)));
+            draw(cx);
+            let archive = cx.debug_bounds("archive-card").unwrap();
+            let footer = cx.debug_bounds("session-sidebar-footer").unwrap();
+            assert!(archive.bottom() < footer.top());
+            assert!(cx.debug_bounds("new-folder-row").is_none());
+            let menu = cx.debug_bounds("session-view-menu").unwrap();
+            cx.simulate_click(menu.center(), Default::default());
+            cx.simulate_keystrokes("down down down enter");
+            draw(cx);
+            let input = cx
+                .debug_bounds("new-folder-row")
+                .expect("folder name field");
+            assert!(input.bottom() < archive.top());
+            cx.simulate_keystrokes("a b c enter");
+            draw(cx);
+            cx.update(|_, cx| {
+                let folders = &app.read(cx).sessions.folders.folders;
+                assert_eq!(folders.len(), 1);
+                assert_eq!(folders[0].name, "abc");
+            });
+            assert!(cx.debug_bounds("new-folder-row").is_none());
+            assert_eq!(cx.debug_bounds("archive-card"), Some(archive));
+            cx.simulate_click(archive.center(), Default::default());
+            draw(cx);
+            let expanded = cx.debug_bounds("archive-card").unwrap();
+            assert!(expanded.top() < archive.top());
+            assert_eq!(expanded.bottom(), archive.bottom());
+            assert_eq!(cx.debug_bounds("session-sidebar-footer"), Some(footer));
+        },
+    );
+}
+
+#[gpui::test]
 fn sidebar_gear_opens_settings_without_the_action_picker(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(
         concat!(
@@ -654,12 +709,13 @@ fn sidebar_relay_opens_above_the_footer_and_can_pause_all(cx: &mut gpui::TestApp
 
             let footer = cx.debug_bounds("session-sidebar-footer").unwrap();
             let settings = cx.debug_bounds("sidebar-settings-control").unwrap();
-            let notices = cx.debug_bounds("sidebar-notices-control").unwrap();
+            let accounts = cx.debug_bounds("accounts-trigger").unwrap();
             let led = cx.debug_bounds("sidebar-relay-control").unwrap();
             assert_eq!(led.size, settings.size);
             assert_eq!(led.center().y, settings.center().y);
-            assert!(led.left() > notices.right());
-            assert_eq!(led.right(), footer.right() - super::rail_inset());
+            assert!(led.left() >= accounts.right());
+            assert!(led.right() < settings.left());
+            assert!(settings.right() <= footer.right());
             assert!(cx.debug_bounds("workspace-relay").is_none());
 
             cx.simulate_click(led.center(), Default::default());
@@ -669,7 +725,8 @@ fn sidebar_relay_opens_above_the_footer_and_can_pause_all(cx: &mut gpui::TestApp
             });
             let panel = cx.debug_bounds("sidebar-relay-panel").unwrap();
             assert!(panel.bottom() <= led.top());
-            assert_eq!(panel.right(), led.right());
+            assert!(panel.left() >= px(0.0));
+            assert!(led.right() <= panel.right() && panel.right() <= footer.right());
 
             for status in [RelayStatus::Paused, RelayStatus::Idle] {
                 let pause = cx.debug_bounds("relay-pause-all").unwrap();
@@ -759,7 +816,9 @@ fn status_shortcut_finds_hidden_questions_and_tracks_answers(cx: &mut gpui::Test
                 let open = cx
                     .debug_bounds("session-status-shortcut")
                     .expect("show requests");
-                let menu = cx.debug_bounds("session-view-menu").expect("view selector");
+                let menu = cx
+                    .debug_bounds("session-project-scope")
+                    .expect("project filter");
                 assert!(
                     menu.right() <= open.left() && open.right() <= theme().layout.session_rail_min,
                     "{menu:?} {open:?}"
@@ -768,6 +827,14 @@ fn status_shortcut_finds_hidden_questions_and_tracks_answers(cx: &mut gpui::Test
                 draw(cx);
                 let prompt = cx.debug_bounds("session-detail").expect("pending question");
                 let title = cx.debug_bounds("session-title").expect("session");
+                let list = cx
+                    .debug_bounds("session-list-scroll")
+                    .expect("filtered sessions");
+                let metadata = cx.debug_bounds("session-metadata").expect("metadata");
+                assert!(
+                    prompt.top() >= list.top() && metadata.bottom() <= list.bottom(),
+                    "{list:?} {prompt:?} {metadata:?}"
+                );
                 assert!(prompt.bottom() <= title.top(), "{prompt:?} {title:?}");
                 assert!(prompt.size.height > theme().type_scale.line_body);
                 assert!(prompt.size.height <= theme().type_scale.line_body * 3.);
@@ -815,6 +882,22 @@ fn status_shortcut_finds_hidden_questions_and_tracks_answers(cx: &mut gpui::Test
                     assert!(runtime.try_recv_signal().is_none());
                 });
             }
+
+            // The Sessions sheet can be much wider than the saved sidebar.
+            cx.simulate_resize(gpui::size(px(800.), px(820.)));
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.open_sessions_sheet(window, cx);
+                    app.begin_status_filter(RunStatus::Failed, cx);
+                });
+            });
+            draw(cx);
+            let detail = cx.debug_bounds("session-detail").expect("error detail");
+            let list = cx.debug_bounds("session-list-scroll").expect("sessions");
+            assert!(
+                list.right() - detail.right() <= theme().space.md,
+                "{list:?} {detail:?}"
+            );
         },
     );
 }

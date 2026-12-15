@@ -3,7 +3,7 @@ use gpui::{Div, Pixels, Styled as _, div};
 use super::theme::theme;
 
 pub(crate) fn header_height() -> Pixels {
-    theme().size(38.0)
+    theme().size(40.0)
 }
 
 pub(crate) fn sidebar_inset() -> Pixels {

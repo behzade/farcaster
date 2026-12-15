@@ -174,18 +174,26 @@ pub(crate) fn icon_button_with_size(
     tone: ButtonTone,
     on_press: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    on_button_press(
+        tone_icon_control(icon_control(id, label).child(app_icon(icon, size)), tone),
+        on_press,
+    )
+}
+
+pub(crate) fn on_button_press(
+    control: Stateful<Div>,
+    on_press: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     let on_press: Rc<ButtonPress> = Rc::new(on_press);
     let click = Rc::clone(&on_press);
-    on_press_control(
-        tone_icon_control(icon_control(id, label).child(app_icon(icon, size)), tone),
-        move |window, cx| click(window, cx),
+    on_press_control(control, move |window, cx| click(window, cx)).on_key_down(
+        move |event, window, cx| {
+            if activates_button(event) {
+                cx.stop_propagation();
+                on_press(window, cx);
+            }
+        },
     )
-    .on_key_down(move |event, window, cx| {
-        if activates_button(event) {
-            cx.stop_propagation();
-            on_press(window, cx);
-        }
-    })
 }
 
 pub(crate) fn on_press_control(

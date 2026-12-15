@@ -1,10 +1,8 @@
-use crate::app::ui::primitives::SelectionStyle as _;
 use crate::{app::session::status::run_status_label, runtime::RunStatus};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, CursorStyle, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, Role, StatefulInteractiveElement as _, Styled as _, WeakEntity,
-    Window, div,
+    AnyElement, App, AppContext as _, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use std::time::{Duration, SystemTime};
@@ -15,8 +13,8 @@ use super::{
     hover::{draft_hover_details, session_tooltip_content},
     rows::{
         RowLayout, archive_action, archived_options, project_badge, project_label,
-        project_metadata, relative_age, row_context_menu, session_row_content, session_row_height,
-        session_row_trailing, session_status_icon, session_title,
+        project_metadata, relative_age, row_context_menu, session_row, session_row_content,
+        session_row_height, session_row_trailing, session_status_icon, session_title,
     },
 };
 use crate::{
@@ -54,7 +52,7 @@ impl FarcasterApp {
     }
 }
 
-fn draft_title(draft: &DraftSession, text: &str) -> String {
+pub(in crate::app::views) fn draft_title(draft: &DraftSession, text: &str) -> String {
     if let Some(title) = draft
         .title
         .as_ref()
@@ -191,40 +189,17 @@ impl RenderOnce for DraftRow {
         div()
             .when(!variable_height, |row| row.h(session_row_height()))
             .w_full()
+            .px(theme().space.xs)
             .child(
-                div()
-                    .id(format!("session-{id}"))
+                session_row(format!("session-{id}"), selected, variable_height)
                     .debug_selector(|| format!("draft-row:{title}"))
                     .app_tooltip_element(move |_, _| session_tooltip_content(&hover_details))
-                    .role(Role::Button)
                     .aria_label(format!(
                         "Open {status_text} session: {title} in {}. {}",
                         project.display(),
                         layout.detail.as_deref().unwrap_or_default()
                     ))
-                    .aria_selected(selected)
-                    .tab_index(0)
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        crate::app::ui::primitives::preserve_pointer_focus,
-                    )
-                    .w_full()
-                    .when(!variable_height, |row| row.h(session_row_height()))
-                    .relative()
-                    .flex()
-                    .items_stretch()
-                    .px(super::rail_inset())
-                    .rounded(theme().radius)
                     .group(action_group.clone())
-                    .bg(theme().colors.panel)
-                    .selection_style(selected)
-                    .hover(|row| row.bg(theme().colors.highlight))
-                    .focus(|row| {
-                        row.shadow(crate::app::ui::primitives::focus_outline(
-                            theme().colors.indicator,
-                        ))
-                    })
-                    .cursor(CursorStyle::PointingHand)
                     .when(!layout.filtered, |row| {
                         row.on_drag(drag, move |drag, _, _, cx| {
                             let _ = drag_entity.update(cx, |this, cx| this.begin_session_drag(cx));

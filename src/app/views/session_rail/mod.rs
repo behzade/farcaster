@@ -18,6 +18,8 @@ mod tests;
 mod working;
 
 pub(in crate::app::views) use active_cache::PreparedActiveRows;
+pub(in crate::app::views) use active_rail::RailLayout;
+pub(in crate::app::views) use draft_row::draft_title;
 pub(in crate::app::views) use filters::RailActivity;
 pub(in crate::app) use filters::SessionStatusFilter;
 pub(in crate::app::views) use working::WorkingIcons;
@@ -104,9 +106,7 @@ impl RailSessionIdentity {
 fn session_from_row(row: folders::FolderRow) -> Option<ActiveSessionItem> {
     match row {
         folders::FolderRow::Session(item) => Some(*item),
-        folders::FolderRow::Header(..)
-        | folders::FolderRow::Project { .. }
-        | folders::FolderRow::New => None,
+        folders::FolderRow::Header(..) | folders::FolderRow::Project { .. } => None,
     }
 }
 
@@ -460,10 +460,9 @@ impl FarcasterApp {
     }
 
     fn archive_bounds(&self, collapsed: bool, archived: usize) -> ResizeBounds {
-        panel_bounds(
-            self.panel_budget(),
-            archived_panel_slot(archived, collapsed),
-        )
+        let room = self.panel_budget();
+        let rows = archived.min(rendering::archived_panel_rows(room));
+        panel_bounds(room, archived_panel_slot(rows, collapsed))
     }
 
     pub(in crate::app::views) fn toggle_archive(&mut self, cx: &mut gpui::Context<Self>) {
@@ -597,7 +596,7 @@ impl FarcasterApp {
         );
     }
 
-    fn set_session_project_filter(
+    pub(in crate::app) fn set_session_project_filter(
         &mut self,
         project: Option<PathBuf>,
         cx: &mut gpui::Context<Self>,

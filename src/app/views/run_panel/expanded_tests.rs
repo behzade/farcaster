@@ -45,9 +45,11 @@ fn check_run_cards(cx: &mut gpui::VisualTestContext) {
         .center();
     assert_eq!(workspace.top(), gpui::px(0.));
     assert_eq!(workspace.size.height, crate::app::ui::grid::header_height());
-    assert_eq!(
-        cx.debug_bounds("session-search-header").unwrap().top(),
-        workspace.bottom()
+    let sessions = cx.debug_bounds("sessions-card").unwrap();
+    assert_eq!(sessions.top(), controls.top());
+    assert!(
+        cx.debug_bounds("session-heading").unwrap().bottom()
+            <= cx.debug_bounds("session-search-header").unwrap().top()
     );
     assert!(controls.top() > workspace.bottom());
 

@@ -34,7 +34,7 @@ impl FarcasterApp {
                     this.close_picker(window, cx);
                 }
                 match intent {
-                    Some(ProjectPickerIntent::NewSession) => {
+                    Some(ProjectPickerIntent::NewSession | ProjectPickerIntent::Switch) => {
                         this.new_session(project, window, cx);
                     }
                     Some(ProjectPickerIntent::NewSessionInFolder(folder)) => {

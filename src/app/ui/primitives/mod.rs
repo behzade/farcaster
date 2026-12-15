@@ -26,7 +26,7 @@ mod tooltip;
 
 pub(crate) use button::{
     ButtonPressExt, ButtonTone, activates_button, button, dropdown_button, dropdown_content_button,
-    icon_button, icon_button_with_size, on_press_control, preserve_pointer_focus,
+    icon_button, icon_button_with_size, on_button_press, on_press_control, preserve_pointer_focus,
 };
 pub(crate) use content::{
     DiffColumns, change_group_label, change_path_prefix, diff_count_columns, folder_change_summary,

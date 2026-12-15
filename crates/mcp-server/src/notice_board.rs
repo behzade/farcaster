@@ -128,6 +128,11 @@ impl NoticeBoard {
         }
     }
 
+    pub fn count(&self, project: &Path) -> usize {
+        self.read(project, |board, _| board.notices.len())
+            .unwrap_or_default()
+    }
+
     pub fn snapshot(&self, project: &Path) -> Vec<NoticeView> {
         self.read(project, |board, now| {
             board

@@ -51,7 +51,6 @@ pub(super) enum FolderRow {
         collapsed: bool,
         count: usize,
     },
-    New,
 }
 
 #[cfg(test)]
@@ -364,6 +363,7 @@ pub(super) fn new_folder_row(
     let cancel = entity.clone();
     let row = session_section_header()
         .id("new-folder-row")
+        .debug_selector(|| "new-folder-row".into())
         .w_full()
         .px(super::rail_inset());
     if editing {

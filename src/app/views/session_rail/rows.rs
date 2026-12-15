@@ -166,34 +166,10 @@ impl RenderOnce for SessionRow {
         );
         let menu = item.menu(entity.clone());
         let options = is_archived.then(|| archived_options(&identity, &action_group, menu.clone()));
-        let row = div()
-            .id(identity.clone())
-            .role(Role::Button)
+        let row = session_row(identity.clone(), selected, variable_height)
             .aria_label(accessible_label)
-            .aria_selected(selected)
-            .tab_index(0)
-            .on_mouse_down(
-                MouseButton::Left,
-                crate::app::ui::primitives::preserve_pointer_focus,
-            )
-            .w_full()
-            .when(!variable_height, |row| row.h(session_row_height()))
-            .relative()
-            .flex()
-            .items_stretch()
-            .px(super::rail_inset())
-            .rounded(theme().radius)
             .group(action_group.clone())
-            .bg(theme().colors.panel)
-            .selection_style(selected)
-            .hover(|row| row.bg(theme().colors.highlight))
             .when_some(color, |row, color| row.child(line_indicator(color)))
-            .focus(|row| {
-                row.shadow(crate::app::ui::primitives::focus_outline(
-                    theme().colors.indicator,
-                ))
-            })
-            .cursor(CursorStyle::PointingHand)
             .when(draggable, move |row| {
                 row.on_drag(drag, move |drag, _, _, cx| {
                     let _ = drag_entity.update(cx, |this, cx| this.begin_session_drag(cx));
@@ -320,6 +296,7 @@ impl RenderOnce for SessionRow {
 
         div()
             .id(format!("{identity}:hover"))
+            .px(theme().space.xs)
             .when(!variable_height, |row| row.h(session_row_height()))
             .w_full()
             .on_hover(move |hovered: &bool, _, cx| {
@@ -753,6 +730,7 @@ pub(super) fn project_metadata(project: Option<AnyElement>, age: String) -> AnyE
         .flex()
         .flex_wrap()
         .gap_x(theme().space.xs)
+        .font_weight(FontWeight::NORMAL)
         .text_size(theme().type_scale.caption)
         .text_color(theme().colors.subtle)
         .when_some(project, |row, project| {
@@ -822,6 +800,39 @@ pub(super) fn relative_age(modified: SystemTime) -> String {
     } else {
         format!("{}d", age.as_secs() / (24 * 60 * 60))
     }
+}
+
+pub(super) fn session_row(
+    id: String,
+    selected: bool,
+    variable_height: bool,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_selected(selected)
+        .tab_index(0)
+        .on_mouse_down(
+            MouseButton::Left,
+            crate::app::ui::primitives::preserve_pointer_focus,
+        )
+        .w_full()
+        .when(!variable_height, |row| row.h(session_row_height()))
+        .relative()
+        .flex()
+        .items_stretch()
+        .px(theme().space.sm)
+        .rounded(theme().size(6.0))
+        .selection_style(selected)
+        .when(!selected, |row| {
+            row.hover(|row| row.bg(theme().colors.surface))
+        })
+        .focus(|row| {
+            row.shadow(crate::app::ui::primitives::focus_outline(
+                theme().colors.indicator,
+            ))
+        })
+        .cursor(CursorStyle::PointingHand)
 }
 
 pub(in crate::app::views) fn session_row_height() -> Pixels {

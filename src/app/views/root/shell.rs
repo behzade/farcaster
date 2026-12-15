@@ -113,8 +113,6 @@ impl FarcasterApp {
         let inspector = shows_right_inline(mode) && self.inspecting_run();
         let shadows = [
             Some(RaisedEdge::Top),
-            (shows_left_inline(mode) && !self.workspace.session_rail_hidden)
-                .then_some(RaisedEdge::Left),
             (inspector && !self.workspace.run_panel_hidden).then_some(RaisedEdge::Right),
         ]
         .into_iter()
@@ -152,24 +150,16 @@ impl FarcasterApp {
                 );
 
         div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
-            .flex_col()
-            .child(self.render_workspace_bar(entity.clone(), mode))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(content)
-                    .when(shows_right_inline(mode) && !inspector, |body| {
-                        body.child(self.render_run_column(entity, run_panel_width))
-                    })
-                    .children(shadows),
-            )
+            .child(content)
+            .when(shows_right_inline(mode) && !inspector, |body| {
+                body.child(self.render_run_column(entity, run_panel_width))
+            })
+            .children(shadows)
             .into_any_element()
     }
 
@@ -246,7 +236,8 @@ impl FarcasterApp {
         let inspector = shows_right_inline(mode) && self.inspecting_run();
         div()
             .relative()
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .when(
                 shows_left_inline(mode) && !self.workspace.session_rail_hidden,
@@ -258,11 +249,18 @@ impl FarcasterApp {
                             .min_w(theme().layout.session_rail_min)
                             .max_w(theme().layout.session_rail_max)
                             .flex_none()
-                            .bg(theme().colors.composer)
                             .when(
                                 !(self.modal_rendered_in_native_window()
                                     && self.overlays.view.sessions),
-                                |panel| panel.child(self.session_rail_panel(accessibility_active)),
+                                |panel| {
+                                    panel.child(
+                                        div()
+                                            .relative()
+                                            .size_full()
+                                            .child(self.session_rail_panel(accessibility_active))
+                                            .child(raised_edge_shadow(RaisedEdge::Top, false)),
+                                    )
+                                },
                             )
                             .child(resize_handle(Sidebar::Sessions, entity.clone())),
                     )
@@ -356,7 +354,7 @@ fn expand_sidebar_control(
         .id(group)
         .debug_selector(move || group.into())
         .absolute()
-        .top(crate::app::ui::grid::header_height())
+        .top_0()
         .bottom_0()
         .when(matches!(sidebar, Sidebar::Sessions), |edge| edge.left_0())
         .when(matches!(sidebar, Sidebar::SourceControl), |edge| {

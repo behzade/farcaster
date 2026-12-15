@@ -43,11 +43,14 @@ fn toolbar_keeps_room_for_session_identity_without_overlapping_navigation(
                 cx.simulate_resize(size(px(width), px(820.0)));
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 let bar = cx.debug_bounds("workspace-bar").unwrap();
-                let identity = cx.debug_bounds("workspace-breadcrumb").unwrap();
+                let identity = cx.debug_bounds("workspace-identity").unwrap();
                 let title = cx.debug_bounds("workspace-session-title").unwrap();
                 let navigation = cx.debug_bounds("workspace-navigation").unwrap();
-                assert!(identity.right() < navigation.left(), "width {width}");
-                assert!(navigation.right() <= bar.right(), "width {width}");
+                assert_eq!(navigation.left(), bar.left(), "width {width}");
+                assert!(navigation.right() < identity.left(), "width {width}");
+                let tools = cx.debug_bounds("workspace-project-tools").unwrap();
+                assert!(identity.right() <= tools.left(), "width {width}");
+                assert!(tools.right() <= bar.right(), "width {width}");
                 assert!(
                     identity.size.width >= bar.size.width * 0.35,
                     "session identity needs a meaningful share at width {width}: {identity:?} {bar:?}"
@@ -73,15 +76,23 @@ fn toolbar_keeps_room_for_session_identity_without_overlapping_navigation(
 
             cx.simulate_resize(size(px(1240.0), px(820.0)));
             cx.update(|window, cx| window.draw(cx).clear(cx));
-            let settings = cx.debug_bounds("sidebar-settings-control").unwrap();
-            let plan = cx.debug_bounds("sidebar-plan-control").unwrap();
-            let notices = cx.debug_bounds("sidebar-notices-control").unwrap();
-            for bounds in [plan, notices] {
-                assert_eq!(bounds.top(), settings.top());
-                assert_eq!(bounds.size, settings.size);
+            let toggle = cx.debug_bounds("workspace-sidebar-toggle").unwrap();
+            let tabs = cx.debug_bounds("show-chat-surface").unwrap();
+            for hidden in [true, false] {
+                cx.simulate_click(toggle.center(), Default::default());
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                assert_eq!(cx.debug_bounds("workspace-sidebar-toggle"), Some(toggle));
+                assert_eq!(cx.debug_bounds("sessions-card").is_none(), hidden);
+                let chat = cx.debug_bounds("show-chat-surface").unwrap();
+                assert_eq!(chat, tabs);
             }
-            assert!(plan.left() > settings.right());
-            assert!(notices.left() > plan.right());
+
+            let project = cx.debug_bounds("open-projects").unwrap();
+            let plan = cx.debug_bounds("open-project-work").unwrap();
+            let notices = cx.debug_bounds("open-worker-notices").unwrap();
+            assert!(project.right() < plan.left() && plan.right() < notices.left());
+            assert_eq!(plan.center().y, tabs.center().y);
+            assert_eq!(notices.center().y, tabs.center().y);
             cx.simulate_click(plan.center(), Default::default());
             cx.run_until_parked();
             cx.update(|_, cx| {
@@ -91,7 +102,7 @@ fn toolbar_keeps_room_for_session_identity_without_overlapping_navigation(
                 app.update(cx, |app, cx| app.show_chat_surface(window, cx));
                 window.draw(cx).clear(cx);
             });
-            let notices = cx.debug_bounds("sidebar-notices-control").unwrap();
+            let notices = cx.debug_bounds("open-worker-notices").unwrap();
             cx.simulate_click(notices.center(), Default::default());
             cx.run_until_parked();
             cx.update(|_, cx| {
@@ -102,19 +113,20 @@ fn toolbar_keeps_room_for_session_identity_without_overlapping_navigation(
                 app.update(cx, |app, cx| app.close_sheet(window, cx));
             });
             cx.simulate_resize(size(px(800.0), px(820.0)));
-            cx.update(|window, cx| {
-                app.update(cx, |app, cx| app.open_sessions_sheet(window, cx));
-                window.draw(cx).clear(cx);
-            });
-            let sheet_plan = cx.debug_bounds("sidebar-plan-control").unwrap();
-            cx.simulate_click(sheet_plan.center(), Default::default());
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(cx.debug_bounds("open-run").is_some());
+            let toggle = cx.debug_bounds("workspace-sidebar-toggle").unwrap();
+            cx.simulate_click(toggle.center(), Default::default());
+            cx.run_until_parked();
+            let new_session = cx.debug_bounds("sidebar-new-session-control").unwrap();
+            cx.simulate_click(new_session.center(), Default::default());
             cx.run_until_parked();
             cx.update(|_, cx| {
                 let app = app.read(cx);
-                assert_eq!(app.workspace.surface, crate::app::AppSurface::Work);
-                assert!(
-                    !app.overlays.view.sessions,
-                    "the Sessions sheet must not cover the plan opened from its footer"
+                assert!(!app.overlays.view.sessions);
+                assert_eq!(
+                    app.navigation.picker.as_ref().unwrap().scope,
+                    crate::app::PickerScope::Projects(crate::app::ProjectPickerIntent::NewSession),
                 );
             });
         },

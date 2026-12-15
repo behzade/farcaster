@@ -486,7 +486,6 @@ pub(crate) enum AppIcon {
     Repeat,
     Robot,
     Shield,
-    #[cfg(test)]
     SidebarLeft,
     SignOut,
     SpinnerGap,
@@ -603,7 +602,6 @@ impl IconNamed for AppIcon {
             Self::Repeat => "repeat",
             Self::Robot => "robot",
             Self::Shield => "shield",
-            #[cfg(test)]
             Self::SidebarLeft => "sidebar-simple",
             Self::SignOut => "sign-out",
             Self::SpinnerGap => "spinner-gap",

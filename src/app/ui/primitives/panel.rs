@@ -8,10 +8,12 @@ use gpui::{
 
 use gpui_component::scroll::ScrollableElement as _;
 
-use crate::app::ui::theme::theme;
+use crate::app::ui::{assets::AppIcon, theme::theme};
 
 use super::{
+    AppIconSize, app_icon, on_button_press,
     resize::{ResizeBounds, ResizeState, resize_handle},
+    surface_radius,
     tooltip::AppTooltip as _,
 };
 
@@ -24,6 +26,7 @@ pub(crate) struct Panel {
     state: ResizeState,
     bounds: ResizeBounds,
     title: SharedString,
+    icon: Option<AppIcon>,
     count: usize,
     body_inset: bool,
     on_toggle: Option<PanelToggle>,
@@ -43,12 +46,30 @@ impl Panel {
             state: *state,
             bounds,
             title: title.into(),
+            icon: None,
             count: 0,
             body_inset: true,
             on_toggle: None,
             on_resize: None,
             children: Vec::new(),
         }
+    }
+
+    pub(crate) fn header_height() -> gpui::Pixels {
+        theme().controls.icon_button + theme().size(14.0)
+    }
+
+    pub(crate) fn height(&self) -> gpui::Pixels {
+        if self.state.is_collapsed() {
+            Self::header_height()
+        } else {
+            self.state.height(self.bounds)
+        }
+    }
+
+    pub(crate) fn icon(mut self, icon: AppIcon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     pub(crate) fn flush_body(mut self) -> Self {
@@ -86,11 +107,13 @@ impl Panel {
 
 impl RenderOnce for Panel {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let height = self.height();
         let Self {
             id,
             state,
-            bounds,
+            bounds: _,
             title,
+            icon,
             count,
             body_inset,
             on_toggle,
@@ -98,7 +121,6 @@ impl RenderOnce for Panel {
             children,
         } = self;
         let collapsed = state.is_collapsed();
-        let height = state.height(bounds);
         let toggle = if collapsed {
             format!("Show {title}")
         } else {
@@ -106,24 +128,30 @@ impl RenderOnce for Panel {
         };
         let header = div()
             .id(ElementId::Name(id.clone()))
-            .h(theme().controls.icon_button)
+            .debug_selector({
+                let id = id.clone();
+                move || id.to_string()
+            })
+            .role(gpui::Role::Button)
+            .tab_index(0)
+            .aria_expanded(!collapsed)
+            .h(Self::header_height())
+            .rounded(surface_radius())
             .flex_none()
             .flex()
             .items_center()
-            .gap(theme().space.xs)
+            .gap(theme().space.sm)
             .px(crate::app::ui::grid::sidebar_inset())
-            .text_size(theme().type_scale.caption)
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme().colors.muted)
+            .text_size(theme().type_scale.body)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme().colors.text)
             .cursor_pointer()
             .aria_label(toggle.clone())
             .app_tooltip(toggle)
             .hover(|header| header.bg(theme().colors.highlight))
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                if let Some(on_toggle) = on_toggle.as_ref() {
-                    on_toggle(window, cx);
-                }
+            .focus_visible(|header| header.bg(theme().colors.highlight))
+            .when_some(icon, |header, icon| {
+                header.child(app_icon(icon, AppIconSize::Control).text_color(theme().colors.muted))
             })
             .child(
                 div()
@@ -136,9 +164,27 @@ impl RenderOnce for Panel {
             .child(
                 div()
                     .flex_none()
-                    .text_color(theme().colors.subtle)
+                    .text_size(theme().type_scale.caption)
+                    .text_color(theme().colors.muted)
                     .child(count.to_string()),
+            )
+            .child(
+                app_icon(
+                    if collapsed {
+                        AppIcon::CaretRight
+                    } else {
+                        AppIcon::CaretDown
+                    },
+                    AppIconSize::Inline,
+                )
+                .text_color(theme().colors.muted),
             );
+        let header = header.when_some(on_toggle, |header, toggle| {
+            on_button_press(header, move |window, cx| {
+                cx.stop_propagation();
+                toggle(window, cx);
+            })
+        });
         div()
             .id(ElementId::Name(format!("{id}-panel").into()))
             .relative()

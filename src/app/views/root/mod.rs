@@ -77,6 +77,15 @@ impl Render for FarcasterApp {
                 }
             })
             .size_full()
+            .flex()
+            .flex_col()
+            .child(self.render_workspace_bar(
+                entity.clone(),
+                mode,
+                window.viewport_size().width,
+                session_rail_width,
+                run_panel_width,
+            ))
             .child(shell);
         let root = div()
             .relative()

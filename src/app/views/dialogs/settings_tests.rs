@@ -75,11 +75,10 @@ fn projects_panel_saves_the_chosen_projects_default_checkout(cx: &mut gpui::Test
             let draft = cx.update(|_, cx| app.read(cx).sessions.selected_draft.clone());
             cx.simulate_resize(size(px(960.0), px(820.0)));
             draw(cx);
-            assert!(
-                cx.debug_bounds("sidebar-projects-control").unwrap().top()
-                    < cx.debug_bounds("session-sidebar-footer").unwrap().top()
-            );
-            click(cx, "sidebar-projects-control");
+            click(cx, "open-projects");
+            cx.simulate_input("Manage projects");
+            cx.run_until_parked();
+            press_enter(cx);
             click(cx, "projects-add");
             assert!(cx.did_prompt_for_paths());
             cx.simulate_path_prompt_response(|_| Some(vec![other.clone()]));
