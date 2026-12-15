@@ -506,10 +506,12 @@ impl FarcasterApp {
                     self.bound_draft_row(&self.sessions.all, &draft.id, path)
                         .map(|row| self.rail_row_status(row, false))
                 })
-                .unwrap_or(if draft.submitted {
-                    RunStatus::Done
-                } else {
-                    RunStatus::Draft
+                .unwrap_or_else(|| {
+                    if self.can_archive_draft(draft) {
+                        RunStatus::Done
+                    } else {
+                        RunStatus::Draft
+                    }
                 });
         }
         resolved_draft_status(&draft.id, &self.sessions.submitted_drafts, statuses)

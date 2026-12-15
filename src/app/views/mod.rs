@@ -22,7 +22,7 @@ pub(super) use regions::{
     ComposerView, InactiveSessionRailView, RunPanelView, SessionRailView, SessionReveal,
     TranscriptView, WorkGraphDetailView,
 };
-pub(in crate::app) use session_rail::{GroupTarget, SessionRailKind};
+pub(in crate::app) use session_rail::{GroupTarget, SessionRailKind, SessionStatusFilter};
 
 use super::FarcasterApp;
 

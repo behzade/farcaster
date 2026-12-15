@@ -5,6 +5,7 @@ use crate::app::ui::primitives::{ContextMenuExt as _, DropdownMenu as _};
 use crate::{app::session::status::run_status_label, runtime::RunStatus};
 use std::{
     path::Path,
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -35,6 +36,25 @@ use crate::{
     app::{FarcasterApp, PickerScope, ProjectPickerIntent},
 };
 
+#[derive(Default)]
+pub(super) struct RowLayout {
+    pub(super) grouped: bool,
+    pub(super) filtered: bool,
+    pub(super) recent: bool,
+    pub(super) detail: Option<Arc<str>>,
+    pub(super) working: Option<super::WorkingIcons>,
+}
+
+impl RowLayout {
+    pub(super) fn status(&self, status: Option<RunStatus>) -> Option<RunStatus> {
+        status.filter(|s| !self.filtered && (*s != RunStatus::Done || self.recent))
+    }
+
+    pub(super) fn question(&self, status: Option<RunStatus>) -> bool {
+        self.detail.is_some() && status == Some(RunStatus::NeedsInput)
+    }
+}
+
 pub(super) struct SessionRowInput {
     pub(super) selected: bool,
     pub(super) color: Option<Rgba>,
@@ -43,7 +63,7 @@ pub(super) struct SessionRowInput {
     pub(super) draggable: bool,
     pub(super) title_editor: Option<Entity<InputState>>,
     pub(super) subagents: usize,
-    pub(super) compact: bool,
+    pub(super) layout: RowLayout,
 }
 
 impl SessionRowInput {
@@ -56,7 +76,7 @@ impl SessionRowInput {
             draggable: true,
             title_editor: None,
             subagents: 0,
-            compact: false,
+            layout: RowLayout::default(),
         }
     }
 }
@@ -95,12 +115,12 @@ impl RenderOnce for SessionRow {
                     draggable,
                     title_editor,
                     subagents,
-                    compact,
+                    layout,
                 },
             entity,
         } = self;
-        let compact = compact && item.kind != SessionRailKind::Archived;
-        let row_height = session_row_height(compact);
+        let question = layout.question(status);
+        let variable_height = layout.detail.is_some();
         let session = &item.session;
         let identity = super::session_row_identity(session);
         let path = session.path.clone();
@@ -130,7 +150,11 @@ impl RenderOnce for SessionRow {
         let is_archived = target_kind == SessionRailKind::Archived;
         let status_text = status.map(run_status_label).unwrap_or_default();
         let accessible_state = if is_archived { "Archived" } else { status_text };
-        let accessible_label = session_accessible_label(&session.title, accessible_state, &age);
+        let mut accessible_label = session_accessible_label(&session.title, accessible_state, &age);
+        if let Some(detail) = &layout.detail {
+            accessible_label.push_str(". ");
+            accessible_label.push_str(detail);
+        }
         let hover_details = session_hover_details(session, accessible_state, &age, subagents);
         let action_group = format!("{identity}:actions");
         let archive_action = session_archive_action(
@@ -152,8 +176,8 @@ impl RenderOnce for SessionRow {
                 MouseButton::Left,
                 crate::app::ui::primitives::preserve_pointer_focus,
             )
-            .size_full()
-            .h(row_height)
+            .w_full()
+            .when(!variable_height, |row| row.h(session_row_height()))
             .relative()
             .flex()
             .items_stretch()
@@ -216,68 +240,72 @@ impl RenderOnce for SessionRow {
                 }
             })
             .child(session_row_content(
-                compact,
+                &layout,
+                question,
                 session_row_title(
                     session.title.clone(),
                     selected,
                     is_archived,
+                    question,
                     title_editor,
                     cancel_entity,
                 ),
                 project_metadata(
-                    div()
-                        .id(format!("{identity}:move-project"))
-                        .min_w_0()
-                        .when(
-                            crate::agents::supports_session_move(session.harness),
-                            |label| {
-                                label
-                                    .role(Role::Button)
-                                    .aria_label("Move session to another project")
-                                    .tab_index(0)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        crate::app::ui::primitives::preserve_pointer_focus,
-                                    )
-                                    .rounded(theme().radius)
-                                    .cursor(CursorStyle::PointingHand)
-                                    .hover(|icon| icon.text_color(theme().colors.indicator))
-                                    .focus(|icon| {
-                                        icon.border(theme().border)
-                                            .border_color(theme().colors.indicator)
-                                    })
-                                    .app_tooltip("Move to project…")
-                                    .on_click(move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        let _ = move_entity.update(cx, |this, cx| {
-                                            this.open_picker(
-                                                PickerScope::Projects(
-                                                    ProjectPickerIntent::MoveSession {
-                                                        path: move_path.clone(),
-                                                        source_project: move_project.clone(),
-                                                    },
-                                                ),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    })
-                            },
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(project_label(&session.project)),
-                        )
-                        .into_any_element(),
+                    (!layout.grouped).then(|| {
+                        div()
+                            .id(format!("{identity}:move-project"))
+                            .min_w_0()
+                            .when(
+                                crate::agents::supports_session_move(session.harness),
+                                |label| {
+                                    label
+                                        .role(Role::Button)
+                                        .aria_label("Move session to another project")
+                                        .tab_index(0)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            crate::app::ui::primitives::preserve_pointer_focus,
+                                        )
+                                        .rounded(theme().radius)
+                                        .cursor(CursorStyle::PointingHand)
+                                        .hover(|icon| icon.text_color(theme().colors.indicator))
+                                        .focus(|icon| {
+                                            icon.border(theme().border)
+                                                .border_color(theme().colors.indicator)
+                                        })
+                                        .app_tooltip("Move to project…")
+                                        .on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            let _ = move_entity.update(cx, |this, cx| {
+                                                this.open_picker(
+                                                    PickerScope::Projects(
+                                                        ProjectPickerIntent::MoveSession {
+                                                            path: move_path.clone(),
+                                                            source_project: move_project.clone(),
+                                                        },
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        })
+                                },
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(project_label(&session.project)),
+                            )
+                            .into_any_element()
+                    }),
                     age,
                 ),
                 session_row_trailing(
                     session.harness,
-                    session_status_icon(&identity, status),
+                    session_status_icon(&identity, layout.status(status), layout.working.as_ref()),
                     archive_action,
                     options,
                     action_group.clone(),
@@ -292,7 +320,7 @@ impl RenderOnce for SessionRow {
 
         div()
             .id(format!("{identity}:hover"))
-            .h(row_height)
+            .when(!variable_height, |row| row.h(session_row_height()))
             .w_full()
             .on_hover(move |hovered: &bool, _, cx| {
                 if *hovered {
@@ -315,6 +343,7 @@ fn session_row_title(
     title: String,
     selected: bool,
     is_archived: bool,
+    secondary: bool,
     title_editor: Option<Entity<InputState>>,
     entity: WeakEntity<FarcasterApp>,
 ) -> AnyElement {
@@ -329,21 +358,31 @@ fn session_row_title(
             .child(Input::new(&title_input).w_full().appearance(false))
             .into_any_element()
     } else {
-        session_title(title, selected, is_archived).into_any_element()
+        session_title(title, selected, is_archived, secondary).into_any_element()
     }
 }
 
-pub(super) fn session_title(title: String, selected: bool, archived: bool) -> Div {
+pub(super) fn session_title(title: String, selected: bool, archived: bool, secondary: bool) -> Div {
     div()
         .debug_selector(|| "session-title".into())
         .min_w_0()
         .w_full()
         .line_clamp(1)
         .text_ellipsis()
-        .text_size(theme().type_scale.body_small)
+        .text_size(if secondary {
+            theme().type_scale.body_small
+        } else {
+            theme().type_scale.body + theme().size(1.)
+        })
         .line_height(theme().type_scale.line_body)
-        .font_weight(FontWeight::NORMAL)
-        .text_color(if archived && !selected {
+        .font_weight(if secondary {
+            FontWeight::NORMAL
+        } else if selected {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(if secondary || (archived && !selected) {
             theme().colors.muted
         } else {
             theme().colors.text
@@ -633,11 +672,7 @@ pub(super) fn session_row_trailing(
         .items_center()
         .gap(theme().space.xs)
         .children(options)
-        .child(
-            slot()
-                .debug_selector(|| "session-status-slot".into())
-                .children(status),
-        )
+        .children(status)
         .child(
             slot()
                 .debug_selector(|| "session-provider-slot".into())
@@ -654,19 +689,35 @@ pub(super) fn session_row_trailing(
         .into_any_element()
 }
 
-pub(super) fn session_status_icon(identity: &str, status: Option<RunStatus>) -> Option<AnyElement> {
+pub(super) fn session_status_icon(
+    identity: &str,
+    status: Option<RunStatus>,
+    working: Option<&super::WorkingIcons>,
+) -> Option<AnyElement> {
     let status = status?;
     let (icon, color) = run_status_visual(status)?;
     let tooltip = run_status_label(status);
-    let icon = app_icon(icon, AppIconSize::Inline).into_any_element();
+    let icon = working.map_or_else(
+        || app_icon(icon, AppIconSize::Inline).into_any_element(),
+        |icons| icons.slot(),
+    );
     Some(
         div()
             .id(format!("session-status-{identity}"))
-            .debug_selector(|| "session-status-glyph".into())
+            .debug_selector(|| "session-status-slot".into())
             .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme().space.xs)
+            .text_size(theme().type_scale.caption)
             .text_color(color)
             .app_tooltip(tooltip)
-            .child(icon)
+            .child(
+                div()
+                    .debug_selector(|| "session-status-glyph".into())
+                    .child(icon),
+            )
+            .when(status != RunStatus::Done, |row| row.child(tooltip))
             .into_any_element(),
     )
 }
@@ -686,9 +737,14 @@ pub(super) fn run_status_visual(status: RunStatus) -> Option<(AppIcon, Rgba)> {
     }
 }
 
-pub(super) fn project_metadata(project: AnyElement, age: String) -> AnyElement {
+pub(super) fn project_metadata(project: Option<AnyElement>, age: String) -> AnyElement {
     // Let the whole age wrap out of view before truncating the project.
     let height = theme().controls.icon_button;
+    let age = if project.is_some() {
+        format!("· {age}")
+    } else {
+        age
+    };
     div()
         .debug_selector(|| "session-metadata".into())
         .w_full()
@@ -699,15 +755,17 @@ pub(super) fn project_metadata(project: AnyElement, age: String) -> AnyElement {
         .gap_x(theme().space.xs)
         .text_size(theme().type_scale.caption)
         .text_color(theme().colors.subtle)
-        .child(
-            div()
-                .min_w_0()
-                .max_w_full()
-                .h(height)
-                .flex()
-                .items_center()
-                .child(project),
-        )
+        .when_some(project, |row, project| {
+            row.child(
+                div()
+                    .min_w_0()
+                    .max_w_full()
+                    .h(height)
+                    .flex()
+                    .items_center()
+                    .child(project),
+            )
+        })
         .child(
             div()
                 .debug_selector(|| "session-age".into())
@@ -716,7 +774,7 @@ pub(super) fn project_metadata(project: AnyElement, age: String) -> AnyElement {
                 .flex()
                 .items_center()
                 .whitespace_nowrap()
-                .child(format!("· {age}")),
+                .child(age),
         )
         .into_any_element()
 }
@@ -766,39 +824,49 @@ pub(super) fn relative_age(modified: SystemTime) -> String {
     }
 }
 
-pub(in crate::app::views) fn session_row_height(compact: bool) -> Pixels {
-    theme().controls.icon_button
-        + if compact {
-            gpui::px(0.0)
-        } else {
-            theme().type_scale.line_body
-        }
-        + theme().size(12.0)
+pub(in crate::app::views) fn session_row_height() -> Pixels {
+    theme().controls.icon_button + theme().type_scale.line_body + theme().size(6.)
 }
 
 pub(super) fn session_row_content(
-    compact: bool,
+    layout: &RowLayout,
+    question: bool,
     title: AnyElement,
     project: AnyElement,
     actions: AnyElement,
 ) -> AnyElement {
-    let trailing = div().flex_none().pl(theme().space.xs).child(actions);
-    if compact {
-        return div()
+    let detail = |text: &Arc<str>| {
+        div()
+            .debug_selector(|| "session-detail".into())
             .w_full()
             .min_w_0()
-            .flex()
-            .items_center()
-            .child(div().min_w_0().flex_1().overflow_hidden().child(title))
-            .child(trailing)
-            .into_any_element();
-    }
+            .overflow_hidden()
+            .line_clamp(if question { 3 } else { 2 })
+            .text_ellipsis()
+            .line_height(theme().type_scale.line_body)
+            .text_color(theme().colors.muted)
+            .text_size(theme().type_scale.caption)
+            .when(question, |row| {
+                row.font_weight(FontWeight::SEMIBOLD)
+                    .text_size(theme().type_scale.body + theme().size(1.))
+                    .text_color(theme().colors.text)
+            })
+            .child(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    };
     div()
         .w_full()
         .min_w_0()
         .flex()
         .flex_col()
         .justify_center()
+        .when(layout.grouped, |row| {
+            row.pl(crate::app::ui::grid::tree_indent(1))
+        })
+        .when_some(layout.detail.as_ref(), |row, text| {
+            row.py(theme().space.sm)
+                .when(question, |row| row.child(detail(text).mb(theme().space.xs)))
+        })
+        .child(div().min_w_0().w_full().overflow_hidden().child(title))
         .child(
             div()
                 .w_full()
@@ -807,9 +875,11 @@ pub(super) fn session_row_content(
                 .flex()
                 .items_center()
                 .child(div().min_w_0().flex_1().overflow_hidden().child(project))
-                .child(trailing),
+                .child(div().flex_none().pl(theme().space.xs).child(actions)),
         )
-        .child(div().min_w_0().w_full().overflow_hidden().child(title))
+        .when_some(layout.detail.as_ref().filter(|_| !question), |row, text| {
+            row.child(detail(text))
+        })
         .into_any_element()
 }
 

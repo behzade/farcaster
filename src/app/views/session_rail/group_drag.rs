@@ -11,7 +11,7 @@ use crate::app::ui::{
     theme::theme,
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::app) enum GroupTarget {
     Folder(u64),
     Project(PathBuf),

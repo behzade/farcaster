@@ -33,9 +33,13 @@ impl FarcasterApp {
             self.sessions.visible.len(),
         );
         let lists = self.active_rail_lists(self.sessions.project_filter.as_deref());
-        let active_count = lists.active.len();
+        let mut active_count = lists.active.len();
         let mut rows = self.session_folder_rows(lists.active);
-        if !self.settings.group_sessions_by_project {
+        if self.sessions.status_filter.is_some() {
+            active_count = rows.len();
+        } else if !self.settings.group_sessions_by_project
+            && self.navigation.session_filter.is_empty()
+        {
             rows.push(FolderRow::New);
         }
         reconcile_list_rows(
@@ -166,7 +170,10 @@ impl PreparedActiveRows {
     }
 
     pub(super) fn last_drop_target(&self, app: &FarcasterApp) -> Option<(usize, i64)> {
-        if app.settings.group_sessions_by_project || !app.sessions.folders.folders.is_empty() {
+        if app.sessions.status_filter.is_some()
+            || app.settings.group_sessions_by_project
+            || !app.sessions.folders.folders.is_empty()
+        {
             return None;
         }
         let index = self.active_count.checked_sub(1)?;
@@ -222,7 +229,7 @@ impl PreparedActiveRows {
         list: &ListState,
         identities: &RefCell<PersistentVec<String>>,
     ) -> bool {
-        if key.is_some() && draft_id.is_some() {
+        if app.sessions.status_filter.is_some() || (key.is_some() && draft_id.is_some()) {
             return false;
         }
         let (item, archived) = if let Some(draft_id) = draft_id {

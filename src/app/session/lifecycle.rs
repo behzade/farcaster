@@ -1035,12 +1035,16 @@ impl FarcasterApp {
         if folder.is_none() {
             self.start_new_draft(&draft, window, cx);
         }
+        if !self.rail_project_matches(&project) {
+            self.sessions.project_filter = None;
+        }
         self.restore_center_surface(project, window, cx);
         self.clear_session_filter(window, cx);
         self.close_sessions_sheet_after_selection(window, cx);
         self.show_chat_surface(window, cx);
         self.composer.focus.focus(window, cx);
-        self.reveal_active_session_row(draft_key, cx);
+        self.sessions.archived_expanded = false;
+        self.reveal_selected_rail_item(cx);
         self.notify_session_rail(cx);
         self.notify_transcript(cx);
         self.notify_composer(cx);

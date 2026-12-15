@@ -1,6 +1,7 @@
 use crate::app::ui::primitives::ContextMenuExt as _;
 use crate::app::ui::primitives::DropdownMenu as _;
 use crate::app::ui::primitives::Input;
+use crate::runtime::RunStatus;
 use std::path::PathBuf;
 
 use super::{
@@ -58,13 +59,14 @@ pub(super) fn folder_rows(
     items: Vec<ActiveSessionItem>,
     folders: &SessionFolders,
 ) -> Vec<FolderRow> {
-    folder_rows_with_pending(items, folders, &Default::default())
+    folder_rows_with_pending(items, folders, &Default::default(), false)
 }
 
 pub(super) fn folder_rows_with_pending(
     items: Vec<ActiveSessionItem>,
     folders: &SessionFolders,
     pending: &std::collections::HashMap<String, u64>,
+    expand_all: bool,
 ) -> Vec<FolderRow> {
     let mut sections = std::collections::BTreeMap::<Option<u64>, Vec<ActiveSessionItem>>::new();
     for item in items {
@@ -91,7 +93,7 @@ pub(super) fn folder_rows_with_pending(
             collapsed: folder.collapsed,
             count: members.len(),
         })));
-        if !folder.collapsed {
+        if expand_all || !folder.collapsed {
             rows.extend(
                 members
                     .into_iter()
@@ -177,20 +179,31 @@ pub(in crate::app) fn project_labels(paths: Vec<PathBuf>) -> Vec<String> {
         .collect()
 }
 
+pub(super) struct GroupState {
+    pub(super) alert: Option<(RunStatus, usize)>,
+    pub(super) drop_position: Option<ReorderPosition>,
+}
+
 fn group_title(
     id: String,
     label: String,
     collapsed: bool,
     count: usize,
+    alert: Option<(RunStatus, usize)>,
     on_press: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
+    let alert = alert.filter(|_| collapsed);
+    let mut description = format!("{label}, {count} chats");
+    if let Some((status, n)) = alert {
+        description.push_str(&format!(", {n} {}", status.label()));
+    }
     let on_press = std::rc::Rc::new(on_press);
     let click = on_press.clone();
     div()
         .id(id)
         .debug_selector(|| "session-group-title".into())
         .role(gpui::Role::Button)
-        .aria_label(format!("{label}, {count} chats"))
+        .aria_label(description)
         .aria_expanded(!collapsed)
         .tab_index(0)
         .flex_1()
@@ -215,20 +228,43 @@ fn group_title(
                 on_press(window, cx);
             }
         })
+        .child(app_icon(
+            if collapsed {
+                AppIcon::CaretRight
+            } else {
+                AppIcon::CaretDown
+            },
+            AppIconSize::Inline,
+        ))
         .child(
             div()
                 .min_w_0()
-                .flex_1()
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .child(label),
         )
-        .when(collapsed, |title| {
+        .child(
+            div()
+                .debug_selector(|| "session-group-count".into())
+                .flex_none()
+                .text_size(theme().type_scale.caption)
+                .font_weight(gpui::FontWeight::NORMAL)
+                .text_color(theme().colors.subtle)
+                .child(count.to_string()),
+        )
+        .when_some(alert, |title, (status, count)| {
+            let (icon, color) = super::rows::run_status_visual(status).expect("group status");
             title.child(
                 div()
-                    .debug_selector(|| "session-group-count".into())
+                    .debug_selector(|| "session-group-status".into())
+                    .ml_auto()
                     .flex_none()
-                    .text_color(theme().colors.subtle)
+                    .flex()
+                    .items_center()
+                    .gap(theme().space.xs)
+                    .text_size(theme().type_scale.caption)
+                    .text_color(color)
+                    .child(app_icon(icon, AppIconSize::Inline))
                     .child(count.to_string()),
             )
         })
@@ -239,8 +275,8 @@ pub(super) fn project_header(
     label: String,
     collapsed: bool,
     count: usize,
+    state: GroupState,
     color: Option<u8>,
-    drop_position: Option<ReorderPosition>,
     entity: WeakEntity<FarcasterApp>,
 ) -> AnyElement {
     let drop_entity = entity.clone();
@@ -268,6 +304,7 @@ pub(super) fn project_header(
                     label,
                     collapsed,
                     count,
+                    state.alert,
                     move |_, cx| {
                         let _ = toggle.update(cx, |this, cx| {
                             if !this.sessions.collapsed_projects.remove(&toggle_project) {
@@ -283,7 +320,7 @@ pub(super) fn project_header(
                 drag_label,
                 drag_entity,
             )
-            .text_color(color.map_or(theme().colors.muted, palette_color))
+            .text_color(color.map_or(theme().colors.text, palette_color))
             .app_tooltip(project.display().to_string()),
         )
         .child(
@@ -315,7 +352,7 @@ pub(super) fn project_header(
                 let _ = entity.update(cx, |this, cx| this.new_session(project.clone(), window, cx));
             }),
         );
-    group_drop_target(row, target, drop_position, drop_entity).into_any_element()
+    group_drop_target(row, target, state.drop_position, drop_entity).into_any_element()
 }
 
 pub(super) fn new_folder_row(
@@ -359,13 +396,14 @@ pub(super) fn new_folder_row(
     .child(
         button(
             "new-folder",
-            "+ New folder",
+            "New folder",
             ButtonTone::Quiet,
             true,
             move |window, cx| {
                 let _ = edit.update(cx, |this, cx| this.begin_folder_edit(None, window, cx));
             },
         )
+        .icon(AppIcon::FolderPlus)
         .px_0(),
     )
     .into_any_element()
@@ -373,9 +411,9 @@ pub(super) fn new_folder_row(
 
 pub(super) fn folder_header(
     folder: FolderHeader,
+    state: GroupState,
     editing: bool,
     input: Entity<InputState>,
-    drop_position: Option<ReorderPosition>,
     entity: WeakEntity<FarcasterApp>,
 ) -> AnyElement {
     let drag_entity = entity.clone();
@@ -439,7 +477,12 @@ pub(super) fn folder_header(
             this.clear_session_drop_target(cx);
         });
     });
-    row = group_drop_target(row, GroupTarget::Folder(id), drop_position, reorder_entity);
+    row = group_drop_target(
+        row,
+        GroupTarget::Folder(id),
+        state.drop_position,
+        reorder_entity,
+    );
     let drag_label = name.clone();
     row = row.child(
         draggable_title(
@@ -448,6 +491,7 @@ pub(super) fn folder_header(
                 name,
                 collapsed,
                 count,
+                state.alert,
                 move |_, cx| {
                     let _ = toggle.update(cx, |this, cx| {
                         let mut next = this.sessions.folders.clone();
@@ -461,7 +505,7 @@ pub(super) fn folder_header(
             drag_label,
             drag_entity,
         )
-        .text_color(color.map_or(theme().colors.muted, palette_color)),
+        .text_color(color.map_or(theme().colors.text, palette_color)),
     );
 
     let folder_menu = move |menu, window: &mut gpui::Window, cx: &mut gpui::Context<PopupMenu>| {

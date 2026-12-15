@@ -446,11 +446,8 @@ fn flat_group_title_clicks_toggle_chats_and_counts_in_both_modes(cx: &mut gpui::
                         },
                     );
                     let title = cx.debug_bounds("session-group-title").expect("title");
-                    let count = cx.debug_bounds("session-group-count");
-                    assert_eq!(count.is_some(), collapsed);
-                    if let Some(count) = count {
-                        assert!(count.right() <= title.right());
-                    }
+                    let count = cx.debug_bounds("session-group-count").expect("count");
+                    assert!(count.right() <= title.right());
                     if !collapsed {
                         let menu = cx
                             .debug_bounds("session-group-menu")

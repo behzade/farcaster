@@ -96,7 +96,7 @@ pub(super) fn session_section_drop_target(
 }
 
 pub(super) fn archived_panel_height(rows: usize) -> Pixels {
-    theme().controls.icon_button + super::session_row_height(false) * rows as f32
+    theme().controls.icon_button + super::session_row_height() * rows as f32
 }
 
 pub(super) fn archived_panel_slot(archived: usize, collapsed: bool) -> PanelSlot {
@@ -111,7 +111,7 @@ pub(super) fn archived_panel_slot(archived: usize, collapsed: bool) -> PanelSlot
 
 #[cfg(test)]
 pub(super) fn archived_panel_rows(height: Pixels) -> usize {
-    ((height - theme().controls.icon_button) / super::session_row_height(false)).max(0.0) as usize
+    ((height - theme().controls.icon_button) / super::session_row_height()).max(0.0) as usize
 }
 
 #[cfg(test)]

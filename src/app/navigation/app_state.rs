@@ -35,6 +35,7 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.sessions.status_filter = None;
         if !self.navigation.search.read(cx).value().is_empty() {
             self.navigation
                 .search

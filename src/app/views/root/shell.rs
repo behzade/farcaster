@@ -262,12 +262,7 @@ impl FarcasterApp {
                             .when(
                                 !(self.modal_rendered_in_native_window()
                                     && self.overlays.view.sessions),
-                                |panel| {
-                                    panel.child(cached_panel(
-                                        self.views.session_rail.clone(),
-                                        accessibility_active,
-                                    ))
-                                },
+                                |panel| panel.child(self.session_rail_panel(accessibility_active)),
                             )
                             .child(resize_handle(Sidebar::Sessions, entity.clone())),
                     )

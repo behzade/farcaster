@@ -1,12 +1,13 @@
 mod active_cache;
 mod active_rail;
-pub(in crate::app::views) use active_cache::PreparedActiveRows;
 mod colors;
 mod draft_row;
 mod drag;
+mod filters;
 mod folders;
 mod group_drag;
 mod groups;
+mod heading;
 mod hover;
 mod inactive_rail;
 mod navigation;
@@ -14,6 +15,12 @@ mod rendering;
 mod rows;
 #[cfg(test)]
 mod tests;
+mod working;
+
+pub(in crate::app::views) use active_cache::PreparedActiveRows;
+pub(in crate::app::views) use filters::RailActivity;
+pub(in crate::app) use filters::SessionStatusFilter;
+pub(in crate::app::views) use working::WorkingIcons;
 
 use std::{collections::HashSet, path::PathBuf};
 
@@ -105,7 +112,7 @@ fn session_from_row(row: folders::FolderRow) -> Option<ActiveSessionItem> {
 
 fn active_item_identity(item: &ActiveSessionItem) -> String {
     match item {
-        ActiveSessionItem::Draft(draft) => format!("draft:{}", draft.id),
+        ActiveSessionItem::Draft(draft) => crate::sessions::draft_target(&draft.id),
         ActiveSessionItem::Session(item) => session_item_identity(item),
     }
 }
@@ -188,7 +195,12 @@ impl FarcasterApp {
         cx: &mut gpui::Context<Self>,
     ) {
         if number == 0 {
-            if let Some(draft) = first_unsubmitted_draft(&self.visible_active_items()).cloned() {
+            let rows = if self.sessions.status_filter.is_some() {
+                self.visible_session_targets()
+            } else {
+                self.visible_active_items()
+            };
+            if let Some(draft) = first_unsubmitted_draft(&rows).cloned() {
                 self.select_visible_session(ActiveSessionItem::Draft(draft), window, cx);
             }
             return;
@@ -303,10 +315,17 @@ impl FarcasterApp {
     }
 
     fn session_folder_rows(&self, items: Vec<ActiveSessionItem>) -> Vec<folders::FolderRow> {
-        if self.settings.group_sessions_by_project {
+        let filter = self.filtered_status();
+        let grouped = self.settings.group_sessions_by_project;
+        let mut rows = if grouped {
+            let expanded = HashSet::new();
             folders::project_group_rows(
                 items,
-                &self.sessions.collapsed_projects,
+                if filter.is_some() {
+                    &expanded
+                } else {
+                    &self.sessions.collapsed_projects
+                },
                 &self.sessions.folders.project_order,
                 &self.project.defaults,
             )
@@ -315,8 +334,17 @@ impl FarcasterApp {
                 items,
                 &self.sessions.folders,
                 &self.sessions.pending_folder_drafts,
+                filter.is_some(),
             )
+        };
+        if let Some(status) = filter {
+            let waiting = self.waiting_roots();
+            rows.retain(|row| match row {
+                folders::FolderRow::Session(item) => self.item_status(item, &waiting) == status,
+                _ => false,
+            });
         }
+        rows
     }
 
     fn visible_session_targets(&self) -> Vec<ActiveSessionItem> {
@@ -575,6 +603,7 @@ impl FarcasterApp {
         cx: &mut gpui::Context<Self>,
     ) {
         if self.sessions.project_filter != project {
+            self.sessions.status_filter = None;
             self.sessions.project_filter = project;
             self.sessions.archived_expanded = false;
             self.notify_session_rail(cx);

@@ -189,6 +189,16 @@ impl FarcasterApp {
                             && !event.keystroke.modifiers.modified()
                             && escape_context.depth_of(&event.context_stack).is_some()
                         {
+                            if !this.workspace.session_rail_hidden
+                                && crate::app::ui::layout::shows_left_inline(
+                                    crate::app::ui::layout::layout_mode(
+                                        window.viewport_size().width,
+                                    ),
+                                )
+                                && this.end_status_filter(cx)
+                            {
+                                return true;
+                            }
                             this.signal_composer(crate::runtime::RuntimeSignal::ApplySteering);
                         }
                         if this.navigation.chat.activation_focus != window.focused(cx) {

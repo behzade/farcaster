@@ -2,6 +2,7 @@ use crate::app::{ui::primitives::ResizeState, *};
 
 pub(in crate::app) struct AppViews {
     pub(in crate::app) session_rail: Entity<SessionRailView>,
+    pub(in crate::app) working_icons: super::session_rail::WorkingIcons,
     pub(in crate::app) archived_session_rail: Entity<InactiveSessionRailView>,
     pub(in crate::app) transcript: Entity<TranscriptView>,
     pub(in crate::app) composer: Entity<ComposerView>,

@@ -10,7 +10,7 @@ struct ArchiveListHarness {
 impl Render for ArchiveListHarness {
     fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
         use gpui::{InteractiveElement as _, Styled as _, uniform_list};
-        let height = session_row_height(false);
+        let height = session_row_height();
         let selected = self.selected;
         uniform_list("archive-test", self.count, move |range, _, _| {
             range
@@ -77,7 +77,7 @@ fn first_archive_expansion_does_not_scroll_past_the_selected_row(cx: &mut gpui::
     let cx = cx.add_empty_window();
     let list = UniformListScrollHandle::new();
     let rows: Vec<_> = (0..12).map(|index| format!("session:{index}")).collect();
-    let height = session_row_height(false);
+    let height = session_row_height();
     for selected in [5, 4] {
         let mut reveal = Some(SessionReveal::SessionID(format!("session:{selected}")));
         reveal_archived_session_row(
@@ -112,7 +112,7 @@ fn archive_content_size_tracks_insertions_and_viewport_resizes(cx: &mut gpui::Te
     use gpui::{point, px, size};
     let cx = cx.add_empty_window();
     let list = UniformListScrollHandle::new();
-    let height = session_row_height(false);
+    let height = session_row_height();
     for (count, width) in [(4_000, 120.), (4_001, 120.), (4_001, 240.)] {
         cx.draw(
             point(px(0.), px(0.)),
@@ -169,7 +169,7 @@ fn expanding_archive_reveals_newest_once_after_rows_change(cx: &mut gpui::TestAp
                     app.views.archived_session_rail.clone()
                 })
             });
-            let height = session_row_height(false);
+            let height = session_row_height();
             for newest in [12, 13] {
                 cx.draw(
                     point(px(0.), px(0.)),
@@ -275,7 +275,7 @@ fn single_archive_change_splices_the_warm_archive(cx: &mut gpui::TestAppContext)
                     app.views.archived_session_rail.clone()
                 })
             });
-            let height = session_row_height(false);
+            let height = session_row_height();
             let draw = |cx: &mut gpui::VisualTestContext| {
                 cx.draw(
                     point(px(0.), px(0.)),
@@ -645,7 +645,7 @@ fn switching_grouping_remeasures_session_rows(cx: &mut gpui::TestAppContext) {
                         .list
                         .bounds_for_item(usize::from(grouped))
                         .expect("session bounds");
-                    assert_eq!(bounds.size.height, session_row_height(grouped));
+                    assert_eq!(bounds.size.height, session_row_height());
                     assert_eq!(
                         rail.rows.borrow().iter().any(|row| row == "new-folder"),
                         !grouped
@@ -685,7 +685,7 @@ fn revealing_profile_copies_uses_the_requested_active_or_archived_row() {
         let keys = sessions.each_ref().map(session_row_identity);
         let rows = RefCell::new(keys.iter().cloned().collect());
         let list = ListState::new(2, ListAlignment::Top, gpui::px(0.0))
-            .with_uniform_item_height(session_row_height(false));
+            .with_uniform_item_height(session_row_height());
         let archived_list = UniformListScrollHandle::new();
         for index in [1, 0, 1] {
             let mut reveal = Some(SessionReveal::SessionID(session_row_identity(
@@ -763,6 +763,204 @@ fn stale_session_errors_expire_without_clearing_newer_feedback(cx: &mut gpui::Te
                     Some(crate::app::session::REFRESHING_SESSION_DETAILS)
                 )
             });
+        },
+    );
+}
+
+#[gpui::test]
+fn working_icons_share_existing_frames_without_refreshing_the_rail(cx: &mut gpui::TestAppContext) {
+    use crate::{runtime::RunStatus, sessions::DraftSession};
+    use gpui::{px, size};
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::working_icons_share_existing_frames_without_refreshing_the_rail"
+        ),
+        cx,
+        |cx, app, _, project| {
+            cx.simulate_resize(size(px(1400.), px(900.)));
+            let rail = cx.update(|window, cx| {
+                let rail = app.update(cx, |app, cx| {
+                    app.workspace.session_rail_hidden = false;
+                    let mut draft = DraftSession::with_id(None, "busy".into(), project.into());
+                    draft.submitted = true;
+                    app.sessions.drafts = vec![draft];
+                    app.record_run_status(
+                        crate::sessions::draft_target("busy"),
+                        RunStatus::Working,
+                        None,
+                        false,
+                    );
+                    app.notify_session_rail(cx);
+                    cx.notify();
+                    app.views.session_rail.clone()
+                });
+                window.draw(cx).clear(cx);
+                rail
+            });
+            cx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+            let (icons, transcript, renders) = cx.update(|_, cx| {
+                let views = &app.read(cx).views;
+                (
+                    views.working_icons.clone(),
+                    views.transcript.clone(),
+                    rail.read(cx).render_count,
+                )
+            });
+            assert_eq!(icons.visible_count(), 2);
+            let idle = icons.paints.get();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(5));
+            cx.run_until_parked();
+            assert_eq!(icons.paints.get(), idle);
+            for _ in 0..5 {
+                cx.update(|window, cx| {
+                    assert_eq!(window.simulate_next_frame(cx), 0);
+                    transcript.update(cx, |_, cx| cx.notify());
+                });
+                cx.update(|window, cx| {
+                    let before = icons.paints.get();
+                    window.draw(cx).clear(cx);
+                    assert_eq!(icons.paints.get() - before, 2);
+                    assert_eq!(rail.read(cx).render_count, renders);
+                });
+            }
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.record_run_status(
+                        crate::sessions::draft_target("busy"),
+                        RunStatus::Done,
+                        None,
+                        false,
+                    );
+                    app.notify_session_rail(cx);
+                });
+                window.draw(cx).clear(cx);
+                assert_eq!(app.read(cx).views.working_icons.visible_count(), 0);
+            });
+        },
+    );
+}
+
+#[gpui::test]
+fn status_view_restores_scroll_or_reveals_the_new_selection(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        app::session_folders::SessionFolder,
+        runtime::RunStatus,
+        sessions::{DraftSession, draft_target},
+    };
+    use gpui::{px, size};
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::status_view_restores_scroll_or_reveals_the_new_selection"
+        ),
+        cx,
+        |cx, app, _, project| {
+            cx.simulate_resize(size(px(1400.), px(900.)));
+            crate::app::project::trust::apply(project, crate::projects::TrustChoice::TrustProject)
+                .expect("trust offline test project");
+            let rail = cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.workspace.session_rail_hidden = false;
+                    app.settings.group_sessions_by_project = false;
+                    app.sessions.selected_draft = None;
+                    app.sessions.drafts = (1..=34)
+                        .map(|id| {
+                            let mut row =
+                                DraftSession::with_id(None, id.to_string(), project.into());
+                            row.app_session_id = id;
+                            row.title = Some(format!("Test {id}"));
+                            row
+                        })
+                        .collect();
+                    for id in 1..=2 {
+                        app.sessions.folders.folders.push(SessionFolder {
+                            id,
+                            name: format!("Later {id}"),
+                            collapsed: true,
+                            ..Default::default()
+                        });
+                        app.sessions.folders.assign(id as i64, Some(id));
+                    }
+                    app.record_run_status(
+                        draft_target("1"),
+                        RunStatus::Failed,
+                        Some(&"Network unavailable".into()),
+                        false,
+                    );
+                    app.record_run_status(draft_target("4"), RunStatus::Working, None, false);
+                    app.views.session_rail.update(cx, |rail, _| {
+                        rail.width = crate::app::ui::theme::theme().layout.session_rail_min
+                    });
+                    app.notify_session_rail(cx);
+                    cx.notify();
+                    app.views.session_rail.clone()
+                })
+            });
+            let draw = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| window.draw(cx).clear(cx))
+            };
+            let click = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+                let b = cx
+                    .debug_bounds(id)
+                    .unwrap_or_else(|| panic!("missing {id}"));
+                cx.simulate_click(b.center(), Default::default());
+                draw(cx);
+            };
+            draw(cx);
+            cx.update(|_, cx| {
+                rail.update(cx, |rail, cx| {
+                    rail.list.scroll_to(gpui::ListOffset {
+                        item_ix: 12,
+                        offset_in_item: px(8.),
+                    });
+                    cx.notify();
+                })
+            });
+            draw(cx);
+            let before = cx.update(|_, cx| rail.read(cx).list.logical_scroll_top());
+            assert_eq!(before.item_ix, 12);
+            let menu = cx.debug_bounds("session-view-menu").expect("menu");
+            let shortcut = cx
+                .debug_bounds("session-status-shortcut")
+                .expect("show failed");
+            assert!(menu.right() <= shortcut.left(), "{menu:?} {shortcut:?}");
+            click(cx, "session-status-shortcut");
+            assert!(cx.debug_bounds("session-detail").is_some());
+            click(cx, "back-to-sessions");
+            cx.update(|_, cx| {
+                let after = rail.read(cx).list.logical_scroll_top();
+                assert_eq!(before.item_ix, after.item_ix);
+                assert_eq!(before.offset_in_item, after.offset_in_item);
+            });
+            click(cx, "session-status-shortcut");
+            click(cx, "draft-row:Test 1");
+            cx.update(|_, cx| {
+                assert_eq!(app.read(cx).sessions.selected_draft.as_deref(), Some("1"));
+                assert_eq!(app.read(cx).filtered_status(), Some(RunStatus::Failed));
+            });
+            click(cx, "back-to-sessions");
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                let folders = &app.sessions.folders.folders;
+                assert_eq!(app.filtered_status(), None);
+                assert_eq!(app.sessions.selected_draft.as_deref(), Some("1"));
+                assert!(!folders[0].collapsed);
+                assert!(folders[1].collapsed);
+            });
+            assert!(cx.debug_bounds("draft-row:Test 1").is_some());
+            click(cx, "session-view-menu");
+            cx.simulate_keystrokes("down down enter");
+            draw(cx);
+            cx.update(|_, cx| assert!(app.read(cx).settings.group_sessions_by_project));
+            click(cx, "session-view-menu");
+            cx.simulate_keystrokes("down down down enter");
+            draw(cx);
+            cx.update(|_, cx| assert_eq!(app.read(cx).filtered_status(), Some(RunStatus::Working)));
         },
     );
 }

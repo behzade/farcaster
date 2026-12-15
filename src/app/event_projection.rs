@@ -89,6 +89,7 @@ mod tests;
 struct DirtyRegions {
     root: bool,
     rail: bool,
+    rail_repaint: bool,
     active_rows: bool,
     archived_rail: bool,
     archive_keys: bool,
@@ -266,6 +267,11 @@ impl DirtyRegions {
         if self.active_rows {
             app.invalidate_active_rail_rows(cx);
         } else if self.rail {
+            app.views.session_rail.update(cx, |rail, cx| {
+                rail.invalidate_activity();
+                cx.notify();
+            });
+        } else if self.rail_repaint {
             app.notify_session_rail_shell(cx);
         }
         if self.archive_keys {
@@ -1110,22 +1116,20 @@ impl FarcasterApp {
                 dirty.composer |= self.snapshot.selected_session.as_ref() == Some(&session.path);
                 self.update_worker_catalog_row(&session, dirty, cx);
                 let query = self.navigation.search.read(cx).value();
+                let previous = self.sessions.visible.by_key(&session.catalog_key());
+                dirty.rail |= previous.is_none_or(|old| old.is_running != session.is_running);
                 let layout_changed = !query.trim().is_empty()
-                    || self
-                        .sessions
-                        .visible
-                        .by_key(&session.catalog_key())
-                        .is_none_or(|old| {
-                            old.app_session_id <= 0
-                                || old.path != session.path
-                                || old.project != session.project
-                                || old.id != session.id
-                                || old.profile_id != session.profile_id
-                                || old.harness != session.harness
-                                || old.parent_session != session.parent_session
-                                || old.parent_app_session_id != session.parent_app_session_id
-                                || old.archived != session.archived
-                        });
+                    || previous.is_none_or(|old| {
+                        old.app_session_id <= 0
+                            || old.path != session.path
+                            || old.project != session.project
+                            || old.id != session.id
+                            || old.profile_id != session.profile_id
+                            || old.harness != session.harness
+                            || old.parent_session != session.parent_session
+                            || old.parent_app_session_id != session.parent_app_session_id
+                            || old.archived != session.archived
+                    });
                 dirty.active_rows_changed(layout_changed);
                 if query.trim().is_empty() {
                     self.sessions.visible.upsert_by_recency(session);
@@ -1143,7 +1147,8 @@ impl FarcasterApp {
                     ));
                     self.sessions.visible = visible;
                 }
-                dirty.rail = true;
+                // Title and age changes only repaint the visible rows.
+                dirty.rail_repaint = true;
                 dirty.workgraph_session |=
                     previous_workgraph_session != self.active_workgraph_session();
                 dirty.active_rows_changed(self.reconcile_submitted_drafts(cx));
@@ -1152,8 +1157,15 @@ impl FarcasterApp {
                 key: activity_key,
                 activity,
             } => {
+                let was_active = self
+                    .activity
+                    .agents
+                    .get(&activity_key)
+                    .is_some_and(|prior| prior.lifecycle.has_active_work());
+                let active = activity.lifecycle.has_active_work();
                 let changed =
                     merge_keyed_activity(&mut self.activity.agents, activity_key.clone(), activity);
+                dirty.rail |= changed && was_active != active;
                 let new_focus = !self.activity.row_focus.contains_key(&activity_key);
                 if (changed || new_focus)
                     && let Some(root) = self
@@ -1168,7 +1180,6 @@ impl FarcasterApp {
                     .row_focus
                     .entry(activity_key)
                     .or_insert_with(|| cx.focus_handle());
-                dirty.rail = true;
             }
             RuntimeEvent::SessionDeleted { generation, paths } => {
                 for path in paths.iter() {

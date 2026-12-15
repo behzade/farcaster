@@ -14,8 +14,8 @@ use super::{
     groups::SessionRailKind,
     hover::{draft_hover_details, session_tooltip_content},
     rows::{
-        archive_action, archived_options, project_badge, project_label, project_metadata,
-        relative_age, row_context_menu, session_row_content, session_row_height,
+        RowLayout, archive_action, archived_options, project_badge, project_label,
+        project_metadata, relative_age, row_context_menu, session_row_content, session_row_height,
         session_row_trailing, session_status_icon, session_title,
     },
 };
@@ -90,7 +90,7 @@ pub(super) struct DraftRowInput {
     pub(super) status: RunStatus,
     pub(super) archived: bool,
     pub(super) drop_position: Option<ReorderPosition>,
-    pub(super) compact: bool,
+    pub(super) layout: RowLayout,
 }
 
 #[derive(IntoElement)]
@@ -124,11 +124,12 @@ impl RenderOnce for DraftRow {
                     status,
                     archived,
                     drop_position,
-                    compact,
+                    layout,
                 },
             entity,
         } = self;
-        let compact = compact && !archived;
+        let question = layout.question(Some(status));
+        let variable_height = layout.detail.is_some();
         let status_text = run_status_label(status);
         let id = draft.id.clone();
         let identity = crate::sessions::draft_target(&id);
@@ -188,7 +189,7 @@ impl RenderOnce for DraftRow {
                 .into_any_element()
         };
         div()
-            .h(session_row_height(compact))
+            .when(!variable_height, |row| row.h(session_row_height()))
             .w_full()
             .child(
                 div()
@@ -197,8 +198,9 @@ impl RenderOnce for DraftRow {
                     .app_tooltip_element(move |_, _| session_tooltip_content(&hover_details))
                     .role(Role::Button)
                     .aria_label(format!(
-                        "Open {status_text} session: {title} in {}",
-                        project.display()
+                        "Open {status_text} session: {title} in {}. {}",
+                        project.display(),
+                        layout.detail.as_deref().unwrap_or_default()
                     ))
                     .aria_selected(selected)
                     .tab_index(0)
@@ -206,8 +208,8 @@ impl RenderOnce for DraftRow {
                         gpui::MouseButton::Left,
                         crate::app::ui::primitives::preserve_pointer_focus,
                     )
-                    .size_full()
-                    .h(session_row_height(compact))
+                    .w_full()
+                    .when(!variable_height, |row| row.h(session_row_height()))
                     .relative()
                     .flex()
                     .items_stretch()
@@ -223,52 +225,62 @@ impl RenderOnce for DraftRow {
                         ))
                     })
                     .cursor(CursorStyle::PointingHand)
-                    .on_drag(drag, move |drag, _, _, cx| {
-                        let _ = drag_entity.update(cx, |this, cx| this.begin_session_drag(cx));
-                        cx.new(|_| drag.clone())
-                    })
-                    .can_drop(move |value, _, _| {
-                        value.downcast_ref::<DraggedSession>().is_some_and(|drag| {
-                            drag.can_drop_on(SessionRailKind::Project, target_app_session_id)
+                    .when(!layout.filtered, |row| {
+                        row.on_drag(drag, move |drag, _, _, cx| {
+                            let _ = drag_entity.update(cx, |this, cx| this.begin_session_drag(cx));
+                            cx.new(|_| drag.clone())
                         })
+                        .can_drop(move |value, _, _| {
+                            value.downcast_ref::<DraggedSession>().is_some_and(|drag| {
+                                drag.can_drop_on(SessionRailKind::Project, target_app_session_id)
+                            })
+                        })
+                        .reorder_target::<DraggedSession>(
+                            drop_position,
+                            theme().colors.indicator,
+                            theme().colors.highlight,
+                            move |position, _, cx| {
+                                let _ = drag_move_entity.update(cx, |this, cx| {
+                                    this.update_session_drop_target(
+                                        target_app_session_id,
+                                        position,
+                                        cx,
+                                    );
+                                });
+                            },
+                            move |drag, window, cx| {
+                                cx.stop_propagation();
+                                let _ = drop_entity.update(cx, |this, cx| {
+                                    this.complete_session_row_drop(
+                                        drag,
+                                        SessionRailKind::Project,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            },
+                        )
                     })
-                    .reorder_target::<DraggedSession>(
-                        drop_position,
-                        theme().colors.indicator,
-                        theme().colors.highlight,
-                        move |position, _, cx| {
-                            let _ = drag_move_entity.update(cx, |this, cx| {
-                                this.update_session_drop_target(
-                                    target_app_session_id,
-                                    position,
-                                    cx,
-                                );
-                            });
-                        },
-                        move |drag, window, cx| {
-                            cx.stop_propagation();
-                            let _ = drop_entity.update(cx, |this, cx| {
-                                this.complete_session_row_drop(
-                                    drag,
-                                    SessionRailKind::Project,
-                                    window,
-                                    cx,
-                                );
-                            });
-                        },
-                    )
                     .on_click(move |_, window, cx| {
                         let _ = entity.update(cx, |this, cx| {
                             this.resume_draft_and_focus(id.clone(), project.clone(), window, cx);
                         });
                     })
                     .child(session_row_content(
-                        compact,
-                        session_title(title, selected, archived).into_any_element(),
-                        project_metadata(project_badge(&draft.project), age),
+                        &layout,
+                        question,
+                        session_title(title, selected, archived, question).into_any_element(),
+                        project_metadata(
+                            (!layout.grouped).then(|| project_badge(&draft.project)),
+                            age,
+                        ),
                         session_row_trailing(
                             draft.harness,
-                            session_status_icon(&identity, Some(status)),
+                            session_status_icon(
+                                &identity,
+                                layout.status(Some(status)),
+                                layout.working.as_ref(),
+                            ),
                             action,
                             options,
                             action_group,

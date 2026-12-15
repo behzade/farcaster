@@ -13,7 +13,7 @@ fn archive_rows(ids: &[&str]) -> PersistentVec<ArchivedRow> {
 #[test]
 fn inserting_before_the_viewport_keeps_the_same_archived_row_visible() {
     let scroll = UniformListScrollHandle::new();
-    let height = session_row_height(false);
+    let height = session_row_height();
     scroll
         .0
         .borrow()

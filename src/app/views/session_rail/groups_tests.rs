@@ -45,7 +45,14 @@ fn sidebar_prepares_session_lists_once_for_both_panels(cx: &mut gpui::TestAppCon
                     let prepared = app.read(cx).prepare_active_rows(&list, &RefCell::default());
                     let _sidebar = app
                         .read(cx)
-                        .render_sessions(app.downgrade(), false, false, list, prepared)
+                        .render_sessions(
+                            app.downgrade(),
+                            false,
+                            false,
+                            list,
+                            prepared,
+                            std::rc::Rc::new(app.read(cx).rail_activity()),
+                        )
                         .into_any_element();
                     assert_eq!(
                         LIST_BUILDS.get(),

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::app::ui::primitives::DropdownMenu as _;
 use crate::app::ui::primitives::SelectionStyle as _;
 
@@ -10,10 +12,10 @@ use gpui_component::scroll::Scrollbar;
 use gpui_component::{ThemeStyled as _, menu::PopupMenuItem};
 
 use super::{
-    FarcasterApp, PreparedActiveRows,
+    FarcasterApp, PreparedActiveRows, RailActivity,
     colors::palette_color,
     draft_row::{DraftRow, DraftRowInput},
-    folders::{FolderRow, folder_header, new_folder_row, project_header},
+    folders::{FolderRow, GroupState, folder_header, new_folder_row, project_header},
     groups::ActiveSessionItem,
     rendering::active_session_drop_target,
     rows::{SessionRow, SessionRowInput, project_label},
@@ -21,9 +23,7 @@ use super::{
 use crate::{
     app::PickerScope,
     app::ProjectPickerIntent,
-    app::infrastructure::performance::{OperationKind, OperationTiming},
     app::mobile_sessions::{DeviceRoute, RelayDevice, RelayStatus},
-    app::session::status::roots_waiting_for_active_descendants,
     app::ui::assets::AppIcon,
     app::ui::layout::TRAFFIC_LIGHT_INSET,
     app::ui::primitives::{
@@ -158,8 +158,10 @@ impl FarcasterApp {
         accessibility_active: bool,
         session_list: ListState,
         prepared: PreparedActiveRows,
+        activity: Rc<RailActivity>,
     ) -> impl IntoElement {
         use crate::app::session::state_writer::PersistenceSource;
+        self.views.working_icons.clear();
         let notice = self
             .sessions
             .error
@@ -181,107 +183,116 @@ impl FarcasterApp {
         let selected_root = self
             .selected_rail_root()
             .map(|session| session.catalog_key());
-        let waiting_roots = {
-            let _timing =
-                OperationTiming::new(OperationKind::SidebarFamilyStatus, self.sessions.all.len());
-            roots_waiting_for_active_descendants(&self.sessions.all, &self.activity.agents)
-        };
         let active_entry_count = prepared.active_count;
         let archived_entry_count = prepared.archived_count;
         let last_active_row = prepared.last_drop_target(self);
         let active_rows = prepared.rows;
         let active_drop_list = session_list.clone();
-        let compact = self.settings.group_sessions_by_project;
-        let group_drop_target = self.sessions.group_drop_target.clone();
-        let editing_folder = self.sessions.editing_folder.map(|edit| edit.id);
-
-        let selected_draft = self.sessions.selected_draft.clone();
-        let active_selected_root = selected_root.clone();
+        let filter = self.filtered_status();
+        let heading = self.session_heading(entity.clone(), activity.clone(), active_entry_count);
+        let empty_label = (active_entry_count == 0
+            && notice.is_none()
+            && (filter.is_some()
+                || !self.sessions.visible.is_empty()
+                || self.sessions.project_filter.is_some()
+                || !self.navigation.session_filter.is_empty()))
+        .then_some(
+            if filter == Some(crate::runtime::RunStatus::NeedsInput)
+                && self.navigation.session_filter.is_empty()
+            {
+                "No sessions need input."
+            } else {
+                "No matching sessions"
+            },
+        );
         let active_row_entity = entity.clone();
-        let active_editing_path = self
-            .sessions
-            .editing_title
-            .as_ref()
-            .map(|edit| edit.path.clone());
-        let active_title_input = self.sessions.title_input.clone();
-        let active_drop_target = self.sessions.drop_target;
         let rail_scrollbar = session_list.clone();
         let active_list = list(session_list, move |index, _, cx| {
+            let Some(owner) = active_row_entity.upgrade() else {
+                return div().into_any_element();
+            };
+            let app = owner.read(cx);
+            let sessions = &app.sessions;
+            let editing_folder = sessions.editing_folder.map(|edit| edit.id);
+            let group_state = |target| GroupState {
+                alert: activity
+                    .groups
+                    .get(&target)
+                    .and_then(|counts| counts.priority()),
+                drop_position: sessions
+                    .group_drop_target
+                    .as_ref()
+                    .filter(|(candidate, _)| candidate == &target)
+                    .map(|(_, position)| *position),
+            };
             match active_rows.get(index).map(std::rc::Rc::as_ref) {
-                Some(FolderRow::Session(item)) => match item.as_ref() {
-                    ActiveSessionItem::Draft(draft) => {
-                        let selected = selected_draft.as_deref() == Some(draft.id.as_str());
-                        let Some(app) = active_row_entity.upgrade() else {
-                            return gpui::div().into_any_element();
-                        };
-                        let status = app.read(cx).draft_rail_status(draft);
-                        let drop_position = active_drop_target
-                            .filter(|(target, _)| *target == draft.app_session_id)
-                            .map(|(_, position)| position);
-                        DraftRow::new(
-                            draft,
-                            DraftRowInput {
-                                selected,
-                                status,
-                                archived: false,
-                                drop_position,
-                                compact,
-                            },
-                            active_row_entity.clone(),
-                        )
-                        .into_any_element()
+                Some(FolderRow::Session(item)) => {
+                    let drop_position = sessions
+                        .drop_target
+                        .filter(|(target, _)| *target == item.app_session_id())
+                        .map(|(_, position)| position);
+                    match item.as_ref() {
+                        ActiveSessionItem::Draft(draft) => {
+                            let selected =
+                                sessions.selected_draft.as_deref() == Some(draft.id.as_str());
+                            let status = filter.unwrap_or_else(|| app.draft_rail_status(draft));
+                            DraftRow::new(
+                                draft,
+                                DraftRowInput {
+                                    selected,
+                                    status,
+                                    archived: false,
+                                    drop_position,
+                                    layout: app.row_layout(item, status),
+                                },
+                                active_row_entity.clone(),
+                            )
+                            .into_any_element()
+                        }
+                        ActiveSessionItem::Session(chat) => {
+                            let key = chat.session.catalog_key();
+                            let Some(session) = sessions.visible.by_key(&key) else {
+                                return div().into_any_element();
+                            };
+                            let selected = selected_root.as_ref() == Some(&key);
+                            let badge = filter.unwrap_or_else(|| {
+                                app.rail_row_status(session, activity.waiting.contains(&key))
+                            });
+                            let editing = sessions
+                                .editing_title
+                                .as_ref()
+                                .is_some_and(|edit| edit.path == session.path);
+                            SessionRow::new(
+                                super::SessionRailItem {
+                                    session: session.clone(),
+                                    kind: chat.kind,
+                                },
+                                SessionRowInput {
+                                    selected,
+                                    color: sessions
+                                        .folders
+                                        .session_colors
+                                        .get(&chat.session.app_session_id)
+                                        .copied()
+                                        .map(palette_color),
+                                    status: Some(badge),
+                                    drop_position,
+                                    draggable: filter.is_none(),
+                                    title_editor: editing.then(|| sessions.title_input.clone()),
+                                    subagents: app.sessions.all.child_count(session),
+                                    layout: app.row_layout(item, badge),
+                                },
+                                active_row_entity.clone(),
+                            )
+                            .into_any_element()
+                        }
                     }
-                    ActiveSessionItem::Session(item) => {
-                        let selected =
-                            active_selected_root.as_ref() == Some(&item.session.catalog_key());
-                        let app = active_row_entity.upgrade();
-                        let Some(app) = app.as_ref().map(|app| app.read(cx)) else {
-                            return gpui::div().into_any_element();
-                        };
-                        let key = item.session.catalog_key();
-                        let Some(session) = app.sessions.visible.by_key(&key) else {
-                            return gpui::div().into_any_element();
-                        };
-                        let badge = app.rail_row_status(session, waiting_roots.contains(&key));
-                        let editing =
-                            active_editing_path.as_deref() == Some(item.session.path.as_path());
-                        let drop_position = active_drop_target
-                            .filter(|(target, _)| *target == item.session.app_session_id)
-                            .map(|(_, position)| position);
-                        SessionRow::new(
-                            super::SessionRailItem {
-                                session: session.clone(),
-                                kind: item.kind,
-                            },
-                            SessionRowInput {
-                                selected,
-                                color: app
-                                    .sessions
-                                    .folders
-                                    .session_colors
-                                    .get(&item.session.app_session_id)
-                                    .copied()
-                                    .map(palette_color),
-                                status: Some(badge),
-                                drop_position,
-                                draggable: true,
-                                title_editor: editing.then(|| active_title_input.clone()),
-                                subagents: app.sessions.all.child_count(session),
-                                compact,
-                            },
-                            active_row_entity.clone(),
-                        )
-                        .into_any_element()
-                    }
-                },
+                }
                 Some(FolderRow::Header(folder)) => folder_header(
                     (**folder).clone(),
+                    group_state(super::GroupTarget::Folder(folder.id)),
                     editing_folder == Some(Some(folder.id)),
-                    active_title_input.clone(),
-                    group_drop_target
-                        .as_ref()
-                        .filter(|(target, _)| target == &super::GroupTarget::Folder(folder.id))
-                        .map(|(_, position)| *position),
+                    sessions.title_input.clone(),
                     active_row_entity.clone(),
                 ),
                 Some(FolderRow::Project {
@@ -294,24 +305,13 @@ impl FarcasterApp {
                     label.clone(),
                     *collapsed,
                     *count,
-                    active_row_entity.upgrade().and_then(|entity| {
-                        entity
-                            .read(cx)
-                            .sessions
-                            .folders
-                            .project_colors
-                            .get(path)
-                            .copied()
-                    }),
-                    group_drop_target
-                        .as_ref()
-                        .filter(|(target, _)| target == &super::GroupTarget::Project(path.clone()))
-                        .map(|(_, position)| *position),
+                    group_state(super::GroupTarget::Project(path.clone())),
+                    sessions.folders.project_colors.get(path).copied(),
                     active_row_entity.clone(),
                 ),
                 Some(FolderRow::New) => new_folder_row(
                     editing_folder == Some(None),
-                    active_title_input.clone(),
+                    sessions.title_input.clone(),
                     active_row_entity.clone(),
                 ),
                 None => div().into_any_element(),
@@ -335,18 +335,29 @@ impl FarcasterApp {
             .count(archived_entry_count)
             .flush_body();
         let measure_entity = entity.clone();
+        let back = entity.clone();
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme().colors.composer)
+            .when(filter.is_some(), |rail| {
+                rail.on_key_down(move |event, _, cx| {
+                    if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                        let _ = back.update(cx, |app, cx| {
+                            if app.end_status_filter(cx) {
+                                cx.stop_propagation();
+                            }
+                        });
+                    }
+                })
+            })
             .child(
                 div()
                     .flex_none()
                     .flex()
                     .flex_col()
                     .px(super::rail_inset())
-                    .pb(theme().space.sm + theme().space.xs)
                     .child(
                         div()
                             .h(crate::app::ui::grid::header_height())
@@ -394,6 +405,7 @@ impl FarcasterApp {
                     },
                 ))
             })
+            .child(heading)
             .when_some(notice, |rail, (source, detail)| {
                 let error = detail.to_owned();
                 if source.is_none() && error == crate::app::session::REFRESHING_SESSION_DETAILS {
@@ -467,6 +479,17 @@ impl FarcasterApp {
                                 let _ = cancel_drop_out_entity
                                     .update(cx, |this, cx| this.clear_session_drop_target(cx));
                             })
+                            .when_some(empty_label, |list, message| {
+                                list.child(
+                                    div()
+                                        .debug_selector(|| "sessions-empty".into())
+                                        .px(super::rail_inset())
+                                        .py(theme().space.sm)
+                                        .text_size(theme().type_scale.caption)
+                                        .text_color(theme().colors.subtle)
+                                        .child(message),
+                                )
+                            })
                             .child(active_session_drop_target(
                                 div()
                                     .id("active-session-drop-area")
@@ -478,24 +501,11 @@ impl FarcasterApp {
                                 last_active_row,
                                 active_drop_entity,
                             ))
-                            .child(Scrollbar::vertical(&rail_scrollbar))
-                            .when(
-                                active_entry_count == 0
-                                    && !self.sessions.visible.is_empty()
-                                    && notice.is_none(),
-                                |list| {
-                                    list.child(
-                                        div()
-                                            .px(theme().space.md)
-                                            .py(theme().space.sm)
-                                            .text_size(theme().type_scale.caption)
-                                            .text_color(theme().colors.subtle)
-                                            .child("No matching sessions"),
-                                    )
-                                },
-                            ),
+                            .child(Scrollbar::vertical(&rail_scrollbar)),
                     )
-                    .child(div().flex_none().pt(theme().space.sm).child(archived_panel)),
+                    .when(filter.is_none(), |rail| {
+                        rail.child(div().flex_none().pt(theme().space.sm).child(archived_panel))
+                    }),
             )
             .child(super::super::accounts::sidebar(self, entity.clone()))
             .child(

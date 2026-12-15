@@ -199,7 +199,7 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
         draft: bool,
         submitted: bool,
         archived: bool,
-        compact: bool,
+        grouped: bool,
     }
     impl gpui::Render for RowHarness {
         fn render(
@@ -222,7 +222,10 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
                         },
                         archived: self.archived,
                         drop_position: None,
-                        compact: self.compact,
+                        layout: super::rows::RowLayout {
+                            grouped: self.grouped && !self.archived,
+                            ..Default::default()
+                        },
                     },
                     self.app.clone(),
                 )
@@ -237,7 +240,7 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
                     false,
                     (!self.archived).then_some(RunStatus::Working),
                 );
-                input.compact = self.compact;
+                input.layout.grouped = self.grouped && !self.archived;
                 super::rows::SessionRow::new(
                     item("chat", 1, "/project", kind, false),
                     input,
@@ -255,10 +258,10 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
         ),
         cx,
         |cx, app, _, _| {
-            let mut columns = [None, None];
+            let mut provider_slot = None;
             let slots = ["session-status-slot", "session-provider-slot"];
             for (draft, submitted) in [(false, true), (true, false), (true, true)] {
-                for compact in [false, true] {
+                for grouped in [false, true] {
                     for archived in [false, true] {
                         cx.update(|window, cx| {
                             window.replace_root(cx, |_, _| RowHarness {
@@ -266,14 +269,14 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
                                 draft,
                                 submitted,
                                 archived,
-                                compact,
+                                grouped,
                             });
                             window.draw(cx).clear(cx);
                         });
                         assert_eq!(
                             cx.debug_bounds("session-delete-action").is_some(),
                             !submitted && !archived,
-                            "draft={draft}, submitted={submitted}, compact={compact}, archived={archived}"
+                            "draft={draft}, submitted={submitted}, grouped={grouped}, archived={archived}"
                         );
                         assert_eq!(
                             cx.debug_bounds("session-archive-action").is_some(),
@@ -287,43 +290,26 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
                             cx.debug_bounds("session-status-glyph").is_some(),
                             draft || !archived
                         );
-                        if compact && !archived {
-                            assert!(cx.debug_bounds("session-age").is_none());
-                        } else {
-                            let age = cx.debug_bounds("session-age").expect("age");
-                            let metadata = cx.debug_bounds("session-metadata").expect("metadata");
-                            assert!(age.bottom() <= metadata.bottom());
-                            assert!(age.right() <= metadata.right());
-                        }
-                        assert_eq!(cx.debug_bounds("session-shortcut-1").is_some(), false);
-                        let bounds =
-                            slots.map(|selector| cx.debug_bounds(selector).expect(selector));
-                        let expected =
-                            columns[usize::from(compact && !archived)].get_or_insert(bounds);
-                        assert_eq!(&bounds, expected, "columns must not depend on row state");
-                        for pair in bounds.windows(2) {
-                            assert!(pair[0].right() <= pair[1].left());
-                        }
-                        if let Some(status) = cx.debug_bounds("session-status-glyph") {
-                            assert_eq!(
-                                status.center().x,
-                                bounds[0].center().x,
-                                "status stays in its own column"
-                            );
+                        let age = cx.debug_bounds("session-age").expect("age");
+                        let metadata = cx.debug_bounds("session-metadata").expect("metadata");
+                        assert!(age.bottom() <= metadata.bottom());
+                        assert!(age.right() <= metadata.right());
+                        let bounds = slots.map(|selector| cx.debug_bounds(selector));
+                        let provider = bounds[1].expect("provider");
+                        assert_eq!(provider, *provider_slot.get_or_insert(provider));
+                        if let Some(status) = bounds[0] {
+                            assert!(status.right() <= provider.left());
+                            assert!(status.left() >= metadata.right());
                         }
                         if let Some(archive) = cx.debug_bounds("session-archive-action") {
-                            assert_eq!(archive, bounds[1], "archive/restore covers provider");
+                            assert_eq!(archive, provider, "archive/restore covers provider");
                         }
                         if let Some(delete) = cx.debug_bounds("session-delete-action") {
-                            assert_eq!(delete, bounds[1], "delete/discard covers provider");
+                            assert_eq!(delete, provider, "delete/discard covers provider");
                         }
-                        cx.simulate_mouse_move(
-                            bounds[1].center(),
-                            None,
-                            gpui::Modifiers::default(),
-                        );
+                        cx.simulate_mouse_move(provider.center(), None, gpui::Modifiers::default());
                         assert_eq!(
-                            slots.map(|selector| cx.debug_bounds(selector).expect(selector)),
+                            slots.map(|selector| cx.debug_bounds(selector)),
                             bounds,
                             "hover must not shift columns"
                         );
@@ -335,7 +321,7 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
                             });
                             assert_eq!(cx.debug_bounds("session-title").unwrap(), title);
                             assert_eq!(
-                                slots.map(|selector| cx.debug_bounds(selector).unwrap()),
+                                slots.map(|selector| cx.debug_bounds(selector)),
                                 bounds,
                                 "keyboard focus must not shift the row"
                             );
@@ -368,7 +354,7 @@ fn the_archive_panel_opens_at_five_rows_and_stops_at_the_room_it_was_given() {
     let room = theme().size(700.0);
     let bounds = panel_bounds(room, archived_panel_slot(100, false));
     let header = f32::from(theme().controls.icon_button);
-    let row = f32::from(super::session_row_height(false));
+    let row = f32::from(super::session_row_height());
     assert_eq!(f32::from(bounds.height), header + row * 5.0);
     assert_eq!(f32::from(bounds.min_height), header + row);
     assert_eq!(bounds.max_height, room);
@@ -692,6 +678,141 @@ fn sidebar_relay_opens_above_the_footer_and_can_pause_all(cx: &mut gpui::TestApp
                     assert_eq!(app.read(cx).relay_status(), status);
                     assert_eq!(saved_relay_url().unwrap().unwrap().as_str(), url);
                     window.draw(cx).clear(cx);
+                });
+            }
+        },
+    );
+}
+
+#[gpui::test]
+fn status_shortcut_finds_hidden_questions_and_tracks_answers(cx: &mut gpui::TestAppContext) {
+    use crate::{agent_activity::SessionStatusRecord, runtime::RuntimeEvent};
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::status_shortcut_finds_hidden_questions_and_tracks_answers"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+            let active = SessionRailKind::Project;
+            let name = project.to_str().expect("test project path");
+            let request = item("Beta", 11, name, active, false).session;
+            let other = item("Second", 12, "/other", active, false).session;
+            let failed = item("Failed", 13, name, active, false).session;
+            let archived = item("Old", 14, name, SessionRailKind::Archived, false).session;
+            let send = |session: &SessionSummary, status, detail: Option<&str>| {
+                runtime.send_event(RuntimeEvent::SessionStatus {
+                    target: crate::sessions::session_target(&session.path),
+                    record: Some(SessionStatusRecord::for_row(session)),
+                    session: Some(session.path.clone()),
+                    status,
+                    detail: detail.map(Into::into),
+                });
+            };
+            let draw = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|_, cx| app.update(cx, |app, cx| app.drain_runtime(cx)));
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            };
+            for grouped in [false, true] {
+                cx.update(|window, cx| {
+                    app.update(cx, |app, cx| {
+                        app.workspace.session_rail_hidden = false;
+                        app.begin_session_rail_resize(px(330.), cx);
+                        app.update_session_rail_resize(px(0.), cx);
+                        app.finish_session_rail_resize(cx);
+                        app.sessions.drafts.clear();
+                        app.sessions.selected_draft = None;
+                        app.sessions.all = vec![
+                            other.clone(),
+                            request.clone(),
+                            failed.clone(),
+                            archived.clone(),
+                        ]
+                        .into();
+                        app.sessions.visible = app.sessions.all.clone().into();
+                        app.settings.group_sessions_by_project = grouped;
+                        app.sessions.folders.folders = vec![SessionFolder {
+                            id: 1,
+                            name: "Releases".into(),
+                            collapsed: true,
+                            ..Default::default()
+                        }];
+                        app.sessions.folders.assign(11, Some(1));
+                        app.sessions
+                            .collapsed_projects
+                            .insert(app.project.default_for(project).to_owned());
+                        app.sessions.project_filter = Some(project.into());
+                        app.sessions.archived_expanded = true;
+                        app.composer.focus.focus(window, cx);
+                        app.notify_session_rail(cx);
+                        cx.notify();
+                    });
+                });
+                let question = "Which build should we send to the testers? ".repeat(5);
+                send(&request, RunStatus::NeedsInput, Some(&question));
+                send(&other, RunStatus::NeedsInput, Some("Other project"));
+                send(&archived, RunStatus::NeedsInput, Some("Archived"));
+                send(&failed, RunStatus::Failed, Some("Timed out"));
+                draw(cx);
+                assert!(cx.debug_bounds("session-group-status").is_some());
+                let open = cx
+                    .debug_bounds("session-status-shortcut")
+                    .expect("show requests");
+                let menu = cx.debug_bounds("session-view-menu").expect("view selector");
+                assert!(
+                    menu.right() <= open.left() && open.right() <= theme().layout.session_rail_min,
+                    "{menu:?} {open:?}"
+                );
+                cx.simulate_click(open.center(), Default::default());
+                draw(cx);
+                let prompt = cx.debug_bounds("session-detail").expect("pending question");
+                let title = cx.debug_bounds("session-title").expect("session");
+                assert!(prompt.bottom() <= title.top(), "{prompt:?} {title:?}");
+                assert!(prompt.size.height > theme().type_scale.line_body);
+                assert!(prompt.size.height <= theme().type_scale.line_body * 3.);
+                cx.update(|_, cx| {
+                    let app = app.read(cx);
+                    assert_eq!(app.filtered_status(), Some(RunStatus::NeedsInput));
+                    let matches = app.visible_session_targets();
+                    assert_eq!(matches.len(), 1);
+                    assert_eq!(matches[0].app_session_id(), 11);
+                    assert_eq!(
+                        app.row_layout(&matches[0], RunStatus::NeedsInput)
+                            .detail
+                            .as_deref(),
+                        Some(question.as_str())
+                    );
+                    assert!(app.selected_rail_identity().is_none());
+                });
+                send(&request, RunStatus::NeedsInput, Some("Retry?"));
+                draw(cx);
+                let next = cx.debug_bounds("session-detail").expect("next question");
+                assert!(next.size.height < prompt.size.height);
+                send(&request, RunStatus::Working, None);
+                draw(cx);
+                assert!(cx.debug_bounds("session-detail").is_none());
+                let empty = cx
+                    .debug_bounds("sessions-empty")
+                    .expect("resolved requests");
+                assert!(empty.top() <= prompt.top());
+                cx.simulate_keystrokes("escape");
+                draw(cx);
+                cx.update(|_, cx| {
+                    let app = app.read(cx);
+                    assert_eq!(app.filtered_status(), None);
+                    assert_eq!(
+                        app.rail_activity().counts.priority(),
+                        Some((RunStatus::Failed, 1))
+                    );
+                    assert!(app.sessions.folders.folders[0].collapsed);
+                    assert!(
+                        app.sessions
+                            .collapsed_projects
+                            .contains(app.project.default_for(project))
+                    );
+                    assert!(app.sessions.archived_expanded);
+                    assert!(runtime.try_recv_signal().is_none());
                 });
             }
         },

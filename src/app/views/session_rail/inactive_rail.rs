@@ -110,7 +110,7 @@ pub(in crate::app::views) fn remap_archived_scroll(
 ) {
     let mut state = scroll.0.borrow_mut();
     let offset = state.base_handle.offset();
-    let row_height = session_row_height(false);
+    let row_height = session_row_height();
     let top = (-offset.y / row_height).floor().max(0.0) as usize;
     let new_top = new_index(top).unwrap_or_else(|| top.min(next_len.saturating_sub(1)));
     let within_row = -offset.y - row_height * top as f32;
@@ -126,7 +126,7 @@ pub(in crate::app::views) fn remap_archived_scroll(
     });
 }
 impl FarcasterApp {
-    fn archive_project_matches(&self, path: &std::path::Path) -> bool {
+    pub(in crate::app) fn rail_project_matches(&self, path: &std::path::Path) -> bool {
         self.sessions
             .project_filter
             .as_deref()
@@ -155,7 +155,7 @@ impl FarcasterApp {
                 self.notify_archived_session_rail(cx);
                 return;
             }
-            if !self.archive_project_matches(&row.project) {
+            if !self.rail_project_matches(&row.project) {
                 return;
             }
             (ArchivedRow::draft(row), row.archived)
@@ -164,14 +164,14 @@ impl FarcasterApp {
                 self.notify_archived_session_rail(cx);
                 return;
             };
-            if !catalog.is_root_row(row) || !self.archive_project_matches(&row.project) {
+            if !catalog.is_root_row(row) || !self.rail_project_matches(&row.project) {
                 return;
             }
             if row.app_session_id > 0
                 && self.sessions.drafts.iter().any(|d| {
                     d.archived
                         && d.app_session_id == row.app_session_id
-                        && self.archive_project_matches(&d.project)
+                        && self.rail_project_matches(&d.project)
                 })
             {
                 return;
@@ -190,7 +190,7 @@ impl FarcasterApp {
         archived_session_rows_for_roots(
             self.sessions.visible.roots(),
             self.filtered_drafts(),
-            |path| self.archive_project_matches(path),
+            |path| self.rail_project_matches(path),
         )
         .into_iter()
         .map(|item| match item {
@@ -237,7 +237,7 @@ impl FarcasterApp {
                                 status,
                                 archived: true,
                                 drop_position: None,
-                                compact: false,
+                                layout: Default::default(),
                             },
                             row_entity.clone(),
                         )
@@ -261,7 +261,6 @@ impl FarcasterApp {
                                 kind,
                             },
                             SessionRowInput {
-                                compact: false,
                                 title_editor: editing.then(|| app.sessions.title_input.clone()),
                                 subagents: app.sessions.all.child_count(session),
                                 ..SessionRowInput::standard(selected, badge)

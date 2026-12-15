@@ -2,9 +2,7 @@ use super::*;
 use gpui::{point, px, size};
 
 #[gpui::test]
-fn grouped_rows_use_one_line_and_flat_rows_put_the_title_below_metadata(
-    cx: &mut gpui::TestAppContext,
-) {
+fn titles_get_the_full_first_line_in_both_views(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_component::init);
     let cx = cx.add_empty_window();
     for width in [220.0, 280.0, 400.0] {
@@ -15,12 +13,17 @@ fn grouped_rows_use_one_line_and_flat_rows_put_the_title_below_metadata(
                 |_, _| {
                     div()
                         .w(px(width))
-                        .h(session_row_height(grouped))
+                        .h(session_row_height())
                         .flex()
                         .child(session_row_content(
-                            grouped,
+                            &RowLayout {
+                                grouped,
+                                ..Default::default()
+                            },
+                            false,
                             session_title(
                                 "A long session title that needs the available width ".repeat(3),
+                                false,
                                 false,
                                 false,
                             )
@@ -48,22 +51,13 @@ fn grouped_rows_use_one_line_and_flat_rows_put_the_title_below_metadata(
             assert!(title.size.height <= theme().type_scale.line_body);
             assert!(title.size.width > px(0.0));
             assert!(actions.right() <= px(width));
-            assert!(actions.bottom() <= session_row_height(grouped));
-            if grouped {
-                assert!(cx.debug_bounds("project").is_none());
-                assert_eq!(title.left(), px(0.0));
-                assert!(title.right() <= actions.left());
-                assert!(title.top() < actions.bottom() && title.bottom() > actions.top());
-            } else {
-                let project = cx.debug_bounds("project").expect("project");
-                assert!(project.right() <= actions.left());
-                assert!(title.top() >= actions.bottom());
-                assert_eq!(title.left(), project.left());
-                assert!(
-                    title.size.width > actions.left(),
-                    "flat titles use the full row width"
-                );
-            }
+            assert!(actions.bottom() <= session_row_height());
+            let project = cx.debug_bounds("project").expect("metadata");
+            assert!(project.right() <= actions.left());
+            assert!(title.bottom() <= actions.top());
+            assert_eq!(title.left(), project.left());
+            assert_eq!(title.right(), px(width));
+            assert!(title.right() > actions.left());
         }
     }
 }
@@ -75,11 +69,13 @@ fn age_fits_beside_project_or_drops_out_as_a_unit(cx: &mut gpui::TestAppContext)
     for width in [110., 240.] {
         cx.draw(point(px(0.), px(0.)), size(px(width), px(100.)), |_, _| {
             div().w(px(width)).child(project_metadata(
-                div()
-                    .debug_selector(|| "project".into())
-                    .w(px(100.))
-                    .child("project")
-                    .into_any_element(),
+                Some(
+                    div()
+                        .debug_selector(|| "project".into())
+                        .w(px(100.))
+                        .child("project")
+                        .into_any_element(),
+                ),
                 "12d".into(),
             ))
         });

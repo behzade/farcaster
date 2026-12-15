@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
     Context, IntoElement as _, ListAlignment, ListState, Pixels, Render, ScrollStrategy,
@@ -9,7 +9,7 @@ use gpui::{
 use super::super::session_rail::session_row_height;
 use super::super::{
     FarcasterApp, SessionRailKind,
-    session_rail::{ArchivedRow, reconcile_archived_rows, remap_archived_scroll},
+    session_rail::{ArchivedRow, RailActivity, reconcile_archived_rows, remap_archived_scroll},
 };
 use crate::app::infrastructure::performance::{OperationKind, OperationTiming, Timing};
 use crate::app::ui::theme::theme;
@@ -23,6 +23,9 @@ pub(crate) struct SessionRailView {
     width: Pixels,
     resize_start: Option<(Pixels, Pixels)>,
     grouped: bool,
+    filter: Option<crate::runtime::RunStatus>,
+    activity: Option<Rc<RailActivity>>,
+    restore: Option<gpui::ListOffset>,
     prepared: Option<super::super::session_rail::PreparedActiveRows>,
     error_expiry: Option<(String, gpui::Task<()>)>,
     #[cfg(test)]
@@ -70,6 +73,9 @@ impl SessionRailView {
             width: theme().layout.session_rail,
             resize_start: None,
             grouped: false,
+            filter: None,
+            activity: None,
+            restore: None,
             error_expiry: None,
             prepared: None,
             #[cfg(test)]
@@ -118,19 +124,47 @@ impl SessionRailView {
         app: &FarcasterApp,
     ) -> super::super::session_rail::PreparedActiveRows {
         let grouped = app.settings.group_sessions_by_project;
-        if self.grouped != grouped {
+        let filter = app.filtered_status();
+        if self.grouped != grouped || self.filter != filter {
+            self.filter = filter;
             self.list.reset(0);
             self.rows.borrow_mut().clear();
             self.grouped = grouped;
             self.invalidate_rows();
         }
-        self.prepared
-            .get_or_insert_with(|| app.prepare_active_rows(&self.list, &self.rows))
-            .clone()
+        let prepared = self
+            .prepared
+            .get_or_insert_with(|| app.prepare_active_rows(&self.list, &self.rows));
+        if let Some(mut offset) = self.restore.take()
+            && let Some(last) = self.rows.borrow().len().checked_sub(1)
+        {
+            offset.item_ix = offset.item_ix.min(last);
+            self.list.scroll_to(offset);
+        }
+        prepared.clone()
+    }
+
+    pub(in crate::app::views) fn begin_filter(&mut self) -> gpui::ListOffset {
+        self.reveal = None;
+        self.restore = None;
+        self.list.logical_scroll_top()
+    }
+
+    pub(in crate::app::views) fn end_filter(&mut self, offset: Option<gpui::ListOffset>) {
+        self.reveal = None;
+        self.restore = offset;
     }
 
     pub(in crate::app) fn invalidate_rows(&mut self) {
+        self.activity = None;
         self.prepared = None;
+    }
+
+    pub(in crate::app) fn invalidate_activity(&mut self) {
+        self.activity = None;
+        if self.filter.is_some() {
+            self.prepared = None;
+        }
     }
 
     pub(in crate::app) fn patch_archive(
@@ -139,6 +173,7 @@ impl SessionRailView {
         key: Option<&crate::sessions::SessionKey>,
         draft: Option<&str>,
     ) {
+        self.activity = None;
         if let Some(prepared) = self.prepared.as_mut()
             && !prepared.patch_archive(app, key, draft, &self.list, &self.rows)
         {
@@ -260,6 +295,10 @@ impl Render for SessionRailView {
         };
         self.sync_error_expiry(&app, cx);
         let prepared = self.prepared_rows(app.read(cx));
+        let activity = self
+            .activity
+            .get_or_insert_with(|| Rc::new(app.read(cx).rail_activity()))
+            .clone();
         let content = app
             .read(cx)
             .render_sessions(
@@ -268,6 +307,7 @@ impl Render for SessionRailView {
                 window.is_a11y_active(),
                 self.list.clone(),
                 prepared,
+                activity,
             )
             .into_any_element();
         reveal_session_row(&self.list, &self.rows, &mut self.reveal);
@@ -326,12 +366,15 @@ fn reveal_session_row(
     else {
         return;
     };
-    list.scroll_to_reveal_item(index);
-    if list.logical_scroll_top().item_ix >= index {
+    // After leaving a filter, the newly expanded rows have no measured height.
+    // GPUI's nearest-edge calculation would otherwise leave the target offscreen.
+    if list.bounds_for_item(index).is_none() {
         list.scroll_to(gpui::ListOffset {
             item_ix: index,
             offset_in_item: gpui::px(0.0),
         });
+    } else {
+        list.scroll_to_reveal_item(index);
     }
 }
 

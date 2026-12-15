@@ -47,7 +47,7 @@ impl FarcasterApp {
                 "Sessions",
                 &self.overlays.sheet_focus,
                 entity.clone(),
-                cached_panel(self.views.session_rail.clone(), accessibility_active),
+                self.session_rail_panel(accessibility_active),
             )
         });
         let run_sheet = self.overlays.view.run.then(|| {

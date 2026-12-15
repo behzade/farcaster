@@ -1084,6 +1084,8 @@ impl FarcasterApp {
             Ok(()) => {
                 self.settings.group_sessions_by_project = grouped;
                 self.settings.session_grouping_error = None;
+                self.sessions.status_filter = None;
+                self.reveal_selected_rail_item(cx);
                 self.notify_session_rail(cx);
             }
             Err(error) => self.settings.session_grouping_error = Some(error),
