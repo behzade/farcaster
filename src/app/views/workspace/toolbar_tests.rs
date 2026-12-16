@@ -85,18 +85,18 @@ fn toolbar_tracks_panes_and_stays_put_across_views(cx: &mut gpui::TestAppContext
                 let [title, project, chat, editor, terminal] = controls(cx);
                 let navigation = cx.debug_bounds("workspace-navigation").unwrap();
                 let tools = cx.debug_bounds("workspace-project-tools").unwrap();
+                let name = cx.debug_bounds("workspace-project-name").unwrap();
                 assert!(
-                    navigation.right() < title.left() && title.size.width > px(55.),
-                    "width {width}"
+                    navigation.right() < project.left() && title.size.width > name.size.width,
+                    "width {width}, project {name:?}, title {title:?}"
                 );
-                assert_eq!(title.bottom(), project.top());
                 assert!(
-                    title.right().max(project.right()) < chat.left(),
+                    project.right() < title.left() && title.right() < chat.left(),
                     "width {width}"
                 );
                 assert!(chat.right() <= editor.left() && editor.right() <= terminal.left());
                 assert!(terminal.right() < tools.left());
-                for bounds in [title, chat, editor, terminal, tools] {
+                for bounds in [project, title, chat, editor, terminal, tools] {
                     assert_eq!(bounds.center().y, navigation.center().y, "width {width}");
                 }
                 if width >= 960. {
@@ -107,7 +107,7 @@ fn toolbar_tracks_panes_and_stays_put_across_views(cx: &mut gpui::TestAppContext
                 }
                 if width >= 1180. {
                     let composer = cx.debug_bounds("composer-frame").unwrap();
-                    assert_eq!(title.left(), composer.left());
+                    assert_eq!(name.left(), composer.left());
                     assert!((terminal.left()..terminal.right()).contains(&composer.right()));
                     let plan = cx.debug_bounds("open-project-work").unwrap();
                     let notices = cx.debug_bounds("open-worker-notices").unwrap();

@@ -65,7 +65,7 @@ fn check_run_panel(cx: &mut gpui::VisualTestContext) {
     assert_eq!(panel.left(), tools.left());
     assert_eq!(panel.right(), tools.right());
     assert_eq!(search.center().y, agents.center().y);
-    assert_eq!(search.center().y, chat.top());
+    assert_eq!(panel.top(), chat.top());
     assert!(chat.right() <= panel.left());
     assert!(jobs.top() > cx.debug_bounds("show-more-workers").unwrap().bottom());
     let gap = crate::app::ui::theme::theme().space.sm;

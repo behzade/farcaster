@@ -1,7 +1,7 @@
 use gpui::{
     Anchor, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
+    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window, div, prelude::FluentBuilder as _,
 };
 
 use crate::app::{
@@ -288,22 +288,17 @@ fn notice_dot(inline: bool) -> Div {
         })
 }
 
-pub(super) fn recording_indicator(width: Pixels) -> impl IntoElement {
+pub(super) fn recording_indicator() -> impl IntoElement {
     let t = theme();
     div()
         .id("voice-recording")
         .debug_selector(|| "voice-recording".into())
         .role(gpui::Role::Status)
         .aria_label("Recording")
-        .absolute()
-        .left(gpui::relative(0.5))
-        .bottom(t.size(5.))
-        .ml(-width / 2.)
-        .w(width)
+        .flex_none()
         .h(t.size(20.))
         .flex()
         .items_center()
-        .justify_center()
         .gap(t.size(2.))
         .children([6., 12., 18., 10., 6.].map(|height| {
             div()

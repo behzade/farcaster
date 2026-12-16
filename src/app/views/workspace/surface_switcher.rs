@@ -82,48 +82,38 @@ impl FarcasterApp {
         };
         let start = margin(layout.sessions, navigation);
         let end = margin(layout.details, tools);
-        let middle_width = layout.width - navigation - tools;
-        let available = middle_width - start - end;
-        let height = header_height() + t.size(20.);
-
-        // Leave the second line clear around the centered recording indicator.
-        let indicator_width = self.workspace.voice.recording().then(|| t.size(36.));
-        let identity_limit =
-            indicator_width.map(|width| ((middle_width - width) / 2. - start).max(gpui::px(0.)));
-
+        let style = TabStyle::for_width(layout.width - navigation - tools - start - end);
+        let compact = style == TabStyle::IconsOnly;
         let project = self.workspace_project();
         let editor = effective_editor_choice(self.settings.editor_choice, &project);
         let (harness, title) = self.workspace_session();
-        let style = TabStyle::for_width(available);
         let title_size = if narrow_toolbar(layout.width) {
             t.type_scale.body
-        } else if style == TabStyle::IconsAndLabels {
-            t.type_scale.reading
         } else {
             t.size(15.)
         };
-        let identity = session_identity(entity.clone(), title, project_label(&project), title_size)
-            .when_some(identity_limit, |identity, width| identity.max_w(width));
         let middle = header("workspace-bar", entity.clone())
             .flex_1()
             .min_w_0()
-            .h(height)
             .pl(start)
             .pr(end)
-            .gap(t.size(18.))
-            .items_start()
-            .justify_between()
-            .child(identity)
-            .child(self.render_surface_switcher(entity.clone(), editor, harness, style))
-            .when_some(indicator_width, |row, width| {
-                row.child(recording_indicator(width))
-            });
+            .gap(if compact { t.space.xs } else { t.size(12.) })
+            .child(session_identity(
+                entity.clone(),
+                project_label(&project),
+                title,
+                title_size,
+                compact,
+            ))
+            .when(self.workspace.voice.recording(), |row| {
+                row.child(recording_indicator())
+            })
+            .child(self.render_surface_switcher(entity.clone(), editor, harness, style));
 
         div()
             .flex_none()
-            .h(height)
+            .h(header_height())
             .flex()
-            .items_start()
             .when(layout.sessions.is_none(), |row| {
                 row.child(self.session_navigation(entity.clone(), layout))
             })
@@ -248,27 +238,70 @@ impl FarcasterApp {
 
 fn session_identity(
     entity: WeakEntity<FarcasterApp>,
-    title: String,
     project: String,
+    title: String,
     title_size: Pixels,
+    compact: bool,
 ) -> gpui::Div {
     let t = theme();
     let line = t.size(20.);
+    let (padding, project_share) = if compact {
+        (t.size(2.), 0.43)
+    } else {
+        (t.size(5.), 0.36)
+    };
     let title = gpui::SharedString::from(title);
+    let picker = on_button_press(
+        icon_control("open-projects", format!("Switch project · {project}"))
+            .debug_selector(|| "open-projects".into())
+            .w_auto()
+            .min_w_0()
+            .max_w(gpui::relative(project_share))
+            .mx(-padding)
+            .px(padding)
+            .rounded(t.size(5.))
+            .text_size(t.type_scale.body)
+            .line_height(line)
+            .text_color(t.colors.muted)
+            .hover(|button| button.bg(t.colors.highlight).text_color(t.colors.text))
+            .child(
+                div()
+                    .debug_selector(|| "workspace-project-name".into())
+                    .min_w_0()
+                    .truncate()
+                    .child(project),
+            ),
+        move |window, cx| {
+            let _ = entity.update(cx, |app, cx| {
+                app.open_picker(
+                    PickerScope::Projects(ProjectPickerIntent::Switch),
+                    window,
+                    cx,
+                )
+            });
+        },
+    );
     div()
         .flex_1()
         .min_w_0()
         .flex()
-        .flex_col()
-        .items_start()
-        .mt((header_height() - line) / 2.)
+        .items_center()
+        .gap(padding + t.size(2.))
+        .child(picker)
+        .child(
+            div()
+                .flex_none()
+                .text_size(t.type_scale.body)
+                .text_color(t.colors.subtle.opacity(0.78))
+                .child("/"),
+        )
         .child(
             div()
                 .id("workspace-session-title")
                 .role(gpui::Role::Label)
                 .aria_value(title.clone())
                 .debug_selector(|| "workspace-session-title".into())
-                .max_w_full()
+                .min_w_0()
                 .h(line)
                 .line_height(line)
                 .truncate()
@@ -278,31 +311,4 @@ fn session_identity(
                 .app_tooltip(title.clone())
                 .child(title),
         )
-        .child(on_button_press(
-            icon_control("open-projects", format!("Switch project · {project}"))
-                .debug_selector(|| "open-projects".into())
-                .w_auto()
-                .max_w_full()
-                .min_w_0()
-                .h(line)
-                .ml(-t.size(5.))
-                .px(t.size(5.))
-                .gap(t.space.xs)
-                .rounded(t.size(5.))
-                .text_size(t.type_scale.caption)
-                .line_height(t.size(18.))
-                .text_color(t.colors.muted)
-                .hover(|button| button.bg(t.colors.highlight).text_color(t.colors.text))
-                .child(Icon::new(AppIcon::Folder).with_size(t.size(14.)))
-                .child(div().min_w_0().truncate().child(project)),
-            move |window, cx| {
-                let _ = entity.update(cx, |app, cx| {
-                    app.open_picker(
-                        PickerScope::Projects(ProjectPickerIntent::Switch),
-                        window,
-                        cx,
-                    )
-                });
-            },
-        ))
 }
