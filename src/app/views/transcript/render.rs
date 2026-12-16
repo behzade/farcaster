@@ -64,7 +64,7 @@ use links::with_file_links;
 pub(super) use message_rows::{
     highlighted_invocation_markdown, invocation_kind, is_mixed_invocation_message,
 };
-use message_rows::{render_invocation, render_message, render_message_chunk};
+use message_rows::{render_invocation, render_message};
 #[cfg(test)]
 pub(super) use rows::matching_item_prefix;
 pub(crate) use rows::*;
@@ -324,7 +324,7 @@ fn build_list(
         list_state.clone(),
         move |index| selection_group_start(&selection_groups, index),
         move |range| copy_transcript_row_range(&selection_items, &selection_copy_rows, range),
-        move |index, window, cx| {
+        move |index, _, cx| {
             let _timing = crate::app::infrastructure::performance::OperationTiming::new(
                 crate::app::infrastructure::performance::OperationKind::TranscriptRow,
                 1,
@@ -354,7 +354,6 @@ fn build_list(
                             |row| row.bg(theme().colors.highlight),
                         )
                         .child(div().w_full().child(render_row(
-                            window,
                             font_scale,
                             row,
                             &conversation.items,
@@ -614,7 +613,6 @@ pub(super) fn latest_allows_tail_reserve(
 
 #[allow(clippy::too_many_arguments)]
 fn render_row(
-    window: &gpui::Window,
     font_scale: f32,
     row: TranscriptRow,
     items: &PersistentVec<Arc<TranscriptItem>>,
@@ -626,7 +624,6 @@ fn render_row(
     cx: &mut gpui::App,
 ) -> AnyElement {
     let key = row.key();
-    let follows_tool = message_follows_tool(row, items);
     match row {
         TranscriptRow::Review { index, working, .. } => review_artifact::from_item(&items[index])
             .map_or_else(
@@ -651,18 +648,13 @@ fn render_row(
             end,
             block,
             revision,
-            first,
-            last,
             fence,
-        } => render_message_chunk(
+            ..
+        } => render_message(
             font_scale,
-            key,
-            block,
-            &items[index],
-            first,
-            last,
-            follows_tool,
-            markdown_cache.state_with(
+            row,
+            items,
+            Some(markdown_cache.state_with(
                 MarkdownStateKey::message_chunk(index, block, revision),
                 || {
                     markdown_cache.chunk_text(
@@ -673,16 +665,16 @@ fn render_row(
                 },
                 items[index].kind == TranscriptKind::User,
                 cx,
-            ),
-            entity.clone(),
+            )),
+            None,
+            entity,
             cx,
         ),
         TranscriptRow::StreamChunk {
             index,
             chunk,
             revision,
-            first,
-            last,
+            ..
         } => {
             let item = &items[index];
             let state = match item.stream_chunks.get(chunk) {
@@ -694,18 +686,7 @@ fn render_row(
                 ),
                 None => markdown_cache.live_stream_state(index, chunk, revision, &item.text, cx),
             };
-            render_message_chunk(
-                font_scale,
-                key,
-                chunk,
-                &items[index],
-                first,
-                last,
-                follows_tool,
-                state,
-                entity.clone(),
-                cx,
-            )
+            render_message(font_scale, row, items, Some(state), None, entity, cx)
         }
         TranscriptRow::Item { index, .. }
             if matches!(items[index].kind, TranscriptKind::Compaction(_)) =>
@@ -723,11 +704,9 @@ fn render_row(
             let resolved = message_rows::invocation_resolution(&items[index]);
             let markdown = highlighted_invocation_markdown(&items[index].text, resolved);
             render_message(
-                window,
                 font_scale,
-                key,
-                &items[index],
-                follows_tool,
+                row,
+                items,
                 Some(markdown_cache.state(
                     MarkdownStateKey::item(index, revision),
                     &markdown,
@@ -735,7 +714,7 @@ fn render_row(
                     cx,
                 )),
                 Some(invocation_transcript_markdown_style(resolved)),
-                entity.clone(),
+                entity,
                 cx,
             )
         }
@@ -784,17 +763,7 @@ fn render_row(
                     cx,
                 )
             });
-            render_message(
-                window,
-                font_scale,
-                key,
-                &items[index],
-                follows_tool,
-                markdown_state,
-                None,
-                entity,
-                cx,
-            )
+            render_message(font_scale, row, items, markdown_state, None, entity, cx)
         }
     }
 }

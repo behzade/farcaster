@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use farcaster_chat_ui::rtl::is_rtl_paragraph;
 use gpui::{
@@ -19,11 +19,13 @@ use crate::{
         views::transcript::attachments::render_attachments,
     },
     conversation::{TranscriptItem, TranscriptKind},
+    utility::persistent_vec::PersistentVec,
 };
 
-use super::links::with_transcript_images;
-
-use super::{item_color, selectable_text, selectable_text_state, technical_text, with_file_links};
+use super::{
+    TranscriptRow, item_color, links::with_transcript_images, message_follows_tool,
+    selectable_text, selectable_text_state, technical_text, with_file_links,
+};
 
 pub(super) fn render_invocation(
     font_scale: f32,
@@ -188,19 +190,34 @@ pub(in crate::app::views::transcript) fn highlighted_invocation_markdown(
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_message(
-    window: &gpui::Window,
     font_scale: f32,
-    key: usize,
-    item: &TranscriptItem,
-    follows_tool: bool,
+    row: TranscriptRow,
+    items: &PersistentVec<Arc<TranscriptItem>>,
     markdown_state: Option<Entity<TextViewState>>,
     markdown_style: Option<TextViewStyle>,
     entity: WeakEntity<FarcasterApp>,
     cx: &gpui::App,
 ) -> AnyElement {
-    let user = item.kind == TranscriptKind::User;
+    let t = theme();
+    let key = row.key();
+    let item = &items[key];
+    let (outer, first, last) = match row {
+        TranscriptRow::MessageChunk {
+            block, first, last, ..
+        }
+        | TranscriptRow::StreamChunk {
+            chunk: block,
+            first,
+            last,
+            ..
+        } => (
+            div().id(format!("transcript-row-{key}-{block}")),
+            first,
+            last,
+        ),
+        _ => (div().id(("transcript-row", key)), true, true),
+    };
     let text = markdown_state.map_or_else(
         || selectable_text(font_scale, ("transcript-text", key), &item.text),
         |state| selectable_text_state(font_scale, &state),
@@ -209,140 +226,72 @@ pub(super) fn render_message(
         Some(style) => text.style(super::scaled_markdown_style(style, font_scale)),
         None => text,
     };
-    if user
-        && !item.has_attachments()
-        && item.label.is_empty()
-        && item.invocation.is_none()
-        && !item.text.is_empty()
-        && item.text.chars().take(100).count() < 100
-        && !item.text.contains(['\n', '\r'])
-    {
-        let t = theme();
-        let size = t.type_scale.reading * font_scale;
-        let padding = t.size(14.);
-        let mut font = crate::app::ui::theme::ui_font();
-        if is_rtl_paragraph(&item.text) {
-            font.family = FARSI_FONT_FAMILY.into();
-        }
-        let width = window
-            .text_system()
-            .layout_line(
-                item.text.as_str(),
-                size,
-                &[gpui::TextRun {
-                    len: item.text.len(),
-                    font,
-                    color: t.colors.text.into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }],
-                None,
-            )
-            .width;
-        return div()
-            .id(("transcript-row", key))
-            .w_full()
+    let attachments =
+        (first && item.has_attachments()).then(|| render_attachments(key, item, entity.clone()));
+    let text = align_message_text(with_transcript_images(text, entity, cx), item)
+        .text_color(item_color(item));
+    let outer = outer
+        .w_full()
+        .px(crate::app::ui::grid::transcript_inset())
+        .when_some(invocation_tooltip_text(item), |row, tooltip| {
+            row.app_tooltip(tooltip.clone())
+        });
+    let user = item.kind == TranscriptKind::User;
+    let show_label = item.kind == TranscriptKind::PeerMessage || (user && !item.label.is_empty());
+    let label = (first && show_label).then(|| peer_label(font_scale, &item.label));
+
+    if user {
+        let starts_group = first && (key == 0 || items[key - 1].kind != TranscriptKind::User);
+        // Keep chunks aligned. Markdown tables need a definite width to lay out columns.
+        let full_width = !first || !last || has_table_separator(&item.text);
+        let radius = t.size(10.);
+        let bubble = div()
+            .min_w_0()
+            .max_w_full()
+            .when(full_width, |bubble| bubble.w_full())
+            .px(t.size(14.))
+            .bg(t.colors.highlight)
+            .when(first, |bubble| bubble.pt(t.size(10.)).rounded_t(radius))
+            .when(!first, |bubble| bubble.pt(t.space.xs))
+            .when(last, |bubble| bubble.pb(t.size(10.)).rounded_b(radius))
+            .children(label)
+            .children(attachments)
+            .child(text.font_weight(FontWeight::NORMAL));
+        #[cfg(test)]
+        let bubble = bubble.debug_selector(move || format!("user-bubble-{key}"));
+        return outer
             .flex()
             .justify_end()
-            .px(crate::app::ui::grid::transcript_inset())
-            .pt(if key == 0 { t.space.sm } else { t.size(20.) })
-            .pb(t.space.sm)
-            .child(
-                div()
-                    .min_w_0()
-                    .w(width.ceil() + padding * 2. + t.size(2.))
-                    .max_w_full()
-                    .px(padding)
-                    .py(t.size(10.))
-                    .rounded(t.size(10.))
-                    .bg(t.colors.highlight)
-                    .child(
-                        render_message_text(text, item, entity, cx).font_weight(FontWeight::NORMAL),
-                    ),
-            )
+            .when(starts_group, |row| {
+                row.pt(if key == 0 { t.space.sm } else { t.size(20.) })
+            })
+            .when(last, |row| row.pb(t.space.sm))
+            .child(bubble)
             .into_any_element();
     }
-    let tooltip = invocation_tooltip_text(item);
-    div()
-        .id(("transcript-row", key))
-        .w_full()
-        .px(crate::app::ui::grid::transcript_inset())
-        .py(theme().space.sm)
-        .when(user, |row| {
-            row.mt(theme().space.sm)
-                .py(theme().space.md)
-                .bg(theme().colors.highlight)
-        })
-        .when(follows_tool, |row| {
-            row.mt(theme().space.md).pt(theme().space.sm)
-        })
-        .when_some(tooltip, |row, tooltip| row.app_tooltip(tooltip.clone()))
-        .when(
-            item.kind == TranscriptKind::PeerMessage || (user && !item.label.is_empty()),
-            |row| row.child(peer_label(font_scale, &item.label)),
-        )
-        .when(item.has_attachments(), |row| {
-            row.child(render_attachments(key, item, entity.clone()))
-        })
-        .child(render_message_text(text, item, entity, cx))
+
+    let bottom = if matches!(row, TranscriptRow::Item { .. }) {
+        t.space.sm
+    } else {
+        t.space.md
+    };
+    outer
+        .pt(if first { t.space.sm } else { t.space.xs })
+        .when(last, |row| row.pb(bottom))
+        .when(message_follows_tool(row, items), |row| row.mt(t.space.md))
+        .children(label)
+        .children(attachments)
+        .child(text)
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_message_chunk(
-    font_scale: f32,
-    key: usize,
-    block: usize,
-    item: &TranscriptItem,
-    first: bool,
-    last: bool,
-    follows_tool: bool,
-    markdown_state: Entity<TextViewState>,
-    entity: WeakEntity<FarcasterApp>,
-    cx: &gpui::App,
-) -> AnyElement {
-    let user = item.kind == TranscriptKind::User;
-    div()
-        .id(format!("transcript-row-{key}-{block}"))
-        .w_full()
-        .px(crate::app::ui::grid::transcript_inset())
-        .when(user, |row| row.bg(theme().colors.highlight))
-        .when(first, |row| row.pt(theme().space.sm))
-        .when(first && user, |row| {
-            row.mt(theme().space.sm).pt(theme().space.md)
-        })
-        .when(first && follows_tool, |row| {
-            row.mt(theme().space.md).pt(theme().space.sm)
-        })
-        .when(!first, |row| row.pt(theme().space.xs))
-        .when(last, |row| row.pb(theme().space.md))
-        .when(
-            first && (item.kind == TranscriptKind::PeerMessage || (user && !item.label.is_empty())),
-            |row| row.child(peer_label(font_scale, &item.label)),
-        )
-        .when(first && item.has_attachments(), |row| {
-            row.child(render_attachments(key, item, entity.clone()))
-        })
-        .child(render_message_text(
-            selectable_text_state(font_scale, &markdown_state),
-            item,
-            entity,
-            cx,
-        ))
-        .into_any_element()
-}
-
-fn render_message_text(
-    text: TextView,
-    item: &TranscriptItem,
-    entity: WeakEntity<FarcasterApp>,
-    cx: &gpui::App,
-) -> TextView {
-    align_message_text(with_transcript_images(text, entity, cx), item)
-        .text_color(item_color(item))
-        .when(item.kind == TranscriptKind::User, |text| {
-            text.font_weight(FontWeight::MEDIUM)
+fn has_table_separator(text: &str) -> bool {
+    text.contains('|')
+        && text.split(['\n', '\r']).skip(1).any(|line| {
+            line.contains('-')
+                && line
+                    .trim_matches([' ', '\t', '>', '|', '-', ':'])
+                    .is_empty()
         })
 }
 

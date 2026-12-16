@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _,
-    WeakEntity, div,
+    WeakEntity, div, prelude::FluentBuilder as _,
 };
 
 use crate::app::{
@@ -33,12 +33,16 @@ pub(crate) fn render_group_attachments<'a>(
         .flat_map(|(_, item)| item.images.iter())
         .map(crate::app::ui::images::image)
         .collect();
+    let attachments_only = matches!(
+        items.as_slice(),
+        [(_, item)] if item.kind == TranscriptKind::User && item.text.is_empty()
+    );
     let image_count = gallery.len();
     let mut image_offset = 0;
     div()
         .id(("message-attachments", key))
         .w_full()
-        .mb(theme().space.sm)
+        .when(!attachments_only, |row| row.mb(theme().space.sm))
         .flex()
         .flex_wrap()
         .items_start()

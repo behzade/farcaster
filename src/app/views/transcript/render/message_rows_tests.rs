@@ -1,5 +1,60 @@
 use super::*;
 
+#[gpui::test]
+fn sent_messages_fit_their_content_and_group_until_a_reply(cx: &mut gpui::TestAppContext) {
+    use crate::runtime::{RuntimeEvent, RuntimeSnapshot};
+    use serde_json::json;
+
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::sent_messages_fit_their_content_and_group_until_a_reply"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            let mut conversation = crate::conversation::ConversationState::default();
+            conversation.replace_history(&[
+                json!({"role":"user", "content":"Try this\ngit diff | head"}),
+                json!({"role":"user", "content":"A longer message that wraps. ".repeat(7)}),
+                json!({"role":"user", "content":"More"}),
+                json!({"role":"assistant", "content":[{"type":"text","text":"Done."}]}),
+                json!({"role":"user", "content":"Thanks"}),
+            ]);
+            runtime.send_event(RuntimeEvent::Snapshot {
+                generation: 1,
+                snapshot: Arc::new(RuntimeSnapshot {
+                    project: project.into(),
+                    selected_session: Some(project.join("messages")),
+                    conversation: Arc::new(conversation),
+                    document_ready: true,
+                    ..Default::default()
+                }),
+            });
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.sessions.selected_draft = None;
+                    app.drain_runtime(cx);
+                });
+                window.draw(cx).clear(cx);
+            });
+
+            let [multiline, long, short, next] = [
+                "user-bubble-0",
+                "user-bubble-1",
+                "user-bubble-2",
+                "user-bubble-4",
+            ]
+            .map(|id| cx.debug_bounds(id).expect(id));
+            assert!(multiline.size.width < long.size.width);
+            assert_eq!(long.right(), short.right());
+            assert_eq!(long.top() - multiline.bottom(), theme().space.sm);
+            assert_eq!(short.top() - long.bottom(), theme().space.sm);
+            let reply = cx.debug_bounds("transcript-row-3").unwrap();
+            assert!(next.top() - reply.bottom() > theme().space.sm);
+        },
+    );
+}
+
 fn message_style(source: &str, frozen_chunks: &[&str]) -> gpui::StyleRefinement {
     let mut state = crate::conversation::ConversationState::default();
     let mut item = state
