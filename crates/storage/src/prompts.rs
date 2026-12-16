@@ -528,7 +528,7 @@ impl StateStore {
         Ok(!has_presentation && !self.has_unresolved_delivery(session_id)?)
     }
 
-    fn has_unresolved_delivery(&self, session_id: Option<i64>) -> Result<bool, String> {
+    pub(super) fn has_unresolved_delivery(&self, session_id: Option<i64>) -> Result<bool, String> {
         self.connection.query_row(
             "SELECT EXISTS (
                 SELECT 1 FROM session_events e WHERE e.session_id=?1
@@ -545,30 +545,48 @@ impl StateStore {
         ).map_err(|error| format!("check local prompt delivery: {error}"))
     }
 
-    pub(super) fn viewport_presentations(
+    pub(super) fn annotate_viewport(
         &self,
         id: i64,
         start: usize,
-    ) -> Result<Option<Vec<PromptPresentation>>, Box<dyn std::error::Error>> {
-        if self.has_unresolved_delivery(Some(id))? {
-            return Ok(None);
+        messages: &mut Vec<serde_json::Value>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use farcaster_conversation::{annotate_prompt_presentations, matches_unlinked_prompt};
+        let presentations = self.presentations_for_id(Some(id))?;
+        if presentations.is_empty() {
+            return Ok(());
         }
+        if start == 0 {
+            annotate_prompt_presentations(messages, &presentations);
+            return Ok(());
+        }
+
+        let mut trim = 0;
         let mut page = Vec::new();
         let mut locate = self.connection.prepare_cached(
             "SELECT max(ordinal) FROM transcript_messages INDEXED BY transcript_submission
              WHERE session_id=?1 AND submission_id=?2 AND user_message=1",
         )?;
-        for presentation in self.presentations_for_id(Some(id))? {
+        for presentation in presentations {
             let ordinal: Option<usize> =
                 locate.query_row(params![id, presentation.submission_id], |row| row.get(0))?;
             let Some(ordinal) = ordinal else {
-                return Ok(None);
+                // A missing prefix makes text matches ambiguous. Keep the rows
+                // after the last prompt this label could describe.
+                if let Some(last) = messages[trim..].iter().rposition(|message| {
+                    matches_unlinked_prompt(message, &presentation.resolved_message)
+                }) {
+                    trim += last + 1;
+                }
+                continue;
             };
             if ordinal >= start {
                 page.push(presentation);
             }
         }
-        Ok(Some(page))
+        annotate_prompt_presentations(messages, &page);
+        messages.drain(..trim);
+        Ok(())
     }
 
     pub fn accepted_prompt_history(

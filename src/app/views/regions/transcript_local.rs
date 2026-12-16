@@ -1,15 +1,18 @@
 use super::*;
 use crate::app::infrastructure::performance::{SwitchPaintStage, SwitchPaintTrace};
 use crate::sessions::{SessionKey, SessionSummary};
-use crate::storage::{TranscriptSession, TranscriptStamp};
+use crate::storage::{
+    SessionRepository as _, TranscriptDisplay, TranscriptSession, TranscriptStamp,
+};
 use farcaster_conversation::transcript_loading::{TranscriptRead, load_transcript};
 use gpui::AppContext as _;
 
-pub(in crate::app) type DisplayRead = TranscriptRead<Option<TranscriptStamp>, PreparedPage>;
+// A known revision without a preview still invalidates stale runtime snapshots.
+pub(in crate::app) type DisplayRead = TranscriptRead<Option<TranscriptStamp>, Option<PreparedPage>>;
 
 #[derive(Clone)]
 pub(in crate::app) struct DisplayQuery {
-    pub trace: Option<Arc<SwitchPaintTrace>>,
+    pub trace: Arc<SwitchPaintTrace>,
     pub path: PathBuf,
     pub project: PathBuf,
     pub harness: crate::agents::Backend,
@@ -35,44 +38,57 @@ impl DisplayQuery {
         cx: &mut Context<FarcasterApp>,
     ) -> gpui::Task<DisplayRead> {
         cx.background_spawn(async move {
-            let mark = |stage| {
-                if let Some(trace) = &self.trace {
-                    trace.mark(stage);
-                }
-            };
-            mark(SwitchPaintStage::ReaderStart);
-            let session = TranscriptSession {
-                path: &self.path,
-                project: &self.project,
-                harness: self.harness,
-                profile_id: self.profile.as_deref(),
-            };
-            let result = async {
-                let repository = crate::app::persistence::shared()?;
-                mark(SwitchPaintStage::RepositoryReady);
-                load_transcript(
-                    resident,
-                    full,
-                    |revision, full| {
-                        let result = crate::app::persistence::read_display(
-                            &repository,
-                            session,
-                            revision,
-                            full,
-                        );
-                        mark(SwitchPaintStage::ReadDone);
-                        std::future::ready(result)
-                    },
-                    |page| PreparedPage::from_store(page, &self.project),
-                )
-                .await
-            }
-            .await;
-            mark(SwitchPaintStage::PagePrepared);
+            self.trace.mark(SwitchPaintStage::ReaderStart);
+            let result = self.read_page(resident, full).await;
+            self.trace.mark(SwitchPaintStage::PagePrepared);
             result.unwrap_or_else(|error| {
-                zlog::warn!("Read local transcript viewport: {error}");
+                zlog::warn!("Read local transcript: {error}");
                 DisplayRead::Missing
             })
+        })
+    }
+
+    async fn read_page(
+        &self,
+        resident: Option<Option<TranscriptStamp>>,
+        full: bool,
+    ) -> Result<DisplayRead, String> {
+        let session = TranscriptSession {
+            path: &self.path,
+            project: &self.project,
+            harness: self.harness,
+            profile_id: self.profile.as_deref(),
+        };
+        let repository = crate::app::persistence::shared()?;
+        self.trace.mark(SwitchPaintStage::RepositoryReady);
+        let read = load_transcript(
+            resident,
+            full,
+            |revision, full| {
+                let mode = if full {
+                    TranscriptDisplay::Restore
+                } else {
+                    TranscriptDisplay::Preview
+                };
+                let result =
+                    crate::app::persistence::read_display(&repository, session, revision, mode);
+                self.trace.mark(SwitchPaintStage::ReadDone);
+                std::future::ready(result)
+            },
+            |page| PreparedPage::from_store(page, &self.project).map(Some),
+        )
+        .await;
+        match read {
+            Ok(DisplayRead::Missing) => {}
+            Ok(display) => return Ok(display),
+            Err(error) => {
+                zlog::warn!("Read local transcript viewport: {error}");
+            }
+        }
+        // Validate the runtime's snapshot even when only it can build the document.
+        Ok(match repository.transcript_stamp(session)? {
+            Some(stamp) => DisplayRead::Page(Some(stamp), None),
+            None => DisplayRead::Missing,
         })
     }
 }
@@ -109,7 +125,8 @@ impl FarcasterApp {
                 view.local = None;
                 match read {
                     DisplayRead::Page(stamp, prepared) => {
-                        let page = view.local_layout(prepared, &query.path, key.clone());
+                        let page = prepared
+                            .and_then(|page| view.local_layout(page, &query.path, key.clone()));
                         view.local = Some(LocalTranscript {
                             request,
                             buffer: buffer.clone(),
@@ -148,7 +165,7 @@ impl FarcasterApp {
                         return;
                     };
                     local.stamp = stamp;
-                    local.page = view.local_layout(prepared, &path, key);
+                    local.page = prepared.and_then(|page| view.local_layout(page, &path, key));
                     view.local = Some(local);
                     cx.notify();
                 });

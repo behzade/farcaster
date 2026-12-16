@@ -151,6 +151,69 @@ fn with_saved_chat(
 }
 
 #[gpui::test]
+fn uncacheable_selection_routes_with_its_stamp_and_hides_stale_rows(cx: &mut gpui::TestAppContext) {
+    let mut history = messages("saved", 80);
+    history[79]["content"][0]["text"] = json!("x".repeat(1024 * 1024 + 1));
+    with_saved_chat(
+        concat!(
+            module_path!(),
+            "::uncacheable_selection_routes_with_its_stamp_and_hides_stale_rows"
+        ),
+        &history,
+        cx,
+        |cx, app, runtime, row| {
+            std::fs::write(&row.path, "{}").expect("backing file for remembered snapshot");
+            super::remembered_transcript::remember(&snapshot(&row, &messages("stale", 2)));
+            click(cx, app, &row);
+            let deadline = Instant::now() + SWITCH_TIMEOUT;
+            let request = 'wait: loop {
+                cx.run_until_parked();
+                while let Some(command) = runtime.try_recv_command() {
+                    if let RuntimeCommand::SelectSession {
+                        path,
+                        display_stamp,
+                        request,
+                        ..
+                    } = command
+                    {
+                        assert_eq!(path, row.path);
+                        assert_eq!(
+                            display_stamp.map(|s| s.session_id),
+                            Some(row.app_session_id)
+                        );
+                        break 'wait request.expect("selection route");
+                    }
+                }
+                assert!(Instant::now() < deadline, "selection never routed");
+                thread::sleep(SWITCH_POLL);
+            };
+            runtime.send_event(RuntimeEvent::SelectionRouted(request));
+            runtime.send_event(RuntimeEvent::Snapshot {
+                generation: 1,
+                snapshot: Arc::new(RuntimeSnapshot {
+                    selected_session: Some(row.path.clone()),
+                    project: row.project.clone(),
+                    harness: Some(row.harness),
+                    status: "Loading history".into(),
+                    ..Default::default()
+                }),
+            });
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| app.drain_runtime(cx));
+                window.draw(cx).clear(cx);
+                let app = app.read(cx);
+                assert!(app.awaiting_history_rows(cx));
+                assert!(app.snapshot.conversation.items.is_empty());
+                let view = app.views.transcript.read(cx);
+                assert!(view.local_display_items(app).is_none());
+            });
+            #[cfg(debug_assertions)]
+            assert!(cx.debug_bounds("transcript-loading").is_some());
+        },
+    );
+}
+
+#[gpui::test]
 fn history_search_opens_the_second_identical_reply(cx: &mut gpui::TestAppContext) {
     let mut history = messages("saved", 60);
     history[3]["content"][0]["text"] = json!("A142 installed");
@@ -521,136 +584,75 @@ fn check_saved_suffix_fit(
     height: f32,
     wrapped: bool,
 ) {
-    crate::app::test_support::with_prepared_offline_app(
-        test_name,
-        cx,
-        |project| {
-            let project = project.canonicalize().unwrap();
-            let path = project.join("tall");
-            let repo = crate::app::persistence::shared().unwrap();
-            let session = TranscriptSession {
-                path: &path,
-                project: &project,
-                harness: Backend::Pi,
-                profile_id: None,
-            };
-            let mut document = messages("tall", 84);
-            if wrapped {
-                document[83]["content"][0]["text"] = "Wrapped reply text ".repeat(750).into();
-            }
-            assert!(
-                repo.replace_transcript(session, 0, &document, &json!({}))
-                    .unwrap()
-            );
-            let deadline = Instant::now() + SWITCH_TIMEOUT;
-            loop {
-                let candidate = repo
-                    .load_transcript_display(session, false)
-                    .unwrap()
-                    .unwrap();
-                if !candidate.full_document {
-                    assert_eq!(candidate.coverage, crate::agents::HistoryCoverage::Suffix);
-                    assert!(candidate.content.items.len() < 84);
-                    break;
+    let mut document = messages("tall", 84);
+    if wrapped {
+        document[83]["content"][0]["text"] = "Wrapped reply text ".repeat(750).into();
+    }
+    with_saved_chat(test_name, &document, cx, |cx, app, runtime, row| {
+        cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(height)));
+        click(cx, app, &row);
+        let text = document[83]["content"][0]["text"]
+            .as_str()
+            .expect("reply text");
+        let deadline = Instant::now() + SWITCH_TIMEOUT;
+        let route = loop {
+            cx.run_until_parked();
+            let route = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let app = app.read(cx);
+                let view = app.views.transcript.read(cx);
+                let items = view.local_display_items(app)?;
+                assert!(app.awaiting_selection_snapshot());
+                assert!(items.len() < document.len());
+                assert_eq!(items.last().expect("visible reply").text, text);
+                if !wrapped {
+                    assert_eq!(view.local_display_row_count(app), 64);
                 }
-                assert!(
-                    Instant::now() < deadline,
-                    "compact page preparation timed out"
-                );
-                thread::sleep(SWITCH_POLL);
-            }
-        },
-        |cx, app, runtime, project| {
-            let project = project.canonicalize().unwrap();
-            trust::apply(&project, TrustChoice::TrustProject).unwrap();
-            let rows = crate::app::persistence::open()
-                .unwrap()
-                .cached_sessions("")
-                .unwrap();
-            let row = rows.iter().find(|row| row.path.ends_with("tall")).unwrap();
-            cx.update(|_, cx| {
-                app.update(cx, |app, _| {
-                    app.sessions.all = rows.clone().into();
-                    app.sessions.visible = rows.clone().into();
-                })
+                app.lifecycle.awaiting_switch_route
             });
-            cx.simulate_resize(gpui::size(gpui::px(1600.), gpui::px(height)));
-            click(cx, app, row);
-            let deadline = Instant::now() + SWITCH_TIMEOUT;
-            loop {
-                cx.run_until_parked();
-                let selected = cx.update(|window, cx| {
-                    window.draw(cx).clear(cx);
-                    let app = app.read(cx);
-                    let selected =
-                        app.lifecycle.requested_session_key.as_ref() == Some(&row.catalog_key());
-                    if selected {
-                        assert!(app.awaiting_selection_snapshot());
-                        let view = app.views.transcript.read(cx);
-                        let items = view.local_display_items(app).unwrap();
-                        if wrapped {
-                            assert!(
-                                items.len() < 84,
-                                "the visible suffix fits without older rows"
-                            );
-                            assert!(items.last().unwrap().text.starts_with("Wrapped reply text"));
-                        } else {
-                            assert!(items.len() < 84);
-                            assert_eq!(items.last().unwrap().text, "tall message 83");
-                        }
-                    }
-                    selected
-                });
-                assert!(cx.debug_bounds("transcript-loading").is_none());
-                if selected {
-                    if !wrapped {
-                        let (route, count) = cx.update(|_, cx| {
-                            let app = app.read(cx);
-                            (
-                                app.lifecycle.awaiting_switch_route.unwrap(),
-                                app.views.transcript.read(cx).local_display_row_count(app),
-                            )
-                        });
-                        assert_eq!(count, 64);
-                        let last = cx.debug_bounds("transcript-row-63").unwrap();
-                        let gap = cx.debug_bounds("transcript-older-loading").unwrap();
-                        assert!(gap.bottom() <= last.top());
-                        runtime.send_event(RuntimeEvent::SelectionRouted(route));
-                        let all = messages("tall", 84);
-                        let mut partial = snapshot(row, &all[20..]);
-                        Arc::make_mut(&mut partial).saved_history =
-                            Some(crate::runtime::SavedHistory::RefreshingPartial);
-                        runtime.send_event(RuntimeEvent::Snapshot {
-                            generation: 2,
-                            snapshot: partial,
-                        });
-                        cx.update(|window, cx| {
-                            app.update(cx, |app, cx| app.drain_runtime(cx));
-                            window.draw(cx).clear(cx);
-                        });
-                        assert_eq!(cx.debug_bounds("transcript-row-63"), Some(last));
-                        assert_eq!(cx.debug_bounds("transcript-older-loading"), Some(gap));
-                        runtime.send_event(RuntimeEvent::Snapshot {
-                            generation: 2,
-                            snapshot: snapshot(row, &all),
-                        });
-                        for _ in 0..4 {
-                            cx.update(|window, cx| {
-                                app.update(cx, |app, cx| app.drain_runtime(cx));
-                                window.draw(cx).clear(cx);
-                            });
-                            assert_eq!(cx.debug_bounds("transcript-row-83"), Some(last));
-                            assert!(cx.debug_bounds("transcript-older-loading").is_none());
-                        }
-                    }
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "no tall-window paint before routing"
-                );
-                thread::sleep(SWITCH_POLL);
+            assert!(cx.debug_bounds("transcript-loading").is_none());
+            if let Some(route) = route {
+                break route;
             }
-        },
-    );
+            assert!(Instant::now() < deadline, "no saved paint before routing");
+            thread::sleep(SWITCH_POLL);
+        };
+        if wrapped {
+            return;
+        }
+
+        let last = cx
+            .debug_bounds("transcript-row-63")
+            .expect("last visible row");
+        let gap = cx
+            .debug_bounds("transcript-older-loading")
+            .expect("older messages indicator");
+        assert!(gap.bottom() <= last.top());
+        runtime.send_event(RuntimeEvent::SelectionRouted(route));
+        let mut partial = snapshot(&row, &document[20..]);
+        Arc::make_mut(&mut partial).saved_history =
+            Some(crate::runtime::SavedHistory::RefreshingPartial);
+        runtime.send_event(RuntimeEvent::Snapshot {
+            generation: 2,
+            snapshot: partial,
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| app.drain_runtime(cx));
+                window.draw(cx).clear(cx);
+            })
+        };
+        draw(cx);
+        assert_eq!(cx.debug_bounds("transcript-row-63"), Some(last));
+        assert_eq!(cx.debug_bounds("transcript-older-loading"), Some(gap));
+        runtime.send_event(RuntimeEvent::Snapshot {
+            generation: 2,
+            snapshot: snapshot(&row, &document),
+        });
+        for _ in 0..4 {
+            draw(cx);
+            assert_eq!(cx.debug_bounds("transcript-row-83"), Some(last));
+            assert!(cx.debug_bounds("transcript-older-loading").is_none());
+        }
+    });
 }

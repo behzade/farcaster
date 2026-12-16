@@ -150,7 +150,9 @@ fn durable_draft_and_native_session_merge_retains_transcript_and_submission_imag
     assert_eq!(read.messages[0]["farcasterUserInvocation"], "/go");
     assert_eq!(read.messages[0]["submissionId"], "receipt");
     assert_eq!(read.messages[0]["content"][2]["data"], "ZGVm");
-    let display = store.load_transcript_display(session, false)?.unwrap();
+    let display = store
+        .load_transcript_display(session, TranscriptDisplay::Preview)?
+        .ok_or("missing merged transcript preview")?;
     assert!(!display.full_document);
     let prompt = &display.content.items[0];
     assert_eq!(prompt.images.len(), 2);

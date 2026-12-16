@@ -97,28 +97,16 @@ fn hydrated_presentation(
 
 impl PreparedPage {
     fn from_store(stored: crate::storage::StoredViewport, project: &Path) -> Option<Self> {
-        if stored.full_document {
-            let presentation = hydrated_presentation(&stored.content, project);
-            let rows = transcript::project_presentation_rows(&presentation);
-            let loading_boundary = (stored.coverage == HistoryCoverage::Suffix)
-                .then(|| suffix_boundary(&presentation, &rows));
-            return Some(Self {
-                full: true,
-                coverage: stored.coverage,
-                rows,
-                presentation,
-                markdown: Arc::default(),
-                loading_boundary,
-            });
-        }
-        Self::new(
+        let mut page = Self::new(
             &HistoryPage {
                 content: stored.content,
                 coverage: stored.coverage,
             },
             project,
             stored.markdown,
-        )
+        )?;
+        page.full = stored.full_document;
+        Some(page)
     }
 
     fn new(
@@ -128,11 +116,11 @@ impl PreparedPage {
     ) -> Option<Self> {
         let presentation = hydrated_presentation(&page.content, project);
         let projected = transcript::project_indexed_rows(&presentation, Some(&markdown));
-        if projected.is_empty() {
-            return None;
-        }
         let loading_boundary = (page.coverage == HistoryCoverage::Suffix)
             .then(|| suffix_boundary(&presentation, &projected));
+        if projected.is_empty() || loading_boundary == Some(projected.len()) {
+            return None;
+        }
         Some(Self {
             full: false,
             coverage: page.coverage,

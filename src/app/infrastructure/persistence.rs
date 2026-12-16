@@ -57,7 +57,7 @@ pub(in crate::app) fn read_display(
     repository: &SharedStateStore,
     session: TranscriptSession<'_>,
     resident: Option<Option<TranscriptStamp>>,
-    full: bool,
+    display: TranscriptDisplay,
 ) -> Result<TranscriptRead<Option<TranscriptStamp>, StoredViewport>, String> {
     if let Some(stamp) = resident
         && repository.transcript_stamp(session)? == stamp
@@ -65,7 +65,7 @@ pub(in crate::app) fn read_display(
         return Ok(TranscriptRead::Resident(stamp));
     }
     Ok(repository
-        .load_transcript_display(session, full)?
+        .load_transcript_display(session, display)?
         .map_or(TranscriptRead::Missing, |page| {
             TranscriptRead::Page(Some(page.stamp), page)
         }))

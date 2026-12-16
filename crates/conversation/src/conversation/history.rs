@@ -495,6 +495,13 @@ fn message_text_equals(message: &Value, expected: &str) -> bool {
     remaining.is_empty()
 }
 
+pub fn matches_unlinked_prompt(message: &Value, resolved: &str) -> bool {
+    message["role"] == "user"
+        && message.get("submissionId").is_none()
+        && message.get("farcasterUserInvocation").is_none()
+        && message_text_equals(message, resolved)
+}
+
 pub fn annotate_prompt_presentations(
     messages: &mut [Value],
     presentations: &[farcaster_agent_protocol::PromptPresentation],
@@ -523,10 +530,7 @@ pub fn annotate_prompt_presentations(
                 .iter()
                 .enumerate()
                 .filter(|(_, message)| {
-                    message["role"] == "user"
-                        && message.get("submissionId").is_none()
-                        && message.get("farcasterUserInvocation").is_none()
-                        && message_text_equals(message, &presentation.resolved_message)
+                    matches_unlinked_prompt(message, &presentation.resolved_message)
                 });
             let Some((offset, _)) = matches.next() else {
                 continue;

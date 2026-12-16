@@ -1638,7 +1638,12 @@ fn saved_transcript(
     let repository = persistence::shared()?;
     let cached = cache.lock().ok().and_then(|cache| cache.clone());
     let revision = cached.as_ref().map(|(stamp, _)| Some(*stamp));
-    match persistence::read_display(&repository, locator, revision, true)? {
+    match persistence::read_display(
+        &repository,
+        locator,
+        revision,
+        persistence::TranscriptDisplay::Document,
+    )? {
         TranscriptRead::Resident(_) => Ok(cached.expect("validated resident").1),
         TranscriptRead::Missing => Ok(Arc::default()),
         TranscriptRead::Page(_, page) => {

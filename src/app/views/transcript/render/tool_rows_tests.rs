@@ -157,9 +157,11 @@ fn file_links_use_each_targets_first_changed_line() {
         {"path": "src/main.rs", "diff": "@@ -37,3 +37,3 @@\n context\n-old\n+new\n tail"},
         {"path": "src/other.rs", "diff": "@@ -80 +80 @@\n-before\n+after"}
     ]});
-    assert_eq!(file_target_line(&item, "src/main.rs", None), Some(38));
-    assert_eq!(file_target_line(&item, "src/other.rs", None), Some(80));
-    assert_eq!(file_target_line(&item, "missing.rs", None), None);
+    for row in [&item, &item.for_collapsed_viewport(false)] {
+        assert_eq!(file_target_line(row, "src/main.rs", None), Some(38));
+        assert_eq!(file_target_line(row, "src/other.rs", None), Some(80));
+        assert_eq!(file_target_line(row, "missing.rs", None), None);
+    }
 }
 
 #[test]
@@ -178,11 +180,13 @@ fn file_links_handle_insertions_deletions_and_missing_positions() {
                 .expect("test operation should succeed"),
         )
         .result = Some(json!({"details": {"unifiedDiff": diff}}));
-        assert_eq!(
-            file_target_line(&item, "src/main.rs", None),
-            expected,
-            "{diff}"
-        );
+        for row in [&item, &item.for_collapsed_viewport(false)] {
+            assert_eq!(
+                file_target_line(row, "src/main.rs", None),
+                expected,
+                "{diff}"
+            );
+        }
     }
 }
 

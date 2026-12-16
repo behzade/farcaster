@@ -36,6 +36,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 pub(in crate::app) struct SwitchPaintTrace {
     buffer: String,
     id: u64,
+    session_id: Option<i64>,
     started: Instant,
     times: [OnceLock<Duration>; STAGES.len()],
     result: OnceLock<(Duration, bool)>,
@@ -48,16 +49,25 @@ impl SwitchPaintTrace {
         started: Instant,
         harness: crate::agents::Backend,
         path: &Path,
+        session_id: Option<i64>,
     ) -> Arc<Self> {
         Arc::new(Self {
             buffer: crate::sessions::session_buffer(harness, path),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
+            session_id,
             started,
             times: Default::default(),
             result: OnceLock::new(),
             #[cfg(test)]
             frame_geometry: OnceLock::new(),
         })
+    }
+
+    pub(in crate::app) fn session_timing(&self) -> super::Timing {
+        super::Timing {
+            name: "switch.session_total",
+            started_at: super::timing_enabled().then_some(self.started),
+        }
     }
 
     pub(in crate::app) fn mark(&self, stage: SwitchPaintStage) {
@@ -78,6 +88,9 @@ impl SwitchPaintTrace {
     pub(in crate::app) fn painted(&self, before_ack: bool, rows: usize) {
         self.result.get_or_init(|| {
             let elapsed = self.started.elapsed();
+            if elapsed < super::HIGH_LATENCY_DIRTY_TO_DRAW && !super::tracing_every_operation() {
+                return (elapsed, before_ack);
+            }
             let mut phases = String::new();
             for (name, slot) in STAGES.iter().zip(&self.times) {
                 if let Some(time) = slot.get() {
@@ -85,7 +98,7 @@ impl SwitchPaintTrace {
                     let _ = write!(phases, " {name}_ms={:.3}", time.as_secs_f64() * 1_000.);
                 }
             }
-            zlog::info!("PERF operation=switch.first_paint trace={} elapsed_ms={:.3} rows={} before_ack={}{}", self.id, elapsed.as_secs_f64()*1_000., rows, before_ack, phases);
+            zlog::info!("PERF operation=switch.first_paint trace={} elapsed_ms={:.3} rows={} before_ack={} session={}{}", self.id, elapsed.as_secs_f64()*1_000., rows, before_ack, self.session_id.unwrap_or_default(), phases);
             (elapsed, before_ack)
         });
     }

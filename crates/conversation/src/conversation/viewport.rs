@@ -12,18 +12,15 @@ fn fingerprint(item: &TranscriptItem) -> [u8; 32] {
 }
 
 impl TranscriptItem {
-    pub fn for_collapsed_viewport(&self) -> Self {
+    pub fn for_collapsed_viewport(&self, standalone: bool) -> Self {
         use farcaster_agent_protocol::ToolCategory;
         let Some(details) = &self.tool_details else {
             return self.clone();
         };
         if self.kind != TranscriptKind::Tool
             || self.tool_call_id.is_none()
-            || self.has_attachments()
-            || self.tool_presentation.is_some()
             || self.tool_review.is_some()
             || self.streaming
-            || matches!(details.metadata.category, Some(ToolCategory::Change))
         {
             return self.clone();
         }
@@ -34,10 +31,35 @@ impl TranscriptItem {
             targets: details.metadata.targets.clone(),
             native: None,
         };
+        let mut arguments = Value::Null;
+        // A standalone command is its own heading.
+        if standalone
+            && metadata.category == Some(ToolCategory::Execute)
+            && let Some(command) = details.command_preview()
+        {
+            arguments["command"] = command.into();
+        }
+        // The collapsed file tree computes net changes across all edits. Keep
+        // its diffs and the tool presentation, without duplicating whole files.
+        let mut result = None;
+        if self.tool_presentation.is_some() || metadata.category == Some(ToolCategory::Change) {
+            for key in ["changes", "diff"] {
+                if let Some(value) = details.arguments.get(key) {
+                    arguments[key] = value.clone();
+                }
+            }
+            if let Some(fields) = details.result.as_ref().and_then(|v| v.get("details")) {
+                for key in ["unifiedDiff", "diff"] {
+                    if let Some(value) = fields.get(key) {
+                        result.get_or_insert(Value::Null)["details"][key] = value.clone();
+                    }
+                }
+            }
+        }
         item.tool_details = Some(Arc::new(ToolDetails {
             name: details.name.clone(),
-            arguments: Value::Null,
-            result: None,
+            arguments,
+            result,
             metadata,
             state: details.state,
             viewport: Some(ToolPreview {
@@ -58,8 +80,10 @@ pub fn viewport_item_matches(preview: &TranscriptItem, item: &TranscriptItem) ->
         .and_then(|d| d.viewport.as_ref())
     {
         return item.kind == TranscriptKind::Tool
-            && !item.has_attachments()
             && preview.tool_call_id == item.tool_call_id
+            // Images live outside the serialized item used for the fingerprint.
+            && preview.images == item.images
+            && preview.files == item.files
             && item
                 .tool_details
                 .as_ref()

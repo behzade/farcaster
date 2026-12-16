@@ -58,7 +58,7 @@ use attachments::pasted_file_summary;
 use attachments::split_pasted_files;
 #[cfg(any(test, feature = "test-support"))]
 use history::user_message_text;
-pub use history::{annotate_prompt_presentations, searchable_text};
+pub use history::{annotate_prompt_presentations, matches_unlinked_prompt, searchable_text};
 use history::{decode_prompt_images, message_text, peer_transcript_item, project_message_items};
 use tools::{apply_tool_result, tool_arguments, tool_name, tool_presentation};
 pub use tools::{display_tool_name, split_command_block};

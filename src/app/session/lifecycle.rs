@@ -118,6 +118,7 @@ impl FarcasterApp {
         self.navigation.message_hit = None;
         self.lifecycle.navigation_intent += 1;
         self.lifecycle.opening_local = None;
+        self.lifecycle.switch_paint = None;
         if self.sessions.error.as_deref() == Some(super::REFRESHING_SESSION_DETAILS) {
             self.sessions.error = None;
             self.notify_session_rail_shell(cx);
@@ -646,9 +647,8 @@ impl FarcasterApp {
             return;
         }
         use crate::app::infrastructure::performance::{self, SwitchPaintStage, SwitchPaintTrace};
-        let click_started = performance::tracing_every_operation().then(std::time::Instant::now);
-        let _timing =
-            crate::app::infrastructure::performance::Timing::new("switch.session_request");
+        let started = std::time::Instant::now();
+        let _timing = performance::Timing::new("switch.session_request");
         let row = key.as_ref().and_then(|key| {
             self.sessions
                 .all
@@ -676,6 +676,7 @@ impl FarcasterApp {
         let resident = row
             .filter(|row| view.has_resident_for(row))
             .map(|row| view.resident_stamp_for(row));
+        let session_id = row.map(|row| row.app_session_id);
         let stage_local = row.is_some_and(|row| row.has_local_transcript) || resident.is_some();
         let full = view.needs_full_display(&path, key.clone());
         let Some(target) = row
@@ -687,12 +688,10 @@ impl FarcasterApp {
             });
             return;
         };
-        if let Some(started) = click_started {
-            self.lifecycle.switch_paint =
-                Some(SwitchPaintTrace::start(started, target.harness, &path));
-        }
+        let trace = SwitchPaintTrace::start(started, target.harness, &path, session_id);
+        self.lifecycle.switch_paint = Some(trace.clone());
         let query = crate::app::views::DisplayQuery {
-            trace: self.lifecycle.switch_paint.clone(),
+            trace,
             path: path.clone(),
             project: project.clone(),
             harness: target.harness,
@@ -712,9 +711,7 @@ impl FarcasterApp {
                     if app.lifecycle.navigation_intent != intent {
                         return;
                     }
-                    if let Some(trace) = &query.trace {
-                        trace.mark(SwitchPaintStage::Delivered);
-                    }
+                    query.trace.mark(SwitchPaintStage::Delivered);
                     app.lifecycle.opening_local = None;
                     if app.project.pending_trust_command.is_some() {
                         return;
@@ -783,10 +780,7 @@ impl FarcasterApp {
         self.sessions.selected_draft = None;
         let request = self.lifecycle.awaiting_switch_route;
         self.lifecycle.requested_session_key = key;
-        self.lifecycle.pending_session_switch = Some((
-            path.clone(),
-            crate::app::infrastructure::performance::Timing::new("switch.session_total"),
-        ));
+        self.lifecycle.pending_session_switch = Some((path.clone(), query.trace.session_timing()));
         let display_stamp = prepared.as_ref().and_then(|read| read.revision()).flatten();
         self.present_or_read_transcript(
             query,

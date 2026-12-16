@@ -62,6 +62,23 @@ fn locally_stored_suffix_retains_its_loading_boundary() {
 }
 
 #[test]
+fn activity_suffix_with_no_visible_row_is_not_a_displayable_page() {
+    let mut content = crate::conversation::ConversationState::default();
+    content.replace_history(&[serde_json::json!({"role":"assistant","content":[
+        {"type":"toolCall","id":"a","name":"read"},{"type":"toolCall","id":"b","name":"read"}
+    ]})]);
+    let mut page = crate::agents::HistoryPage {
+        content,
+        coverage: crate::agents::HistoryCoverage::Suffix,
+    };
+    let prepare =
+        |page: &_| super::super::PreparedPage::new(page, Path::new("."), Default::default());
+    assert!(prepare(&page).is_none());
+    page.coverage = crate::agents::HistoryCoverage::Complete;
+    assert!(prepare(&page).is_some());
+}
+
+#[test]
 fn compact_viewport_with_review_cards_projects_and_hydrates_for_handoff() {
     use crate::{
         agents::HistoryCoverage,
@@ -107,7 +124,7 @@ fn compact_viewport_with_review_cards_projects_and_hydrates_for_handoff() {
         .enumerate()
         .map(|(index, item)| {
             if matches!(index, 1 | 2) {
-                Arc::new(item.for_collapsed_viewport())
+                Arc::new(item.for_collapsed_viewport(false))
             } else {
                 item.clone()
             }
@@ -1077,6 +1094,7 @@ fn check_stream_reading_restore(
 #[gpui::test]
 fn reopened_page_transfers_only_reader_input_over_a_saved_anchor(cx: &mut gpui::TestAppContext) {
     use super::super::{DisplayQuery, DisplayRead, PreparedPage};
+    use crate::app::infrastructure::performance::SwitchPaintTrace;
     use crate::{
         agents::HistoryCoverage,
         storage::{StoredViewport, TranscriptStamp},
@@ -1150,14 +1168,19 @@ fn reopened_page_transfers_only_reader_input_over_a_saved_anchor(cx: &mut gpui::
                         .unwrap();
                         app.present_or_read_transcript(
                             DisplayQuery {
-                                trace: None,
+                                trace: SwitchPaintTrace::start(
+                                    std::time::Instant::now(),
+                                    crate::agents::Backend::Pi,
+                                    &path,
+                                    Some(stamp.session_id),
+                                ),
                                 path,
                                 project: project.into(),
                                 harness: crate::agents::Backend::Pi,
                                 profile: None,
                             },
                             None,
-                            Some(DisplayRead::Page(Some(stamp), page)),
+                            Some(DisplayRead::Page(Some(stamp), Some(page))),
                             cx,
                         );
                     })
@@ -1357,7 +1380,7 @@ fn resident_transcript_draws_saved_anchor_before_routing_and_reuses_layout(
                 let view = transcript.read(cx);
                 assert!(view.has_resident_for(&a));
                 let local = repo
-                    .load_transcript_display(session, true)
+                    .load_transcript_display(session, crate::storage::TranscriptDisplay::Document)
                     .unwrap()
                     .unwrap();
                 let saved = super::super::PreparedPage::from_store(local, project).unwrap();
@@ -1368,7 +1391,7 @@ fn resident_transcript_draws_saved_anchor_before_routing_and_reuses_layout(
                 assert_eq!(page.disclosures.get(&12), Some(&true));
                 assert!(!page.trees[&12].is_open(project, Path::new("src")));
                 let mut changed = repo
-                    .load_transcript_display(session, true)
+                    .load_transcript_display(session, crate::storage::TranscriptDisplay::Document)
                     .unwrap()
                     .unwrap();
                 changed.coverage = crate::agents::HistoryCoverage::Suffix;

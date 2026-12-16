@@ -7,22 +7,35 @@ pub struct TranscriptStamp {
     pub prompt_event_seq: i64,
 }
 
+pub(super) struct TranscriptHead {
+    pub stamp: TranscriptStamp,
+    pub total: usize,
+    pub complete: bool,
+}
+
 impl StateStore {
     pub(super) fn transcript_stamp_for_id(
         &self,
         id: i64,
     ) -> rusqlite::Result<Option<TranscriptStamp>> {
-        use rusqlite::OptionalExtension;
+        Ok(self.transcript_head(id)?.map(|head| head.stamp))
+    }
+
+    pub(super) fn transcript_head(&self, id: i64) -> rusqlite::Result<Option<TranscriptHead>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT revision, ({}) FROM transcript_documents WHERE session_id=?1",
+            "SELECT revision, ({}), item_count, complete FROM transcript_documents WHERE session_id=?1",
             crate::transcript_viewport::PRESENTATION_STAMP,
         ))?;
         statement
             .query_row([id], |row| {
-                Ok(TranscriptStamp {
-                    session_id: id,
-                    revision: row.get(0)?,
-                    prompt_event_seq: row.get(1)?,
+                Ok(TranscriptHead {
+                    stamp: TranscriptStamp {
+                        session_id: id,
+                        revision: row.get(0)?,
+                        prompt_event_seq: row.get(1)?,
+                    },
+                    total: row.get(2)?,
+                    complete: row.get(3)?,
                 })
             })
             .optional()
@@ -52,7 +65,7 @@ pub trait SessionRepository {
     fn load_transcript_display(
         &self,
         session: TranscriptSession<'_>,
-        full_document: bool,
+        display: TranscriptDisplay,
     ) -> Result<Option<StoredViewport>, String>;
     fn restore_transcript_links(
         &self,
@@ -151,11 +164,11 @@ impl SessionRepository for SharedStateStore {
     fn load_transcript_display(
         &self,
         session: TranscriptSession<'_>,
-        full_document: bool,
+        display: TranscriptDisplay,
     ) -> Result<Option<StoredViewport>, String> {
         self.with_transcript_connection(|store| {
             store
-                .read_display(session, full_document)
+                .read_display(session, display)
                 .map_err(|e| format!("read prepared viewport: {e}"))
         })
     }

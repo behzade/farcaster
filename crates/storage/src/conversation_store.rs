@@ -118,6 +118,10 @@ fn text<'a>(message: &'a Value, field: &str) -> Option<&'a str> {
     message.get(field)?.as_str().filter(|id| !id.is_empty())
 }
 
+fn call_key(id: &str) -> String {
+    json!(["call", id]).to_string()
+}
+
 fn native_key(message: &Value) -> Option<String> {
     let role = text(message, "role")?;
     let turn = text(message, "nativeTurnId");
@@ -130,12 +134,57 @@ fn native_key(message: &Value) -> Option<String> {
         && let [block] = message.get("content")?.as_array()?.as_slice()
         && text(block, "type") == Some("toolCall")
     {
-        return Some(json!(["call", text(block, "id")?]).to_string());
+        return Some(call_key(text(block, "id")?));
     }
     if let Some(id) = text(message, "nativeMessageId").or_else(|| text(message, "id")) {
         return Some(json!([role, turn, id]).to_string());
     }
     None
+}
+
+// A result may embed a partial call. Full history fills in missing fields
+// and updates the original row, while an independent result gets its own row.
+pub(super) fn split_tool_calls<'a>(
+    db: &Connection,
+    session: i64,
+    start: usize,
+    messages: &'a [Value],
+) -> rusqlite::Result<HashSet<&'a str>> {
+    let mut split = HashSet::new();
+    if start == 0 {
+        return Ok(split);
+    }
+    let mut pending = HashSet::new();
+    for message in messages.iter().rev() {
+        if let Some(call) = message.get("farcasterToolCall")
+            && let Some(id) = text(call, "id")
+        {
+            pending.insert(id);
+        } else if !pending.is_empty()
+            && text(message, "role") == Some("assistant")
+            && let Some(blocks) = message.get("content").and_then(Value::as_array)
+        {
+            for block in blocks {
+                if text(block, "type") == Some("toolCall")
+                    && let Some(id) = text(block, "id")
+                {
+                    pending.remove(id);
+                }
+            }
+        }
+    }
+    if !pending.is_empty() {
+        let mut earlier = db.prepare_cached(
+            "SELECT 1 FROM transcript_messages INDEXED BY transcript_native
+             WHERE session_id=?1 AND native_key=?2 AND ordinal<?3",
+        )?;
+        for id in pending {
+            if earlier.exists((session, call_key(id), start))? {
+                split.insert(id);
+            }
+        }
+    }
+    Ok(split)
 }
 
 fn digest(message: &Value) -> [u8; 32] {
@@ -156,13 +205,15 @@ struct BlockImage {
     image: crate::images::StoredImage,
 }
 
-pub(super) fn viewport_page_start(
+pub(super) fn viewport_turn_start(
     db: &Connection,
     id: i64,
     start: usize,
 ) -> rusqlite::Result<usize> {
     const EXTRA_MESSAGES: usize = 1024;
-    const EXTRA_BYTES: i64 = 8 * 1024 * 1024;
+    if start == 0 {
+        return Ok(0);
+    }
     let earliest = start.saturating_sub(EXTRA_MESSAGES);
     let anchor = db
         .query_row(
@@ -172,7 +223,12 @@ pub(super) fn viewport_page_start(
             |r| r.get::<_, usize>(0),
         )
         .optional()?;
-    let candidate = anchor.unwrap_or(if earliest == 0 { 0 } else { start });
+    Ok(anchor.unwrap_or(if earliest == 0 { 0 } else { start }))
+}
+
+fn viewport_page_start(db: &Connection, id: i64, start: usize) -> rusqlite::Result<usize> {
+    const EXTRA_BYTES: i64 = 8 * 1024 * 1024;
+    let candidate = viewport_turn_start(db, id, start)?;
     if candidate == start {
         return Ok(start);
     }
@@ -376,7 +432,7 @@ impl StateStore {
         };
         let mut start = total.saturating_sub(limit.unwrap_or(total));
         if align_to_turn && start > 0 {
-            start = viewport_page_start(&tx, id, start)?;
+            start = viewport_page_start(tx, id, start)?;
         }
         let count = total - start;
         let mut statement = tx.prepare_cached(&format!(

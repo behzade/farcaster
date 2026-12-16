@@ -70,7 +70,7 @@ mod traits;
 mod transcript;
 mod transcript_viewport;
 mod worktrees;
-pub use transcript_viewport::StoredViewport;
+pub use transcript_viewport::{StoredViewport, TranscriptDisplay};
 mod worker_status;
 mod workgraph_identity;
 
