@@ -305,14 +305,21 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
                         } else {
                             "session-delete-action"
                         };
-                        let slots = [action, "session-status-slot", "session-archived-options"];
+                        let slots = [
+                            action,
+                            "session-status-glyph",
+                            "session-archived-options",
+                            "session-status-label",
+                        ];
                         let bounds = slots.map(|selector| cx.debug_bounds(selector));
-                        let action = bounds[0].unwrap();
+                        let [action, glyph, options, label] = bounds;
+                        let action = action.expect("row action");
                         assert!(metadata.right() <= action.left());
-                        if let Some(status) = bounds[1] {
-                            assert!(action.right() <= status.left());
+                        if let Some(glyph) = glyph {
+                            assert_eq!(action.center(), glyph.center());
+                            assert!(action.right() <= label.expect("status label").left());
                         }
-                        if let Some(options) = bounds[2] {
+                        if let Some(options) = options {
                             assert!(
                                 metadata.right() <= options.left()
                                     && options.right() <= action.left()

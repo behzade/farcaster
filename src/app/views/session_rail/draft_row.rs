@@ -14,7 +14,7 @@ use super::{
     rows::{
         RowLayout, archive_action, archived_options, project_badge, project_label,
         project_metadata, relative_age, row_context_menu, session_row, session_row_content,
-        session_row_height, session_row_trailing, session_status_icon, session_title,
+        session_row_height, session_row_trailing, session_title,
     },
 };
 use crate::{
@@ -249,11 +249,7 @@ impl RenderOnce for DraftRow {
                             (!layout.grouped).then(|| project_badge(&draft.project)),
                             age,
                         ),
-                        session_row_trailing(
-                            session_status_icon(&identity, layout.status(Some(status))),
-                            action,
-                            options,
-                        ),
+                        session_row_trailing(layout.status(Some(status)), action, options),
                     ))
                     .into_any_element()
                     .when(!draft.submitted || archived, |row| {

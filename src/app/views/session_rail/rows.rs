@@ -277,11 +277,7 @@ impl RenderOnce for SessionRow {
                     }),
                     age,
                 ),
-                session_row_trailing(
-                    session_status_icon(&identity, layout.status(status)),
-                    archive_action,
-                    options,
-                ),
+                session_row_trailing(layout.status(status), archive_action, options),
             ));
         let row = row.app_tooltip_element(move |_, _| session_tooltip_content(&hover_details));
         let hover_entity = entity.clone();
@@ -624,45 +620,45 @@ pub(super) fn session_accessible_label(title: &str, state: &str, age: &str) -> S
 }
 
 pub(super) fn session_row_trailing(
-    status: Option<AnyElement>,
+    status: Option<RunStatus>,
     action: AnyElement,
     options: Option<AnyElement>,
 ) -> AnyElement {
-    div()
+    let row = div()
         .flex_none()
         .flex()
         .items_center()
         .gap(theme().space.xs)
-        .children(options)
-        .child(action)
-        .children(status)
-        .into_any_element()
-}
+        .children(options);
+    let Some((icon, color)) = status.and_then(run_status_visual) else {
+        return row.child(action).into_any_element();
+    };
 
-pub(super) fn session_status_icon(identity: &str, status: Option<RunStatus>) -> Option<AnyElement> {
-    let status = status?;
-    let (icon, color) = run_status_visual(status)?;
-    let tooltip = run_status_label(status);
-    Some(
-        div()
-            .id(format!("session-status-{identity}"))
-            .debug_selector(|| "session-status-slot".into())
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(theme().space.xs)
-            .text_size(theme().type_scale.caption)
-            .font_weight(FontWeight::NORMAL)
-            .text_color(color)
-            .app_tooltip(tooltip)
-            .child(
+    // The button sizes the slot and covers the glyph on hover or keyboard focus.
+    let slot = div()
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .absolute()
+                .debug_selector(|| "session-status-glyph".into())
+                .child(app_icon(icon, AppIconSize::Inline)),
+        )
+        .child(action);
+    row.text_color(color)
+        .text_size(theme().type_scale.caption)
+        .font_weight(FontWeight::NORMAL)
+        .child(slot)
+        .when_some(status.filter(|s| *s != RunStatus::Done), |row, status| {
+            row.child(
                 div()
-                    .debug_selector(|| "session-status-glyph".into())
-                    .child(app_icon(icon, AppIconSize::Inline)),
+                    .debug_selector(|| "session-status-label".into())
+                    .child(run_status_label(status)),
             )
-            .when(status != RunStatus::Done, |row| row.child(tooltip))
-            .into_any_element(),
-    )
+        })
+        .into_any_element()
 }
 
 pub(super) fn run_status_visual(status: RunStatus) -> Option<(AppIcon, Rgba)> {
