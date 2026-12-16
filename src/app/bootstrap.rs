@@ -351,7 +351,6 @@ impl FarcasterApp {
                 tooltip_watch: None,
                 bar_hovered: false,
                 session_rail_hidden: persisted.panel_layout.session_rail_hidden,
-                run_panels: Default::default(),
                 run_panel_hidden: persisted.panel_layout.run_panel_hidden,
                 surface: AppSurface::Chat,
                 session_surfaces: HashMap::new(),

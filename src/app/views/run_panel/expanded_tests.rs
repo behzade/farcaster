@@ -21,13 +21,28 @@ fn draw(cx: &mut gpui::VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-fn check_run_cards(cx: &mut gpui::VisualTestContext) {
-    let advance = |cx: &mut gpui::VisualTestContext, ms| {
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(ms));
-        draw(cx);
-    };
-    let click = |cx: &mut gpui::VisualTestContext, point| {
+#[gpui::test]
+fn shared_model_keeps_the_same_worker_at_the_top(cx: &mut gpui::TestAppContext) {
+    use super::worker_list::{WorkerDetails, reconcile};
+    use gpui::{UniformListScrollHandle, point, px};
+
+    let scroll = UniformListScrollHandle::new();
+    let layout = Default::default();
+    let keys = cx.update(|cx| {
+        std::rc::Rc::new((0..8).map(|i| (i.to_string(), cx.focus_handle())).collect())
+    });
+    let tall = WorkerDetails::ModelAndEffort.row_height();
+    let short = WorkerDetails::Effort.row_height();
+    reconcile(&scroll, &layout, &keys, tall);
+    let handle = scroll.0.borrow().base_handle.clone();
+    handle.set_offset(point(px(0.), -(tall * 3.5)));
+    reconcile(&scroll, &layout, &keys, short);
+    assert_eq!(handle.offset().y, -(short * 3.5));
+}
+
+fn check_run_panel(cx: &mut gpui::VisualTestContext) {
+    let click = |cx: &mut gpui::VisualTestContext, id| {
+        let point = cx.debug_bounds(id).unwrap().center();
         cx.simulate_click(point, Default::default());
         draw(cx);
     };
@@ -36,78 +51,41 @@ fn check_run_cards(cx: &mut gpui::VisualTestContext) {
     let chat = cx.debug_bounds("run-chat-area").unwrap();
     let composer = cx.debug_bounds("composer-frame").unwrap();
     let workspace = cx.debug_bounds("workspace-bar").unwrap();
-    let controls = cx.debug_bounds("run-controls").unwrap();
-    let agents = cx.debug_bounds("run-control-Agents").unwrap().center();
-    let changes = cx.debug_bounds("run-control-Changes").unwrap().center();
-    let jobs = cx
-        .debug_bounds("run-control-Background activity")
-        .unwrap()
-        .center();
+    let sessions = cx.debug_bounds("sessions-card").unwrap();
+    let panel = cx.debug_bounds("run-panel").unwrap();
+    let jobs = cx.debug_bounds("run-job-rows").unwrap();
+    let files = cx.debug_bounds("run-panel-repository").unwrap();
     assert_eq!(workspace.top(), gpui::px(0.));
     assert_eq!(workspace.size.height, crate::app::ui::grid::header_height());
-    let sessions = cx.debug_bounds("sessions-card").unwrap();
-    assert_eq!(sessions.top(), controls.top());
+    assert_eq!(sessions.top(), panel.top());
     assert!(
         cx.debug_bounds("session-heading").unwrap().bottom()
             <= cx.debug_bounds("session-search-header").unwrap().top()
     );
-    assert!(controls.top() > workspace.bottom());
+    assert_eq!(panel.top(), workspace.bottom());
+    assert!(chat.right() <= panel.left());
+    assert!(jobs.top() > cx.debug_bounds("show-more-workers").unwrap().bottom());
+    let gap = crate::app::ui::theme::theme().space.sm;
+    assert!(files.top() - jobs.bottom() >= gap);
+    assert!(files.bottom() <= panel.bottom() && panel.bottom() <= chat.bottom());
 
-    // A delayed preview stays open while moving from its control to the card.
-    cx.simulate_mouse_move(agents, None, Default::default());
-    advance(cx, 250);
-    assert!(cx.debug_bounds("run-card-Agents").is_none());
-    advance(cx, 250);
-    let card = cx.debug_bounds("run-card-Agents").unwrap();
-    assert!(card.top() > controls.bottom());
-    assert!((card.center().x - controls.center().x).abs() <= gpui::px(1.));
-    assert!(chat.right() <= card.left());
-    assert_eq!(cx.debug_bounds("run-chat-area"), Some(chat));
-    cx.simulate_mouse_move(card.center(), None, Default::default());
-    advance(cx, 300);
-    assert_eq!(cx.debug_bounds("run-card-Agents"), Some(card));
-    cx.simulate_mouse_move(chat.center(), None, Default::default());
-    advance(cx, 300);
-    assert!(cx.debug_bounds("run-card-Agents").is_none());
-
-    // Closing a card suppresses hover until the pointer leaves the control.
-    cx.simulate_mouse_move(agents, None, Default::default());
-    click(cx, agents);
-    click(cx, agents);
-    advance(cx, 600);
-    assert!(cx.debug_bounds("run-card-Agents").is_none());
-    cx.simulate_mouse_move(chat.center(), None, Default::default());
-    cx.simulate_mouse_move(agents, None, Default::default());
-    advance(cx, 600);
-    assert_eq!(cx.debug_bounds("run-card-Agents"), Some(card));
-    click(cx, agents);
-    cx.simulate_mouse_move(changes, None, Default::default());
-    advance(cx, 600);
-    assert!(cx.debug_bounds("run-card-Changes").is_some());
-    cx.simulate_keystrokes("escape");
-    draw(cx);
-    assert!(cx.debug_bounds("run-card-Changes").is_none());
-    assert_eq!(cx.debug_bounds("run-card-Agents"), Some(card));
-
-    // Cards follow the control order, independent of click order.
-    click(cx, changes);
-    click(cx, jobs);
-    let activity = cx.debug_bounds("run-card-Background activity").unwrap();
-    let files = cx.debug_bounds("run-card-Changes").unwrap();
-    assert!(activity.top() > cx.debug_bounds("run-card-Agents").unwrap().bottom());
-    assert!(files.top() > activity.bottom());
-    assert!(files.bottom() <= chat.bottom());
+    click(cx, "run-section-jobs");
+    assert!(cx.debug_bounds("run-job-rows").is_none());
+    assert!(cx.debug_bounds("run-panel-main-agent").is_some());
+    assert!(cx.debug_bounds("run-panel-repository").is_some());
+    click(cx, "run-section-agents");
+    click(cx, "run-section-changes");
+    assert!(cx.debug_bounds("run-panel-main-agent").is_none());
+    assert!(cx.debug_bounds("run-panel-repository").is_none());
+    assert_eq!(cx.debug_bounds("run-panel"), Some(panel));
     assert_eq!(cx.debug_bounds("run-chat-area"), Some(chat));
     assert_eq!(cx.debug_bounds("composer-frame"), Some(composer));
-    click(cx, jobs);
-    click(cx, chat.center());
-    assert!(cx.debug_bounds("run-card-Background activity").is_none());
-    assert!(cx.debug_bounds("run-card-Changes").is_some());
-    assert!(cx.debug_bounds("run-card-Agents").is_some());
-    click(cx, agents);
-    click(cx, changes);
+    click(cx, "run-section-changes");
+    click(cx, "run-section-jobs");
+    click(cx, "run-section-agents");
+    assert_eq!(cx.debug_bounds("run-panel-repository"), Some(files));
+    assert_eq!(cx.debug_bounds("run-job-rows"), Some(jobs));
     assert_eq!(cx.debug_bounds("run-chat-area"), Some(chat));
-    assert_eq!(cx.debug_bounds("composer-frame"), Some(composer));
 }
 
 #[gpui::test]
@@ -194,7 +172,7 @@ fn expanded_workers_keep_the_main_row_and_restore_sections_on_navigation(
                     cx.notify();
                 })
             });
-            check_run_cards(cx);
+            check_run_panel(cx);
             cx.update(|window, cx| {
                 let panel = app.read(cx).views.run_panel.clone();
                 window.replace_root(cx, |_, _| PanelHarness(panel, gpui::px(332.0)));
@@ -207,7 +185,6 @@ fn expanded_workers_keep_the_main_row_and_restore_sections_on_navigation(
             });
             let main_before = cx.debug_bounds("run-panel-main-agent").unwrap();
             let heading_before = cx.debug_bounds("run-panel-main-heading").unwrap();
-            assert_eq!(heading_before.top(), crate::app::ui::grid::header_height());
             assert_eq!(
                 heading_before.size.height,
                 crate::app::ui::grid::header_height()
@@ -269,8 +246,8 @@ fn expanded_workers_keep_the_main_row_and_restore_sections_on_navigation(
                 "expansion must keep recent worker rows in place"
             );
             assert!(cx.debug_bounds("show-more-workers").is_none());
-            assert!(cx.debug_bounds("run-panel-plan").is_none());
-            assert!(cx.debug_bounds("run-panel-repository").is_none());
+            assert!(cx.debug_bounds("run-job-rows").is_some());
+            assert!(cx.debug_bounds("run-panel-repository").is_some());
             cx.simulate_click(main_before.center(), Default::default());
             draw(cx);
             assert!(cx.debug_bounds("run-panel-repository").is_some());

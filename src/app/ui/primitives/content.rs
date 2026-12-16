@@ -4,16 +4,6 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
 };
 
-pub(crate) fn panel() -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .rounded(theme().radius)
-        .border(theme().border)
-        .border_color(theme().colors.border)
-        .bg(theme().colors.panel)
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct DiffColumns {
     added: gpui::Pixels,
@@ -118,19 +108,5 @@ pub(crate) fn section_heading(title: impl Into<SharedString>) -> impl gpui::Into
         .line_height(theme().type_scale.line_reading)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme().colors.text)
-        .child(title)
-}
-
-pub(crate) fn sidebar_heading(title: impl Into<SharedString>) -> impl gpui::IntoElement {
-    let title = title.into();
-    div()
-        .id(title.clone())
-        .role(Role::Heading)
-        .aria_label(title.clone())
-        .aria_level(2)
-        .text_size(theme().type_scale.body_small)
-        .line_height(theme().type_scale.line_body)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme().colors.muted)
         .child(title)
 }

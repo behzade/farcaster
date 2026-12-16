@@ -143,8 +143,8 @@ impl RenderOnce for Panel {
             .gap(theme().space.sm)
             .px(crate::app::ui::grid::sidebar_inset())
             .text_size(theme().type_scale.body)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme().colors.text)
+            .font_weight(FontWeight::NORMAL)
+            .text_color(theme().colors.muted)
             .cursor_pointer()
             .aria_label(toggle.clone())
             .app_tooltip(toggle)
@@ -166,7 +166,11 @@ impl RenderOnce for Panel {
                     .flex_none()
                     .text_size(theme().type_scale.caption)
                     .text_color(theme().colors.muted)
-                    .child(count.to_string()),
+                    .child(if count == 0 {
+                        String::new()
+                    } else {
+                        count.to_string()
+                    }),
             )
             .child(
                 app_icon(

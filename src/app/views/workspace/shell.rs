@@ -96,6 +96,15 @@ impl FarcasterApp {
             .flex()
             .items_center()
             .bg(t.colors.composer)
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h(t.border)
+                    .bg(t.colors.border.opacity(0.5)),
+            )
             .on_hover(move |hovered, _window, cx| {
                 let _ = bar_entity.update(cx, |app, cx| {
                     app.set_workspace_bar_hovered(*hovered, cx);
@@ -113,7 +122,7 @@ impl FarcasterApp {
                     .min_w_0()
                     .overflow_hidden()
                     .when(!recording, |area| {
-                        area.pl(inset)
+                        area.pl(inset + crate::app::ui::grid::transcript_inset())
                             .pr(t.space.sm)
                             .child(self.workspace_identity(editor, compact))
                     }),

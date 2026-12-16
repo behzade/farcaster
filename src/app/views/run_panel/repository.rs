@@ -34,6 +34,7 @@ impl FarcasterApp {
         entity: WeakEntity<Self>,
         panel: WeakEntity<RunPanelView>,
         browser: &RepositoryView<'_>,
+        collapsed: bool,
     ) -> AnyElement {
         let snapshot = self.project.repository.snapshot.as_ref();
         let header = repository_header(
@@ -41,37 +42,46 @@ impl FarcasterApp {
             snapshot,
             entity.clone(),
             panel.clone(),
-            !browser.query.trim().is_empty(),
+            browser,
+            collapsed,
         );
+        if collapsed {
+            return header;
+        }
         let trust = entity.clone();
 
         div()
             .debug_selector(|| "run-panel-repository".into())
-            .when(!self.show_run_cards(), |section| {
-                section.mt(theme().space.md + theme().space.sm)
-            })
-            .flex_1()
             .min_h_0()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(theme().space.xs)
+            .gap(theme().space.sm)
             .child(
                 div()
                     .debug_selector(|| "repository-header-and-filter".into())
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .gap(theme().space.xs)
-                    .py(theme().space.xs)
+                    .gap(theme().space.sm)
                     .child(header)
                     .when(
                         snapshot.is_some_and(|snapshot| !snapshot.changes.is_empty()),
                         |section| {
                             section.child(
-                                SearchField::new("repository-search", browser.search)
-                                    .accessible_label("Filter changed files")
-                                    .inset(gpui::px(0.0)),
+                                div()
+                                    .rounded(theme().size(6.))
+                                    .bg(if theme().colors.canvas == theme().colors.composer {
+                                        theme().colors.surface
+                                    } else {
+                                        theme().colors.canvas
+                                    })
+                                    .child(
+                                        SearchField::new("repository-search", browser.search)
+                                            .accessible_label("Filter changed files")
+                                            .inset(theme().space.sm)
+                                            .height(theme().size(32.)),
+                                    ),
                             )
                         },
                     ),
@@ -210,7 +220,6 @@ impl FarcasterApp {
         div()
             .id("repository-files")
             .debug_selector(|| "repository-files".into())
-            .flex_1()
             .min_h_0()
             .min_w_0()
             .overflow_y_scroll()

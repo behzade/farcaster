@@ -28,14 +28,14 @@ pub(super) fn background_job_row(job: &BackgroundJob) -> AnyElement {
                 .flex_1()
                 .flex()
                 .flex_col()
-                .gap(theme().size(2.0))
+                .line_height(theme().type_scale.line_body)
                 .child(
                     div()
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .text_size(theme().type_scale.caption)
+                        .text_size(theme().type_scale.body)
                         .text_color(theme().colors.text)
                         .child(job.name.clone()),
                 )

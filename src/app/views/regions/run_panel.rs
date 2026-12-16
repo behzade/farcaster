@@ -4,7 +4,7 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 
-use super::super::FarcasterApp;
+use super::super::{FarcasterApp, run_panel::Section};
 use crate::{app::ui::theme::theme, sessions::SessionKey};
 
 pub(crate) struct RunPanelView {
@@ -18,9 +18,10 @@ pub(crate) struct RunPanelView {
     scroll: ScrollHandle,
     activity_scroll: ScrollHandle,
     worker_list: gpui::UniformListScrollHandle,
-    worker_rows: std::cell::RefCell<super::super::run_panel::worker_list::WorkerKeys>,
+    worker_rows: std::cell::RefCell<super::super::run_panel::worker_list::WorkerLayout>,
     main_agent_focus: Option<gpui::FocusHandle>,
-    pub(in crate::app::views) prepared_workers: super::super::run_panel::worker_list::WorkerCache,
+    pub(in crate::app::views) collapsed: std::collections::HashSet<Section>,
+    prepared_workers: super::super::run_panel::worker_list::WorkerCache,
     activity_anchor: ScrollAnchor,
     review_scroll: ScrollHandle,
     pub(crate) review_tree: super::super::run_panel::change_tree::ChangeTreeState,
@@ -48,6 +49,7 @@ impl RunPanelView {
             worker_list: gpui::UniformListScrollHandle::new(),
             worker_rows: Default::default(),
             main_agent_focus: None,
+            collapsed: Default::default(),
             prepared_workers: Default::default(),
             review_scroll: ScrollHandle::new(),
             review_tree: Default::default(),
@@ -206,8 +208,8 @@ impl Render for RunPanelView {
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.reset_scroll();
         }
+        let app = app.read(cx);
         let count = app
-            .read(cx)
             .project
             .repository
             .snapshot
@@ -219,28 +221,32 @@ impl Render for RunPanelView {
             .as_ref()
             .expect("search input initialized above");
         let query = search.read(cx).value().to_string();
-        app.read(cx)
-            .render_run_panel(
-                self.app.clone(),
-                cx.entity().downgrade(),
-                &super::super::run_panel::WorkerListView {
-                    scroll: &self.activity_scroll,
-                    anchor: &self.activity_anchor,
-                    expanded: self.expanded_workers_root.is_some(),
-                    prepared: &self.prepared_workers,
-                    list: &self.worker_list,
-                    rows: &self.worker_rows,
-                    main_focus: &main_agent_focus,
-                    reveal_selected: reveal_worker,
-                },
-                &super::super::run_panel::RepositoryView {
-                    count,
-                    state: &self.changes,
-                    search,
-                    query: &query,
-                    scroll: &self.scroll,
-                },
-            )
-            .into_any_element()
+        let compact = !app.overlays.view.run && self.width < theme().layout.run_panel;
+        app.render_run_panel(
+            self.app.clone(),
+            cx.entity().downgrade(),
+            &self.collapsed,
+            app.views.workgraph_sidebar.read(cx),
+            &super::super::run_panel::WorkerListView {
+                scroll: &self.activity_scroll,
+                anchor: &self.activity_anchor,
+                expanded: self.expanded_workers_root.is_some(),
+                prepared: &self.prepared_workers,
+                list: &self.worker_list,
+                rows: &self.worker_rows,
+                compact,
+                main_focus: &main_agent_focus,
+                reveal_selected: reveal_worker,
+            },
+            &super::super::run_panel::RepositoryView {
+                compact,
+                count,
+                state: &self.changes,
+                search,
+                query: &query,
+                scroll: &self.scroll,
+            },
+        )
+        .into_any_element()
     }
 }

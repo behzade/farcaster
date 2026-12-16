@@ -167,14 +167,6 @@ impl FarcasterApp {
                 }
                 let consumed = entity
                     .update(cx, |this, cx| {
-                        if event.keystroke.key == "escape"
-                            && !event.keystroke.modifiers.modified()
-                            && this.workspace.run_panels.previewing()
-                            && !this.native_workspace_covered_by_overlay()
-                        {
-                            this.dismiss_run_preview(cx);
-                            return true;
-                        }
                         if this.voice_key_down(&event.keystroke, window, cx) {
                             return true;
                         }

@@ -59,10 +59,9 @@ pub(super) fn create(
         )
     });
 
-    // Keep counts current even when the cards are closed.
-    cx.observe(&workgraph_sidebar, |_, _, cx| cx.notify())
+    // A plan can appear or disappear while its rows are unmounted.
+    cx.observe(&workgraph_sidebar, |app, _, cx| app.notify_run_panel(cx))
         .detach();
-    cx.observe(&run_panel, |_, _, cx| cx.notify()).detach();
 
     RegionViews {
         session_rail,

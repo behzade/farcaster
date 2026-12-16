@@ -62,7 +62,6 @@ pub(crate) fn floating_surface() -> Div {
 
 #[derive(Clone, Copy)]
 pub(crate) enum RaisedEdge {
-    Top,
     Left,
     Right,
 }
@@ -75,7 +74,6 @@ pub(crate) fn raised_edge_shadow(edge: RaisedEdge, native_surface: bool) -> Div 
         0.08
     };
     let (strip, angle) = match edge {
-        RaisedEdge::Top => (div().top_0().left_0().right_0().h(depth), 180.0),
         RaisedEdge::Left => (div().top_0().bottom_0().left_0().w(depth), 90.0),
         RaisedEdge::Right => (div().top_0().bottom_0().right_0().w(depth), 270.0),
     };

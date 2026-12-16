@@ -17,7 +17,7 @@ use super::{
 use crate::{
     app::FarcasterApp,
     app::ui::assets::AppIcon,
-    app::ui::primitives::{AppIconSize, ButtonTone, app_icon, button, sidebar_heading},
+    app::ui::primitives::{AppIconSize, ButtonTone, app_icon, button},
     app::ui::theme::theme,
 };
 use workgraph::load_plan;
@@ -32,7 +32,6 @@ pub(crate) struct WorkGraphSidebarView {
     session_goal: Option<crate::agents::SessionGoal>,
     state: PlanLoadState,
     rows: Vec<PlanRow>,
-    progress: String,
     cache: HashMap<(PathBuf, String), Box<PlanData>>,
     cache_order: VecDeque<(PathBuf, String)>,
     refresh: Option<Task<()>>,
@@ -57,7 +56,6 @@ impl WorkGraphSidebarView {
             session_goal: None,
             state,
             rows: Vec::new(),
-            progress: String::new(),
             cache: HashMap::new(),
             cache_order: VecDeque::new(),
             refresh: None,
@@ -73,17 +71,31 @@ impl WorkGraphSidebarView {
                 .unwrap_or_default(),
             PlanLoadState::Failed(_) => Vec::new(),
         };
-        self.progress = if self.rows.is_empty() {
-            String::new()
-        } else {
-            let reached = self.rows.iter().filter(|row| row.reached).count();
-            format!("{reached}/{}", self.rows.len())
-        };
         self.state = state;
     }
 
-    pub(in crate::app::views) fn progress(&self) -> Option<String> {
-        sidebar_visible(&self.state, self.session_id.is_some()).then(|| self.progress.clone())
+    pub(in crate::app::views) fn heading(&self) -> Option<String> {
+        if !sidebar_visible(&self.state, self.session_id.is_some()) {
+            return None;
+        }
+        let title = match &self.state {
+            PlanLoadState::Ready(data) => data
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| {
+                    let title = snapshot.plan.title.trim();
+                    (!title.is_empty()
+                        && !snapshot.nodes.iter().any(|node| node.title.trim() == title))
+                    .then(|| format!("Plan · {title}"))
+                })
+                .unwrap_or_else(|| "Plan".into()),
+            PlanLoadState::Failed(_) => "Plan".into(),
+        };
+        Some(title)
+    }
+
+    pub(in crate::app::views) fn is_short(&self) -> bool {
+        self.session_goal.is_none() && self.rows.len() <= 6
     }
 
     pub(crate) fn refresh_for(
@@ -191,77 +203,51 @@ impl Render for WorkGraphSidebarView {
         let _timing =
             crate::app::infrastructure::performance::Timing::new("render.workgraph_sidebar");
         let entity = cx.entity().downgrade();
-        let title = match &self.state {
-            PlanLoadState::Ready(data) => data
-                .snapshot
-                .as_ref()
-                .and_then(|snapshot| {
-                    let title = snapshot.plan.title.trim();
-                    (!title.is_empty()
-                        && !snapshot.nodes.iter().any(|node| node.title.trim() == title))
-                    .then(|| format!("Plan · {title}"))
-                })
-                .unwrap_or_else(|| "Plan".into()),
-            PlanLoadState::Failed(_) => "Plan".into(),
-        };
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .child(sidebar_heading(title));
-        let visible = sidebar_visible(&self.state, self.session_id.is_some());
         div()
             .debug_selector(|| "run-panel-plan".into())
-            .when(!visible, |sidebar| sidebar.hidden())
-            .when(visible, |sidebar| {
-                sidebar
+            .flex()
+            .flex_col()
+            .gap(theme().space.sm)
+            .when_some(self.session_goal.as_ref(), |sidebar, goal| {
+                sidebar.child(render_session_goal(goal, true))
+            })
+            .child(match &self.state {
+                PlanLoadState::Failed(_) => div()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .justify_between()
                     .gap(theme().space.sm)
-                    .child(header)
-                    .when_some(self.session_goal.as_ref(), |sidebar, goal| {
-                        sidebar.child(render_session_goal(goal, true))
-                    })
-                    .child(match &self.state {
-                        PlanLoadState::Failed(_) => div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(theme().space.sm)
-                            .child(
-                                div()
-                                    .text_size(theme().type_scale.caption)
-                                    .text_color(theme().colors.subtle)
-                                    .child("Plan unavailable"),
-                            )
-                            .child(button(
-                                "workgraph-sidebar-retry",
-                                "Retry",
-                                ButtonTone::Quiet,
-                                true,
-                                move |_, cx| {
-                                    if let Some(entity) = entity.upgrade() {
-                                        entity.update(cx, |this, cx| this.refresh(cx));
-                                    }
-                                },
-                            ))
-                            .into_any_element(),
-                        PlanLoadState::Ready(_) => {
-                            let rows = &self.rows;
-                            let marker_width = plan_marker_width(rows);
-                            div()
-                                .flex()
-                                .flex_col()
-                                .children(rows.iter().cloned().map(|row| {
-                                    render_sidebar_row(row, marker_width, self.app.clone())
-                                }))
-                                .into_any_element()
-                        }
-                    })
+                    .child(
+                        div()
+                            .text_size(theme().type_scale.caption)
+                            .text_color(theme().colors.subtle)
+                            .child("Plan unavailable"),
+                    )
+                    .child(button(
+                        "workgraph-sidebar-retry",
+                        "Retry",
+                        ButtonTone::Quiet,
+                        true,
+                        move |_, cx| {
+                            if let Some(entity) = entity.upgrade() {
+                                entity.update(cx, |this, cx| this.refresh(cx));
+                            }
+                        },
+                    ))
+                    .into_any_element(),
+                PlanLoadState::Ready(_) => {
+                    let rows = &self.rows;
+                    let marker_width = plan_marker_width(rows);
+                    div()
+                        .flex()
+                        .flex_col()
+                        .children(
+                            rows.iter()
+                                .cloned()
+                                .map(|row| render_sidebar_row(row, marker_width, self.app.clone())),
+                        )
+                        .into_any_element()
+                }
             })
     }
 }
@@ -276,7 +262,7 @@ fn plan_marker_width(rows: &[PlanRow]) -> gpui::Pixels {
         .map(|row| row.node.number.to_string().len())
         .max()
         .unwrap_or_default()
-        .max(4);
+        .max(2);
     theme().size(8.0) * digits as f32
 }
 
@@ -308,18 +294,21 @@ fn render_sidebar_row(
 fn sidebar_row_content(row: PlanRow, marker_width: gpui::Pixels) -> gpui::Div {
     let number = row.node.number;
     let title_color = if row.reached {
-        theme().colors.muted
-    } else {
+        theme().colors.subtle
+    } else if row.current {
         theme().colors.text
+    } else {
+        theme().colors.muted
     };
     crate::app::ui::grid::row()
-        .py(theme().space.xs)
+        .pt(theme().space.xs)
+        .pb(theme().space.xs + theme().size(1.))
         .items_start()
         .gap(theme().space.sm)
         .child(
             crate::app::ui::grid::slot(marker_width)
                 .h(theme().type_scale.line_body)
-                .justify_end()
+                .justify_center()
                 .debug_selector(move || format!("plan-marker-{number}"))
                 .text_color(if row.reached {
                     theme().colors.success
@@ -335,7 +324,11 @@ fn sidebar_row_content(row: PlanRow, marker_width: gpui::Pixels) -> gpui::Div {
                     marker.child(
                         div()
                             .text_size(theme().type_scale.caption)
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(if row.current {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
                             .child(format!("{number}")),
                     )
                 }),

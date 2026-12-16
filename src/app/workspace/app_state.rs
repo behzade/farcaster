@@ -9,7 +9,6 @@ pub(in crate::app) struct WorkspaceState {
     pub(in crate::app) tooltip_watch: Option<Subscription>,
     pub(in crate::app) bar_hovered: bool,
     pub(in crate::app) session_rail_hidden: bool,
-    pub(in crate::app) run_panels: views::run_panel::RunPanels,
     pub(in crate::app) run_panel_hidden: bool,
     pub(in crate::app) surface: AppSurface,
     pub(in crate::app) session_surfaces: HashMap<String, AppSurface>,

@@ -232,7 +232,6 @@ impl FarcasterApp {
         let changed = self.workspace.surface != surface;
         self.workspace.surface = surface;
         if changed {
-            self.workspace.run_panels.dismiss();
             self.navigation.chat.activation.clear();
             self.workspace.editor.request_generation =
                 self.workspace.editor.request_generation.wrapping_add(1);

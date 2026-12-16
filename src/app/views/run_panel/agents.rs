@@ -2,11 +2,12 @@ use crate::app::ui::primitives::SelectionStyle as _;
 use gpui::{
     AnyElement, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Role, ScrollAnchor, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, div,
+    WeakEntity, div, prelude::FluentBuilder as _,
 };
 
 use super::super::super::FarcasterApp;
 use super::super::session_rail::{session_hover_details, session_tooltip_content};
+use super::worker_list::WorkerDetails;
 use crate::{
     agent_activity::{AgentLifecycle, AgentOutcome},
     app::ui::assets::AppIcon,
@@ -27,7 +28,7 @@ pub(super) fn conversation_row(id: impl Into<ElementId>, selected: bool) -> gpui
         .ml(-theme().space.xs)
         .pl(theme().space.xs)
         .pr_0()
-        .py(theme().size(4.0))
+        .py(theme().space.xs)
         .rounded(theme().radius)
         .bg(theme().colors.composer)
         .selection_style(selected)
@@ -57,6 +58,7 @@ impl FarcasterApp {
         row: &std::rc::Rc<super::worker_list::WorkerRow>,
         selected: bool,
         anchor: &ScrollAnchor,
+        details: WorkerDetails,
         entity: WeakEntity<Self>,
     ) -> Option<AnyElement> {
         #[cfg(test)]
@@ -93,12 +95,9 @@ impl FarcasterApp {
         let tooltip_row = row.clone();
         let tooltip_name = name.clone();
         let tooltip_profile = profile_name.clone();
-        let execution = execution_label(
-            caller.as_ref().map(|(_, profile)| *profile),
-            session.model.as_ref(),
-            session.thinking_level.as_deref(),
-        );
         let identity = profile_name.unwrap_or(name);
+        let show_details = details == WorkerDetails::ModelAndEffort;
+        let effort = session.thinking_level.as_deref().unwrap_or("default");
         let element_id = format!("agent-card-{:?}", row.session_key);
         let card = conversation_row(element_id, selected)
             .anchor_scroll(selected.then(|| anchor.clone()))
@@ -116,8 +115,8 @@ impl FarcasterApp {
                 crate::app::ui::primitives::preserve_pointer_focus,
             )
             .ml(crate::app::ui::grid::tree_indent(depth.saturating_sub(1)) - theme().space.xs)
-            .py(theme().space.xs)
-            .flex()
+            .h(details.row_height())
+            .flex_none()
             .items_stretch()
             .focus(|card| card.bg(theme().colors.highlight))
             .cursor_pointer()
@@ -146,7 +145,8 @@ impl FarcasterApp {
                     .flex_1()
                     .overflow_hidden()
                     .flex()
-                    .items_start()
+                    .when(show_details, |col| col.items_start())
+                    .when(!show_details, |col| col.items_center())
                     .gap(theme().space.xs)
                     .text_size(theme().type_scale.caption)
                     .line_height(theme().type_scale.line_body)
@@ -156,10 +156,6 @@ impl FarcasterApp {
                             .text_color(color)
                             .child(app_icon(icon, AppIconSize::Inline)),
                     )
-                    .child(crate::app::ui::grid::icon_slot().child(app_icon(
-                        AppIcon::for_harness(session.harness),
-                        AppIconSize::Inline,
-                    )))
                     .child(
                         div()
                             .min_w_0()
@@ -173,20 +169,34 @@ impl FarcasterApp {
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .text_size(theme().type_scale.body)
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(FontWeight::NORMAL)
                                     .text_color(theme().colors.text)
                                     .child(identity),
                             )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_color(theme().colors.subtle)
-                                    .child(execution),
-                            ),
-                    ),
+                            .when(show_details, |col| {
+                                let execution = execution_label(
+                                    caller.as_ref().map(|(_, profile)| *profile),
+                                    session.model.as_ref(),
+                                    session.thinking_level.as_deref(),
+                                );
+                                col.child(
+                                    div()
+                                        .min_w_0()
+                                        .text_ellipsis()
+                                        .text_color(theme().colors.subtle)
+                                        .child(execution),
+                                )
+                            }),
+                    )
+                    .when(details == WorkerDetails::Effort, |line| {
+                        line.child(
+                            div()
+                                .flex_none()
+                                .text_size(theme().type_scale.caption)
+                                .text_color(theme().colors.subtle)
+                                .child(format!("{effort} effort")),
+                        )
+                    }),
             )
             .app_tooltip_element(move |_, _| {
                 let mut details = session_hover_details(&tooltip_row.session, state, "", 0);

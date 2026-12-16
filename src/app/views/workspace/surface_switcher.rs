@@ -64,12 +64,8 @@ impl FarcasterApp {
                     .debug_selector(|| "workspace-session-title".into())
                     .min_w_0()
                     .text_ellipsis()
-                    .text_size(if compact {
-                        t.type_scale.body
-                    } else {
-                        t.size(14.)
-                    })
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(t.type_scale.body)
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(t.colors.text)
                     .app_tooltip(title.clone())
                     .child(title),
@@ -115,7 +111,7 @@ impl FarcasterApp {
                         } else {
                             t.colors.text
                         })
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .child(
                             div()
                                 .absolute()

@@ -30,7 +30,7 @@ pub(crate) use button::{
 };
 pub(crate) use content::{
     DiffColumns, change_group_label, change_path_prefix, diff_count_columns, folder_change_summary,
-    panel, section_heading, sidebar_heading,
+    section_heading,
 };
 pub(crate) use context_menu::ContextMenuTrigger;
 pub(crate) use delete::DeleteButton;

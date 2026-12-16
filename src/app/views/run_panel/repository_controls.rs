@@ -10,9 +10,9 @@ use crate::{
             assets::AppIcon,
             primitives::{
                 AppTooltip as _, ButtonPressExt as _, ButtonTone, Dropdown, DropdownItem,
-                dropdown_button, icon_button, sidebar_heading,
+                dropdown_button, icon_button,
             },
-            theme::{MONO_FONT_FAMILY, theme},
+            theme::theme,
         },
     },
     repository::{
@@ -123,11 +123,10 @@ pub(super) fn repository_header(
     snapshot: Option<&WorkingCopySnapshot>,
     entity: WeakEntity<FarcasterApp>,
     panel: WeakEntity<RunPanelView>,
-    filtering: bool,
+    browser: &super::RepositoryView<'_>,
+    collapsed: bool,
 ) -> AnyElement {
     let refresh = entity.clone();
-    let clear = entity.clone();
-    let commit = entity.clone();
     let selected_count = app.project.repository.edits.selection.paths.len();
     let enabled = app.project.repository.execution_allowed;
     let syncing = app.project.repository.sync.action;
@@ -139,73 +138,37 @@ pub(super) fn repository_header(
             .collect::<std::collections::BTreeSet<_>>()
             .len()
     });
-    let menu = repository_actions(app, snapshot, entity, panel, filtering);
-
+    let selecting = snapshot.is_some() && selected_count > 0;
+    let selection_row = selecting && browser.compact && !collapsed;
+    let error = collapsed
+        && (app.project.repository.error.is_some() || app.project.repository.sync.error.is_some());
+    let detail = if error {
+        Some("Needs attention".to_owned())
+    } else if selecting && !selection_row {
+        Some(format!("{selected_count} selected"))
+    } else {
+        snapshot.map(|_| count.to_string())
+    };
+    let header =
+        super::Section::Changes.heading(panel.clone(), collapsed, "Changes", detail, error);
+    if collapsed {
+        return header.into_any_element();
+    }
+    let menu = repository_actions(
+        app,
+        snapshot,
+        entity.clone(),
+        panel,
+        !browser.query.trim().is_empty(),
+    );
     div()
         .flex_none()
         .flex()
         .flex_col()
-        .gap(theme().space.xs)
         .child(
-            crate::app::ui::grid::row()
-                .child(sidebar_heading("Changes"))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_ellipsis()
-                        .text_size(theme().type_scale.caption)
-                        .text_color(theme().colors.muted)
-                        .when(snapshot.is_some(), |label| {
-                            label.child(if selected_count > 0 {
-                                format!("· {selected_count} selected")
-                            } else {
-                                format!("· {count}")
-                            })
-                        }),
-                )
-                .when(snapshot.is_some() && selected_count > 0, |row| {
-                    let can_edit =
-                        syncing.is_none() && app.project.repository.edits.pending.is_none();
-                    let selection_button = |id, icon, label: &'static str| {
-                        Button::new(id)
-                            .icon(icon)
-                            .with_size(Size::Small)
-                            .disabled(!can_edit)
-                            .accessibility_label(label)
-                            .app_tooltip(label)
-                    };
-                    row.child(
-                        selection_button(
-                            "clear-selected-files",
-                            AppIcon::X,
-                            "Clear file selection",
-                        )
-                        .ghost()
-                        .on_press(can_edit, move |_, cx| {
-                            let _ = clear.update(cx, |this, cx| {
-                                this.clear_repository_selection(cx);
-                            });
-                        }),
-                    )
-                    .child(
-                        selection_button(
-                            "commit-selected-files",
-                            AppIcon::Check,
-                            "Review and commit selected files",
-                        )
-                        .primary()
-                        .on_press(can_edit, move |window, cx| {
-                            let _ = commit.update(cx, |this, cx| {
-                                this.review_repository_edit(
-                                    RepositoryEdit::Commit,
-                                    None,
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }),
-                    )
+            header
+                .when(selecting && !selection_row, |row| {
+                    row.child(selection_actions(app, entity.clone()))
                 })
                 .when(enabled, |row| {
                     row.child(icon_button(
@@ -222,31 +185,50 @@ pub(super) fn repository_header(
                 .child(menu),
         )
         .when_some(snapshot, |section, snapshot| {
+            let row = crate::app::ui::grid::row()
+                .text_size(theme().type_scale.caption)
+                .when(browser.compact, |row| row.min_h(theme().size(24.)));
+            if selection_row {
+                return section.child(
+                    row.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .child(format!("{selected_count} selected")),
+                    )
+                    .child(selection_actions(app, entity)),
+                );
+            }
             let metadata = repository_sync_metadata(&snapshot.identity);
-            let detail = format!("{} · {metadata}", repository_identity_label(snapshot));
+            let identity = repository_identity_label(snapshot);
+            let detail = format!("{identity} · {metadata}");
             section.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme().space.sm)
-                    .text_size(theme().type_scale.caption)
-                    .when(count > 0, |row| {
-                        row.child(working_copy_totals(
-                            app.project.repository.additions,
-                            app.project.repository.deletions,
-                        ))
-                    })
-                    .child(div().flex_1())
+                row.gap(theme().size(6.))
+                    .h(theme().size(24.))
+                    .child(
+                        crate::app::ui::primitives::app_icon(
+                            AppIcon::GitBranch,
+                            crate::app::ui::primitives::AppIconSize::Inline,
+                        )
+                        .text_color(theme().colors.subtle),
+                    )
                     .child(
                         div()
                             .id("repository-identity")
                             .min_w_0()
                             .text_ellipsis()
-                            .font_family(MONO_FONT_FAMILY)
-                            .text_color(theme().colors.subtle)
-                            .app_tooltip(detail.clone())
-                            .child(compact_identity_label(snapshot)),
-                    ),
+                            .text_color(theme().colors.muted)
+                            .app_tooltip(detail)
+                            .child(identity),
+                    )
+                    .child(div().flex_1())
+                    .when(count > 0, |row| {
+                        row.child(working_copy_totals(
+                            app.project.repository.additions,
+                            app.project.repository.deletions,
+                        ))
+                    }),
             )
         })
         .when_some(syncing, |section, action| {
@@ -261,6 +243,48 @@ pub(super) fn repository_header(
             )
         })
         .into_any_element()
+}
+
+fn selection_actions(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>) -> impl IntoElement {
+    let clear = entity.clone();
+    let commit = entity;
+    let can_edit = app.project.repository.sync.action.is_none()
+        && app.project.repository.edits.pending.is_none();
+    let selection_button = |id, icon, label: &'static str| {
+        Button::new(id)
+            .icon(icon)
+            .with_size(Size::Small)
+            .disabled(!can_edit)
+            .accessibility_label(label)
+            .app_tooltip(label)
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(theme().space.xs)
+        .child(
+            selection_button("clear-selected-files", AppIcon::X, "Clear file selection")
+                .ghost()
+                .on_press(can_edit, move |_, cx| {
+                    let _ = clear.update(cx, |this, cx| {
+                        this.clear_repository_selection(cx);
+                    });
+                }),
+        )
+        .child(
+            selection_button(
+                "commit-selected-files",
+                AppIcon::Check,
+                "Review and commit selected files",
+            )
+            .primary()
+            .on_press(can_edit, move |window, cx| {
+                let _ = commit.update(cx, |this, cx| {
+                    this.review_repository_edit(RepositoryEdit::Commit, None, window, cx);
+                });
+            }),
+        )
 }
 
 fn repository_actions(
@@ -387,12 +411,4 @@ fn repository_identity_label(snapshot: &WorkingCopySnapshot) -> String {
         SnapshotIdentity::Git(identity) => git_identity(identity),
         SnapshotIdentity::Jujutsu(identity) => identity.change_id.chars().take(8).collect(),
     }
-}
-
-fn compact_identity_label(snapshot: &WorkingCopySnapshot) -> String {
-    let backend = match snapshot.location.kind {
-        RepositoryKind::Git => "Git",
-        RepositoryKind::Jujutsu => "JJ",
-    };
-    format!("{backend} · {}", repository_identity_label(snapshot))
 }

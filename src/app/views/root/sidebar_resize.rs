@@ -78,8 +78,8 @@ impl FarcasterApp {
         self.finish_resizes(cx);
         match collapse {
             Some(Sidebar::Sessions) => self.toggle_session_rail(cx),
-            Some(Sidebar::SourceControl) => self.toggle_run_panel(cx),
-            None => {}
+            Some(Sidebar::SourceControl) if self.inspecting_run() => self.toggle_run_panel(cx),
+            _ => {}
         }
     }
 }

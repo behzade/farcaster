@@ -23,8 +23,8 @@ use crate::{
     app::ui::layout::composer_bottom_clearance,
     app::ui::primitives::{
         AppIconSize, AppTooltip as _, ButtonTone, FeedbackTone, Panel, Popover, SearchField,
-        app_icon, button, dropdown_content_button, feedback, floating_surface, icon_button,
-        icon_button_with_size, panel_space,
+        app_icon, button, dropdown_content_button, feedback, icon_button, icon_button_with_size,
+        panel_space,
     },
     app::ui::theme::theme,
     app::workspace::SettingsTab,
@@ -356,9 +356,9 @@ impl FarcasterApp {
                 div()
                     .debug_selector(|| "session-search-header".into())
                     .flex_none()
-                    .mx(theme().size(10.0))
+                    .mx(super::rail_inset())
                     .pr(theme().size(3.0))
-                    .rounded(theme().size(7.0))
+                    .rounded(theme().size(6.0))
                     .bg(search_fill)
                     .child(
                         SearchField::new("session-search", &self.navigation.search)
@@ -375,6 +375,17 @@ impl FarcasterApp {
                     ),
             )
             .child(self.session_scope_row(entity.clone(), &activity, active_entry_count, compact))
+            .child(
+                div()
+                    .mx(super::rail_inset())
+                    .h(theme().border)
+                    .bg(theme().colors.border.opacity(0.55))
+                    .mb(if self.settings.group_sessions_by_project {
+                        theme().space.xs
+                    } else {
+                        theme().space.sm
+                    }),
+            )
             .when(!self.navigation.session_filter.is_empty(), |rail| {
                 let search = entity.clone();
                 rail.child(button(
@@ -438,10 +449,7 @@ impl FarcasterApp {
                 session_list,
                 prepared,
                 activity,
-                gpui::size(
-                    layout.width - theme().space.md - theme().space.sm,
-                    list_height,
-                ),
+                gpui::size(layout.width - theme().space.sm * 2., list_height),
                 empty_label,
             ))
             .when(
@@ -457,12 +465,16 @@ impl FarcasterApp {
         let measure_entity = entity.clone();
         let back = entity.clone();
         div()
+            .debug_selector(|| "sessions-card".into())
             .size_full()
             .flex()
             .flex_col()
-            .pl(theme().space.md)
-            .pr(theme().space.sm)
-            .pt(theme().space.md)
+            .bg(theme().colors.composer)
+            .border_r(theme().border)
+            .border_color(theme().colors.border.opacity(0.55))
+            .pl(theme().space.sm)
+            .pr(theme().space.sm - theme().border)
+            .pt(theme().size(6.))
             .pb(composer_bottom_clearance(layout.height))
             .when(filter.is_some(), |rail| {
                 rail.on_key_down(move |event, _, cx| {
@@ -476,9 +488,7 @@ impl FarcasterApp {
                 })
             })
             .child(
-                floating_surface()
-                    .debug_selector(|| "sessions-card".into())
-                    .bg(theme().colors.composer)
+                div()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -509,13 +519,13 @@ impl FarcasterApp {
                                     div()
                                         .h(theme().border)
                                         .mx(super::rail_inset())
-                                        .bg(theme().colors.border),
+                                        .bg(theme().colors.border.opacity(0.55)),
                                 )
                                 .child(archived_panel),
                         )
                     }),
             )
-            .child(self.session_footer(entity, compact).mt(theme().size(14.)))
+            .child(self.session_footer(entity, compact).mt(theme().space.xs))
     }
 
     fn session_footer(&self, entity: WeakEntity<Self>, compact: bool) -> gpui::Div {

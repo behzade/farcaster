@@ -33,7 +33,6 @@ impl Render for FarcasterApp {
         let mode = layout_mode(window.viewport_size().width);
         let session_rail_width = self.views.session_rail.read(cx).width();
         let run_panel_width = self.views.run_panel.read(cx).width();
-        self.prepare_run_controls(mode, cx);
         let entity = cx.entity().downgrade();
         let key_context = if self.workspace.surface == AppSurface::Chat
             && !self.native_workspace_covered_by_overlay()
@@ -52,7 +51,7 @@ impl Render for FarcasterApp {
         let main = self.render_workspace_main(
             entity.clone(),
             mode,
-            window.viewport_size().height,
+            window,
             self.composer_region_focused(window, cx),
             obscured,
             run_panel_width,

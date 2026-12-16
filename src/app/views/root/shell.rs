@@ -74,7 +74,7 @@ impl FarcasterApp {
         &self,
         entity: WeakEntity<Self>,
         mode: LayoutMode,
-        viewport_height: gpui::Pixels,
+        window: &gpui::Window,
         request_focused: bool,
         obscured: bool,
         run_panel_width: gpui::Pixels,
@@ -107,17 +107,10 @@ impl FarcasterApp {
                 AppSurface::Terminal if self.workspace.terminal.view.is_some() => {
                     self.render_terminal_workspace()
                 }
-                _ => self.render_chat_main(entity.clone(), viewport_height),
+                _ => self.render_chat_main(entity.clone(), window.viewport_size().height),
             }
         };
         let inspector = shows_right_inline(mode) && self.inspecting_run();
-        let shadows = [
-            Some(RaisedEdge::Top),
-            (inspector && !self.workspace.run_panel_hidden).then_some(RaisedEdge::Right),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|edge| raised_edge_shadow(edge, native_surface && !native_surface_covered));
 
         let content =
             div()
@@ -157,32 +150,39 @@ impl FarcasterApp {
             .flex()
             .child(content)
             .when(shows_right_inline(mode) && !inspector, |body| {
-                body.child(self.render_run_column(entity, run_panel_width))
+                body.child(self.render_run_column(entity, run_panel_width, window.is_a11y_active()))
             })
-            .children(shadows)
+            .when(inspector && !self.workspace.run_panel_hidden, |body| {
+                body.child(raised_edge_shadow(
+                    RaisedEdge::Right,
+                    native_surface && !native_surface_covered,
+                ))
+            })
             .into_any_element()
+    }
+
+    pub(in crate::app::views) fn inspecting_run(&self) -> bool {
+        self.visible_review().is_some() || self.views.workgraph_inspector_issue.is_some()
     }
 
     fn render_run_column(
         &self,
         entity: WeakEntity<Self>,
         width: gpui::Pixels,
+        accessibility_active: bool,
     ) -> impl gpui::IntoElement {
         div()
             .relative()
             .flex_none()
             .w(width)
             .h_full()
-            .flex()
-            .flex_col()
-            .p(theme().space.md)
-            .gap(theme().space.md)
-            .child(self.render_run_controls(entity.clone()))
-            .when(self.show_run_cards(), |column| {
-                column.child(div().flex_1().min_h_0().child(self.views.run_panel.clone()))
-            })
-            .when(self.workspace.run_panels.has_expanded(), |column| {
-                column.child(resize_handle(Sidebar::SourceControl, entity))
+            .when(!self.overlays.view.run, |column| {
+                column
+                    .child(cached_panel(
+                        self.views.run_panel.clone(),
+                        accessibility_active,
+                    ))
+                    .child(resize_handle(Sidebar::SourceControl, entity, false))
             })
     }
 
@@ -193,11 +193,6 @@ impl FarcasterApp {
     }
 
     pub(in crate::app) fn toggle_run_panel(&mut self, cx: &mut gpui::Context<Self>) {
-        if self.workspace.run_panels.has_expanded() {
-            self.workspace.run_panels = Default::default();
-            cx.notify();
-            return;
-        }
         self.workspace.run_panel_hidden = !self.workspace.run_panel_hidden;
         self.save_panel_layout();
         cx.notify();
@@ -259,7 +254,7 @@ impl FarcasterApp {
                                     )))
                                 },
                             )
-                            .child(resize_handle(Sidebar::Sessions, entity.clone())),
+                            .child(resize_handle(Sidebar::Sessions, entity.clone(), true)),
                     )
                 },
             )
@@ -284,7 +279,7 @@ impl FarcasterApp {
                                 cached_panel(self.views.run_panel.clone(), accessibility_active)
                             },
                         )
-                        .child(resize_handle(Sidebar::SourceControl, entity.clone())),
+                        .child(resize_handle(Sidebar::SourceControl, entity.clone(), true)),
                 )
             })
             .when(
@@ -298,7 +293,11 @@ impl FarcasterApp {
     }
 }
 
-fn resize_handle(sidebar: Sidebar, entity: WeakEntity<FarcasterApp>) -> impl gpui::IntoElement {
+fn resize_handle(
+    sidebar: Sidebar,
+    entity: WeakEntity<FarcasterApp>,
+    collapsible: bool,
+) -> impl gpui::IntoElement {
     let (id, right) = match sidebar {
         Sidebar::Sessions => ("session-rail-resize", true),
         Sidebar::SourceControl => ("run-panel-resize", false),
@@ -306,7 +305,11 @@ fn resize_handle(sidebar: Sidebar, entity: WeakEntity<FarcasterApp>) -> impl gpu
     div()
         .id(id)
         .debug_selector(move || id.to_owned())
-        .app_tooltip("Drag to resize · Click to hide")
+        .app_tooltip(if collapsible {
+            "Drag to resize · Click to hide"
+        } else {
+            "Drag to resize"
+        })
         .absolute()
         .top_0()
         .bottom_0()

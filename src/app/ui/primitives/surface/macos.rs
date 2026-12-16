@@ -31,11 +31,7 @@ impl Shadow {
         } else {
             parent.bounds().size.height - y - height
         };
-        let depth = match edge {
-            RaisedEdge::Top => height,
-            _ => width,
-        };
-        let count = (depth * f64::from(window.scale_factor())).ceil().max(1.0) as usize;
+        let count = (width * f64::from(window.scale_factor())).ceil().max(1.0) as usize;
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         self.layer
@@ -50,15 +46,14 @@ impl Shadow {
         for sample in self.samples.drain(count..) {
             sample.removeFromSuperlayer();
         }
-        let step = depth / count as f64;
+        let step = width / count as f64;
         for (index, sample) in self.samples.iter().enumerate() {
             let offset = index as f64 * step;
-            let (x, y, width, height) = match edge {
-                RaisedEdge::Top => (0.0, offset, width, step),
-                RaisedEdge::Left => (offset, 0.0, step, height),
-                RaisedEdge::Right => (width - offset - step, 0.0, step, height),
+            let x = match edge {
+                RaisedEdge::Left => offset,
+                RaisedEdge::Right => width - offset - step,
             };
-            sample.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+            sample.setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(step, height)));
             sample.setBackgroundColor(Some(&CGColor::new_generic_rgb(
                 0.0,
                 0.0,
@@ -81,7 +76,6 @@ pub(super) fn shadow(edge: RaisedEdge, opacity: f32) -> impl gpui::IntoElement {
     canvas(
         move |bounds, window, cx| {
             let key = match edge {
-                RaisedEdge::Top => "native-top-shadow",
                 RaisedEdge::Left => "native-left-shadow",
                 RaisedEdge::Right => "native-right-shadow",
             };

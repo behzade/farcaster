@@ -224,9 +224,6 @@ fn long_change_list_scrolls_below_the_filter(cx: &mut gpui::TestAppContext) {
                 cx.update(|window, cx| window.draw(cx).clear(cx))
             };
             draw(cx);
-            let control = cx.debug_bounds("run-control-Changes").unwrap();
-            cx.simulate_click(control.center(), Default::default());
-            draw(cx);
             let header = cx.debug_bounds("repository-header-and-filter").unwrap();
             let list = cx.debug_bounds("repository-files").unwrap();
             assert!(list.top() >= header.bottom());
