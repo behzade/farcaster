@@ -11,9 +11,9 @@ fn default_theme() -> Theme {
 }
 
 #[test]
-fn ui_font_uses_plex_sans_with_a_persian_fallback() {
+fn ui_font_keeps_a_persian_fallback() {
     let font = ui_font();
-    assert_eq!(font.family, UI_FONT_FAMILY);
+    assert_eq!(font.family, UI_FONT_FAMILY.default_family());
     assert_eq!(
         font.fallbacks
             .expect("UI font should have a Persian fallback")
@@ -191,7 +191,7 @@ fn length_tokens_override_the_structure() {
     assert_eq!(f32::from(theme.space.xs), 6.0);
     assert_eq!(f32::from(theme.size(24.0)), 30.0);
     assert_eq!(f32::from(theme.size(28.0)), 28.0);
-    assert_eq!(f32::from(theme.type_scale.body), 13.0);
+    assert_eq!(theme.type_scale.body, default_theme().type_scale.body);
     assert!(definition.is_custom_length(space_xs));
 }
 

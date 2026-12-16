@@ -41,7 +41,7 @@ pub(in crate::app::views) fn render(
     let content = match tab {
         SettingsTab::General => general(app, entity.clone(), cx),
         SettingsTab::Workers => worker_tasks::render(app, entity.clone(), cx),
-        SettingsTab::Appearance => appearance::render(app, entity.clone()),
+        SettingsTab::Appearance => appearance::render(app, entity.clone(), cx),
         SettingsTab::Connections => connections(app, entity.clone()),
         SettingsTab::Accounts => super::super::accounts::settings(app, entity.clone()),
     };
@@ -130,6 +130,9 @@ fn settings_dialog(
                                                     );
                                                 }
                                                 this.settings.tab = page;
+                                                if page == SettingsTab::Appearance {
+                                                    this.prepare_font_settings(window, cx);
+                                                }
                                                 this.settings.tab_focus[page as usize]
                                                     .focus(window, cx);
                                                 cx.notify();
@@ -224,10 +227,6 @@ fn general(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>, cx: &gpui::App)
                 FeedbackTone::Error,
             ))
         })
-        .child(transcript_font_size(
-            app.views.transcript.read(cx).font_size,
-            entity.clone(),
-        ))
         .child(toggle_setting(
             "session-project-groups-toggle",
             "Group sessions by project",
@@ -640,6 +639,7 @@ fn transcript_font_size(size: gpui::Pixels, entity: WeakEntity<FarcasterApp>) ->
                             let _ = entity
                                 .update(cx, |this, cx| this.set_transcript_font_size(next, cx));
                         })
+                        .debug_selector(move || id.into())
                     }),
                 ),
         )

@@ -77,6 +77,7 @@ pub(in crate::app) struct SettingsState {
     pub(in crate::app) harness_form_focus: FocusHandle,
     pub(in crate::app) theme_editor_focus: FocusHandle,
     pub(in crate::app) themes: workspace::theme_settings::ThemeSettings,
+    pub(in crate::app) fonts: workspace::font_settings::FontSettings,
     pub(in crate::app) harness_profiles: Arc<crate::agents::HarnessProfiles>,
     pub(in crate::app) harness_profile_name: Entity<InputState>,
     pub(in crate::app) harness_profile_executable: Entity<InputState>,

@@ -15,11 +15,14 @@ patterns were adapted from the Issues project.
 - Commit: `2df4b944983889305e4e196408b400d06f571bfd`
 - Upstream license: GPL-3.0-or-later
 
-IBM Plex Sans font binaries were copied from IBM Plex commit
-`bf260093582f04622aacc1e9f9ca604d7ccd0c42`. IBM Plex is copyright IBM Corp.
-and is distributed under the SIL Open Font License 1.1. Its license is included at
-`THIRD_PARTY_LICENSES/IBM-PLEX-OFL.txt`. Upstream:
-<https://github.com/IBM/plex>.
+The desktop app bundles Source Sans 3 from Adobe’s
+[3.052R release](https://github.com/adobe-fonts/source-sans/tree/ed1808970eb3c7301c9a523bee26473ba0bb62fa).
+Copyright 2010–2022 Adobe. See `THIRD_PARTY_LICENSES/SOURCE-SANS-3-OFL.txt`
+for the SIL Open Font License 1.1.
+
+The mobile app bundles IBM Plex Sans from [IBM Plex](https://github.com/IBM/plex)
+commit `bf260093582f04622aacc1e9f9ca604d7ccd0c42`. Copyright IBM Corp.
+See `assets/ibm-plex-sans/OFL.txt` for the SIL Open Font License 1.1.
 
 Lilex font binaries were copied from Zed commit
 `ce6f3af5f7ae2bbdb002c8ce5cc38e96179de811`. Lilex is copyright Mikhael

@@ -6,24 +6,7 @@ use super::{AppAssets, AppIcon};
 
 #[test]
 fn bundled_fonts_have_true_type_headers() {
-    for bytes in [
-        include_bytes!("../../../assets/ibm-plex-sans/IBMPlexSans-Regular.ttf").as_slice(),
-        include_bytes!("../../../assets/ibm-plex-sans/IBMPlexSans-Italic.ttf").as_slice(),
-        include_bytes!("../../../assets/ibm-plex-sans/IBMPlexSans-Medium.ttf").as_slice(),
-        include_bytes!("../../../assets/ibm-plex-sans/IBMPlexSans-MediumItalic.ttf").as_slice(),
-        include_bytes!("../../../assets/ibm-plex-sans/IBMPlexSans-SemiBold.ttf").as_slice(),
-        include_bytes!("../../../assets/ibm-plex-sans/IBMPlexSans-SemiBoldItalic.ttf").as_slice(),
-        include_bytes!("../../../assets/ibm-plex-sans/IBMPlexSans-Bold.ttf").as_slice(),
-        include_bytes!("../../../assets/ibm-plex-sans/IBMPlexSans-BoldItalic.ttf").as_slice(),
-        include_bytes!("../../../assets/lilex/Lilex-Regular.ttf").as_slice(),
-        include_bytes!("../../../assets/lilex/Lilex-Bold.ttf").as_slice(),
-        include_bytes!("../../../assets/lilex/Lilex-Italic.ttf").as_slice(),
-        include_bytes!("../../../assets/lilex/Lilex-BoldItalic.ttf").as_slice(),
-        include_bytes!("../../../assets/vazirmatn/Vazirmatn-Regular.ttf").as_slice(),
-        include_bytes!("../../../assets/vazirmatn/Vazirmatn-Medium.ttf").as_slice(),
-        include_bytes!("../../../assets/vazirmatn/Vazirmatn-SemiBold.ttf").as_slice(),
-        include_bytes!("../../../assets/vazirmatn/Vazirmatn-Bold.ttf").as_slice(),
-    ] {
+    for bytes in super::BUNDLED_FONTS {
         assert!(matches!(&bytes[..4], b"\0\x01\0\0" | b"OTTO"));
     }
 }

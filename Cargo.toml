@@ -30,7 +30,7 @@ resources = [
     { src = "LICENSE", target = "LICENSE" },
     { src = "NOTICE.md", target = "NOTICE.md" },
     { src = "THIRD_PARTY_LICENSES", target = "THIRD_PARTY_LICENSES" },
-    { src = "assets/ibm-plex-sans/OFL.txt", target = "THIRD_PARTY_LICENSES/IBM-PLEX-OFL.txt" },
+    { src = "assets/source-sans-3/OFL.txt", target = "THIRD_PARTY_LICENSES/SOURCE-SANS-3-OFL.txt" },
     { src = "assets/lilex/OFL.txt", target = "THIRD_PARTY_LICENSES/LILEX-OFL.txt" },
     { src = "assets/vazirmatn/OFL.txt", target = "THIRD_PARTY_LICENSES/VAZIRMATN-OFL.txt" },
 ]

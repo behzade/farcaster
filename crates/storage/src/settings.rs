@@ -805,6 +805,24 @@ impl StateStore {
         Ok(())
     }
 
+    pub fn load_font_families(&self) -> Result<FontFamilies, String> {
+        self.load_meta_value("font_families", "font families")?
+            .map(|value| serde_json::from_str(&value))
+            .transpose()
+            .map(Option::unwrap_or_default)
+            .map_err(|error| format!("decode font families: {error}"))
+    }
+
+    pub fn save_font_families(&self, fonts: &FontFamilies) -> Result<(), String> {
+        let json = serde_json::to_string(fonts)
+            .map_err(|error| format!("encode font families: {error}"))?;
+        self.connection.execute(
+            "INSERT INTO meta(key,value) VALUES('font_families',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [json],
+        ).map_err(|error| format!("save font families: {error}"))?;
+        Ok(())
+    }
+
     pub fn load_theme_css(&self) -> Result<Option<String>, String> {
         self.load_meta_value("theme_css", "themes")
     }

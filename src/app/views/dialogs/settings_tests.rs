@@ -281,6 +281,72 @@ fn settings_terminal_body_fills_the_available_height(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
+fn font_picker_updates_chat_and_preserves_a_missing_monospace_preference(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::app::{
+        ui::theme::{MONO_FONT_FAMILY, ui_font},
+        workspace::font_settings::FontSettings,
+    };
+
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::font_picker_updates_chat_and_preserves_a_missing_monospace_preference"
+        ),
+        cx,
+        |cx, app, _, _| {
+            let missing = "Farcaster Uninstalled Mono";
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.settings.fonts = FontSettings::new(
+                        Ok(crate::storage::FontFamilies {
+                            interface: None,
+                            monospace: Some(missing.into()),
+                        }),
+                        cx,
+                    );
+                    app.open_settings(window, cx);
+                });
+            });
+            draw(cx);
+            click(cx, "settings-tab-Appearance");
+            cx.run_until_parked();
+            draw(cx);
+            click(cx, "settings-interface-font");
+            cx.simulate_input("System UI");
+            cx.run_until_parked();
+            press_enter(cx);
+            let load = || {
+                crate::app::persistence::open()
+                    .unwrap()
+                    .load_font_families()
+                    .unwrap()
+            };
+            let saved = load();
+            assert_eq!(saved.interface.as_deref(), Some(".SystemUIFont"));
+            assert_eq!(saved.monospace.as_deref(), Some(missing));
+            assert_eq!(ui_font().family, ".SystemUIFont");
+            assert_eq!(MONO_FONT_FAMILY.family(), "Lilex");
+            cx.update(|_, cx| {
+                let tokens = &gpui_base::Theme::global(cx).tokens.typography;
+                assert_eq!(tokens.sans, ui_font().family);
+                assert_eq!(tokens.mono, MONO_FONT_FAMILY.family());
+                assert_eq!(
+                    app.read(cx).settings.fonts.missing(MONO_FONT_FAMILY),
+                    Some(missing)
+                );
+            });
+            click(cx, "settings-monospace-font");
+            cx.simulate_input("Lilex");
+            cx.run_until_parked();
+            press_enter(cx);
+            assert_eq!(load().monospace, None);
+        },
+    );
+}
+
+#[gpui::test]
 fn theme_appearance_metadata_fits_minimum_width_cards(cx: &mut gpui::TestAppContext) {
     use crate::app::ui::theme::LengthKey;
 
@@ -425,8 +491,7 @@ fn tabs_keep_worker_drafts_and_move_focus_to_visible_controls(cx: &mut gpui::Tes
             cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
             draw(cx);
             let content = cx.debug_bounds("settings-content").unwrap();
-            let font = cx.debug_bounds("settings-font-size").unwrap();
-            assert!(font.bottom() <= content.bottom());
+            assert!(cx.debug_bounds("settings-font-size").is_none());
             assert!(cx.debug_bounds("settings-workers").is_none());
             assert!(cx.debug_bounds("close-settings").unwrap().bottom() <= content.top());
 
@@ -512,6 +577,34 @@ fn tabs_keep_worker_drafts_and_move_focus_to_visible_controls(cx: &mut gpui::Tes
             cx.simulate_keystrokes("escape");
             draw(cx);
             cx.update(|_, cx| assert!(!app.read(cx).overlays.view.settings));
+        },
+    );
+}
+
+#[gpui::test]
+fn appearance_groups_transcript_size_with_the_font_pickers(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::appearance_groups_transcript_size_with_the_font_pickers"
+        ),
+        cx,
+        |cx, app, _, _| {
+            cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+            draw(cx);
+            click(cx, "settings-tab-Appearance");
+            let size = cx.debug_bounds("settings-font-size").unwrap();
+            assert!(cx.debug_bounds("settings-monospace-font").unwrap().bottom() <= size.top());
+            assert!(size.bottom() <= cx.debug_bounds("settings-content").unwrap().bottom());
+
+            let font_size = |cx: &mut VisualTestContext| {
+                cx.update(|_, cx| app.read(cx).views.transcript.read(cx).font_size)
+            };
+            let original = font_size(cx);
+            click(cx, "transcript-font-larger");
+            assert_eq!(font_size(cx), original + px(1.));
+            click(cx, "transcript-font-reset");
+            assert_eq!(font_size(cx), original);
         },
     );
 }

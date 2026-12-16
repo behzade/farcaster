@@ -1048,6 +1048,9 @@ impl FarcasterApp {
         self.settings.mcp_error = None;
         self.settings.editor_error = None;
         self.open_sheet(AppSheet::Settings, window, cx);
+        if self.settings.tab == crate::app::workspace::SettingsTab::Appearance {
+            self.prepare_font_settings(window, cx);
+        }
         if self.settings.tab == crate::app::workspace::SettingsTab::Accounts {
             self.send(RuntimeCommand::RefreshStaleAccounts, cx);
         }

@@ -43,11 +43,11 @@ impl FarcasterApp {
                     transcript.list.remeasure_items(0..transcript.rows.len());
                     cx.notify();
                 });
-                self.settings.transcript_error = None;
+                self.settings.fonts.error = None;
             }
             Err(error) => {
                 zlog::error!("{error}");
-                self.settings.transcript_error = Some(error);
+                self.settings.fonts.error = Some(error);
             }
         }
         cx.notify();

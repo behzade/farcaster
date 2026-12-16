@@ -173,6 +173,12 @@ pub enum WindowState {
     Fullscreen,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct FontFamilies {
+    pub interface: Option<String>,
+    pub monospace: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct PanelLayout {
     pub session_rail_hidden: bool,

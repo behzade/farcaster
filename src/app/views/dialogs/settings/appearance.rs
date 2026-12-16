@@ -1,14 +1,100 @@
 use super::*;
 use crate::app::{
     ui::theme::{
-        Appearance, LengthKey, MONO_FONT_FAMILY, SyntaxKey, ThemeDefinition, ThemeToken,
+        Appearance, FontRole, LengthKey, MONO_FONT_FAMILY, SyntaxKey, ThemeDefinition, ThemeToken,
         length_label, token_label,
     },
-    workspace::theme_settings::ThemeSettings,
+    workspace::{
+        font_settings::{FontOption, FontSettings},
+        theme_settings::ThemeSettings,
+    },
 };
 use gpui::SharedString;
+use gpui_component::select::{Select, SelectItem};
 
-pub(super) fn render(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>) -> AnyElement {
+impl SelectItem for FontOption {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &SharedString {
+        &self.family
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(self.preview().into_any_element())
+    }
+
+    fn render(&self, _: &mut gpui::Window, _: &mut gpui::App) -> impl gpui::IntoElement {
+        self.preview()
+    }
+}
+
+impl FontOption {
+    fn preview(&self) -> gpui::Div {
+        div()
+            .min_w_0()
+            .truncate()
+            .font_family(self.family.clone())
+            .child(self.title())
+    }
+}
+
+fn font_row(fonts: &FontSettings, role: FontRole) -> Option<AnyElement> {
+    let state = fonts.picker(role)?;
+    let (id, label, description) = match role {
+        FontRole::Interface => (
+            "settings-interface-font",
+            "Interface font",
+            "Chat and controls",
+        ),
+        FontRole::Monospace => (
+            "settings-monospace-font",
+            "Monospace font",
+            "Code blocks, commands and paths",
+        ),
+    };
+    let control = div().debug_selector(move || id.into()).child(
+        Select::new(state)
+            .id(id)
+            .accessibility_label(label)
+            .search_placeholder("Search fonts")
+            .menu_max_h(theme().size(260.))
+            .with_size(Size::Small)
+            .disabled(fonts.loading.is_some())
+            .w_full(),
+    );
+    let field = div()
+        .min_w_0()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(theme().space.xs)
+        .child(control);
+    Some(
+        setting_row(label, description)
+            .child(field.when_some(fonts.missing(role), |field, name| {
+                field.child(
+                    div()
+                        .text_size(theme().type_scale.caption)
+                        .text_color(theme().colors.warning)
+                        .child(format!(
+                            "{name} is unavailable. Using {}.",
+                            role.default_family()
+                        )),
+                )
+            }))
+            .into_any_element(),
+    )
+}
+
+pub(super) fn render(
+    app: &FarcasterApp,
+    entity: WeakEntity<FarcasterApp>,
+    cx: &gpui::App,
+) -> AnyElement {
     let themes = &app.settings.themes;
     let selected = themes.library.selected_name();
     let editable = themes.editable();
@@ -18,6 +104,22 @@ pub(super) fn render(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>) -> An
         .flex()
         .flex_col()
         .gap(theme().space.md)
+        .when(!editing, |section| {
+            let fonts = &app.settings.fonts;
+            section
+                .children(
+                    FontRole::ALL
+                        .into_iter()
+                        .filter_map(|role| font_row(fonts, role)),
+                )
+                .child(transcript_font_size(
+                    app.views.transcript.read(cx).font_size,
+                    entity.clone(),
+                ))
+                .when_some(fonts.error.clone(), |section, error| {
+                    section.child(feedback("settings-font-error", error, FeedbackTone::Error))
+                })
+        })
         .child(
             div()
                 .flex()

@@ -89,52 +89,31 @@ const ICON_PATHS: [&str; 81] = [
     "icons/workbench/zed.svg",
 ];
 
+const BUNDLED_FONTS: &[&[u8]] = &[
+    include_bytes!("../../../assets/source-sans-3/SourceSans3-Bold.ttf"),
+    include_bytes!("../../../assets/source-sans-3/SourceSans3-BoldIt.ttf"),
+    include_bytes!("../../../assets/source-sans-3/SourceSans3-It.ttf"),
+    include_bytes!("../../../assets/source-sans-3/SourceSans3-Medium.ttf"),
+    include_bytes!("../../../assets/source-sans-3/SourceSans3-MediumIt.ttf"),
+    include_bytes!("../../../assets/source-sans-3/SourceSans3-Regular.ttf"),
+    include_bytes!("../../../assets/source-sans-3/SourceSans3-Semibold.ttf"),
+    include_bytes!("../../../assets/source-sans-3/SourceSans3-SemiboldIt.ttf"),
+    include_bytes!("../../../assets/lilex/Lilex-Bold.ttf"),
+    include_bytes!("../../../assets/lilex/Lilex-BoldItalic.ttf"),
+    include_bytes!("../../../assets/lilex/Lilex-Italic.ttf"),
+    include_bytes!("../../../assets/lilex/Lilex-Regular.ttf"),
+    include_bytes!("../../../assets/vazirmatn/Vazirmatn-Bold.ttf"),
+    include_bytes!("../../../assets/vazirmatn/Vazirmatn-Medium.ttf"),
+    include_bytes!("../../../assets/vazirmatn/Vazirmatn-Regular.ttf"),
+    include_bytes!("../../../assets/vazirmatn/Vazirmatn-SemiBold.ttf"),
+];
+
 pub(crate) struct AppAssets;
 
 impl AppAssets {
     pub(crate) fn load_fonts(&self, cx: &App) -> Result<()> {
-        cx.text_system().add_fonts(vec![
-            Cow::Borrowed(include_bytes!(
-                "../../../assets/ibm-plex-sans/IBMPlexSans-Regular.ttf"
-            )),
-            Cow::Borrowed(include_bytes!(
-                "../../../assets/ibm-plex-sans/IBMPlexSans-Italic.ttf"
-            )),
-            Cow::Borrowed(include_bytes!(
-                "../../../assets/ibm-plex-sans/IBMPlexSans-Medium.ttf"
-            )),
-            Cow::Borrowed(include_bytes!(
-                "../../../assets/ibm-plex-sans/IBMPlexSans-MediumItalic.ttf"
-            )),
-            Cow::Borrowed(include_bytes!(
-                "../../../assets/ibm-plex-sans/IBMPlexSans-SemiBold.ttf"
-            )),
-            Cow::Borrowed(include_bytes!(
-                "../../../assets/ibm-plex-sans/IBMPlexSans-SemiBoldItalic.ttf"
-            )),
-            Cow::Borrowed(include_bytes!(
-                "../../../assets/ibm-plex-sans/IBMPlexSans-Bold.ttf"
-            )),
-            Cow::Borrowed(include_bytes!(
-                "../../../assets/ibm-plex-sans/IBMPlexSans-BoldItalic.ttf"
-            )),
-            Cow::Borrowed(include_bytes!("../../../assets/lilex/Lilex-Regular.ttf")),
-            Cow::Borrowed(include_bytes!("../../../assets/lilex/Lilex-Bold.ttf")),
-            Cow::Borrowed(include_bytes!("../../../assets/lilex/Lilex-Italic.ttf")),
-            Cow::Borrowed(include_bytes!("../../../assets/lilex/Lilex-BoldItalic.ttf")),
-            Cow::Borrowed(include_bytes!(
-                "../../../assets/vazirmatn/Vazirmatn-Regular.ttf"
-            )),
-            Cow::Borrowed(include_bytes!(
-                "../../../assets/vazirmatn/Vazirmatn-Medium.ttf"
-            )),
-            Cow::Borrowed(include_bytes!(
-                "../../../assets/vazirmatn/Vazirmatn-SemiBold.ttf"
-            )),
-            Cow::Borrowed(include_bytes!(
-                "../../../assets/vazirmatn/Vazirmatn-Bold.ttf"
-            )),
-        ])
+        cx.text_system()
+            .add_fonts(BUNDLED_FONTS.iter().copied().map(Cow::Borrowed).collect())
     }
 }
 

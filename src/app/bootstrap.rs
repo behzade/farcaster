@@ -124,6 +124,7 @@ impl FarcasterApp {
             editor_command: String::new(),
             theme_css: None,
             active_theme: None,
+            font_families: Ok(Default::default()),
             panel_layout: Default::default(),
             theme_error: None,
             dismissed_store_migrations: Default::default(),
@@ -155,6 +156,7 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let fonts = workspace::font_settings::FontSettings::new(persisted.font_families, cx);
         let inputs = inputs::create(
             &persisted.composer_sessions,
             persisted.saved_proxy.as_deref(),
@@ -373,6 +375,7 @@ impl FarcasterApp {
                 harness_profile_backend: crate::agents::Backend::Claude,
                 harness_profile_error: None,
                 sign_in: Default::default(),
+                fonts,
                 themes: if let Some(error) = persisted.theme_error {
                     workspace::theme_settings::ThemeSettings::load_failed(error)
                 } else {

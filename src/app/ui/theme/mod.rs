@@ -9,6 +9,7 @@ use gpui_libghostty::{TerminalColor, TerminalTheme};
 use serde::{Deserialize, Serialize};
 
 pub(crate) mod builtin;
+mod fonts;
 mod library;
 
 #[cfg(test)]
@@ -18,6 +19,7 @@ mod tests;
 mod accessibility_tests;
 
 pub(crate) use crate::app::ui::primitives::{SyntaxKey, highlight};
+pub(crate) use fonts::{FontRole, MONO_FONT_FAMILY, UI_FONT_FAMILY};
 pub(crate) use library::{
     Appearance, ThemeDefinition, ThemeLibrary, color_hex, length_label, parse_hex,
     suggested_file_name, token_label,
@@ -25,9 +27,7 @@ pub(crate) use library::{
 
 pub(crate) const TRANSCRIPT_FONT_SIZE_RANGE: std::ops::RangeInclusive<f32> = 10.0..=32.0;
 
-pub(crate) const UI_FONT_FAMILY: &str = "IBM Plex Sans";
 pub(crate) const FARSI_FONT_FAMILY: &str = "Vazirmatn";
-pub(crate) const MONO_FONT_FAMILY: &str = "Lilex";
 
 pub(crate) fn ui_font() -> Font {
     Font {
@@ -349,11 +349,11 @@ const STRUCTURE: Structure = Structure {
         md: px(16.0),
     },
     type_scale: TypeScale {
-        caption: px(12.0),
-        body_small: px(13.0),
-        body: px(13.0),
-        reading: px(15.0),
-        display: px(18.0),
+        caption: px(13.0),
+        body_small: px(14.0),
+        body: px(14.0),
+        reading: px(16.0),
+        display: px(20.0),
         line_body: px(19.0),
         line_code: px(22.0),
         line_reading: px(24.0),

@@ -37,7 +37,7 @@ impl ActivityStyle {
         row: Stateful<Div>,
         summary: String,
         expanded: bool,
-        font_family: &'static str,
+        font_family: impl Into<gpui::SharedString>,
     ) -> Stateful<Div> {
         row.aria_expanded(expanded)
             .font_family(font_family)
@@ -68,7 +68,7 @@ impl ActivityStyle {
         status: impl IntoElement,
         label: &str,
         expanded: bool,
-        mono_family: &'static str,
+        mono_family: impl Into<gpui::SharedString>,
     ) -> Stateful<Div> {
         row.aria_expanded(expanded)
             .py(self.gap)

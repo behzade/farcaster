@@ -465,7 +465,7 @@ fn theme_from_block(block: theme_css::ThemeBlock) -> Result<MobileTheme, String>
         group_padding: px(2.),
         gap: length("space-xs", 4.),
         icon_width: length("icon-control", 18.),
-        body_small: length("font-body-small", 13.),
+        body_small: px(13.),
         line_body: length("line-body", 19.),
         radius: length("radius", 0.),
         border: length("border-width", 1.),

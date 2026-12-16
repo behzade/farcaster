@@ -15,6 +15,7 @@ pub(in crate::app) mod code_tasks;
 pub(in crate::app) mod editor;
 mod external_editor;
 pub(in crate::app) mod files;
+pub(in crate::app) mod font_settings;
 mod harness_profiles;
 pub(in crate::app) mod harness_sign_in;
 mod html_preview;
