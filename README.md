@@ -6,7 +6,7 @@ A native, keyboard-first workspace for running and coordinating coding agents ac
 
 [Releases](https://github.com/behzade/farcaster/releases) · [Harness support](docs/harnesses.md) · [Shortcuts](docs/shortcuts.md) · [License](LICENSE)
 
-![Farcaster showing concurrent agent sessions, a conversation, and changed files](https://github.com/user-attachments/assets/a8adf3c9-5512-4485-9455-dfff8c2eb4f9)
+![Farcaster showing concurrent agent sessions, a conversation, and changed files](https://github.com/user-attachments/assets/39952bde-6daa-4fb8-8181-4c061670b81f)
 
 The agent space moves fast, and switching harnesses shouldn't mean relearning the interface or leaving Neovim behind. Farcaster puts your existing harnesses and subscriptions into one keyboard-driven workspace (with support for other terminal and external editors too).
 
@@ -41,7 +41,7 @@ Download the latest build from [Releases](https://github.com/behzade/farcaster/r
 
 ### Neovim (and other editors)
 
-![Reviewing Rust code in Farcaster's embedded Neovim editor](https://github.com/user-attachments/assets/4c4c6bef-0f41-4059-8cf2-84d4ad8eb945)
+![Reviewing Rust code in Farcaster's embedded Neovim editor](https://github.com/user-attachments/assets/b24ecbe4-2984-49f9-a9df-06021d3d5cd2)
 
 Each session has its own embedded Neovim and terminal tab powered by `libghostty` (`agent | editor | terminal`):
 
@@ -57,7 +57,7 @@ Farcaster includes an optional local MCP server (toggleable in Settings) shared 
 - **Workgraph:** Persistent tasks and dependencies (`workgraph_*`) that outlive any single session.
 - **Worker Tools:** Spawn and message worker sessions across harnesses, providers, and models.
 
-  ![A main agent coordinating workers across harnesses and models in Farcaster](https://github.com/user-attachments/assets/6fe3519d-b46a-41c9-a499-67474aeb3500)
+  ![A main agent coordinating workers across harnesses and models in Farcaster](https://github.com/user-attachments/assets/e38370ca-3114-470f-a396-7118a61c5e35)
 
 - <a name="review"></a>**Review:** Agents present files, line ranges, and notes via `submit_review`. Open them in your chosen editor, with quickfix navigation in Neovim.
 
