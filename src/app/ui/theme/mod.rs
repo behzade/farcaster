@@ -390,7 +390,7 @@ const STRUCTURE: Structure = Structure {
         run_panel_min: px(220.0),
         run_panel_max: px(430.0),
         transcript_overdraw: px(160.0),
-        composer_min: px(184.0),
+        composer_min: px(120.0),
         conversation_width: px(760.0),
         dialog_width: px(560.0),
         dialog_max_height: px(680.0),

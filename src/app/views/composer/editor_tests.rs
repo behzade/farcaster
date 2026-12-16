@@ -186,7 +186,9 @@ fn typing_through_wrapping_keeps_composer_position_and_text_scroll_stable(
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let frame = cx.debug_bounds("composer-frame").expect("composer frame");
             let input = cx.update(|_, cx| app.read(cx).composer.input.clone());
-            // Wrap several lines without exceeding the draft's minimum height.
+            // The compact draft grows past its minimum before the editor needs to scroll.
+            let mut last_height = frame.size.height;
+            let mut last_input = cx.update(|_, cx| input.read(cx).input_bounds().size.height);
             let chars = 300;
             for i in 0..chars {
                 cx.simulate_input("w");
@@ -194,7 +196,20 @@ fn typing_through_wrapping_keeps_composer_position_and_text_scroll_stable(
                 let current = cx.debug_bounds("composer-frame").expect("composer frame");
                 cx.update(|_, cx| {
                     let input = input.read(cx);
-                    assert_eq!(current, frame, "typing character {i} moved composer");
+                    assert_eq!(
+                        current.center(),
+                        frame.center(),
+                        "typing character {i} moved composer"
+                    );
+                    assert_eq!(current.size.width, frame.size.width);
+                    let height = input.input_bounds().size.height;
+                    let growth = current.size.height - last_height;
+                    assert!(
+                        growth >= px(0.) && growth <= height - last_input,
+                        "composer jumped at character {i}"
+                    );
+                    last_height = current.size.height;
+                    last_input = height;
                     assert_eq!(
                         input.scroll_offset(),
                         point(px(0.), px(0.)),
@@ -202,6 +217,7 @@ fn typing_through_wrapping_keeps_composer_position_and_text_scroll_stable(
                     );
                 });
             }
+            assert!(last_height > frame.size.height);
             cx.update(|_, cx| {
                 let input = input.read(cx);
                 assert_eq!(input.value().len(), chars);

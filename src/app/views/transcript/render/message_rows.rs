@@ -190,6 +190,7 @@ pub(in crate::app::views::transcript) fn highlighted_invocation_markdown(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_message(
+    window: &gpui::Window,
     font_scale: f32,
     key: usize,
     item: &TranscriptItem,
@@ -200,6 +201,68 @@ pub(super) fn render_message(
     cx: &gpui::App,
 ) -> AnyElement {
     let user = item.kind == TranscriptKind::User;
+    let text = markdown_state.map_or_else(
+        || selectable_text(font_scale, ("transcript-text", key), &item.text),
+        |state| selectable_text_state(font_scale, &state),
+    );
+    let text = match markdown_style {
+        Some(style) => text.style(super::scaled_markdown_style(style, font_scale)),
+        None => text,
+    };
+    if user
+        && !item.has_attachments()
+        && item.label.is_empty()
+        && item.invocation.is_none()
+        && !item.text.is_empty()
+        && item.text.chars().take(100).count() < 100
+        && !item.text.contains(['\n', '\r'])
+    {
+        let t = theme();
+        let size = t.type_scale.reading * font_scale;
+        let padding = t.size(14.);
+        let mut font = crate::app::ui::theme::ui_font();
+        if is_rtl_paragraph(&item.text) {
+            font.family = FARSI_FONT_FAMILY.into();
+        }
+        let width = window
+            .text_system()
+            .layout_line(
+                item.text.as_str(),
+                size,
+                &[gpui::TextRun {
+                    len: item.text.len(),
+                    font,
+                    color: t.colors.text.into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            )
+            .width;
+        return div()
+            .id(("transcript-row", key))
+            .w_full()
+            .flex()
+            .justify_end()
+            .px(crate::app::ui::grid::transcript_inset())
+            .pt(t.size(20.))
+            .pb(t.space.sm)
+            .child(
+                div()
+                    .min_w_0()
+                    .w(width.ceil() + padding * 2. + t.size(2.))
+                    .max_w_full()
+                    .px(padding)
+                    .py(t.size(10.))
+                    .rounded(t.size(10.))
+                    .bg(t.colors.highlight)
+                    .child(
+                        render_message_text(text, item, entity, cx).font_weight(FontWeight::NORMAL),
+                    ),
+            )
+            .into_any_element();
+    }
     let tooltip = invocation_tooltip_text(item);
     div()
         .id(("transcript-row", key))
@@ -222,17 +285,7 @@ pub(super) fn render_message(
         .when(item.has_attachments(), |row| {
             row.child(render_attachments(key, item, entity.clone()))
         })
-        .child({
-            let text = markdown_state.map_or_else(
-                || selectable_text(font_scale, ("transcript-text", key), &item.text),
-                |state| selectable_text_state(font_scale, &state),
-            );
-            let text = match markdown_style {
-                Some(style) => text.style(super::scaled_markdown_style(style, font_scale)),
-                None => text,
-            };
-            render_message_text(text, item, entity, cx)
-        })
+        .child(render_message_text(text, item, entity, cx))
         .into_any_element()
 }
 

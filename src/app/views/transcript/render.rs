@@ -321,7 +321,7 @@ fn build_list(
         list_state.clone(),
         move |index| selection_group_start(&selection_groups, index),
         move |range| copy_transcript_row_range(&selection_items, &selection_copy_rows, range),
-        move |index, _, cx| {
+        move |index, window, cx| {
             let _timing = crate::app::infrastructure::performance::OperationTiming::new(
                 crate::app::infrastructure::performance::OperationKind::TranscriptRow,
                 1,
@@ -351,6 +351,7 @@ fn build_list(
                             |row| row.bg(theme().colors.highlight),
                         )
                         .child(div().w_full().child(render_row(
+                            window,
                             font_scale,
                             row,
                             &conversation.items,
@@ -605,6 +606,7 @@ pub(super) fn latest_allows_tail_reserve(
 
 #[allow(clippy::too_many_arguments)]
 fn render_row(
+    window: &gpui::Window,
     font_scale: f32,
     row: TranscriptRow,
     items: &PersistentVec<Arc<TranscriptItem>>,
@@ -713,6 +715,7 @@ fn render_row(
             let resolved = message_rows::invocation_resolution(&items[index]);
             let markdown = highlighted_invocation_markdown(&items[index].text, resolved);
             render_message(
+                window,
                 font_scale,
                 key,
                 &items[index],
@@ -774,6 +777,7 @@ fn render_row(
                 )
             });
             render_message(
+                window,
                 font_scale,
                 key,
                 &items[index],

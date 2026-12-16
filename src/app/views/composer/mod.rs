@@ -178,7 +178,7 @@ impl FarcasterApp {
             .border(theme().border)
             .border_color(composer_border_color(focused))
             .bg(theme().colors.composer)
-            .shadow(crate::app::ui::primitives::surface_shadow())
+            .shadow(crate::app::ui::primitives::control_shadow())
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if !window.default_prevented() {
                     composer_focus.focus(window, cx);
