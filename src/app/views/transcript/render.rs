@@ -15,7 +15,7 @@ use gpui_component::{
 };
 
 use crate::{
-    app::ui::layout::transcript_column,
+    app::ui::layout::ChatColumn,
     app::ui::primitives::{
         ButtonTone, ContextMenuTrigger, button, disclosure_detail, disclosure_title_row,
     },
@@ -72,6 +72,7 @@ use tool_rows::{render_activity_group, render_tool};
 
 #[derive(Clone)]
 pub(crate) struct TranscriptViewport {
+    pub(crate) column: ChatColumn,
     pub(in crate::app) switch_trace: Option<(
         std::sync::Arc<crate::app::infrastructure::performance::SwitchPaintTrace>,
         bool,
@@ -83,13 +84,14 @@ pub(crate) struct TranscriptViewport {
     pub(crate) show_working: bool,
 }
 
-pub(crate) fn loading_history() -> AnyElement {
+pub(crate) fn loading_history(column: ChatColumn) -> AnyElement {
     div()
         .debug_selector(|| "transcript-loading".into())
         .size_full()
         .bg(theme().colors.canvas)
         .child(
-            crate::app::ui::layout::chat_column()
+            column
+                .content()
                 .py(theme().space.md)
                 .text_size(theme().type_scale.body_small)
                 .text_color(theme().colors.muted)
@@ -98,10 +100,11 @@ pub(crate) fn loading_history() -> AnyElement {
         .into_any_element()
 }
 
-pub(crate) fn loading_earlier(height: Pixels) -> AnyElement {
+pub(crate) fn loading_earlier(column: ChatColumn, height: Pixels) -> AnyElement {
     farcaster_chat_ui::list::earlier_history_gap(height)
         .child(
-            crate::app::ui::layout::chat_column()
+            column
+                .content()
                 .py(theme().space.sm)
                 .text_size(theme().type_scale.body_small)
                 .text_color(theme().colors.muted)
@@ -121,13 +124,13 @@ fn working_status(font_scale: f32) -> Div {
         .child("Working…")
 }
 
-pub(crate) fn with_saved_position_notice(document: AnyElement) -> AnyElement {
+pub(crate) fn with_saved_position_notice(column: ChatColumn, document: AnyElement) -> AnyElement {
     div()
         .size_full()
         .flex()
         .flex_col()
         .child(
-            crate::app::ui::layout::chat_column()
+            column.content()
                 .debug_selector(|| "transcript-position-unavailable".into())
                 .flex_none()
                 .py(theme().space.sm)
@@ -333,7 +336,7 @@ fn build_list(
             let last = index + 1 == rows.len();
             let reserves_tail =
                 last && latest_allows_tail_reserve(row, &conversation.items, expanded);
-            let column = transcript_column();
+            let column = viewport.column.transcript();
             #[cfg(test)]
             let column = column.debug_selector(move || format!("transcript-row-{index}"));
             let content = column
@@ -377,7 +380,7 @@ fn build_list(
                 content,
             )
         },
-        viewport.switch_trace,
+        viewport,
     )
 }
 
@@ -397,7 +400,12 @@ pub(crate) fn render(
             .size_full()
             .bg(theme().colors.canvas)
             .when(viewport.show_working, |root| {
-                root.child(transcript_column().child(working_status(viewport.font_scale)))
+                root.child(
+                    viewport
+                        .column
+                        .transcript()
+                        .child(working_status(viewport.font_scale)),
+                )
             })
             .into_any_element();
     }

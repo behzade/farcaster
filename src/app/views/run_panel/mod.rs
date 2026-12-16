@@ -565,19 +565,16 @@ impl FarcasterApp {
                     .child(self.render_repository(entity, run_panel, browser, folded)),
             );
         }
-        if sections.is_empty() {
+        if sections.is_empty() && self.overlays.view.run {
             return div()
-                .when(self.overlays.view.run, |sheet| {
-                    sheet
-                        .p(grid::inspector_inset())
-                        .text_size(theme().type_scale.body_small)
-                        .text_color(theme().colors.muted)
-                        .child("No session details yet")
-                })
+                .p(grid::inspector_inset())
+                .text_size(theme().type_scale.body_small)
+                .text_color(theme().colors.muted)
+                .child("No session details yet")
                 .into_any_element();
         }
         let surface = if self.overlays.view.run {
-            div()
+            div().pt(theme().space.sm)
         } else {
             div()
                 .bg(theme().colors.composer)
@@ -598,7 +595,7 @@ impl FarcasterApp {
             .overflow_y_scroll()
             .pl(theme().size(20.) - theme().border)
             .pr(theme().size(20.))
-            .py(theme().space.sm)
+            .pb(theme().space.sm)
             .children(sections.into_iter().enumerate().map(|(index, section)| {
                 section.when(index != 0, |section| {
                     section

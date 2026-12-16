@@ -246,7 +246,7 @@ pub(super) fn render_message(
             .flex()
             .justify_end()
             .px(crate::app::ui::grid::transcript_inset())
-            .pt(t.size(20.))
+            .pt(if key == 0 { t.space.sm } else { t.size(20.) })
             .pb(t.space.sm)
             .child(
                 div()

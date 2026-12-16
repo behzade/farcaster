@@ -9,7 +9,7 @@ use super::super::session_rail;
 use crate::app::{
     FarcasterApp, PickerScope, ProjectPickerIntent,
     ui::{
-        layout::chat_column,
+        layout::ChatColumn,
         primitives::{ButtonTone, button},
         theme::theme,
     },
@@ -20,6 +20,7 @@ use crate::app::{
 mod tests;
 
 pub(super) fn render_body(
+    column: ChatColumn,
     composer: impl IntoElement,
     heading: Option<AnyElement>,
     composer_focus: FocusHandle,
@@ -53,7 +54,8 @@ pub(super) fn render_body(
                 .justify_center()
                 .items_center()
                 .child(
-                    chat_column()
+                    column
+                        .content()
                         .flex_none()
                         .flex()
                         .flex_col()

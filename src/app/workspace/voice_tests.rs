@@ -377,6 +377,8 @@ fn holding_shortcut_shows_confirmed_recording_in_every_navbar(cx: &mut gpui::Tes
                 let bar = cx.debug_bounds("workspace-bar").expect("navbar");
                 assert!(icon.top() >= bar.top() && icon.bottom() <= bar.bottom());
                 assert!((icon.center().x - bar.center().x).abs() <= gpui::px(1.0));
+                assert!(cx.debug_bounds("open-projects").unwrap().right() <= icon.left());
+                assert!(cx.debug_bounds("show-chat-surface").unwrap().bottom() <= icon.top());
             }
             cx.run_until_parked();
             cx.executor()

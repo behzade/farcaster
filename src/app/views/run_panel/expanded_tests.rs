@@ -55,14 +55,17 @@ fn check_run_panel(cx: &mut gpui::VisualTestContext) {
     let panel = cx.debug_bounds("run-panel").unwrap();
     let jobs = cx.debug_bounds("run-job-rows").unwrap();
     let files = cx.debug_bounds("run-panel-repository").unwrap();
+    let tools = cx.debug_bounds("workspace-project-tools").unwrap();
+    let search = cx.debug_bounds("session-search-header").unwrap();
+    let agents = cx.debug_bounds("run-section-agents").unwrap();
     assert_eq!(workspace.top(), gpui::px(0.));
-    assert_eq!(workspace.size.height, crate::app::ui::grid::header_height());
+    assert_eq!(workspace.bottom(), chat.top());
     assert_eq!(sessions.top(), panel.top());
-    assert!(
-        cx.debug_bounds("session-heading").unwrap().bottom()
-            <= cx.debug_bounds("session-search-header").unwrap().top()
-    );
-    assert_eq!(panel.top(), workspace.bottom());
+    assert_eq!(panel.top(), tools.bottom());
+    assert_eq!(panel.left(), tools.left());
+    assert_eq!(panel.right(), tools.right());
+    assert_eq!(search.center().y, agents.center().y);
+    assert_eq!(search.center().y, chat.top());
     assert!(chat.right() <= panel.left());
     assert!(jobs.top() > cx.debug_bounds("show-more-workers").unwrap().bottom());
     let gap = crate::app::ui::theme::theme().space.sm;

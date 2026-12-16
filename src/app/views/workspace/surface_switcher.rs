@@ -1,136 +1,195 @@
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
-    prelude::FluentBuilder as _,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, div, prelude::FluentBuilder as _,
 };
+use gpui_component::{Icon, Sizable as _};
 
+use super::shell::{SurfaceAction, header, recording_indicator};
 use crate::{
+    agents::Backend,
     app::{
-        AppSurface, FarcasterApp,
+        AppSurface, FarcasterApp, PickerScope, ProjectPickerIntent,
         ui::{
             assets::AppIcon,
+            grid::header_height,
+            layout::{ChatColumn, WorkspaceLayout, narrow_toolbar},
             navigation::{Command, command_key},
-            primitives::{AppIconSize, AppTooltip as _, app_icon, icon_control, on_button_press},
+            primitives::{AppTooltip as _, icon_control, on_button_press},
             theme::theme,
         },
+        views::session_rail::{draft_title, project_label},
+        workspace::editor::effective_editor_choice,
     },
     storage::EditorChoice,
 };
 
-pub(super) type SurfaceAction = fn(&mut FarcasterApp, &mut Window, &mut Context<FarcasterApp>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabStyle {
+    IconsAndLabels,
+    ChatIcon,
+    LabelsOnly,
+    IconsOnly,
+}
+
+impl TabStyle {
+    fn for_width(available: Pixels) -> Self {
+        let t = theme();
+        if available > t.size(445.) {
+            Self::IconsAndLabels
+        } else if available > t.size(362.) {
+            Self::ChatIcon
+        } else if available >= t.size(298.) {
+            Self::LabelsOnly
+        } else {
+            Self::IconsOnly
+        }
+    }
+}
 
 impl FarcasterApp {
-    pub(super) fn workspace_identity(
-        &self,
-        editor: EditorChoice,
-        compact: bool,
-    ) -> impl IntoElement {
-        let t = theme();
-        let (harness, title) = self
-            .sidebar_catalog_row(&self.sessions.all)
-            .map(|session| (AppIcon::for_harness(session.harness), session.title.clone()))
-            .or_else(|| {
-                let selected = self.sessions.selected_draft.as_deref()?;
-                self.sessions
-                    .drafts
-                    .iter()
-                    .find(|draft| draft.id == selected)
-                    .map(|draft| {
-                        let target = crate::sessions::draft_target(selected);
-                        let text = self.composer.sessions.text_for(&target);
-                        (
-                            AppIcon::for_harness(draft.harness),
-                            crate::app::views::session_rail::draft_title(draft, text),
-                        )
-                    })
-            })
-            .unwrap_or_else(|| (AppIcon::Code, "New session".into()));
-        let icon = match self.workspace.surface {
-            AppSurface::Editor => AppIcon::for_editor(editor),
-            AppSurface::Terminal => AppIcon::Ghostty,
-            AppSurface::Chat | AppSurface::Work => harness,
-        };
-        div()
-            .debug_selector(|| "workspace-identity".into())
-            .flex()
-            .items_center()
-            .gap(t.space.sm)
-            .min_w_0()
-            .when(!compact, |row| {
-                row.child(app_icon(icon, AppIconSize::Control).text_color(t.colors.muted))
-            })
-            .child(
-                div()
-                    .debug_selector(|| "workspace-session-title".into())
-                    .min_w_0()
-                    .text_ellipsis()
-                    .text_size(t.type_scale.body)
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(t.colors.text)
-                    .app_tooltip(title.clone())
-                    .child(title),
-            )
+    fn workspace_session(&self) -> (Option<Backend>, String) {
+        if let Some(session) = self.sidebar_catalog_row(&self.sessions.all) {
+            return (Some(session.harness), session.title.clone());
+        }
+        if let Some(id) = self.sessions.selected_draft.as_deref()
+            && let Some(draft) = self.sessions.drafts.iter().find(|draft| draft.id == id)
+        {
+            let text = self
+                .composer
+                .sessions
+                .text_for(&crate::sessions::draft_target(id));
+            return (draft.harness, draft_title(draft, text));
+        }
+        (self.snapshot.harness, "New session".into())
     }
 
-    pub(super) fn render_surface_switcher(
+    pub(in crate::app::views) fn render_workspace_bar(
+        &self,
+        entity: WeakEntity<Self>,
+        layout: WorkspaceLayout,
+    ) -> impl IntoElement {
+        let t = theme();
+        let navigation = layout.navigation_width();
+        let tools = layout.tools_width();
+        let inset = ChatColumn::for_window(layout.width).inset(layout.center_width());
+        // A hidden sidebar moves its buttons into the conversation margins.
+        let margin = |pane: Option<Pixels>, buttons: Pixels| {
+            if pane.is_some() {
+                inset
+            } else {
+                (inset - buttons).max(t.size(14.))
+            }
+        };
+        let start = margin(layout.sessions, navigation);
+        let end = margin(layout.details, tools);
+        let middle_width = layout.width - navigation - tools;
+        let available = middle_width - start - end;
+        let height = header_height() + t.size(20.);
+
+        // Leave the second line clear around the centered recording indicator.
+        let indicator_width = self.workspace.voice.recording().then(|| t.size(36.));
+        let identity_limit =
+            indicator_width.map(|width| ((middle_width - width) / 2. - start).max(gpui::px(0.)));
+
+        let project = self.workspace_project();
+        let editor = effective_editor_choice(self.settings.editor_choice, &project);
+        let (harness, title) = self.workspace_session();
+        let style = TabStyle::for_width(available);
+        let title_size = if narrow_toolbar(layout.width) {
+            t.type_scale.body
+        } else if style == TabStyle::IconsAndLabels {
+            t.type_scale.reading
+        } else {
+            t.size(15.)
+        };
+        let identity = session_identity(entity.clone(), title, project_label(&project), title_size)
+            .when_some(identity_limit, |identity, width| identity.max_w(width));
+        let middle = header("workspace-bar", entity.clone())
+            .flex_1()
+            .min_w_0()
+            .h(height)
+            .pl(start)
+            .pr(end)
+            .gap(t.size(18.))
+            .items_start()
+            .justify_between()
+            .child(identity)
+            .child(self.render_surface_switcher(entity.clone(), editor, harness, style))
+            .when_some(indicator_width, |row, width| {
+                row.child(recording_indicator(width))
+            });
+
+        div()
+            .flex_none()
+            .h(height)
+            .flex()
+            .items_start()
+            .when(layout.sessions.is_none(), |row| {
+                row.child(self.session_navigation(entity.clone(), layout))
+            })
+            .child(middle)
+            .when(layout.details.is_none(), |row| {
+                row.child(self.project_tools(entity, layout))
+            })
+    }
+
+    fn render_surface_switcher(
         &self,
         entity: WeakEntity<Self>,
         editor: EditorChoice,
-        compact: bool,
+        harness: Option<Backend>,
+        style: TabStyle,
     ) -> impl IntoElement {
         let t = theme();
         let (modifier, chat_hint) = if cfg!(target_os = "macos") {
-            (
-                "Cmd",
-                "Chat composer (Cmd+G in app views; Ctrl+G Ctrl+G anywhere)",
-            )
+            ("Cmd", "Cmd+G in app views; Ctrl+G Ctrl+G anywhere")
         } else {
-            ("Ctrl", "Chat composer (Ctrl+G Ctrl+G anywhere)")
+            ("Ctrl", "Ctrl+G Ctrl+G anywhere")
         };
+        let icons_only = style == TabStyle::IconsOnly;
+        // Keep button widths stable when the selected label changes weight.
         let tab = |surface,
                    id: &'static str,
                    caption: &'static str,
                    label: String,
-                   icon,
+                   (brand, symbol),
+                   (full_width, text_width),
                    action: SurfaceAction| {
             let entity = entity.clone();
             let active = self.workspace.surface == surface;
+            let (width, icon) = match (style, surface) {
+                (TabStyle::IconsOnly, _) => (34., Some((symbol, t.icons.control))),
+                (TabStyle::IconsAndLabels, _) | (TabStyle::ChatIcon, AppSurface::Chat) => {
+                    (full_width, Some((brand, t.size(17.))))
+                }
+                _ => (text_width, None),
+            };
             on_button_press(
                 icon_control(id, label)
                     .role(gpui::Role::Tab)
                     .debug_selector(move || id.into())
                     .aria_selected(active)
-                    .relative()
-                    .h_full()
-                    .rounded_none()
+                    .w(t.size(width))
+                    .rounded(t.size(5.))
+                    .gap(t.size(6.))
+                    .text_size(t.type_scale.body)
                     .text_color(t.colors.muted)
+                    .font_weight(FontWeight::MEDIUM)
                     .hover(|control| control.bg(t.colors.highlight).text_color(t.colors.text))
                     .when(active, |tab| {
-                        tab.text_color(if compact {
-                            t.colors.accent
-                        } else {
-                            t.colors.text
-                        })
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left(t.space.xs)
-                                .right(t.space.xs)
-                                .h(t.size(2.))
-                                .bg(t.colors.accent),
+                        tab.bg(t.colors.highlight)
+                            .text_color(t.colors.text)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when_some(icon, |tab, (icon, size)| {
+                        tab.child(
+                            Icon::new(icon)
+                                .with_size(size)
+                                .when(active, |icon| icon.text_color(t.colors.accent)),
                         )
                     })
-                    .map(|tab| {
-                        if compact {
-                            tab.child(app_icon(icon, AppIconSize::Control))
-                        } else {
-                            tab.w_auto()
-                                .px(t.size(10.))
-                                .text_size(t.type_scale.body)
-                                .child(caption)
-                        }
+                    .when(!icons_only, |tab| {
+                        tab.child(div().min_w_0().truncate().child(caption))
                     }),
                 move |window, cx| {
                     let _ = entity.update(cx, |app, cx| action(app, window, cx));
@@ -141,16 +200,22 @@ impl FarcasterApp {
             .id("workspace-surface-tabs")
             .role(gpui::Role::TabList)
             .aria_label("Workspace views")
-            .h_full()
+            .h(header_height())
+            .flex_none()
             .flex()
             .items_center()
-            .gap(t.size(2.))
+            .mr(-t.size(if icons_only { 7. } else { 10. }))
+            .when(!icons_only, |tabs| tabs.gap(t.size(2.)))
             .child(tab(
                 AppSurface::Chat,
                 "show-chat-surface",
                 "Chat",
-                chat_hint.into(),
-                AppIcon::ChatCircleDots,
+                format!(
+                    "Chat composer · {} ({chat_hint})",
+                    crate::agents::backend_display_name(harness)
+                ),
+                (AppIcon::for_harness(harness), AppIcon::ChatCircleDots),
+                (71., 49.),
                 Self::show_chat_surface,
             ))
             .child(tab(
@@ -158,11 +223,12 @@ impl FarcasterApp {
                 "show-editor-surface",
                 "Editor",
                 format!(
-                    "{} ({modifier}+E in app views; {} anywhere)",
+                    "Editor · {} ({modifier}+E in app views; {} anywhere)",
                     editor.label(),
                     command_key(Command::Editor)
                 ),
-                AppIcon::Code,
+                (AppIcon::for_editor(editor), AppIcon::Code),
+                (78., 57.),
                 Self::show_editor_surface,
             ))
             .child(tab(
@@ -170,11 +236,73 @@ impl FarcasterApp {
                 "show-terminal-surface",
                 "Terminal",
                 format!(
-                    "Terminal ({modifier}+T in app views; {} anywhere)",
+                    "Terminal · Ghostty ({modifier}+T in app views; {} anywhere)",
                     command_key(Command::Terminal)
                 ),
-                AppIcon::TerminalWindow,
+                (AppIcon::Ghostty, AppIcon::TerminalWindow),
+                (94., 72.),
                 Self::show_terminal_surface,
             ))
     }
+}
+
+fn session_identity(
+    entity: WeakEntity<FarcasterApp>,
+    title: String,
+    project: String,
+    title_size: Pixels,
+) -> gpui::Div {
+    let t = theme();
+    let line = t.size(20.);
+    let title = gpui::SharedString::from(title);
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .items_start()
+        .mt((header_height() - line) / 2.)
+        .child(
+            div()
+                .id("workspace-session-title")
+                .role(gpui::Role::Label)
+                .aria_value(title.clone())
+                .debug_selector(|| "workspace-session-title".into())
+                .max_w_full()
+                .h(line)
+                .line_height(line)
+                .truncate()
+                .text_size(title_size)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.colors.text)
+                .app_tooltip(title.clone())
+                .child(title),
+        )
+        .child(on_button_press(
+            icon_control("open-projects", format!("Switch project · {project}"))
+                .debug_selector(|| "open-projects".into())
+                .w_auto()
+                .max_w_full()
+                .min_w_0()
+                .h(line)
+                .ml(-t.size(5.))
+                .px(t.size(5.))
+                .gap(t.space.xs)
+                .rounded(t.size(5.))
+                .text_size(t.type_scale.caption)
+                .line_height(t.size(18.))
+                .text_color(t.colors.muted)
+                .hover(|button| button.bg(t.colors.highlight).text_color(t.colors.text))
+                .child(Icon::new(AppIcon::Folder).with_size(t.size(14.)))
+                .child(div().min_w_0().truncate().child(project)),
+            move |window, cx| {
+                let _ = entity.update(cx, |app, cx| {
+                    app.open_picker(
+                        PickerScope::Projects(ProjectPickerIntent::Switch),
+                        window,
+                        cx,
+                    )
+                });
+            },
+        ))
 }

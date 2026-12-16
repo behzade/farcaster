@@ -100,21 +100,11 @@ impl FarcasterApp {
     }
 
     fn native_workspace_width(&self, width: Pixels, cx: &App) -> (Pixels, Pixels) {
-        use crate::app::ui::layout::{layout_mode, shows_left_inline, shows_right_inline};
-        let mode = layout_mode(width);
-        let left = if shows_left_inline(mode) && !self.workspace.session_rail_hidden {
-            self.views.session_rail.read(cx).width()
-        } else {
-            px(0.0)
-        };
-        let right = if shows_right_inline(mode)
-            && (!self.inspecting_run() || !self.workspace.run_panel_hidden)
-        {
-            self.views.run_panel.read(cx).width()
-        } else {
-            px(0.0)
-        };
-        (left, (width - left - right).max(px(1.0)))
+        let layout = self.workspace_layout(width, cx);
+        (
+            layout.sessions.unwrap_or_default(),
+            layout.center_width().max(px(1.0)),
+        )
     }
 
     pub(in crate::app) fn modal_uses_native_host(&self) -> bool {

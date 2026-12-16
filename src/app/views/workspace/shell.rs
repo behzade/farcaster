@@ -1,6 +1,7 @@
 use gpui::{
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, div, prelude::FluentBuilder as _,
+    Anchor, Context, Div, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, SharedString, Stateful, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window, div, prelude::FluentBuilder as _,
 };
 
 use crate::app::{
@@ -8,268 +9,286 @@ use crate::app::{
     ui::{
         assets::AppIcon,
         grid::header_height,
-        layout::{
-            LayoutMode, TRAFFIC_LIGHT_INSET, shows_left_inline, shows_right_inline,
-            shows_run_sheet_button, shows_session_sheet_button, transcript_column_inset,
+        layout::{WorkspaceLayout, narrow_toolbar, shows_left_inline, shows_right_inline},
+        primitives::{
+            AppIconSize, ButtonTone, Dropdown, DropdownItem, app_icon, icon_button_with_size,
         },
-        primitives::{AppIconSize, ButtonTone, icon_button_with_size},
         theme::theme,
     },
-    views::session_rail::project_label,
-    workspace::editor::effective_editor_choice,
 };
 
+pub(super) type SurfaceAction = fn(&mut FarcasterApp, &mut Window, &mut Context<FarcasterApp>);
+
+pub(super) fn header(id: &'static str, entity: WeakEntity<FarcasterApp>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .relative()
+        .h(header_height())
+        .flex_none()
+        .flex()
+        .items_center()
+        .on_hover(move |hovered, _, cx| {
+            let _ = entity.update(cx, |app, cx| app.set_workspace_bar_hovered(*hovered, cx));
+        })
+        .on_mouse_down(MouseButton::Left, |_, window, _| {
+            if !window.default_prevented() {
+                window.start_window_move();
+            }
+        })
+}
+
+fn header_button(
+    entity: WeakEntity<FarcasterApp>,
+    id: &'static str,
+    icon: AppIcon,
+    hint: impl Into<SharedString>,
+    caption: Option<&'static str>,
+    action: impl Fn(&mut FarcasterApp, &mut Window, &mut Context<FarcasterApp>) + 'static,
+) -> Stateful<Div> {
+    let t = theme();
+    let size = if caption.is_some() {
+        AppIconSize::Inline
+    } else {
+        AppIconSize::Control
+    };
+    icon_button_with_size(
+        id,
+        icon,
+        hint,
+        size,
+        ButtonTone::Quiet,
+        move |window, cx| {
+            let _ = entity.update(cx, |app, cx| action(app, window, cx));
+        },
+    )
+    .debug_selector(move || id.into())
+    .rounded(t.size(5.))
+    .when_some(caption, |button, caption| {
+        button
+            .w_auto()
+            .min_w_0()
+            .flex_initial()
+            .px(t.size(6.))
+            .gap(t.space.xs)
+            .text_size(t.type_scale.body)
+            .font_weight(FontWeight::MEDIUM)
+            .child(div().min_w_0().truncate().child(caption))
+    })
+}
+
+pub(in crate::app::views) fn new_session_button(
+    entity: WeakEntity<FarcasterApp>,
+    compact: bool,
+) -> Stateful<Div> {
+    header_button(
+        entity,
+        "new-session",
+        AppIcon::Plus,
+        "New session",
+        Some(if compact { "New" } else { "New session" }),
+        |app, window, cx| {
+            app.open_picker(
+                PickerScope::Projects(ProjectPickerIntent::NewSession),
+                window,
+                cx,
+            )
+        },
+    )
+    .debug_selector(|| "sidebar-new-session-control".into())
+    .text_color(theme().colors.accent)
+}
+
 impl FarcasterApp {
-    pub(in crate::app::views) fn render_workspace_bar(
+    pub(in crate::app::views) fn session_navigation(
         &self,
         entity: WeakEntity<Self>,
-        mode: LayoutMode,
-        width: Pixels,
-        session_width: Pixels,
-        run_width: Pixels,
+        layout: WorkspaceLayout,
     ) -> impl IntoElement {
         let t = theme();
-        // Keep navigation stationary when the session rail is hidden.
-        let left = if shows_left_inline(mode) {
-            session_width
-        } else {
-            t.layout.session_rail_min
-        };
-        let right = if shows_right_inline(mode) {
-            run_width
-        } else {
-            gpui::px(0.)
-        };
-        let compact = left < t.size(320.);
-        let project = self.workspace_project();
-        let editor = effective_editor_choice(self.settings.editor_choice, &project);
-        let bar_entity = entity.clone();
-        let toggle = entity.clone();
-        let sidebar_open = shows_left_inline(mode) && !self.workspace.session_rail_hidden;
-        let navigation = div()
-            .debug_selector(|| "workspace-navigation".into())
-            .flex()
-            .flex_none()
-            .w(left)
-            .h_full()
-            .items_center()
-            .pl(t.size(if cfg!(target_os = "macos") {
-                TRAFFIC_LIGHT_INSET
+        let open = layout.sessions.is_some();
+        let toggle = header_button(
+            entity.clone(),
+            "workspace-sidebar-toggle",
+            AppIcon::SidebarLeft,
+            if open {
+                "Hide sessions"
             } else {
-                12.
-            }))
-            .gap(t.size(if compact { 10. } else { 14. }))
-            .child(
-                icon_button_with_size(
-                    "workspace-sidebar-toggle",
-                    AppIcon::SidebarLeft,
-                    if sidebar_open {
-                        "Hide sessions"
-                    } else {
-                        "Show sessions"
-                    },
-                    AppIconSize::Control,
-                    ButtonTone::Quiet,
-                    move |window, cx| {
-                        let _ = toggle.update(cx, |app, cx| {
-                            if shows_session_sheet_button(mode) {
-                                app.open_sessions_sheet(window, cx);
-                            } else {
-                                app.toggle_session_rail(cx);
-                            }
-                        });
-                    },
-                )
-                .debug_selector(|| "workspace-sidebar-toggle".into())
-                .aria_expanded(sidebar_open || self.overlays.view.sessions),
-            )
-            .child(self.render_surface_switcher(entity.clone(), editor, compact));
-
-        let inset = transcript_column_inset(width - left - right);
-        let recording = self.workspace.voice.recording();
-        div()
-            .id("workspace-bar")
-            .debug_selector(|| "workspace-bar".into())
-            .relative()
-            .h(header_height())
-            .flex_none()
-            .flex()
-            .items_center()
-            .bg(t.colors.composer)
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .w_full()
-                    .h(t.border)
-                    .bg(t.colors.border.opacity(0.5)),
-            )
-            .on_hover(move |hovered, _window, cx| {
-                let _ = bar_entity.update(cx, |app, cx| {
-                    app.set_workspace_bar_hovered(*hovered, cx);
-                });
-            })
-            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                if !window.default_prevented() {
-                    window.start_window_move();
+                "Show sessions"
+            },
+            None,
+            move |app, window, cx| {
+                if shows_left_inline(layout.mode) {
+                    app.toggle_session_rail(cx);
+                } else {
+                    app.open_sessions_sheet(window, cx);
                 }
+            },
+        )
+        .aria_expanded(open || self.overlays.view.sessions);
+        header("workspace-navigation", entity.clone())
+            .w(layout.navigation_width())
+            .pl(layout.window_controls_inset())
+            .justify_between()
+            .child(toggle)
+            .when_some(layout.sessions, |row, width| {
+                row.bg(t.colors.composer)
+                    .border_r(t.border)
+                    .border_color(t.colors.border.opacity(0.55))
+                    .pr(t.size(14.) - t.border)
+                    .child(new_session_button(entity, width < t.size(260.)))
             })
-            .child(navigation)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .when(!recording, |area| {
-                        area.pl(inset + crate::app::ui::grid::transcript_inset())
-                            .pr(t.space.sm)
-                            .child(self.workspace_identity(editor, compact))
-                    }),
-            )
-            .child(self.project_tools(entity, project_label(&project), mode, right, width))
-            .when(recording, |bar| bar.child(recording_indicator()))
     }
 
-    fn project_tools(
+    pub(in crate::app::views) fn project_tools(
         &self,
         entity: WeakEntity<Self>,
-        project: String,
-        mode: LayoutMode,
-        right: Pixels,
-        width: Pixels,
+        layout: WorkspaceLayout,
     ) -> impl IntoElement {
         let t = theme();
-        let compact = right < t.size(310.);
-        let button = |id: &'static str,
-                      icon,
-                      caption: &'static str,
-                      hint: String,
-                      action: super::surface_switcher::SurfaceAction| {
-            let entity = entity.clone();
-            icon_button_with_size(
-                id,
-                icon,
-                hint,
-                if compact {
-                    AppIconSize::Control
-                } else {
-                    AppIconSize::Inline
-                },
-                ButtonTone::Quiet,
-                move |window, cx| {
-                    let _ = entity.update(cx, |app, cx| action(app, window, cx));
-                },
-            )
-            .debug_selector(move || id.to_string())
-            .when(!compact, |button| {
-                button
-                    .w_auto()
-                    .px(t.size(6.))
-                    .gap(t.size(6.))
-                    .child(caption)
-            })
-        };
-        let projects = entity.clone();
+        let inline = layout.details.is_some();
+        let narrow = narrow_toolbar(layout.width);
+        let width = layout.tools_width();
+        let tight = width < t.size(244.);
         let notices = self.worker_notices.count(&self.project.path);
-        let plan = button(
-            "open-project-work",
-            AppIcon::ListChecks,
-            "Plan",
-            "Project plan".into(),
-            Self::open_workgraph_surface,
-        );
-        let notices_button = button(
-            "open-worker-notices",
-            AppIcon::Chats,
-            "Notices",
-            format!("Worker notices — {notices} active"),
-            Self::open_worker_notices,
-        )
-        .relative()
-        .when(notices > 0, |button| {
-            button.child(
-                div()
-                    .absolute()
-                    .top(t.size(2.))
-                    .right(t.size(2.))
-                    .size(t.size(6.))
-                    .rounded_full()
-                    .bg(t.colors.indicator)
-                    .border(t.border)
-                    .border_color(t.colors.composer),
-            )
-        });
-        div()
-            .debug_selector(|| "workspace-project-tools".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .min_w(right)
-            .pl(if compact { t.space.xs } else { t.size(10.) })
-            .pr(if compact { t.space.sm } else { t.size(14.) })
-            .gap(t.size(6.))
-            .child(
-                icon_button_with_size(
-                    "open-projects",
-                    AppIcon::Folder,
-                    format!("Switch project · {project}"),
-                    AppIconSize::Inline,
-                    ButtonTone::Quiet,
-                    move |window, cx| {
-                        let _ = projects.update(cx, |app, cx| {
-                            app.open_picker(
-                                PickerScope::Projects(ProjectPickerIntent::Switch),
-                                window,
-                                cx,
-                            )
-                        });
-                    },
+        let tools = header("workspace-project-tools", entity.clone()).w(width);
+        let tools = if inline {
+            tools
+                .justify_between()
+                .gap(t.size(if tight { 6. } else { 10. }))
+                .bg(t.colors.composer)
+                .border_l(t.border)
+                .border_color(t.colors.border.opacity(0.55))
+                .pl(t.size(14.) - t.border)
+                .pr(t.size(14.))
+        } else {
+            tools
+                .justify_end()
+                .pr(t.size(if narrow { 12. } else { 14. }))
+                .gap(t.size(if narrow { 2. } else { 4. }))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(t.border)
+                        .h(t.icons.inline)
+                        .mr(t.space.xs)
+                        .bg(t.colors.border.opacity(0.55)),
                 )
-                .debug_selector(|| "open-projects".into())
-                .when(width >= t.size(580.), |button| {
-                    button
-                        .w_auto()
-                        .max_w(t.size(if compact { 168. } else { 216. }))
-                        .px(t.size(5.))
-                        .gap(t.size(6.))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(project),
-                        )
-                }),
-            )
-            .child(
-                div()
-                    .ml_auto()
-                    .w(t.border)
-                    .h(t.icons.inline)
-                    .bg(t.colors.border),
-            )
-            .child(plan)
-            .child(notices_button)
-            .when(shows_run_sheet_button(mode), |tools| {
-                tools.child(
-                    icon_button_with_size(
-                        "open-run",
-                        AppIcon::List,
-                        "Session details",
-                        AppIconSize::Control,
-                        ButtonTone::Quiet,
-                        move |window, cx| {
-                            let _ = entity.update(cx, |app, cx| app.open_run_sheet(window, cx));
-                        },
-                    )
-                    .debug_selector(|| "open-run".into()),
+        };
+        let tools = if !inline && narrow {
+            tools.child(project_menu(entity.clone(), notices))
+        } else {
+            let button = |tool: ProjectTool, hint: SharedString| {
+                header_button(
+                    entity.clone(),
+                    tool.id,
+                    tool.icon,
+                    hint,
+                    inline.then_some(tool.label),
+                    tool.action,
                 )
-            })
+                .when(inline && !tight, |button| button.gap(t.size(6.)))
+            };
+            tools.child(button(PLAN, PLAN.label.into())).child(
+                button(NOTICES, format!("Worker notices — {notices} active").into())
+                    .relative()
+                    .when(notices > 0, |button| button.child(notice_dot(inline))),
+            )
+        };
+        tools.when(!inline, |tools| {
+            tools.child(header_button(
+                entity,
+                "open-run",
+                AppIcon::List,
+                "Session details",
+                None,
+                move |app, window, cx| {
+                    if shows_right_inline(layout.mode) {
+                        app.toggle_run_panel(cx);
+                    } else {
+                        app.open_run_sheet(window, cx);
+                    }
+                },
+            ))
+        })
     }
 }
 
-fn recording_indicator() -> impl IntoElement {
+struct ProjectTool {
+    id: &'static str,
+    icon: AppIcon,
+    label: &'static str,
+    action: SurfaceAction,
+}
+
+const PLAN: ProjectTool = ProjectTool {
+    id: "open-project-work",
+    icon: AppIcon::ListChecks,
+    label: "Project plan",
+    action: FarcasterApp::open_workgraph_surface,
+};
+const NOTICES: ProjectTool = ProjectTool {
+    id: "open-worker-notices",
+    icon: AppIcon::Chats,
+    label: "Notices",
+    action: FarcasterApp::open_worker_notices,
+};
+
+fn project_menu(entity: WeakEntity<FarcasterApp>, notices: usize) -> impl IntoElement {
+    let t = theme();
+    let items = [PLAN, NOTICES]
+        .into_iter()
+        .map(|tool| {
+            let entity = entity.clone();
+            DropdownItem::new(tool.label, move |window, cx| {
+                let _ = entity.update(cx, |app, cx| {
+                    if !app.route_overlay_action(window, cx, tool.action) {
+                        (tool.action)(app, window, cx);
+                    }
+                });
+            })
+            .icon(tool.icon)
+        })
+        .collect();
+    div()
+        .relative()
+        .flex_none()
+        .debug_selector(|| "workspace-project-menu".into())
+        .child(
+            Dropdown::with_content(
+                "workspace-project-menu",
+                "Project plan and notices",
+                app_icon(AppIcon::DotsThree, AppIconSize::Control),
+                items,
+            )
+            .tone(ButtonTone::Quiet)
+            .caret(false)
+            .anchor(Anchor::TopRight)
+            .auto_menu_width()
+            .size(t.controls.icon_button)
+            .px_0(),
+        )
+        .when(notices > 0, |menu| menu.child(notice_dot(false)))
+}
+
+fn notice_dot(inline: bool) -> Div {
+    let t = theme();
+    div()
+        .absolute()
+        .top(t.size(2.))
+        .right(t.size(2.))
+        .size(t.size(6.))
+        .rounded_full()
+        .bg(t.colors.indicator)
+        .border(t.border)
+        .border_color(if inline {
+            t.colors.composer
+        } else {
+            t.colors.canvas
+        })
+}
+
+pub(super) fn recording_indicator(width: Pixels) -> impl IntoElement {
     let t = theme();
     div()
         .id("voice-recording")
@@ -278,11 +297,10 @@ fn recording_indicator() -> impl IntoElement {
         .aria_label("Recording")
         .absolute()
         .left(gpui::relative(0.5))
-        .ml(-t.size(18.))
-        .w(t.size(36.))
-        .h(t.controls.icon_button)
-        .rounded(t.radius)
-        .bg(t.colors.canvas)
+        .bottom(t.size(5.))
+        .ml(-width / 2.)
+        .w(width)
+        .h(t.size(20.))
         .flex()
         .items_center()
         .justify_center()

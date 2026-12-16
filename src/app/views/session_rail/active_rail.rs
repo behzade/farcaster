@@ -351,7 +351,9 @@ impl FarcasterApp {
             .flex_none()
             .flex()
             .flex_col()
-            .child(super::heading::session_heading(entity.clone(), compact))
+            .when(self.overlays.view.sessions, |header| {
+                header.child(super::heading::sheet_heading(entity.clone()))
+            })
             .child(
                 div()
                     .debug_selector(|| "session-search-header".into())
@@ -474,7 +476,7 @@ impl FarcasterApp {
             .border_color(theme().colors.border.opacity(0.55))
             .pl(theme().space.sm)
             .pr(theme().space.sm - theme().border)
-            .pt(theme().size(6.))
+            .pt(theme().space.xs)
             .pb(composer_bottom_clearance(layout.height))
             .when(filter.is_some(), |rail| {
                 rail.on_key_down(move |event, _, cx| {

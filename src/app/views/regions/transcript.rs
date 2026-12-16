@@ -552,7 +552,9 @@ impl Render for TranscriptView {
         let app = app.read(cx);
         self.observe_ready_resident(app);
 
+        let column = crate::app::ui::layout::ChatColumn::for_window(window.viewport_size().width);
         let viewport = transcript::TranscriptViewport {
+            column,
             switch_trace: app
                 .lifecycle
                 .switch_paint
@@ -593,7 +595,7 @@ impl Render for TranscriptView {
                     self.app.clone(),
                 );
             }
-            return transcript::loading_history();
+            return transcript::loading_history(column);
         }
         let document = transcript::render(
             &self.list,
@@ -609,7 +611,7 @@ impl Render for TranscriptView {
             self.app.clone(),
         );
         if display == HistoryDisplay::PositionUnavailable {
-            transcript::with_saved_position_notice(document)
+            transcript::with_saved_position_notice(column, document)
         } else {
             document
         }

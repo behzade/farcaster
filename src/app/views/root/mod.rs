@@ -15,10 +15,7 @@ use gpui::{
 };
 
 use super::FarcasterApp;
-use crate::app::ui::{
-    layout::layout_mode,
-    theme::{theme, ui_font},
-};
+use crate::app::ui::theme::{theme, ui_font};
 use crate::app::{APP_INPUT_CONTEXT, AppSurface, NATIVE_INPUT_CONTEXT};
 
 impl Render for FarcasterApp {
@@ -30,9 +27,6 @@ impl Render for FarcasterApp {
         let _timing = crate::app::infrastructure::performance::Timing::new("render.root");
         self.prepare_root_render(window, cx);
 
-        let mode = layout_mode(window.viewport_size().width);
-        let session_rail_width = self.views.session_rail.read(cx).width();
-        let run_panel_width = self.views.run_panel.read(cx).width();
         let entity = cx.entity().downgrade();
         let key_context = if self.workspace.surface == AppSurface::Chat
             && !self.native_workspace_covered_by_overlay()
@@ -47,23 +41,7 @@ impl Render for FarcasterApp {
             NATIVE_INPUT_CONTEXT
         };
         let work_active = self.workspace.surface == AppSurface::Work;
-        let obscured = self.native_surface_obscured(window, cx);
-        let main = self.render_workspace_main(
-            entity.clone(),
-            mode,
-            window,
-            self.composer_region_focused(window, cx),
-            obscured,
-            run_panel_width,
-        );
-        let shell = self.render_inline_shell(
-            entity.clone(),
-            mode,
-            main,
-            session_rail_width,
-            run_panel_width,
-            window.is_a11y_active(),
-        );
+        let shell = self.render_inline_shell(window, cx);
         let picker = self.render_picker(entity.clone(), cx);
         let workspace_covered = work_active || self.native_workspace_covered_by_overlay();
         let shell = div()
@@ -76,15 +54,6 @@ impl Render for FarcasterApp {
                 }
             })
             .size_full()
-            .flex()
-            .flex_col()
-            .child(self.render_workspace_bar(
-                entity.clone(),
-                mode,
-                window.viewport_size().width,
-                session_rail_width,
-                run_panel_width,
-            ))
             .child(shell);
         let root = div()
             .relative()

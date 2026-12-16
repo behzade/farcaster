@@ -11,7 +11,7 @@ struct DraftView {
 }
 
 impl Render for DraftView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = self.composer.read(cx).focus_handle(cx);
         div()
             .debug_selector(|| "draft-viewport".into())
@@ -20,6 +20,7 @@ impl Render for DraftView {
             .flex_col()
             .track_focus(&self.root_focus)
             .child(super::render_body(
+                crate::app::ui::layout::ChatColumn::for_window(window.viewport_size().width),
                 div()
                     .debug_selector(|| "draft-composer".into())
                     .h(self.composer_height)

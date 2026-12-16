@@ -213,7 +213,7 @@ pub(crate) fn run(
                     title: Some(isolation::window_title("Farcaster").into()),
                     appears_transparent: cfg!(target_os = "macos"),
                     traffic_light_position: cfg!(target_os = "macos")
-                        .then(|| point(px(12.0), px(12.0))),
+                        .then(|| traffic_light_position(window_bounds.get_bounds().size.width)),
                 }),
                 app_id: Some(app_id.into()),
                 ..WindowOptions::default()
@@ -420,12 +420,32 @@ fn desktop_exec_path(path: &str) -> String {
     })
 }
 
+fn traffic_light_position(width: gpui::Pixels) -> gpui::Point<gpui::Pixels> {
+    // AppKit draws the 12 px circles one pixel inside each button frame.
+    let x = if crate::app::ui::layout::narrow_toolbar(width) {
+        11.
+    } else {
+        19.
+    };
+    point(px(x), px(12.))
+}
+
 pub(crate) fn observe_window_placement<T: 'static>(
     window: &mut Window,
     cx: &mut Context<T>,
 ) -> Subscription {
     let pending = Rc::new(RefCell::new(None));
+    #[cfg(target_os = "macos")]
+    let mut lights = traffic_light_position(window.viewport_size().width);
     cx.observe_window_bounds(window, move |_, window, cx| {
+        #[cfg(target_os = "macos")]
+        {
+            let position = traffic_light_position(window.viewport_size().width);
+            if position != lights {
+                lights = position;
+                window.set_traffic_light_position(position);
+            }
+        }
         let placement = capture_window_placement(window, cx);
         let timer = cx.background_executor().timer(Duration::from_millis(200));
         let task = cx.background_spawn(async move {

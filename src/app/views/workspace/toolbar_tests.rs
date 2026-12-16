@@ -1,23 +1,46 @@
 use std::sync::Arc;
 
-use gpui::{px, size};
+use gpui::{Bounds, Pixels, VisualTestContext, px, size};
+
+use crate::app::{AppSurface, PickerScope, ProjectPickerIntent, test_support::with_offline_app};
+
+fn controls(cx: &mut VisualTestContext) -> [Bounds<Pixels>; 5] {
+    [
+        "workspace-session-title",
+        "open-projects",
+        "show-chat-surface",
+        "show-editor-surface",
+        "show-terminal-surface",
+    ]
+    .map(|id| cx.debug_bounds(id).expect(id))
+}
+
+fn resize(cx: &mut VisualTestContext, width: f32) {
+    cx.simulate_resize(size(px(width), px(820.)));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let point = cx.debug_bounds(id).expect(id).center();
+    cx.simulate_click(point, Default::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
 
 #[gpui::test]
-fn toolbar_keeps_room_for_session_identity_without_overlapping_navigation(
-    cx: &mut gpui::TestAppContext,
-) {
-    crate::app::test_support::with_offline_app(
+fn toolbar_tracks_panes_and_stays_put_across_views(cx: &mut gpui::TestAppContext) {
+    with_offline_app(
         concat!(
             module_path!(),
-            "::toolbar_keeps_room_for_session_identity_without_overlapping_navigation"
+            "::toolbar_tracks_panes_and_stays_put_across_views"
         ),
         cx,
         |cx, app, _, project| {
             let session = crate::sessions::SessionSummary::from_cached(
                 "toolbar-session".into(),
                 project.join("toolbar-session.jsonl"),
-                project.into(),
-                "Blind Multi-Worker UI Design Comparison".into(),
+                project.join("a-very-long-project-name-with-no-natural-breaks"),
+                "Keep my reading position when switching between long conversations".into(),
                 String::new(),
                 String::new(),
                 None,
@@ -39,94 +62,129 @@ fn toolbar_keeps_room_for_session_identity_without_overlapping_navigation(
                 });
             });
 
-            for width in [1240.0, 1600.0, 1000.0, 800.0] {
-                cx.simulate_resize(size(px(width), px(820.0)));
-                cx.update(|window, cx| window.draw(cx).clear(cx));
-                let bar = cx.debug_bounds("workspace-bar").unwrap();
-                let identity = cx.debug_bounds("workspace-identity").unwrap();
-                let title = cx.debug_bounds("workspace-session-title").unwrap();
+            for (width, side) in [
+                (390., 330.),
+                (540., 330.),
+                (620., 330.),
+                (960., 330.),
+                (1180., 220.),
+                (1180., 430.),
+                (1600., 330.),
+                (1240., 330.),
+            ] {
+                cx.update(|_, cx| {
+                    app.update(cx, |app, cx| {
+                        app.begin_session_rail_resize(app.views.session_rail.read(cx).width(), cx);
+                        app.update_session_rail_resize(px(side), cx);
+                        app.begin_run_panel_resize(-app.views.run_panel.read(cx).width(), cx);
+                        app.update_run_panel_resize(-px(side), cx);
+                        app.finish_resizes(cx);
+                    });
+                });
+                resize(cx, width);
+                let [title, project, chat, editor, terminal] = controls(cx);
                 let navigation = cx.debug_bounds("workspace-navigation").unwrap();
-                assert_eq!(navigation.left(), bar.left(), "width {width}");
-                assert!(navigation.right() < identity.left(), "width {width}");
                 let tools = cx.debug_bounds("workspace-project-tools").unwrap();
-                assert!(identity.right() <= tools.left(), "width {width}");
-                assert!(tools.right() <= bar.right(), "width {width}");
                 assert!(
-                    identity.size.width >= bar.size.width * 0.35,
-                    "session identity needs a meaningful share at width {width}: {identity:?} {bar:?}"
+                    navigation.right() < title.left() && title.size.width > px(55.),
+                    "width {width}"
                 );
-                assert!(title.size.width >= px(100.0), "width {width}: {title:?}");
-
-                let mut previous = None;
-                for id in [
-                    "show-chat-surface",
-                    "show-editor-surface",
-                    "show-terminal-surface",
-                ] {
-                    let bounds = cx.debug_bounds(id).unwrap();
-                    assert_eq!(bounds.top(), bar.top(), "{id} at width {width}");
-                    assert_eq!(bounds.size.height, bar.size.height, "{id} at width {width}");
-                    assert!(bounds.size.width >= px(28.0));
-                    if let Some(right) = previous {
-                        assert!(bounds.left() >= right, "{id} at width {width}");
-                    }
-                    previous = Some(bounds.right());
+                assert_eq!(title.bottom(), project.top());
+                assert!(
+                    title.right().max(project.right()) < chat.left(),
+                    "width {width}"
+                );
+                assert!(chat.right() <= editor.left() && editor.right() <= terminal.left());
+                assert!(terminal.right() < tools.left());
+                for bounds in [title, chat, editor, terminal, tools] {
+                    assert_eq!(bounds.center().y, navigation.center().y, "width {width}");
+                }
+                if width >= 960. {
+                    let rail = cx.debug_bounds("sessions-card").unwrap();
+                    let new = cx.debug_bounds("sidebar-new-session-control").unwrap();
+                    assert_eq!(navigation.right(), rail.right());
+                    assert!(new.right() < rail.right());
+                }
+                if width >= 1180. {
+                    let composer = cx.debug_bounds("composer-frame").unwrap();
+                    assert_eq!(title.left(), composer.left());
+                    assert!((terminal.left()..terminal.right()).contains(&composer.right()));
+                    let plan = cx.debug_bounds("open-project-work").unwrap();
+                    let notices = cx.debug_bounds("open-worker-notices").unwrap();
+                    assert!(
+                        tools.left() < plan.left()
+                            && plan.right() < notices.left()
+                            && notices.right() < tools.right()
+                    );
                 }
             }
 
-            cx.simulate_resize(size(px(1240.0), px(820.0)));
-            cx.update(|window, cx| window.draw(cx).clear(cx));
             let toggle = cx.debug_bounds("workspace-sidebar-toggle").unwrap();
-            let tabs = cx.debug_bounds("show-chat-surface").unwrap();
             for hidden in [true, false] {
-                cx.simulate_click(toggle.center(), Default::default());
-                cx.update(|window, cx| window.draw(cx).clear(cx));
+                click(cx, "workspace-sidebar-toggle");
                 assert_eq!(cx.debug_bounds("workspace-sidebar-toggle"), Some(toggle));
                 assert_eq!(cx.debug_bounds("sessions-card").is_none(), hidden);
-                let chat = cx.debug_bounds("show-chat-surface").unwrap();
-                assert_eq!(chat, tabs);
+                assert_eq!(
+                    cx.debug_bounds("sidebar-new-session-control").is_none(),
+                    hidden
+                );
+                assert!(controls(cx)[0].left() > toggle.right());
             }
 
-            let project = cx.debug_bounds("open-projects").unwrap();
-            let plan = cx.debug_bounds("open-project-work").unwrap();
-            let notices = cx.debug_bounds("open-worker-notices").unwrap();
-            assert!(project.right() < plan.left() && plan.right() < notices.left());
-            assert_eq!(plan.center().y, tabs.center().y);
-            assert_eq!(notices.center().y, tabs.center().y);
-            cx.simulate_click(plan.center(), Default::default());
-            cx.run_until_parked();
-            cx.update(|_, cx| {
-                assert_eq!(app.read(cx).workspace.surface, crate::app::AppSurface::Work);
-            });
-            cx.update(|window, cx| {
-                app.update(cx, |app, cx| app.show_chat_surface(window, cx));
-                window.draw(cx).clear(cx);
-            });
-            let notices = cx.debug_bounds("open-worker-notices").unwrap();
-            cx.simulate_click(notices.center(), Default::default());
-            cx.run_until_parked();
-            cx.update(|_, cx| {
-                assert!(app.read(cx).overlays.view.worker_notices);
-            });
+            let positions = controls(cx);
+            for surface in [AppSurface::Editor, AppSurface::Terminal, AppSurface::Chat] {
+                cx.update(|window, cx| {
+                    app.update(cx, |app, cx| app.set_surface(surface, cx));
+                    window.draw(cx).clear(cx);
+                });
+                assert_eq!(controls(cx), positions, "{surface:?}");
+            }
+        },
+    );
+}
 
-            cx.update(|window, cx| {
-                app.update(cx, |app, cx| app.close_sheet(window, cx));
-            });
-            cx.simulate_resize(size(px(800.0), px(820.0)));
-            cx.update(|window, cx| window.draw(cx).clear(cx));
-            assert!(cx.debug_bounds("open-run").is_some());
-            let toggle = cx.debug_bounds("workspace-sidebar-toggle").unwrap();
-            cx.simulate_click(toggle.center(), Default::default());
-            cx.run_until_parked();
-            let new_session = cx.debug_bounds("sidebar-new-session-control").unwrap();
-            cx.simulate_click(new_session.center(), Default::default());
-            cx.run_until_parked();
+#[gpui::test]
+fn toolbar_actions_work_inline_and_in_menus(cx: &mut gpui::TestAppContext) {
+    with_offline_app(
+        concat!(module_path!(), "::toolbar_actions_work_inline_and_in_menus"),
+        cx,
+        |cx, app, _, _| {
+            for (width, menu) in [(1240., false), (510., true)] {
+                resize(cx, width);
+                let select = |cx: &mut VisualTestContext, button, item| {
+                    if menu {
+                        click(cx, "workspace-project-menu");
+                        click(cx, item);
+                    } else {
+                        click(cx, button);
+                    }
+                };
+                select(cx, "open-project-work", "dropdown-menu-icon-0");
+                cx.update(|window, cx| {
+                    app.update(cx, |app, cx| {
+                        assert_eq!(app.workspace.surface, AppSurface::Work);
+                        app.show_chat_surface(window, cx);
+                    });
+                    window.draw(cx).clear(cx);
+                });
+                select(cx, "open-worker-notices", "dropdown-menu-icon-1");
+                cx.update(|window, cx| {
+                    app.update(cx, |app, cx| {
+                        assert!(app.overlays.view.worker_notices);
+                        app.close_sheet(window, cx);
+                    });
+                });
+            }
+
+            resize(cx, 800.);
+            click(cx, "workspace-sidebar-toggle");
+            click(cx, "sidebar-new-session-control");
             cx.update(|_, cx| {
                 let app = app.read(cx);
                 assert!(!app.overlays.view.sessions);
                 assert_eq!(
                     app.navigation.picker.as_ref().unwrap().scope,
-                    crate::app::PickerScope::Projects(crate::app::ProjectPickerIntent::NewSession),
+                    PickerScope::Projects(ProjectPickerIntent::NewSession)
                 );
             });
         },

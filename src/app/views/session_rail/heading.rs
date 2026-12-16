@@ -15,12 +15,12 @@ use crate::{
     app::ui::{
         assets::AppIcon,
         primitives::{
-            AppIconSize, AppTooltip as _, ButtonTone, ContextMenuTrigger, DropdownMenu as _,
-            app_icon, icon_button_with_size, on_button_press, preserve_pointer_focus,
+            AppIconSize, AppTooltip as _, ContextMenuTrigger, DropdownMenu as _, app_icon,
+            on_button_press, preserve_pointer_focus,
         },
         theme::theme,
     },
-    app::{PickerScope, ProjectPickerIntent},
+    app::views::workspace::new_session_button,
     runtime::RunStatus,
 };
 
@@ -52,17 +52,12 @@ fn label(text: impl Into<gpui::SharedString>) -> Div {
         .child(text.into())
 }
 
-pub(super) fn session_heading(app: WeakEntity<FarcasterApp>, compact: bool) -> impl IntoElement {
+pub(super) fn sheet_heading(app: WeakEntity<FarcasterApp>) -> impl IntoElement {
     let t = theme();
     div()
-        .debug_selector(|| "session-heading".into())
         .flex_none()
-        .h(t.size(44.))
-        .px(if compact {
-            t.space.sm
-        } else {
-            super::rail_inset()
-        })
+        .h(crate::app::ui::grid::header_height())
+        .px(super::rail_inset())
         .flex()
         .items_center()
         .justify_between()
@@ -72,35 +67,7 @@ pub(super) fn session_heading(app: WeakEntity<FarcasterApp>, compact: bool) -> i
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.colors.text),
         )
-        .child(
-            icon_button_with_size(
-                "new-session",
-                AppIcon::Plus,
-                "New session",
-                AppIconSize::Inline,
-                ButtonTone::Quiet,
-                move |window, cx| {
-                    let _ = app.update(cx, |app, cx| {
-                        app.open_picker(
-                            PickerScope::Projects(ProjectPickerIntent::NewSession),
-                            window,
-                            cx,
-                        );
-                    });
-                },
-            )
-            .debug_selector(|| "sidebar-new-session-control".into())
-            .w_auto()
-            .gap(t.space.xs)
-            .text_size(if compact {
-                t.type_scale.caption
-            } else {
-                t.type_scale.body
-            })
-            .font_weight(FontWeight::NORMAL)
-            .text_color(t.colors.accent)
-            .child("New session"),
-        )
+        .child(new_session_button(app, false).mr(-t.size(6.)))
 }
 
 fn menu_trigger(

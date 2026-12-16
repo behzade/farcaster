@@ -65,13 +65,13 @@ pub(super) fn transcript_list_grouped(
     selection_key: impl Fn(usize) -> usize + 'static,
     selection_text: impl Fn(RangeInclusive<usize>) -> String + 'static,
     render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
-    trace: Option<(Arc<SwitchPaintTrace>, bool)>,
+    viewport: super::TranscriptViewport,
 ) -> TranscriptList {
     list::transcript_list_grouped(state, selection_key, selection_text, render_row)
         .with_layout(
             theme().size(1.0),
             theme().layout.transcript_overdraw,
-            super::loading_earlier,
+            move |height| super::loading_earlier(viewport.column, height),
         )
-        .observe(DesktopObserver(trace))
+        .observe(DesktopObserver(viewport.switch_trace))
 }
