@@ -42,7 +42,7 @@ fn bundled_session_rows_have_room_for_two_lines_and_padding() {
         let required =
             theme.type_scale.line_body + metadata_height + theme.size(2.0) + theme.size(4.0) * 2.0;
         assert!(
-            theme.layout.session_row_height + theme.controls.icon_button >= required,
+            theme.layout.session_row_height >= required,
             "{}",
             definition.name
         );

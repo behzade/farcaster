@@ -395,11 +395,11 @@ const STRUCTURE: Structure = Structure {
         dialog_width: px(560.0),
         dialog_max_height: px(680.0),
         tool_max_height: px(220.0),
-        session_row_height: px(44.0),
+        session_row_height: px(48.0),
         status_row_height: px(24.0),
         session_age_slot: px(30.0),
         counter_slot: px(18.0),
-        folders_min: px(176.0),
+        folders_min: px(192.0),
     },
     sizes: default_sizes(),
 };

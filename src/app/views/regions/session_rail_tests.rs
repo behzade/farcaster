@@ -766,84 +766,48 @@ fn stale_session_errors_expire_without_clearing_newer_feedback(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-fn working_icons_share_existing_frames_without_refreshing_the_rail(cx: &mut gpui::TestAppContext) {
-    use crate::{runtime::RunStatus, sessions::DraftSession};
-    use gpui::{px, size};
+fn activity_indicators_do_not_request_frames(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        agents::SandboxState,
+        runtime::RunStatus,
+        sessions::{DraftSession, draft_target},
+    };
+    use std::sync::Arc;
+
     crate::app::test_support::with_offline_app(
         concat!(
             module_path!(),
-            "::working_icons_share_existing_frames_without_refreshing_the_rail"
+            "::activity_indicators_do_not_request_frames"
         ),
         cx,
         |cx, app, _, project| {
-            cx.simulate_resize(size(px(1400.), px(900.)));
-            let rail = cx.update(|window, cx| {
-                let rail = app.update(cx, |app, cx| {
-                    app.workspace.session_rail_hidden = false;
-                    // Exercise the idle state with an overflowing list and its scrollbar.
-                    app.sessions.drafts = (1..=25)
-                        .map(|id| {
-                            let mut draft =
-                                DraftSession::new(None, id.to_string(), id, project.into(), 0);
-                            draft.submitted = true;
-                            draft
-                        })
-                        .collect();
-                    app.record_run_status(
-                        crate::sessions::draft_target("25"),
-                        RunStatus::Working,
-                        None,
-                        false,
-                    );
-                    app.notify_session_rail(cx);
-                    cx.notify();
-                    app.views.session_rail.clone()
-                });
-                window.draw(cx).clear(cx);
-                rail
-            });
-            cx.update(|window, cx| {
-                window.simulate_next_frame(cx);
-                window.draw(cx).clear(cx);
-            });
-            let (icons, transcript, renders) = cx.update(|_, cx| {
-                let views = &app.read(cx).views;
-                (
-                    views.working_icons.clone(),
-                    views.transcript.clone(),
-                    rail.read(cx).render_count,
-                )
-            });
-            assert_eq!(icons.visible_count(), 2);
-            let idle = icons.paints.get();
-            cx.executor()
-                .advance_clock(std::time::Duration::from_secs(5));
-            cx.run_until_parked();
-            assert_eq!(icons.paints.get(), idle);
-            for _ in 0..5 {
-                cx.update(|window, cx| {
-                    assert_eq!(window.simulate_next_frame(cx), 0);
-                    transcript.update(cx, |_, cx| cx.notify());
-                });
-                cx.update(|window, cx| {
-                    let before = icons.paints.get();
-                    window.draw(cx).clear(cx);
-                    assert_eq!(icons.paints.get() - before, 2);
-                    assert_eq!(rail.read(cx).render_count, renders);
-                });
-            }
+            cx.simulate_resize(gpui::size(gpui::px(1400.), gpui::px(900.)));
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
-                    app.record_run_status(
-                        crate::sessions::draft_target("25"),
-                        RunStatus::Done,
-                        None,
-                        false,
-                    );
+                    app.workspace.session_rail_hidden = false;
+                    app.sessions.selected_draft = None;
+                    let mut draft = DraftSession::with_id(None, "busy".into(), project.into());
+                    draft.submitted = true;
+                    app.sessions.drafts = vec![draft];
+                    app.record_run_status(draft_target("busy"), RunStatus::Working, None, false);
+                    let snapshot = Arc::make_mut(&mut app.snapshot);
+                    Arc::make_mut(&mut snapshot.conversation).compacting = true;
+                    snapshot.sandbox_state = SandboxState::Checking;
+                    assert!(snapshot.sandbox_controls_available());
                     app.notify_session_rail(cx);
+                    app.notify_composer(cx);
+                    cx.notify();
                 });
                 window.draw(cx).clear(cx);
-                assert_eq!(app.read(cx).views.working_icons.visible_count(), 0);
+            });
+            assert!(cx.debug_bounds("session-status-glyph").is_some());
+            assert!(cx.debug_bounds("session-status-shortcut").is_none());
+            assert!(cx.debug_bounds("composer-context-trigger").is_some());
+            cx.update(|window, cx| {
+                // Let one-time layout callbacks run before checking for another frame.
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+                assert_eq!(window.simulate_next_frame(cx), 0);
             });
         },
     );

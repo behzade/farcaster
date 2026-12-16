@@ -1,8 +1,7 @@
 use crate::app::ui::primitives::Popover;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, Div, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Styled as _, Transformation, WeakEntity, div, percentage,
-    prelude::FluentBuilder as _,
+    AnyElement, Div, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Styled as _, WeakEntity, div, prelude::FluentBuilder as _,
 };
 
 use crate::app::FarcasterApp;
@@ -152,13 +151,7 @@ fn access_selector(
             this.child(app_icon(AppIcon::Hourglass, AppIconSize::Control))
         })
         .when(state == SandboxState::Checking, |this| {
-            this.child(
-                app_icon(AppIcon::SpinnerGap, AppIconSize::Control).with_animation(
-                    "sandbox-applying",
-                    Animation::new(std::time::Duration::from_millis(800)).repeat(),
-                    |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
-                ),
-            )
+            this.child(app_icon(AppIcon::SpinnerGap, AppIconSize::Control))
         });
     Dropdown::with_content(
         "harness-access",

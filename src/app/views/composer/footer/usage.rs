@@ -10,9 +10,8 @@ use crate::{
     sessions::UsageSummary,
 };
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Styled as _, Transformation, div, percentage,
-    prelude::FluentBuilder as _,
+    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled as _, div, prelude::FluentBuilder as _,
 };
 use gpui_component::ThemeStyled as _;
 
@@ -28,14 +27,12 @@ impl gpui::RenderOnce for UsageControl {
     fn render(self, window: &mut gpui::Window, cx: &mut App) -> impl IntoElement {
         let Self { usage, compacting } = self;
         let (label, content) = if compacting {
-            let spinner = app_icon(AppIcon::SpinnerGap, AppIconSize::Control)
-                .text_color(theme().colors.indicator)
-                .with_animation(
-                    "context-compacting",
-                    Animation::new(std::time::Duration::from_millis(1400)).repeat(),
-                    |icon, delta| icon.transform(Transformation::rotate(percentage(delta))),
-                );
-            (COMPACTING_LABEL.to_owned(), spinner.into_any_element())
+            (
+                COMPACTING_LABEL.to_owned(),
+                app_icon(AppIcon::ArrowsClockwise, AppIconSize::Control)
+                    .text_color(theme().colors.indicator)
+                    .into_any_element(),
+            )
         } else if let Some(value) = super::context_value(&usage) {
             (
                 format!("Context · {value}"),

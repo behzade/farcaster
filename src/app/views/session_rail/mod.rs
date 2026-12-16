@@ -15,14 +15,12 @@ mod rendering;
 mod rows;
 #[cfg(test)]
 mod tests;
-mod working;
 
 pub(in crate::app::views) use active_cache::PreparedActiveRows;
 pub(in crate::app::views) use active_rail::RailLayout;
 pub(in crate::app::views) use draft_row::draft_title;
 pub(in crate::app::views) use filters::RailActivity;
 pub(in crate::app) use filters::SessionStatusFilter;
-pub(in crate::app::views) use working::WorkingIcons;
 
 use std::{collections::HashSet, path::PathBuf};
 

@@ -210,7 +210,7 @@ fn group_title(
         .h_full()
         .flex()
         .items_center()
-        .gap(theme().space.xs)
+        .gap(theme().size(6.))
         .cursor_pointer()
         .focus_visible(|title| {
             title
@@ -227,14 +227,17 @@ fn group_title(
                 on_press(window, cx);
             }
         })
-        .child(app_icon(
-            if collapsed {
-                AppIcon::CaretRight
-            } else {
-                AppIcon::CaretDown
-            },
-            AppIconSize::Inline,
-        ))
+        .child(
+            app_icon(
+                if collapsed {
+                    AppIcon::CaretRight
+                } else {
+                    AppIcon::CaretDown
+                },
+                AppIconSize::Inline,
+            )
+            .text_color(theme().colors.subtle),
+        )
         .child(
             div()
                 .min_w_0()

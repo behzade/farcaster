@@ -294,7 +294,6 @@ impl FarcasterApp {
         activity: Rc<RailActivity>,
     ) -> impl IntoElement {
         use crate::app::session::state_writer::PersistenceSource;
-        self.views.working_icons.clear();
         let notice = self
             .sessions
             .error

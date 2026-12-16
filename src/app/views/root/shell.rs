@@ -253,13 +253,10 @@ impl FarcasterApp {
                                 !(self.modal_rendered_in_native_window()
                                     && self.overlays.view.sessions),
                                 |panel| {
-                                    panel.child(
-                                        div()
-                                            .relative()
-                                            .size_full()
-                                            .child(self.session_rail_panel(accessibility_active))
-                                            .child(raised_edge_shadow(RaisedEdge::Top, false)),
-                                    )
+                                    panel.child(div().relative().size_full().child(cached_panel(
+                                        self.views.session_rail.clone(),
+                                        accessibility_active,
+                                    )))
                                 },
                             )
                             .child(resize_handle(Sidebar::Sessions, entity.clone())),

@@ -64,11 +64,11 @@
   --layout-dialog-width: 560px;
   --layout-dialog-max-height: 680px;
   --layout-tool-max-height: 220px;
-  --layout-session-row-height: 44px;
+  --layout-session-row-height: 48px;
   --layout-status-row-height: 24px;
   --layout-session-age-slot: 30px;
   --layout-counter-slot: 18px;
-  --layout-folders-min: 176px;
+  --layout-folders-min: 192px;
 
   --size-1: 1px;
   --size-2: 2px;

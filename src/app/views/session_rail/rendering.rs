@@ -21,13 +21,13 @@ pub(super) fn session_scrollbar(
                 thumb
                     .width(theme().size(3.0))
                     .inset(theme().size(1.0))
-                    .bg(theme().colors.subtle.opacity(0.35))
+                    .bg(theme().colors.subtle.opacity(0.13))
             })
         })
 }
 
 pub(super) fn section_header_height() -> Pixels {
-    theme().controls.icon_button + theme().space.sm
+    crate::app::ui::grid::header_height()
 }
 
 pub(super) fn session_section_header() -> Div {

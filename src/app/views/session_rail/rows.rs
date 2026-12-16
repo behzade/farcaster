@@ -1,4 +1,3 @@
-use crate::agents::Backend;
 use crate::app::ui::primitives::Input;
 use crate::app::ui::primitives::SelectionStyle as _;
 use crate::app::ui::primitives::{ContextMenuExt as _, DropdownMenu as _};
@@ -42,7 +41,6 @@ pub(super) struct RowLayout {
     pub(super) filtered: bool,
     pub(super) recent: bool,
     pub(super) detail: Option<Arc<str>>,
-    pub(super) working: Option<super::WorkingIcons>,
 }
 
 impl RowLayout {
@@ -168,7 +166,7 @@ impl RenderOnce for SessionRow {
         let options = is_archived.then(|| archived_options(&identity, &action_group, menu.clone()));
         let row = session_row(identity.clone(), selected, variable_height)
             .aria_label(accessible_label)
-            .group(action_group.clone())
+            .group(action_group)
             .when_some(color, |row, color| row.child(line_indicator(color)))
             .when(draggable, move |row| {
                 row.on_drag(drag, move |drag, _, _, cx| {
@@ -280,11 +278,9 @@ impl RenderOnce for SessionRow {
                     age,
                 ),
                 session_row_trailing(
-                    session.harness,
-                    session_status_icon(&identity, layout.status(status), layout.working.as_ref()),
+                    session_status_icon(&identity, layout.status(status)),
                     archive_action,
                     options,
-                    action_group.clone(),
                 ),
             ));
         let row = row.app_tooltip_element(move |_, _| session_tooltip_content(&hover_details));
@@ -349,15 +345,13 @@ pub(super) fn session_title(title: String, selected: bool, archived: bool, secon
         .text_size(if secondary {
             theme().type_scale.body_small
         } else {
-            theme().type_scale.body + theme().size(1.)
+            theme().type_scale.body
         })
         .line_height(theme().type_scale.line_body)
-        .font_weight(if secondary {
-            FontWeight::NORMAL
-        } else if selected {
+        .font_weight(if selected && !secondary {
             FontWeight::SEMIBOLD
         } else {
-            FontWeight::MEDIUM
+            FontWeight::NORMAL
         })
         .text_color(if secondary || (archived && !selected) {
             theme().colors.muted
@@ -406,7 +400,7 @@ pub(super) fn archive_action(
         )
         .flex_none()
         .w(theme().controls.icon_button)
-        .h(theme().controls.icon_button)
+        .h(session_action_height())
         .flex()
         .items_center()
         .justify_center()
@@ -448,7 +442,8 @@ pub(super) fn archived_options(
     .role(Role::Button)
     .aria_label("Archived session options")
     .tab_index(0)
-    .size(theme().controls.icon_button)
+    .w(theme().controls.icon_button)
+    .h(session_action_height())
     .flex_none()
     .flex()
     .items_center()
@@ -629,55 +624,25 @@ pub(super) fn session_accessible_label(title: &str, state: &str, age: &str) -> S
 }
 
 pub(super) fn session_row_trailing(
-    harness: impl Into<Option<Backend>>,
     status: Option<AnyElement>,
     action: AnyElement,
     options: Option<AnyElement>,
-    reveal_group: String,
 ) -> AnyElement {
-    let slot = || {
-        div()
-            .size(theme().controls.icon_button)
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-    };
     div()
         .flex_none()
         .flex()
         .items_center()
         .gap(theme().space.xs)
         .children(options)
+        .child(action)
         .children(status)
-        .child(
-            slot()
-                .debug_selector(|| "session-provider-slot".into())
-                .relative()
-                .child(
-                    div()
-                        .id(format!("{reveal_group}-provider"))
-                        .text_color(theme().colors.muted)
-                        .group_hover(reveal_group, |icon| icon.opacity(0.0))
-                        .child(app_icon(AppIcon::for_harness(harness), AppIconSize::Inline)),
-                )
-                .child(div().absolute().inset_0().child(action)),
-        )
         .into_any_element()
 }
 
-pub(super) fn session_status_icon(
-    identity: &str,
-    status: Option<RunStatus>,
-    working: Option<&super::WorkingIcons>,
-) -> Option<AnyElement> {
+pub(super) fn session_status_icon(identity: &str, status: Option<RunStatus>) -> Option<AnyElement> {
     let status = status?;
     let (icon, color) = run_status_visual(status)?;
     let tooltip = run_status_label(status);
-    let icon = working.map_or_else(
-        || app_icon(icon, AppIconSize::Inline).into_any_element(),
-        |icons| icons.slot(),
-    );
     Some(
         div()
             .id(format!("session-status-{identity}"))
@@ -687,12 +652,13 @@ pub(super) fn session_status_icon(
             .items_center()
             .gap(theme().space.xs)
             .text_size(theme().type_scale.caption)
+            .font_weight(FontWeight::NORMAL)
             .text_color(color)
             .app_tooltip(tooltip)
             .child(
                 div()
                     .debug_selector(|| "session-status-glyph".into())
-                    .child(icon),
+                    .child(app_icon(icon, AppIconSize::Inline)),
             )
             .when(status != RunStatus::Done, |row| row.child(tooltip))
             .into_any_element(),
@@ -716,7 +682,7 @@ pub(super) fn run_status_visual(status: RunStatus) -> Option<(AppIcon, Rgba)> {
 
 pub(super) fn project_metadata(project: Option<AnyElement>, age: String) -> AnyElement {
     // Let the whole age wrap out of view before truncating the project.
-    let height = theme().controls.icon_button;
+    let height = theme().size(17.);
     let age = if project.is_some() {
         format!("· {age}")
     } else {
@@ -822,7 +788,7 @@ pub(super) fn session_row(
         .flex()
         .items_stretch()
         .px(theme().space.sm)
-        .rounded(theme().size(6.0))
+        .rounded(theme().size(5.0))
         .selection_style(selected)
         .when(!selected, |row| {
             row.hover(|row| row.bg(theme().colors.surface))
@@ -835,8 +801,12 @@ pub(super) fn session_row(
         .cursor(CursorStyle::PointingHand)
 }
 
+fn session_action_height() -> Pixels {
+    theme().size(22.)
+}
+
 pub(in crate::app::views) fn session_row_height() -> Pixels {
-    theme().controls.icon_button + theme().type_scale.line_body + theme().size(6.)
+    theme().layout.session_row_height
 }
 
 pub(super) fn session_row_content(
@@ -870,9 +840,7 @@ pub(super) fn session_row_content(
         .flex()
         .flex_col()
         .justify_center()
-        .when(layout.grouped, |row| {
-            row.pl(crate::app::ui::grid::tree_indent(1))
-        })
+        .when(layout.grouped, |row| row.pl(theme().size(22.)))
         .when_some(layout.detail.as_ref(), |row, text| {
             row.py(theme().space.sm)
                 .when(question, |row| row.child(detail(text).mb(theme().space.xs)))
@@ -882,7 +850,7 @@ pub(super) fn session_row_content(
             div()
                 .w_full()
                 .min_w_0()
-                .h(theme().controls.icon_button)
+                .min_h(session_action_height())
                 .flex()
                 .items_center()
                 .child(div().min_w_0().flex_1().overflow_hidden().child(project))

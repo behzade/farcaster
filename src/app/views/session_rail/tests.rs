@@ -266,8 +266,6 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
         ),
         cx,
         |cx, app, _, _| {
-            let mut provider_slot = None;
-            let slots = ["session-status-slot", "session-provider-slot"];
             for (draft, submitted) in [(false, true), (true, false), (true, true)] {
                 for grouped in [false, true] {
                     for archived in [false, true] {
@@ -302,20 +300,25 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
                         let metadata = cx.debug_bounds("session-metadata").expect("metadata");
                         assert!(age.bottom() <= metadata.bottom());
                         assert!(age.right() <= metadata.right());
+                        let action = if submitted || archived {
+                            "session-archive-action"
+                        } else {
+                            "session-delete-action"
+                        };
+                        let slots = [action, "session-status-slot", "session-archived-options"];
                         let bounds = slots.map(|selector| cx.debug_bounds(selector));
-                        let provider = bounds[1].expect("provider");
-                        assert_eq!(provider, *provider_slot.get_or_insert(provider));
-                        if let Some(status) = bounds[0] {
-                            assert!(status.right() <= provider.left());
-                            assert!(status.left() >= metadata.right());
+                        let action = bounds[0].unwrap();
+                        assert!(metadata.right() <= action.left());
+                        if let Some(status) = bounds[1] {
+                            assert!(action.right() <= status.left());
                         }
-                        if let Some(archive) = cx.debug_bounds("session-archive-action") {
-                            assert_eq!(archive, provider, "archive/restore covers provider");
+                        if let Some(options) = bounds[2] {
+                            assert!(
+                                metadata.right() <= options.left()
+                                    && options.right() <= action.left()
+                            );
                         }
-                        if let Some(delete) = cx.debug_bounds("session-delete-action") {
-                            assert_eq!(delete, provider, "delete/discard covers provider");
-                        }
-                        cx.simulate_mouse_move(provider.center(), None, gpui::Modifiers::default());
+                        cx.simulate_mouse_move(action.center(), None, gpui::Modifiers::default());
                         assert_eq!(
                             slots.map(|selector| cx.debug_bounds(selector)),
                             bounds,

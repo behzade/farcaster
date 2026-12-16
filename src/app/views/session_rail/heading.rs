@@ -57,7 +57,7 @@ pub(super) fn session_heading(app: WeakEntity<FarcasterApp>, compact: bool) -> i
     div()
         .debug_selector(|| "session-heading".into())
         .flex_none()
-        .h(t.size(48.))
+        .h(t.size(44.))
         .px(if compact {
             t.space.sm
         } else {
@@ -68,7 +68,7 @@ pub(super) fn session_heading(app: WeakEntity<FarcasterApp>, compact: bool) -> i
         .justify_between()
         .child(
             label("Sessions")
-                .text_size(if compact { t.size(14.) } else { t.size(16.) })
+                .text_size(t.type_scale.body)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.colors.text),
         )
@@ -97,7 +97,7 @@ pub(super) fn session_heading(app: WeakEntity<FarcasterApp>, compact: bool) -> i
             } else {
                 t.type_scale.body
             })
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::NORMAL)
             .text_color(t.colors.accent)
             .child("New session"),
         )
@@ -210,13 +210,7 @@ pub(super) fn view_menu(
     })
 }
 
-fn status_link(
-    status: RunStatus,
-    count: usize,
-    compact: bool,
-    icons: &super::WorkingIcons,
-    app: WeakEntity<FarcasterApp>,
-) -> impl IntoElement + use<> {
+fn status_link(status: RunStatus, count: usize, app: WeakEntity<FarcasterApp>) -> impl IntoElement {
     let text = match status {
         RunStatus::NeedsInput if count == 1 => "1 needs input".to_owned(),
         RunStatus::NeedsInput => format!("{count} need input"),
@@ -232,16 +226,9 @@ fn status_link(
         .flex_none()
         .text_color(color)
         .hover(|c| c.underline())
-        .child(if status == RunStatus::Working {
-            icons.slot()
-        } else {
-            app_icon(icon, AppIconSize::Inline).into_any_element()
-        })
+        .child(app_icon(icon, AppIconSize::Inline))
         .app_tooltip(format!("Show matching sessions · {text}"))
-        .child(label(text))
-        .when(!compact, |link| {
-            link.child(app_icon(AppIcon::CaretRight, AppIconSize::Inline))
-        }),
+        .child(label(text)),
         move |_, cx| {
             let _ = app.update(cx, |app, cx| app.begin_status_filter(status, cx));
         },
@@ -255,11 +242,7 @@ impl FarcasterApp {
             && self.navigation.session_filter.is_empty()
     }
 
-    fn session_project_scope(
-        &self,
-        filter_entity: WeakEntity<Self>,
-        compact: bool,
-    ) -> impl IntoElement + use<> {
+    fn session_project_scope(&self, filter_entity: WeakEntity<Self>) -> impl IntoElement + use<> {
         let selected = self.sessions.project_filter.clone();
         let name = selected
             .as_deref()
@@ -272,9 +255,6 @@ impl FarcasterApp {
                 .min_w_0()
                 .items_center()
                 .gap(theme().space.xs)
-                .when(!compact, |row| {
-                    row.child(app_icon(AppIcon::Folder, AppIconSize::Inline))
-                })
                 .child(label(name))
                 .child(app_icon(AppIcon::CaretDown, AppIconSize::Inline)),
         )
@@ -344,8 +324,8 @@ impl FarcasterApp {
             .items_center()
             .justify_between()
             .gap(theme().space.xs)
-            .h(theme().controls.utility_row)
-            .font_weight(FontWeight::MEDIUM);
+            .h(theme().size(40.))
+            .font_weight(FontWeight::NORMAL);
         let row = if let Some(status) = self.filtered_status() {
             let (icon, color) = run_status_visual(status).expect("visible session status");
             let back = control("back-to-sessions", "Back to sessions")
@@ -369,11 +349,7 @@ impl FarcasterApp {
                     .items_center()
                     .gap(theme().space.xs)
                     .text_color(color)
-                    .child(if status == RunStatus::Working && count > 0 {
-                        self.views.working_icons.slot()
-                    } else {
-                        app_icon(icon, AppIconSize::Inline).into_any_element()
-                    })
+                    .child(app_icon(icon, AppIconSize::Inline))
                     .child(label(format!("{} · {count}", status.label()))),
             )
         } else {
@@ -383,16 +359,10 @@ impl FarcasterApp {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(self.session_project_scope(app.clone(), compact)),
+                    .child(self.session_project_scope(app.clone())),
             )
             .when_some(activity.counts.priority(), |row, (status, count)| {
-                row.child(status_link(
-                    status,
-                    count,
-                    compact,
-                    &self.views.working_icons,
-                    app,
-                ))
+                row.child(status_link(status, count, app))
             })
         };
         row.into_any_element()

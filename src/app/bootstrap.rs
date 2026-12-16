@@ -419,7 +419,6 @@ impl FarcasterApp {
             },
             views: views::AppViews {
                 session_rail: regions.session_rail,
-                working_icons: Default::default(),
                 archived_session_rail: regions.archived_session_rail,
                 transcript: regions.transcript,
                 composer: regions.composer,

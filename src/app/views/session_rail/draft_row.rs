@@ -199,7 +199,7 @@ impl RenderOnce for DraftRow {
                         project.display(),
                         layout.detail.as_deref().unwrap_or_default()
                     ))
-                    .group(action_group.clone())
+                    .group(action_group)
                     .when(!layout.filtered, |row| {
                         row.on_drag(drag, move |drag, _, _, cx| {
                             let _ = drag_entity.update(cx, |this, cx| this.begin_session_drag(cx));
@@ -250,15 +250,9 @@ impl RenderOnce for DraftRow {
                             age,
                         ),
                         session_row_trailing(
-                            draft.harness,
-                            session_status_icon(
-                                &identity,
-                                layout.status(Some(status)),
-                                layout.working.as_ref(),
-                            ),
+                            session_status_icon(&identity, layout.status(Some(status))),
                             action,
                             options,
-                            action_group,
                         ),
                     ))
                     .into_any_element()

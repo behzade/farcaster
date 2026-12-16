@@ -46,7 +46,7 @@ impl StatusCounts {
     }
 
     pub(super) fn priority(&self) -> Option<(RunStatus, usize)> {
-        [RunStatus::NeedsInput, RunStatus::Failed, RunStatus::Working]
+        [RunStatus::NeedsInput, RunStatus::Failed]
             .into_iter()
             .find_map(|status| {
                 let count = self.count(status);
@@ -106,8 +106,6 @@ impl FarcasterApp {
             filtered,
             recent,
             detail,
-            working: (!filtered && status == RunStatus::Working)
-                .then(|| self.views.working_icons.clone()),
         }
     }
 
