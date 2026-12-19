@@ -49,7 +49,7 @@ They declare Apache-2.0 and retain Copyright 2022 - 2025 Zed Industries, Inc.
 The Apache-2.0 license text is included at
 `THIRD_PARTY_LICENSES/GPUI-COMPONENT-APACHE-2.0.txt`.
 
-The `gpui-libghostty` dependency uses crates.io release `0.4.1` from
+The `gpui-libghostty` dependency uses crates.io release `0.4.2-rc.1` from
 <https://github.com/behzade/gpui-libghostty>. It and the pinned Ghostty source
 are distributed under MIT. The local Neovim transport in
 `src/app/workspace/neovim.rs` is derived from that project's `gpui-neovim` 0.1.6.

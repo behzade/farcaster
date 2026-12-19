@@ -7,7 +7,7 @@ use super::{AppSurface, FarcasterApp};
 
 #[expect(
     deprecated,
-    reason = "gpui-libghostty 0.4.1 uses GPUI's old scroll API"
+    reason = "gpui-libghostty uses GPUI's deprecated scroll API"
 )]
 mod ghostty_adapter {
     gpui_libghostty::bind_gpui!(gpui);

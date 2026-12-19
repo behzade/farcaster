@@ -3539,9 +3539,9 @@ dependencies = [
 
 [[package]]
 name = "gpui-libghostty"
-version = "0.4.1"
+version = "0.4.2-rc.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5079e8c45b1bc94e76cd73d2d10415d12f2f37964ff6aa70e76f8caf4bbfa5fb"
+checksum = "40948e7bfb840885c9d97a4a24dd84112142dd3fba9a7ea5b22784ab3f038594"
 dependencies = [
  "async-channel",
  "diffy",
