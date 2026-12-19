@@ -258,10 +258,7 @@ fn quit_waits_for_changes_queued_after_its_first_flush(cx: &mut gpui::TestAppCon
                     });
                     app.sessions.writer = writer;
                     app.sessions.selected_draft = None;
-                    app.sessions
-                        .writer
-                        .save_projects(ProjectList::default())
-                        .unwrap();
+                    // Let quit's selection save take the first pause and the folder save the second.
                     app.request_application_quit(window, cx);
                 });
             });
