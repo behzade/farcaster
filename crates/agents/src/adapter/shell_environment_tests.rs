@@ -147,7 +147,7 @@ exec /bin/sh
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn capture_answers_a_query_over_the_real_pty_before_environment_capture() -> TestResult {
+fn capture_answers_terminal_queries_over_the_pty() -> TestResult {
     let temp = tempdir()?;
     let shell = temp.path().join("querying shell");
     fs::write(
@@ -156,9 +156,10 @@ fn capture_answers_a_query_over_the_real_pty_before_environment_capture() -> Tes
 set -eu
 IFS= read -r capture
 stty -echo -icanon min 0 time 10
-printf '\033[0c'
-reply=$(dd bs=1 count=5 2>/dev/null)
-test "$reply" = "$(printf '\033[?0c')"
+printf '\033[0c\033[6n'
+expected=$(printf '\033[?0c\033[1;1R')
+reply=$(dd bs=1 count="${#expected}" 2>/dev/null)
+test "$reply" = "$expected"
 export HANDSHAKE_VALUE=answered
 exec /bin/sh -c "$capture"
 "#,
@@ -170,14 +171,15 @@ exec /bin/sh -c "$capture"
 }
 
 #[test]
-fn terminal_answers_primary_attributes_across_read_boundaries() -> TestResult {
+fn terminal_answers_queries_across_read_boundaries() -> TestResult {
     let output = b"prompt> \x1b[?0c\x1b[>0c\x1b[6n\x1b]11;?\x1b\\\x1b[0c\x1b[c\x1b[0c";
+    let expected = b"\x1b[1;1R\x1b[?0c\x1b[?0c\x1b[?0c";
     for split in 0..=output.len() {
         let mut terminal = CaptureTerminal::default();
         let mut replies = Vec::new();
         terminal.respond(&output[..split], &mut replies)?;
         terminal.respond(&output[split..], &mut replies)?;
-        assert_eq!(replies, b"\x1b[?0c\x1b[?0c\x1b[?0c", "split {split}");
+        assert_eq!(replies, expected, "split {split}");
     }
     Ok(())
 }
@@ -187,7 +189,7 @@ fn terminal_never_interprets_captured_values_as_queries() -> TestResult {
     let output = [
         b"\x1b[0c".as_slice(),
         START_MARKER,
-        b"PATH=/bin\0VALUE=\x1b[0c\x1b[c\0",
+        b"PATH=/bin\0VALUE=\x1b[0c\x1b[c\x1b[6n\0",
         END_MARKER,
         b"\x1b[0c",
     ]
@@ -200,7 +202,7 @@ fn terminal_never_interprets_captured_values_as_queries() -> TestResult {
         }
         assert_eq!(replies, b"\x1b[?0c", "chunk size {chunk_size}");
     }
-    assert!(parse_environment(&output)?.contains(&("VALUE".into(), "\x1b[0c\x1b[c".into())));
+    assert!(parse_environment(&output)?.contains(&("VALUE".into(), "\x1b[0c\x1b[c\x1b[6n".into())));
     Ok(())
 }
 

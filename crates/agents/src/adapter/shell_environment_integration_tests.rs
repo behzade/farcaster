@@ -34,7 +34,7 @@ fn check_shell_capture(shell_name: &str) -> TestResult {
     let temp = tempdir()?;
     let home = temp.path().join("home");
     let config = home.join(".config/fish");
-    let project = temp.path().join("project with spaces");
+    let project = temp.path().canonicalize()?.join("project with spaces");
     let bin = project.join("prompt tools");
     fs::create_dir_all(&config)?;
     fs::create_dir_all(&bin)?;

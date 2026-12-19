@@ -217,13 +217,19 @@ impl CaptureTerminal {
                 self.capturing_environment = true;
                 break;
             }
-            if self.tail.ends_with(b"\x1b[0c") || self.tail.ends_with(b"\x1b[c") {
-                input.write_all(b"\x1b[?0c")?;
-                input.flush()?;
-            }
             if self.tail.len() >= START_MARKER.len() {
                 self.tail.remove(0);
             }
+            let reply: &[u8] = if self.tail.ends_with(b"\x1b[6n") {
+                // Brush waits for a cursor position before it runs the capture command.
+                b"\x1b[1;1R"
+            } else if self.tail.ends_with(b"\x1b[0c") || self.tail.ends_with(b"\x1b[c") {
+                b"\x1b[?0c"
+            } else {
+                continue;
+            };
+            input.write_all(reply)?;
+            input.flush()?;
         }
         Ok(())
     }
