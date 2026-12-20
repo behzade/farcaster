@@ -426,6 +426,9 @@ fn quit_reflushes_composer_changes_queued_after_its_barrier(cx: &mut gpui::TestA
             resume_tx.send(()).unwrap();
             cx.update(|_, cx| {
                 futures::executor::block_on(app.read(cx).composer.sessions.flush()).unwrap();
+                // The second quit pass also saves the sidebar selection on a separate writer.
+                futures::executor::block_on(app.read(cx).sessions.writer.flush())
+                    .expect("save the selection before checking quit");
             });
             cx.run_until_parked();
             cx.update(|_, cx| assert!(!app.read(cx).lifecycle.saving_before_quit));
