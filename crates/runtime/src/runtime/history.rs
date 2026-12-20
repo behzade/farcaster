@@ -38,14 +38,22 @@ impl RuntimeOwner {
         let _timing = self.host.timer(RuntimeMetric::SelectDocument);
         self.history_generation = self.history_generation.saturating_add(1);
         self.pending_document_refresh = None;
-        if self.covers_resident_session(&path) && !self.snapshot.needs_saved_revision(display_stamp)
-        {
-            if !self.showing_live_session(&path) {
-                self.restore_live_session(project);
+        if self.covers_resident_session(&path) {
+            // Check the requested transcript's revision, never the preview we are leaving.
+            let returning = !self.showing_live_session(&path);
+            if let Some(snapshot) = self.parked_snapshot.take() {
+                self.snapshot = snapshot;
             }
-            return;
-        }
-        if self.snapshot.selected_session.as_deref() == Some(path.as_path())
+            let stale = self.snapshot.needs_saved_revision(display_stamp);
+            if !stale || self.process.is_some() {
+                if returning {
+                    self.restore_live_session(project);
+                } else if stale {
+                    self.publish();
+                }
+                return;
+            }
+        } else if self.snapshot.selected_session.as_ref() == Some(&path)
             && self.snapshot.document_ready
             && !self.snapshot.needs_saved_revision(display_stamp)
         {
@@ -78,9 +86,6 @@ impl RuntimeOwner {
     }
 
     fn restore_live_session(&mut self, project: PathBuf) {
-        if let Some(snapshot) = self.parked_snapshot.take() {
-            self.snapshot = snapshot;
-        }
         self.project = project.clone();
         self.snapshot.project = project;
         self.transcript_changed_from = Some(0);
@@ -376,8 +381,10 @@ impl RuntimeOwner {
             self.state.as_ref(),
             LaunchTarget::Session(&result.path, self.harness),
         );
-        let same_document = self.snapshot.document_ready
-            && self.snapshot.selected_session.as_ref() == Some(&result.path);
+        // Reloading a retired session clears document_ready while the read runs.
+        // Parking that loading state would make the next selection look resident.
+        let same_document = self.snapshot.selected_session.as_ref() == Some(&result.path)
+            && (self.snapshot.document_ready || self.active_session.as_ref() == Some(&result.path));
         if same_document
             && self.snapshot.saved_history.is_some()
             && let Some(error) = result.result.as_ref().err().or(config.as_ref().err())

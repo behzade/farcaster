@@ -84,6 +84,56 @@ fn retired_session_selection_reuses_transcript_and_metrics_without_loading_histo
 }
 
 #[test]
+fn reselecting_a_retired_session_loads_each_new_saved_revision()
+-> Result<(), Box<dyn std::error::Error>> {
+    use farcaster_storage::{SessionRepository, TranscriptSession};
+
+    let temp = tempfile::tempdir()?;
+    let state = SharedStateStore::open_at(&temp.path().join("state.sqlite3"))?;
+    let (mut owner, _) = ready_owner();
+    owner.apply_command(RuntimeCommand::SystemWake);
+    assert!(owner.process.is_none());
+    owner.state = Some(state.clone());
+    let path = owner.active_session.clone().expect("retired session");
+    let project = owner.project.clone();
+    let other = project.join("other.jsonl");
+    let (sender, updates) = mpsc::channel();
+    owner.history_tx = sender;
+    for (target, revision, text) in [
+        (&path, 0, "first"),
+        (&path, 1, "second"),
+        (&other, 0, "other"),
+        (&path, 2, "after preview"),
+    ] {
+        let stamp = state
+            .replace_transcript_with_stamp(
+                TranscriptSession {
+                    harness: owner.harness.expect("session backend"),
+                    path: target,
+                    project: &project,
+                    profile_id: None,
+                },
+                revision,
+                &[json!({"role":"user","content":text})],
+                &json!({}),
+            )?
+            .expect("new revision");
+        owner.select_document(target.clone(), project.clone(), Some(stamp));
+        while owner.history_selection_generation.is_some() {
+            owner.apply_history_update(updates.recv_timeout(Duration::from_secs(5))?);
+        }
+        assert!(
+            owner.snapshot.document_ready,
+            "{text}: {}",
+            owner.snapshot.status
+        );
+        assert_eq!(owner.snapshot.conversation.items[0].text, text);
+        assert_eq!(owner.snapshot.transcript_stamp, Some(stamp));
+    }
+    Ok(())
+}
+
+#[test]
 fn busy_or_unresumable_sessions_survive_timeout_and_system_wake() {
     let blockers: &[fn(&mut RuntimeOwner)] = &[
         |o| conversation_mut(&mut o.snapshot).running = true,
