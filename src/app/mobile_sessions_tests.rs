@@ -365,7 +365,7 @@ fn drawer_archive_acknowledges_the_saved_session(cx: &mut gpui::TestAppContext) 
                     app.sessions.all = rows.to_vec().into();
                     let device = farcaster_pairing::DeviceKey::generate().public();
                     let Response::Catalog { sessions, .. } = futures::executor::block_on(app.prepare_mobile_request(
-                        device, Request::Catalog { query: String::new(), offset: 0 }, cx,
+                        device, Request::Catalog { query: String::new(), offset: 0, sidebar: false }, cx,
                     ).finish()) else { panic!("expected catalog") };
                     assert_eq!(sessions.iter().find(|row| row.id == 42).unwrap().status,
                         Some(farcaster_conversation::RunStatus::Working));
@@ -555,6 +555,7 @@ fn mobile_draft_starts_in_an_empty_catalog_with_its_selected_controls(
                     assert!(session.id < 0);
                     assert_eq!(controls.models.len(), 1);
                     let catalog = Request::Catalog {
+                        sidebar: false,
                         query: String::new(),
                         offset: 0,
                     };
@@ -987,7 +988,11 @@ fn project_launch_creates_one_worktree_and_keeps_manual_directory_one_use(
                     let query = project.file_name().unwrap().to_string_lossy().to_string();
                     let catalog = app.prepare_mobile_request(
                         device,
-                        Request::Catalog { query, offset: 0 },
+                        Request::Catalog {
+                            query,
+                            offset: 0,
+                            sidebar: false,
+                        },
                         cx,
                     );
                     let Response::Catalog { sessions, .. } =

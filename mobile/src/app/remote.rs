@@ -404,13 +404,22 @@ impl SessionScreen {
                     .timer(Duration::from_millis(180))
                     .await;
             }
-            let result = request(client, Request::Catalog { query, offset }).await;
+            let result = request(
+                client,
+                Request::Catalog {
+                    query,
+                    offset,
+                    sidebar: false,
+                },
+            )
+            .await;
             let _ = weak.update(cx, |screen, cx| {
                 if screen.machine_id() != Some(owner) {
                     return;
                 }
                 match result {
                     Ok(Response::Catalog {
+                        counts: _,
                         sessions,
                         more,
                         machine_name,

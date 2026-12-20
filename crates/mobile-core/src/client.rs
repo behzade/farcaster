@@ -823,6 +823,7 @@ impl MobileClient {
             .rpc(
                 client,
                 Request::Catalog {
+                    sidebar: false,
                     query,
                     offset: offset as usize,
                 },
@@ -832,6 +833,7 @@ impl MobileClient {
             Response::Catalog {
                 sessions,
                 more,
+                counts: _,
                 machine_name,
             } => {
                 if !machine_name.is_empty() {
@@ -879,6 +881,7 @@ impl MobileClient {
                     .rpc(
                         client,
                         Request::Catalog {
+                            sidebar: false,
                             query: String::new(),
                             offset: 0,
                         },
@@ -1472,6 +1475,7 @@ impl MobileClient {
             .rpc(
                 client,
                 Request::Catalog {
+                    sidebar: false,
                     query: String::new(),
                     offset: 0,
                 },

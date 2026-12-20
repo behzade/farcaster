@@ -18,6 +18,7 @@ fn flat_drawer_interleaves_machines_while_grouped_drawer_keeps_projects_together
                 .iter()
                 .enumerate()
                 .map(|(i, (project, updated_ms))| RemoteSession {
+                    sidebar: None,
                     id: MachineSessionId::new(machine, i as i64),
                     title: format!("Chat {i}"),
                     project: project.to_string(),

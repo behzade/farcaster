@@ -4,6 +4,7 @@ mod relay;
 mod relay_control;
 pub(in crate::app) mod relay_management;
 mod setup;
+mod sidebar;
 pub(in crate::app) use machines::{
     cache_machine_data, fetch_relay_offer, machines_revision, request_machine, save_machine,
     saved_machines, set_machine_address, verify_relay_offer,
@@ -249,61 +250,33 @@ impl FarcasterApp {
             Request::ComposerDraft { session, change } => {
                 self.mobile_composer_draft(session, change, cx)
             }
-            Request::SessionInfo { session } => self.mobile_controls(session, None),
-            Request::Archive { session } => self.archive_mobile_session(session, cx),
+            Request::SessionInfo { session } => self.mobile_session_info(session),
+            Request::Archive { session } => self.set_mobile_archived(session, true, cx),
+            Request::Restore { session } => self.set_mobile_archived(session, false, cx),
+            Request::SetPinned { session, pinned } => self.pin_mobile_session(session, pinned, cx),
+            Request::MoveSession {
+                session,
+                target,
+                after,
+                grouped,
+            } => self.move_mobile_session(session, target, after, grouped, cx),
             Request::SetControls {
                 session,
                 provider,
                 model,
                 effort,
             } => self.mobile_controls(session, Some((provider, model, effort))),
-            Request::Catalog { query, offset } => {
-                if query.len() > 1024 {
-                    return Work::Ready(reject("Search is too long."));
-                }
-                let query = query.to_lowercase();
-                let drafts = self
-                    .sessions
-                    .drafts
-                    .iter()
-                    .filter(|draft| {
-                        draft.app_session_id > 0 && !draft.archived && draft.can_change_project()
-                    })
-                    .filter_map(MobileTarget::draft)
-                    .map(|target| (target.info, target.project, Arc::<str>::from("")));
-                let waiting = super::session::status::roots_waiting_for_active_descendants(
-                    &self.sessions.all,
-                    &self.activity.agents,
-                );
-                let sessions = self
-                    .sessions
-                    .all
-                    .roots()
-                    .filter(|session| session.app_session_id > 0 && !session.archived)
-                    .map(|row| {
-                        (
-                            Session {
-                                status: Some(
-                                    self.rail_row_status(row, waiting.contains(&row.catalog_key())),
-                                ),
-                                ..session_summary(row)
-                            },
-                            row.project.clone(),
-                            row.search.clone(),
-                        )
-                    });
-                Work::Catalog {
-                    rows: drafts.chain(sessions).collect(),
-                    query,
-                    offset,
-                }
-            }
+            Request::Catalog {
+                query,
+                offset,
+                sidebar,
+            } => self.mobile_catalog(query, offset, sidebar),
             Request::Transcript {
                 session,
                 before,
                 revision,
             } => {
-                let Some(session) = self.mobile_session(session) else {
+                let Some(session) = self.mobile_root(session) else {
                     return Work::Ready(reject("This session is no longer available."));
                 };
                 let status = self.rail_row_status(session, false);
@@ -673,47 +646,15 @@ impl FarcasterApp {
         })
     }
 
-    fn archive_mobile_session(&mut self, id: i64, cx: &mut Context<Self>) -> Work {
-        let Some(row) = self.mobile_session(id) else {
-            return Work::Ready(reject(UNAVAILABLE));
-        };
-        if super::session::activity::session_row_family_has_active_work(
-            &self.sessions.all,
-            Some(row),
-            &row.path,
-            &self.activity.run_statuses,
-            &self.activity.agents,
-            &self.snapshot,
-            &self.composer.pending_submissions,
-        ) {
-            return Work::Ready(reject(
-                "This chat has active work. Stop it before archiving.",
-            ));
-        }
-        let Some(id) = crate::sessions::AppSessionId::new(id) else {
-            return Work::Ready(reject(UNAVAILABLE));
-        };
-        match self.queue_archive_write(
-            crate::runtime::ArchiveTarget::App(id),
-            false,
-            true,
-            None,
-            cx,
-        ) {
-            Ok(sequence) => {
-                let (reply, result) = async_channel::bounded(1);
-                self.mobile_sessions.archives.insert(sequence, reply);
-                Work::Controls(result, Response::Archived)
-            }
-            Err(error) => Work::Ready(reject(&error)),
-        }
-    }
-
-    fn mobile_session(&self, id: i64) -> Option<&SessionSummary> {
+    fn mobile_root(&self, id: i64) -> Option<&SessionSummary> {
         self.sessions
             .all
             .by_app_id(id)
-            .filter(|session| id > 0 && !session.archived && self.sessions.all.is_root_row(session))
+            .filter(|session| id > 0 && self.sessions.all.is_root_row(session))
+    }
+
+    fn mobile_session(&self, id: i64) -> Option<&SessionSummary> {
+        self.mobile_root(id).filter(|session| !session.archived)
     }
 
     fn prepare_mobile_submission<const N: usize>(
@@ -1146,12 +1087,19 @@ impl MobileTarget {
         let harness = draft.harness?;
         Some(Self {
             info: Session {
+                sidebar: None,
                 draft: true,
                 id: -draft.app_session_id,
-                title: "New chat".into(),
+                title: draft
+                    .title
+                    .as_deref()
+                    .unwrap_or("New chat")
+                    .chars()
+                    .take(240)
+                    .collect(),
                 project_uid: None,
                 status: None,
-                updated_ms: None,
+                updated_ms: Some(draft.created_ms),
                 project: draft
                     .project
                     .file_name()
@@ -1207,6 +1155,7 @@ fn resolve_controls(
 
 fn session_summary(session: &SessionSummary) -> Session {
     Session {
+        sidebar: None,
         draft: false,
         id: session.app_session_id,
         title: session.title.chars().take(240).collect(),
@@ -1338,11 +1287,8 @@ struct PromptDelivery {
 }
 
 enum Work {
-    Catalog {
-        rows: Vec<(Session, PathBuf, Arc<str>)>,
-        query: String,
-        offset: usize,
-    },
+    Catalog(sidebar::Catalog),
+    SaveOrder(futures::future::BoxFuture<'static, Result<(), String>>),
     Launch(async_channel::Receiver<Response>),
     Projects(Vec<(PathBuf, Option<u64>)>),
     ProjectCheckouts(Vec<PathBuf>),
@@ -1393,47 +1339,11 @@ impl Work {
                 Ok(false) => reject("Trust this project on the desktop to view changes."),
                 Err(error) => reject(&error),
             },
-            Self::Catalog {
-                rows,
-                query,
-                offset,
-            } => {
-                let mut store = crate::app::project::locations::open_store().ok();
-                let mut locations = HashMap::new();
-                let mut sessions: Vec<_> = rows
-                    .into_iter()
-                    .filter_map(|(mut session, path, search)| {
-                        if let Some(location) = locations.entry(path.clone()).or_insert_with(|| {
-                            let s = store.as_mut()?;
-                            s.known_project_location(&path)
-                                .ok()
-                                .flatten()
-                                .or_else(|| s.project_location(&path).ok())
-                        }) {
-                            session.project_uid = Some(link::ProjectId(location.uid));
-                            session.project.clone_from(&location.name);
-                        }
-                        query
-                            .split_whitespace()
-                            .all(|word| {
-                                search.contains(word)
-                                    || session.title.to_lowercase().contains(word)
-                                    || session.project.to_lowercase().contains(word)
-                                    || path.to_string_lossy().to_lowercase().contains(word)
-                            })
-                            .then_some(session)
-                    })
-                    .skip(offset)
-                    .take(CATALOG_PAGE_SIZE + 1)
-                    .collect();
-                let more = sessions.len() > CATALOG_PAGE_SIZE;
-                sessions.truncate(CATALOG_PAGE_SIZE);
-                Response::Catalog {
-                    machine_name: machine_name(),
-                    sessions,
-                    more,
-                }
-            }
+            Self::Catalog(catalog) => catalog.finish(),
+            Self::SaveOrder(saved) => match saved.await {
+                Ok(()) => Response::SidebarUpdated,
+                Err(error) => reject(&error),
+            },
             Self::Projects(projects) => {
                 setup::projects(projects).unwrap_or_else(Response::Rejected)
             }

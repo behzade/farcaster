@@ -312,6 +312,7 @@ impl SessionScreen {
                             match request(
                                 client.clone(),
                                 Request::Catalog {
+                                    sidebar: false,
                                     query: String::new(),
                                     offset: 0,
                                 },

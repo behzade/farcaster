@@ -262,6 +262,19 @@ pub enum SessionRequest<I, P> {
     Archive {
         session: I,
     },
+    Restore {
+        session: I,
+    },
+    SetPinned {
+        session: I,
+        pinned: bool,
+    },
+    MoveSession {
+        session: I,
+        target: I,
+        after: bool,
+        grouped: bool,
+    },
     SetControls {
         session: I,
         provider: String,
@@ -271,6 +284,9 @@ pub enum SessionRequest<I, P> {
     Catalog {
         query: String,
         offset: usize,
+        /// Older clients cannot distinguish archived chats from active ones.
+        #[serde(default)]
+        sidebar: bool,
     },
     Transcript {
         session: I,
@@ -399,7 +415,15 @@ impl RemoteRequest {
         Ok(match self {
             Self::RelayOffer => Request::RelayOffer,
             Self::Identify { name } => Request::Identify { name },
-            Self::Catalog { query, offset } => Request::Catalog { query, offset },
+            Self::Catalog {
+                query,
+                offset,
+                sidebar,
+            } => Request::Catalog {
+                query,
+                offset,
+                sidebar,
+            },
             Self::NewDraft { from } => Request::NewDraft {
                 from: from.map(local).transpose()?,
             },
@@ -431,6 +455,24 @@ impl RemoteRequest {
             },
             Self::Archive { session } => Request::Archive {
                 session: local(session)?,
+            },
+            Self::Restore { session } => Request::Restore {
+                session: local(session)?,
+            },
+            Self::SetPinned { session, pinned } => Request::SetPinned {
+                session: local(session)?,
+                pinned,
+            },
+            Self::MoveSession {
+                session,
+                target,
+                after,
+                grouped,
+            } => Request::MoveSession {
+                session: local(session)?,
+                target: local(target)?,
+                after,
+                grouped,
             },
             Self::SetControls {
                 session,
@@ -630,8 +672,38 @@ pub enum Delivery {
     Queue,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct SidebarItem {
+    /// Ordinal in this machine's saved order, before splitting into sections.
+    pub position: u32,
+    pub pin: Option<u32>,
+    pub working: Option<u32>,
+    pub archived: bool,
+    /// The desktop has submitted the draft but has no transcript ID yet.
+    #[serde(default)]
+    pub awaiting_session: bool,
+    pub folder: Option<SidebarFolder>,
+    pub project_position: Option<u32>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SidebarFolder {
+    pub position: u32,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub struct SidebarCounts {
+    pub pinned: u32,
+    pub active: u32,
+    pub working: u32,
+    pub archived: u32,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SessionRecord<I> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar: Option<SidebarItem>,
     #[serde(default)]
     pub draft: bool,
     pub id: I,
@@ -659,6 +731,7 @@ impl Session {
 
     fn on_machine(self, machine: DeviceId) -> RemoteSession {
         let Self {
+            sidebar,
             id,
             draft,
             title,
@@ -672,6 +745,7 @@ impl Session {
         } = self;
         RemoteSession {
             id: MachineSessionId::new(machine, id),
+            sidebar,
             draft,
             title,
             project,
@@ -686,6 +760,16 @@ impl Session {
 }
 
 impl RemoteSession {
+    pub fn archived(&self) -> bool {
+        self.sidebar.as_ref().is_some_and(|item| item.archived)
+    }
+
+    pub fn awaiting_session(&self) -> bool {
+        self.sidebar
+            .as_ref()
+            .is_some_and(|item| item.awaiting_session)
+    }
+
     /// Legacy local drafts use the positive ID of their source chat.
     pub fn submission_target(&self) -> MachineSessionId {
         if self.draft {
@@ -752,6 +836,8 @@ pub enum SessionResponse<I, P> {
     Catalog {
         sessions: Vec<SessionRecord<I>>,
         more: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        counts: Option<SidebarCounts>,
         #[serde(default)]
         machine_name: String,
     },
@@ -763,6 +849,7 @@ pub enum SessionResponse<I, P> {
     AttachmentsSupported,
     Submitted,
     Archived,
+    SidebarUpdated,
     StopRequested,
     ChatStarted {
         session: SessionRecord<I>,
@@ -809,6 +896,7 @@ impl Response {
             Self::Catalog {
                 sessions,
                 more,
+                counts,
                 machine_name,
             } => RemoteResponse::Catalog {
                 sessions: sessions
@@ -816,6 +904,7 @@ impl Response {
                     .map(|s| s.on_machine(machine))
                     .collect(),
                 more,
+                counts,
                 machine_name,
             },
             Self::ChatStarted { session } => RemoteResponse::ChatStarted {
@@ -832,6 +921,7 @@ impl Response {
             Self::AttachmentsSupported => RemoteResponse::AttachmentsSupported,
             Self::Submitted => RemoteResponse::Submitted,
             Self::Archived => RemoteResponse::Archived,
+            Self::SidebarUpdated => RemoteResponse::SidebarUpdated,
             Self::StopRequested => RemoteResponse::StopRequested,
             Self::VoicePartSaved => RemoteResponse::VoicePartSaved,
             Self::VoicePartMissing => RemoteResponse::VoicePartMissing,

@@ -364,6 +364,7 @@ fn sending_a_project_tab_stages_its_message_and_retires_only_that_tab() {
                 assert!(project == project_id);
                 sessions::Response::SessionInfo {
                     session: sessions::Session {
+                        sidebar: None,
                         id: 12,
                         title: "Test draft".into(),
                         project: "Test project".into(),
@@ -570,6 +571,7 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
                                 catalog_release.notified().await;
                             }
                             sessions::Response::Catalog {
+                                counts: None,
                                 sessions: vec![],
                                 more: false,
                                 machine_name: "Test desk".into(),
@@ -1122,6 +1124,7 @@ fn old_host_synthetic_draft_sends_to_the_positive_source_after_restart() {
         let phone = DeviceKey::generate();
         let phone_id = phone.public();
         let session = sessions::Session {
+            sidebar: None,
             id: 9,
             title: "Existing chat".into(),
             project: "Test project".into(),
@@ -1146,6 +1149,7 @@ fn old_host_synthetic_draft_sends_to_the_positive_source_after_restart() {
                 async move {
                     match request {
                         HostRequest::Catalog { .. } => sessions::Response::Catalog {
+                            counts: None,
                             sessions: vec![session],
                             more: false,
                             machine_name: "Old host".into(),
@@ -1829,6 +1833,7 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
                         HostRequest::SessionInfo { session: 9 } => {
                             sessions::Response::SessionInfo {
                                 session: sessions::Session {
+                                    sidebar: None,
                                     id: 9,
                                     title: "Test voice chat".into(),
                                     project: "Test".into(),
@@ -2110,6 +2115,7 @@ fn offline_project_outbox_survives_restart_and_moves_followups_through_draft_pro
         let phone_id = phone.public();
         let project_id = sessions::ProjectId([4; 16]);
         let summary = sessions::Session {
+            sidebar: None,
             id: -12,
             title: "Test draft".into(),
             project: "Test project".into(),

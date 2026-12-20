@@ -312,7 +312,13 @@ impl SessionScreen {
                 let result = farcaster_pairing::run(async move {
                     let key = farcaster_pairing::load_or_create_identity(&path)?;
                     let client = peer.connect(key).await?;
-                    let response = client.request(Request::Catalog { query, offset }).await?;
+                    let response = client
+                        .request(Request::Catalog {
+                            query,
+                            offset,
+                            sidebar: false,
+                        })
+                        .await?;
                     Ok((client.lan_address(), response))
                 })
                 .await;
@@ -327,6 +333,7 @@ impl SessionScreen {
                     if let Ok((
                         addr,
                         Response::Catalog {
+                            counts: _,
                             sessions,
                             more,
                             machine_name,

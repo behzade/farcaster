@@ -185,9 +185,10 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
             async move {
                 assert_eq!(peer, phone_id);
                 match request {
-                    Request::Catalog { query, offset } => {
+                    Request::Catalog { query, offset, .. } => {
                         assert_eq!((query.as_str(), offset), ("farcaster", 0));
                         Response::Catalog {
+                            counts: None,
                             machine_name: "Desktop".into(),
                             sessions: vec![],
                             more: false,
@@ -267,6 +268,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                         assert_eq!((from, text.as_str()), (9, "Start a chat"));
                         Response::ChatStarted {
                             session: Session {
+                                sidebar: None,
                                 draft: false,
                                 id: 12,
                                 title: text,
@@ -320,6 +322,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     let peer = Peer::new(server_id, address).expect("construct fixture peer");
     let session_key = MachineSessionId::new(server_id, 9);
     let catalog = || RemoteRequest::Catalog {
+        sidebar: false,
         query: "farcaster".to_owned(),
         offset: 0,
     };
@@ -590,6 +593,7 @@ fn session_numbers_get_the_authenticated_host_in_catalogs_details_and_promotions
     let a = DeviceKey::generate().public();
     let b = DeviceKey::generate().public();
     let entry = Session {
+        sidebar: None,
         id: -7,
         draft: true,
         title: "New chat".into(),
@@ -604,6 +608,7 @@ fn session_numbers_get_the_authenticated_host_in_catalogs_details_and_promotions
     for host in [a, b] {
         let key = MachineSessionId::new(host, -7);
         let RemoteResponse::Catalog { sessions, .. } = (Response::Catalog {
+            counts: None,
             sessions: vec![entry.clone()],
             more: false,
             machine_name: "Desk".into(),
@@ -658,6 +663,48 @@ fn session_numbers_get_the_authenticated_host_in_catalogs_details_and_promotions
             .is_err()
         );
     }
+}
+
+#[test]
+fn sidebar_requests_reject_cross_machine_sources_and_destinations() {
+    let owner = DeviceKey::generate().public();
+    let foreign = DeviceKey::generate().public();
+    let session = MachineSessionId::new(owner, 5);
+    let other = MachineSessionId::new(foreign, 5);
+    let move_chat = |session, target| RemoteRequest::MoveSession {
+        session,
+        target,
+        after: false,
+        grouped: true,
+    };
+    for request in [
+        RemoteRequest::Restore { session: other },
+        RemoteRequest::SetPinned {
+            session: other,
+            pinned: true,
+        },
+        move_chat(other, session),
+        move_chat(session, other),
+    ] {
+        assert!(request.for_machine(owner).is_err());
+    }
+    assert!(matches!(
+        move_chat(session.with_local(-4), session).for_machine(owner),
+        Ok(Request::MoveSession {
+            session: -4,
+            target: 5,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn older_catalog_requests_do_not_include_archived_chats() {
+    let legacy = br#"{"Catalog":{"query":"old","offset":0}}"#;
+    assert!(matches!(
+        serde_json::from_slice::<Request>(legacy),
+        Ok(Request::Catalog { sidebar: false, .. })
+    ));
 }
 
 #[tokio::test]
@@ -743,6 +790,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                         },
                         Request::NewProjectDraft { project: PROJECT } => Response::SessionInfo {
                             session: Session {
+                                sidebar: None,
                                 id: -7,
                                 draft: true,
                                 title: "New chat".into(),
@@ -762,6 +810,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                         }
                         Request::SessionInfo { session: 7 } => Response::SessionInfo {
                             session: Session {
+                                sidebar: None,
                                 id: 7,
                                 draft: false,
                                 title: title.into(),
