@@ -5,6 +5,7 @@ pub struct SessionStateChanges {
     pub projects: Option<projects::ProjectList>,
     pub drafts: BTreeMap<String, Option<DraftSession>>,
     pub folders: Option<sessions::SessionFolders>,
+    pub order: Option<sessions::SessionOrder>,
     pub selected_sessions: BTreeMap<PathBuf, Option<i64>>,
     pub last_selected_project: Option<PathBuf>,
 }
@@ -14,6 +15,7 @@ impl SessionStateChanges {
         self.projects.is_none()
             && self.drafts.is_empty()
             && self.folders.is_none()
+            && self.order.is_none()
             && self.selected_sessions.is_empty()
             && self.last_selected_project.is_none()
     }
@@ -156,19 +158,31 @@ impl StateStore {
             )
             .map_err(|error| format!("save last selected project: {error}"))?;
         }
+        if let Some(order) = &changes.order {
+            save_sidebar_setting(&tx, "session_rail_order", "session order", order)?;
+        }
         if let Some(folders) = &changes.folders {
-            let json = serde_json::to_string(folders)
-                .map_err(|error| format!("encode session folders: {error}"))?;
-            tx.execute(
-                "INSERT INTO meta(key,value) VALUES('session_folders',?1)
-                ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                [json],
-            )
-            .map_err(|error| format!("save session folders: {error}"))?;
+            save_sidebar_setting(&tx, "session_folders", "session folders", folders)?;
         }
         tx.commit()
             .map_err(|error| format!("commit session state save: {error}"))
     }
+}
+
+pub(super) fn save_sidebar_setting(
+    db: &Connection,
+    key: &str,
+    name: &str,
+    value: &impl Serialize,
+) -> Result<(), String> {
+    let json = serde_json::to_string(value).map_err(|error| format!("encode {name}: {error}"))?;
+    db.execute(
+        "INSERT INTO meta(key,value) VALUES(?1,?2)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [key, &json],
+    )
+    .map(|_| ())
+    .map_err(|error| format!("save {name}: {error}"))
 }
 
 fn selected_session_key(project: &Path) -> String {

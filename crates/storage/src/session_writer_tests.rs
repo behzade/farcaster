@@ -14,6 +14,26 @@ fn fixture() -> (tempfile::TempDir, SharedStateStore, DraftSession) {
 }
 
 #[test]
+fn session_order_migrates_on_first_change_and_survives_reopen() -> Result<(), String> {
+    let (temp, store, _) = fixture();
+    let mut order = store.with(|store| {
+        store.save_app_session_order(&[2, 3, 1])?;
+        store.load_session_order()
+    })?;
+    assert!(order.position(2) > order.position(3));
+    let (writer, _) = SessionStateWriter::spawn(move || Ok(store.clone()));
+    assert!(order.set_pinned(2, true));
+    writer.save_session_order(order.clone())?;
+    assert!(order.return_to_top(1, 3));
+    order.working_collapsed = true;
+    writer.save_session_order(order.clone())?;
+    futures::executor::block_on(writer.flush())?;
+    let reopened = StateStore::open_at(&temp.path().join("state.sqlite3"))?;
+    assert_eq!(reopened.load_session_order()?, order);
+    Ok(())
+}
+
+#[test]
 fn selected_sessions_survive_reopen_and_keep_projects_separate() {
     let (temp, store, first) = fixture();
     let other_project = temp.path().join("other");

@@ -3,7 +3,7 @@ use std::{cell::Cell, path::PathBuf, sync::mpsc, time::Duration};
 use crate::{
     SessionStateChanges, SharedStateStore,
     projects::ProjectList,
-    sessions::{DraftSession, SessionFolders},
+    sessions::{DraftSession, SessionFolders, SessionOrder},
 };
 
 enum Command {
@@ -15,6 +15,7 @@ enum Command {
     Remove(String),
     Projects(ProjectList),
     Folders(SessionFolders),
+    Order(SessionOrder),
     Selection(PathBuf, Option<i64>),
     Flush(async_channel::Sender<Result<(), String>>),
     Shutdown,
@@ -77,6 +78,10 @@ impl SessionStateWriter {
 
     pub fn save_folders(&self, folders: SessionFolders) -> Result<(), String> {
         self.send(Command::Folders(folders))
+    }
+
+    pub fn save_session_order(&self, order: SessionOrder) -> Result<(), String> {
+        self.send(Command::Order(order))
     }
 
     pub fn save_selected_session(
@@ -158,6 +163,7 @@ fn run(
                 }
                 Command::Projects(projects) => pending.projects = Some(projects),
                 Command::Folders(folders) => pending.folders = Some(folders),
+                Command::Order(order) => pending.order = Some(order),
                 Command::Selection(project, session) => {
                     pending.last_selected_project = Some(project.clone());
                     pending.selected_sessions.insert(project, session);

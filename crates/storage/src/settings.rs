@@ -537,6 +537,15 @@ impl StateStore {
         self.save_json_setting("window_placement_json", "window placement", placement)
     }
 
+    pub fn load_session_order(&self) -> Result<sessions::SessionOrder, String> {
+        match self.load_sidebar_setting("session_rail_order", "session order")? {
+            Some(order) => Ok(order),
+            None => Ok(sessions::SessionOrder::from_legacy(
+                &self.load_app_session_order()?,
+            )),
+        }
+    }
+
     pub fn load_app_session_order(&self) -> Result<Vec<i64>, String> {
         Ok(self
             .load_json_setting("app_session_order_json", "application session order")?
@@ -856,37 +865,33 @@ impl StateStore {
             .map_err(|error| format!("load {subject}: {error}"))
     }
 
-    pub fn load_session_folders(&self) -> Result<crate::sessions::SessionFolders, String> {
-        let json: Option<String> = self
-            .connection
-            .query_row(
-                "SELECT value FROM meta WHERE key='session_folders'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|error| format!("load session folders: {error}"))?;
-        json.map(|json| {
-            serde_json::from_str(&json).map_err(|error| format!("decode session folders: {error}"))
-        })
-        .transpose()
-        .map(|folders: Option<crate::sessions::SessionFolders>| {
-            let mut folders = folders.unwrap_or_default();
-            folders.separate_project_groups();
-            folders
-        })
+    fn load_sidebar_setting<T: DeserializeOwned>(
+        &self,
+        key: &str,
+        name: &str,
+    ) -> Result<Option<T>, String> {
+        self.load_meta_value(key, name)?
+            .map(|json| {
+                serde_json::from_str(&json).map_err(|error| format!("decode {name}: {error}"))
+            })
+            .transpose()
     }
 
-    pub fn save_session_folders(
-        &self,
-        folders: &crate::sessions::SessionFolders,
-    ) -> Result<(), String> {
-        let json = serde_json::to_string(folders)
-            .map_err(|error| format!("encode session folders: {error}"))?;
-        self.connection.execute(
-            "INSERT INTO meta(key,value) VALUES('session_folders',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [json]
-        ).map_err(|error| format!("save session folders: {error}"))?;
-        Ok(())
+    pub fn load_session_folders(&self) -> Result<sessions::SessionFolders, String> {
+        let mut folders = self
+            .load_sidebar_setting::<sessions::SessionFolders>("session_folders", "session folders")?
+            .unwrap_or_default();
+        folders.separate_project_groups();
+        Ok(folders)
+    }
+
+    pub fn save_session_folders(&self, folders: &sessions::SessionFolders) -> Result<(), String> {
+        session_state::save_sidebar_setting(
+            &self.connection,
+            "session_folders",
+            "session folders",
+            folders,
+        )
     }
 
     pub fn load_dismissed_session_store_migrations(

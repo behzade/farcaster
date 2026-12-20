@@ -8,6 +8,8 @@ mod core;
 mod draft;
 mod folders;
 mod identity;
+mod order;
+pub mod sidebar;
 
 pub use composer::{
     ComposerPersistence, ComposerRecord, ComposerSessions, ComposerSnapshot, HistoryNavigation,
@@ -38,3 +40,4 @@ pub use draft::{
 pub use folders::SessionFolder;
 pub use folders::{FOLDER_COLOR_COUNT, FolderDestination, SessionFolders};
 pub use identity::{AppSessionId, NativeSessionIdentity, SessionKey, profile_id_from_locator};
+pub use order::SessionOrder;

@@ -210,7 +210,7 @@ impl SessionFolders {
     }
 }
 
-fn reorder<T>(items: &mut Vec<T>, source: usize, target: usize, after: bool) -> bool {
+pub(super) fn reorder<T>(items: &mut Vec<T>, source: usize, target: usize, after: bool) -> bool {
     if source == target {
         return false;
     }
