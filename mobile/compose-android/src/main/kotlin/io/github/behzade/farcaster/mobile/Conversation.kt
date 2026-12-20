@@ -41,8 +41,11 @@ internal fun ColumnScope.Conversation(
     connectionProblem: String?,
     connecting: Boolean,
     reconnect: () -> Unit,
+    restore: (suspend () -> Unit)? = null,
+    awaitingSession: Boolean = false,
     editProjectSetup: (() -> Unit)? = null,
 ) {
+    val readOnly = restore != null || awaitingSession
     val details = transcript.details
     val editor = remember(key) { model.editor(key) }
     val scope = rememberCoroutineScope()
@@ -75,8 +78,8 @@ internal fun ColumnScope.Conversation(
 
     DisposableEffect(key) { onDispose { model.flushEditor(key, editor) } }
 
-    LaunchedEffect(model, key, lifecycle, details?.controls?.composerDrafts, editor.loaded) {
-        editor.sharedDrafts = key.id > 0 && (details?.controls?.composerDrafts ?: model.sharedDrafts.known(key))
+    LaunchedEffect(model, key, lifecycle, details?.controls?.composerDrafts, editor.loaded, readOnly) {
+        editor.sharedDrafts = !readOnly && key.id > 0 && (details?.controls?.composerDrafts ?: model.sharedDrafts.known(key))
         if (!editor.sharedDrafts || !editor.loaded) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
@@ -186,14 +189,14 @@ internal fun ColumnScope.Conversation(
     val pending = editor.pending
     val activeSends by model.activeSends.collectAsState()
     val sendingKey = activeSends[key]
-    val recoveredVoice = editor.unqueuedVoice && !editor.voiceBusy
+    val recoveredVoice = !readOnly && editor.unqueuedVoice && !editor.voiceBusy
     var retryingVoice by remember(key) { mutableStateOf(false) }
     val visibleSubmissions = if (pending.isEmpty()) emptySet() else transcript.submissionIds
     val unresolved = pending.filterNot { it.key in visibleSubmissions }
     val retryCandidate = unresolved.firstOrNull {
         it.key == pendingRetry && it.key != sendingKey && !it.waitingForConnection && it.canRetry && !it.failed
     }
-    val canChangeDelivery = editor.loaded && !editor.staging && !editor.dismissing && !editor.retrying
+    val canChangeDelivery = !readOnly && editor.loaded && !editor.staging && !editor.dismissing && !editor.retrying
     fun actions(message: PendingMessage): @Composable RowScope.() -> Unit = {
         if (message.key == sendingKey) {
             Text(
@@ -239,6 +242,7 @@ internal fun ColumnScope.Conversation(
         if (readingCache || empty) {
             val message = when {
                 transcript.missing -> "This chat is no longer available."
+                awaitingSession -> "Waiting for the desktop to save the conversation…"
                 page != null && !transcript.verified -> if (problem != null) "Offline · No saved messages" else "Checking for new messages…"
                 page != null || key.id < 0 && editor.loaded -> "No messages yet"
                 problem != null || connectionProblem != null -> "Could not load session"
@@ -355,6 +359,26 @@ internal fun ColumnScope.Conversation(
         }
     }
 
+    if (restore != null) {
+        var restoring by remember { mutableStateOf(false) }
+        var restoreError by remember { mutableStateOf<String?>(null) }
+        HorizontalDivider()
+        Problem(restoreError, Modifier.padding(horizontal = screenInset))
+        Row(Modifier.fillMaxWidth().padding(horizontal = screenInset), verticalAlignment = Alignment.CenterVertically) {
+            Glyph(R.drawable.fc_archive)
+            Text("Archived", Modifier.weight(1f).padding(start = 8.dp), color = colors.muted)
+            TextButton(enabled = !restoring, onClick = {
+                restoring = true
+                scope.launch {
+                    try {
+                        handling({ restoreError = it }, restore)
+                    } finally { restoring = false }
+                }
+            }) { Text("Restore") }
+        }
+        return
+    }
+    if (awaitingSession) return
     if (questions != null && form != null) {
         QuestionsCard(questions, form, !connecting && connectionProblem == null && problem == null) { answers, cancelled ->
             model.call { answerQuestions(key.machine, key.id, questions.id, answers, cancelled) }

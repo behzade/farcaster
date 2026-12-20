@@ -16,6 +16,7 @@ def icons = [
 ]
 def harnesses = ['antigravity', 'claude', 'codex', 'cursor', 'opencode', 'pi']
 def svgFiles = icons.collectEntries { [(it): new File(projectAssets, "phosphor-icons/${it}.svg")] } +
+    ['push-pin': new File(projectAssets, 'icons/push-pin.svg')] +
     harnesses.collectEntries { [("harness_${it}"): new File(projectAssets, "workbench-icons/${it}.svg")] }
 def artwork = tasks.register('generateFarcasterArtwork', Sync) {
     from(new File(projectAssets, 'icons/app/icon_256x256.png')) {

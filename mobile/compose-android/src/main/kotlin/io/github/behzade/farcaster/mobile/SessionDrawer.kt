@@ -6,10 +6,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -21,9 +25,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.behzade.farcaster.mobile.core.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -44,7 +53,7 @@ internal fun SessionDrawer(
     choose: (Machine, Chat) -> Unit,
     chooseDraft: (Machine, ProjectTab) -> Unit,
     discardDraft: suspend (ProjectTab) -> Unit,
-    archived: (Machine, Chat) -> Unit,
+    setArchived: suspend (Machine, Chat, Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val search = rememberTextFieldState()
@@ -55,13 +64,38 @@ internal fun SessionDrawer(
     val catalogs = model.catalogs
     val machineIds = machines.map(Machine::id)
     val visible = drawer.isOpen || drawer.targetValue == DrawerValue.Open
-    LaunchedEffect(machineIds, catalogs, query, refresh, visible) {
-        if (visible) machineIds.forEach { catalogs.refresh(it, query) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(machineIds, catalogs, query, refresh, visible, lifecycle) {
+        if (visible) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                machineIds.forEach { catalogs.refresh(it, query) }
+                delay(5_000)
+            }
+        }
+    }
+
+    fun perform(action: suspend () -> Unit) {
+        if (working) return
+        actionError = null
+        working = true
+        scope.launch {
+            try {
+                handling({ actionError = it }, action)
+            } finally {
+                pendingAction = null
+                working = false
+            }
+        }
+    }
+
+    fun changeOrder(machine: Machine, operation: suspend MobileClient.() -> Unit) = perform {
+        model.call(operation)
+        catalogs.sidebarChanged(machine.id)
     }
 
     val now = remember(visible, refresh) { System.currentTimeMillis().toULong() }
     val catalogsForQuery = machineIds.map { catalogs[it].results(query) }
-    var sections by remember(machineIds, grouped, query) { mutableStateOf(emptyList<DrawerItem>()) }
+    var sections by remember(machineIds, grouped, query) { mutableStateOf(DrawerLists()) }
     LaunchedEffect(machineIds, catalogsForQuery, projectTabs, query, grouped) {
         sections = withContext(Dispatchers.Default) {
             drawerItems(machineIds, catalogsForQuery, projectTabs, query, grouped)
@@ -97,12 +131,29 @@ internal fun SessionDrawer(
             }
             HorizontalDivider(Modifier.padding(horizontal = screenInset))
             Problem(actionError, Modifier.padding(horizontal = screenInset))
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) {
-                if (machines.isEmpty()) item {
-                    EmptyChat("Pair with another Farcaster device", Modifier.fillParentMaxSize(),
-                        action = "Open pairing", perform = settings)
+            val paired = machines.isNotEmpty()
+            val showingWork = sections.working.isNotEmpty()
+            var workingExpanded by rememberSaveable { mutableStateOf(true) }
+            var archivedExpanded by rememberSaveable(query.isNotEmpty()) { mutableStateOf(query.isNotEmpty()) }
+            val list = rememberLazyListState()
+            val reorder = remember(list, sections) { DrawerReorder(list, sections.movable) }
+            val totals = catalogsForQuery.mapNotNull { it?.counts }
+            val archivedCount = maxOf(sections.archived.size, totals.sumOf { it.archived.toInt() })
+            val workingCount = maxOf(sections.working.size, totals.sumOf { it.working.toInt() })
+            fun more(flat: Boolean = false, section: (DrawerCounts) -> UInt) = machineIds.filter { id ->
+                val catalog = catalogs[id]
+                val result = catalog.results(query) ?: return@filter false
+                val next = result.next ?: return@filter false
+                catalog.online == true && (result.counts?.let { section(it) > next } ?: flat)
+            }
+            fun LazyListScope.loadMore(ids: List<String>, label: String) {
+                if (ids.isNotEmpty()) item(key = label) {
+                    TextButton(onClick = { ids.forEach { catalogs.loadMore(it, query) } },
+                        enabled = ids.any { !catalogs[it].loading }) { Text(label) }
                 }
-                items(sections, key = { it.key }, contentType = { it.heading != null }) { entry ->
+            }
+            fun LazyListScope.chats(entries: List<DrawerItem>, draggable: Boolean = false) {
+                items(entries, key = { it.key }, contentType = { it.heading != null }) { entry ->
                     val machine = machines[entry.machine]
                     val machineLabel = machine.label.takeIf { machines.size > 1 }
                     if (entry.heading != null) {
@@ -118,22 +169,33 @@ internal fun SessionDrawer(
                     } else when (val row = entry.row) {
                         is DrawerRow.Session -> {
                             val chat = row.chat
+                            val archived = chat.drawer.archived
+                            val indented = draggable && chat.drawer.pin == null && (grouped || chat.drawer.folder != null)
                             SessionRow(
-                                row, machineLabel, now, grouped,
+                                entry, machineLabel, now, grouped && indented, indented,
                                 selected = activeDraft == null && selected?.machine?.id == machine.id && selected.session == chat.id,
                                 open = { choose(machine, chat) },
+                                pin = if (chat.drawer.position != null && !archived) ({
+                                    changeOrder(machine) { setPinned(machine.id, chat.id, chat.drawer.pin == null) }
+                                }) else null,
+                                reorder = reorder.takeIf { draggable && entry.key in sections.movable },
+                                move = { target, after ->
+                                    changeOrder(machine) { moveSession(machine.id, chat.id, target.id, after, grouped) }
+                                },
                                 action = {
-                                    pendingAction = DrawerAction("Archive session?", chat.title, "Archive") {
-                                        model.call { archive(machine.id, chat.id) }
-                                        catalogs.removeChat(machine.id, chat.id)
-                                        archived(machine, chat)
+                                    if (archived) {
+                                        perform { setArchived(machine, chat, false) }
+                                    } else {
+                                        pendingAction = DrawerAction("Archive session?", chat.title, "Archive") {
+                                            setArchived(machine, chat, true)
+                                        }
+                                        actionError = null
                                     }
-                                    actionError = null
                                 },
                             )
                         }
                         is DrawerRow.Draft -> SessionRow(
-                            row, machineLabel, now, grouped,
+                            entry, machineLabel, now, grouped, grouped,
                             selected = activeDraft?.id?.contentEquals(row.tab.id) == true,
                             open = { chooseDraft(machine, row.tab) },
                             action = {
@@ -145,23 +207,57 @@ internal fun SessionDrawer(
                         )
                     }
                 }
-                if (sections.isEmpty() && machines.isNotEmpty()) {
-                    val searched = machineIds.map { catalogs[it] }
-                    val message = when {
-                        query.isEmpty() -> "No sessions loaded"
-                        searched.any { it.loading || it.query != query } -> "Searching sessions…"
-                        searched.all { it.results(query) != null && it.online == true } -> "No matching sessions"
-                        else -> "Search results unavailable"
+            }
+
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                // Both lower panels keep their headings in reach on a long session list.
+                val room = (maxHeight - if (showingWork) 88.dp else 44.dp).coerceAtLeast(0.dp)
+                val lowerLimit = minOf(192.dp, room * if (showingWork && workingExpanded && archivedExpanded) 0.34f else 0.52f)
+                Column(Modifier.fillMaxSize()) {
+                    LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(8.dp)) {
+                        if (!paired) item {
+                            EmptyChat("Pair with another Farcaster device", Modifier.fillParentMaxSize(),
+                                action = "Open pairing", perform = settings)
+                        }
+                        if (sections.pinned.isNotEmpty()) {
+                            item("pinned") { SectionHeading("Pinned", R.drawable.fc_push_pin,
+                                maxOf(sections.pinned.size, totals.sumOf { it.pinned.toInt() })) }
+                            chats(sections.pinned, draggable = true)
+                            item("after-pins") { HorizontalDivider(Modifier.padding(8.dp)) }
+                        }
+                        chats(sections.active, draggable = true)
+                        if (sections.empty && paired) {
+                            val searched = machineIds.map { catalogs[it] }
+                            val message = when {
+                                query.isEmpty() -> "No sessions loaded"
+                                searched.any { it.loading || it.query != query } -> "Searching sessions…"
+                                searched.all { it.results(query) != null && it.online == true } -> "No matching sessions"
+                                else -> "Search results unavailable"
+                            }
+                            item { Text(message, Modifier.padding(12.dp), color = colors.muted) }
+                        }
+                        loadMore(more(flat = true) {
+                            maxOf(it.active, it.pinned, if (grouped) it.working else 0u)
+                        }, "More sessions")
                     }
-                    item { Text(message, Modifier.padding(12.dp), color = colors.muted) }
-                }
-                val next = machineIds.filter {
-                    catalogs[it].let { catalog -> catalog.results(query)?.next != null && catalog.online == true }
-                }
-                if (next.isNotEmpty()) item {
-                    TextButton(onClick = {
-                        next.forEach { catalogs.loadMore(it, query) }
-                    }, enabled = next.any { !catalogs[it].loading }) { Text("More sessions") }
+                    if (showingWork) DrawerSection(
+                        "Working", R.drawable.fc_spinner_gap, workingCount, lowerLimit,
+                        workingExpanded, { workingExpanded = !workingExpanded },
+                    ) {
+                        chats(sections.working)
+                        loadMore(more { it.working }, "More working sessions")
+                    }
+                    if (paired) DrawerSection(
+                        "Archived", R.drawable.fc_archive, archivedCount, lowerLimit,
+                        archivedExpanded, { archivedExpanded = !archivedExpanded },
+                    ) {
+                        if (sections.archived.isEmpty()) item {
+                            Text(if (query.isBlank()) "No archived sessions" else "No archived matches",
+                                Modifier.padding(8.dp), color = colors.muted, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        chats(sections.archived)
+                        loadMore(more { it.archived }, "More archived sessions")
+                    }
                 }
             }
             HorizontalDivider(Modifier.padding(horizontal = screenInset))
@@ -189,17 +285,7 @@ internal fun SessionDrawer(
             title = { Text(action.title) },
             text = { Text(action.detail) },
             confirmButton = {
-                TextButton(enabled = !working, onClick = {
-                    working = true
-                    scope.launch {
-                        try {
-                            handling({ actionError = it }, action.run)
-                        } finally {
-                            pendingAction = null
-                            working = false
-                        }
-                    }
-                }) { Text(action.label) }
+                TextButton(enabled = !working, onClick = { perform(action.run) }) { Text(action.label) }
             },
             dismissButton = { TextButton(enabled = !working, onClick = { pendingAction = null }) { Text("Cancel") } },
         )
@@ -208,47 +294,34 @@ internal fun SessionDrawer(
 
 private data class DrawerAction(val title: String, val detail: String, val label: String, val run: suspend () -> Unit)
 
-private sealed interface DrawerRow {
-    val order: DrawerSession
-
-    data class Session(val chat: Chat) : DrawerRow { override val order get() = chat.drawer }
-    data class Draft(val tab: ProjectTab) : DrawerRow { override val order get() = tab.drawer }
+@Composable
+private fun DrawerSection(
+    title: String, icon: Int, count: Int, limit: Dp, expanded: Boolean, toggle: () -> Unit,
+    content: LazyListScope.() -> Unit,
+) {
+    HorizontalDivider(Modifier.padding(horizontal = screenInset))
+    SectionHeading(title, icon, count, expanded, toggle)
+    if (expanded) LazyColumn(
+        Modifier.heightIn(max = limit), contentPadding = PaddingValues(horizontal = 8.dp), content = content,
+    )
 }
 
-private class DrawerItem(val key: String, val machine: Int, val row: DrawerRow, val heading: String? = null)
-
-private fun drawerItems(
-    machines: List<String>,
-    results: List<SessionCatalogs.Results?>,
-    tabs: List<ProjectTab>,
-    query: String,
-    grouped: Boolean,
-): List<DrawerItem> {
-    val drafts = tabs.filter {
-        it.project.name.contains(query, ignoreCase = true) || "New session".contains(query, ignoreCase = true)
-    }.groupBy(ProjectTab::machine)
-    val rows = machines.mapIndexed { index, machine ->
-        results[index]?.chats.orEmpty().map(DrawerRow::Session) + drafts[machine].orEmpty().map(DrawerRow::Draft)
-    }
-    if (rows.all { it.isEmpty() }) return emptyList()
-    return drawerOrder(rows.map { chats -> DrawerCatalog(chats.map(DrawerRow::order)) }, grouped).map { entry ->
-        when (entry) {
-            is DrawerEntry.Project -> {
-                val machine = entry.machine.toInt()
-                val row = rows[machine][entry.index.toInt()]
-                val heading = row.order.project.ifBlank { "Other sessions" }
-                DrawerItem("project:${row.order.projectUid ?: "$machine:$heading"}", machine, row, heading)
-            }
-            is DrawerEntry.Session -> {
-                val machine = entry.machine.toInt()
-                val row = rows[machine][entry.index.toInt()]
-                val key = when (row) {
-                    is DrawerRow.Session -> "${machines[machine]}:${row.chat.id}"
-                    is DrawerRow.Draft -> "draft:${row.tab.id.joinToString(",")}"
-                }
-                DrawerItem(key, machine, row)
-            }
-        }
+@Composable
+private fun SectionHeading(
+    title: String, icon: Int, count: Int, expanded: Boolean? = null, toggle: () -> Unit = {},
+) {
+    val action = if (expanded == null) Modifier else Modifier
+        .clickable(role = Role.Button, onClickLabel = if (expanded) "Collapse $title" else "Expand $title", onClick = toggle)
+        .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+    Row(
+        Modifier.fillMaxWidth().then(action).heightIn(min = if (expanded == null) 32.dp else 44.dp)
+            .padding(horizontal = if (expanded == null) 8.dp else screenInset),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Glyph(icon, size = 16.dp)
+        Text(title, style = MaterialTheme.typography.labelLarge, color = colors.muted)
+        Text(count.toString(), style = MaterialTheme.typography.labelMedium, color = colors.subtle, modifier = Modifier.weight(1f))
+        if (expanded != null) Glyph(if (expanded) R.drawable.fc_caret_down else R.drawable.fc_caret_right, size = 14.dp)
     }
 }
 
@@ -265,13 +338,15 @@ private fun DrawerSession.age(now: ULong): String? {
 
 @Composable
 private fun SessionRow(
-    row: DrawerRow, machine: String?, now: ULong, grouped: Boolean, selected: Boolean,
-    open: () -> Unit, action: () -> Unit,
+    item: DrawerItem, machine: String?, now: ULong, grouped: Boolean, indented: Boolean, selected: Boolean,
+    open: () -> Unit, action: () -> Unit, pin: (() -> Unit)? = null,
+    reorder: DrawerReorder? = null, move: (Chat, Boolean) -> Unit = { _, _ -> },
 ) {
     var menu by remember { mutableStateOf(false) }
-    val chat = (row as? DrawerRow.Session)?.chat
+    val row = item.row
+    val chat = item.chat
     val title = chat?.title?.takeIf(String::isNotBlank) ?: "New session"
-    val status = if (chat == null || chat.draft) "Draft" else chat.status ?: "Working".takeIf { chat.running }
+    val status = if (chat == null || chat.drawer.draft) "Draft" else chat.status ?: "Working".takeIf { chat.running }
     val project = when (row) {
         is DrawerRow.Session -> row.chat.project
         is DrawerRow.Draft -> row.tab.project.name
@@ -279,17 +354,20 @@ private fun SessionRow(
     val context = listOfNotNull(project.takeIf { !grouped && it.isNotBlank() }, machine, row.order.age(now)).joinToString(" · ")
     val actions = when {
         chat == null -> action
-        chat.draft -> null
+        chat.draft && pin == null && !chat.drawer.archived -> null
         else -> ({ menu = true })
     }
     val actionLabel = if (chat == null) "Discard draft" else "Session actions"
+    val gestures = if (reorder != null && actions != null) {
+        Modifier.clickable(role = Role.Button, onClick = open).reorderChat(reorder, item, actions, move)
+    } else Modifier.combinedClickable(role = Role.Button, onClick = open,
+        onLongClickLabel = actionLabel.takeIf { actions != null }, onLongClick = actions)
     Column(
         Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
             .then(if (selected) Modifier.background(colors.panelSelection) else Modifier)
             .semantics { this.selected = selected }
-            .combinedClickable(role = Role.Button, onClick = open,
-                onLongClickLabel = actionLabel.takeIf { actions != null }, onLongClick = actions)
-            .padding(start = if (grouped) 28.dp else 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            .then(gestures)
+            .padding(start = if (indented) 28.dp else 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
     ) {
         val rtl = remember(title) { TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(title, 0, title.length) }
         val style = MaterialTheme.typography.bodyMedium
@@ -317,8 +395,13 @@ private fun SessionRow(
                 }
                 if (chat != null && menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
                     SessionProvider(chat)
-                    DropdownMenuItem(
-                        text = { Text("Archive") },
+                    if (pin != null) DropdownMenuItem(
+                        text = { Text(if (chat.drawer.pin == null) "Pin" else "Unpin") },
+                        leadingIcon = { Glyph(R.drawable.fc_push_pin) },
+                        onClick = { menu = false; pin() },
+                    )
+                    if (!chat.draft || chat.drawer.archived) DropdownMenuItem(
+                        text = { Text(if (chat.drawer.archived) "Restore" else "Archive") },
                         leadingIcon = { Glyph(R.drawable.fc_archive) },
                         onClick = { menu = false; action() },
                     )

@@ -63,8 +63,8 @@ internal fun Farcaster(model: ChatModel) {
     val machineId = current?.machine?.id
     val chatKey = if (machineId != null && id != null) ChatKey(machineId, id) else null
     val transcript = remember(model, chatKey) { chatKey?.let(model::transcript) }
-    val chat = transcript?.details?.chat ?: current?.summary
-        ?: chatKey?.let { key -> model.catalogs[key.machine].sessions?.chats?.find { it.id == key.id } }
+    val listed = chatKey?.let { model.catalogs[it.machine].find(it.id) }
+    val chat = transcript?.details?.chat ?: current?.summary ?: listed
     val activeTabId = activeDraft?.id?.toList()
     var setupRevision by remember { mutableIntStateOf(0) }
     var failedSetup by remember(activeTabId, chatKey) { mutableStateOf<ProjectRecovery?>(null) }
@@ -120,10 +120,31 @@ internal fun Farcaster(model: ChatModel) {
     fun select(machine: Machine, session: Long?, summary: Chat? = null) {
         navigationIntent.intValue++
         activeDraft = null
+        if (summary != null) {
+            val resident = model.transcript(ChatKey(machine.id, summary.id))
+            if (resident.details?.chat?.drawer?.archived != summary.drawer.archived) {
+                resident.details = null
+                if (selected?.machine?.id == machine.id && selected?.session == summary.id) refresh++
+            }
+        }
         selected = Selection(machine, session, summary)
         scope.launch { handling({ problem = it }) {
             selectionWrites.withLock { model.local { selectChat(machine.id, session) } }
         } }
+    }
+
+    suspend fun setArchived(machine: Machine, session: Chat, archived: Boolean) {
+        model.call {
+            if (archived) archive(machine.id, session.id) else restoreSession(machine.id, session.id)
+        }
+        val key = ChatKey(machine.id, session.id)
+        model.catalogs.archiveChanged(machine.id, session.id, archived)
+        model.transcript(key).details = null
+        if (selected?.machine?.id == machine.id && selected?.session == session.id) {
+            if (archived) select(machine, null)
+            else selected = Selection(machine, session.id, session.withArchived(false))
+        }
+        refresh++
     }
 
     suspend fun openDraft(choice: ProjectChoice, tabId: ByteArray? = null) {
@@ -227,7 +248,7 @@ internal fun Farcaster(model: ChatModel) {
         if (online == true) handling({ problem = it }) { reloadMachines() }
     }
 
-    LaunchedEffect(machineId, id, activeTabId, refresh, lifecycle) {
+    LaunchedEffect(machineId, id, activeTabId, refresh, lifecycle, listed?.drawer?.archived == true) {
         if (machineId == null || id == null || transcript == null || activeDraft != null) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             connecting = transcript.details == null && transcript.page == null
@@ -246,14 +267,14 @@ internal fun Farcaster(model: ChatModel) {
                         connectionProblem = null
                         connecting = false
                         reloadMachines()
-                        connected = true
+                        connected = restored.chat.drawer.let { it.archived || !it.awaitingSession }
                     }
                     if (connected) break
                     connecting = false
-                    delay(5_000)
+                    delay(if (transcript.details?.chat?.drawer?.awaitingSession == true) 1_500 else 5_000)
                 }
             } finally { connecting = false }
-            if (id > 0) {
+            if (id > 0 && transcript.details?.chat?.drawer?.archived != true) {
                 while (true) {
                     handling({ count = null }) { count = model.call { checkoutFiles(machineId, id, 0u) }.count }
                     delay(12_000)
@@ -271,13 +292,13 @@ internal fun Farcaster(model: ChatModel) {
             activity?.enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         }
         fun showDrawer() { if (!draftBusy) scope.launch { drawer.open() } }
-        fun closeDrawer() { scope.launch { drawer.close() } }
-        fun openSheet(page: Sheet) {
+        fun closeDrawer() {
             focus.clearFocus()
+            if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) scope.launch { drawer.close() }
+        }
+        fun openSheet(page: Sheet) {
+            closeDrawer()
             sheet = page
-            if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) {
-                closeDrawer()
-            }
         }
 
         BackHandler(enabled = draftBusy && sheet == null) {}
@@ -317,11 +338,7 @@ internal fun Farcaster(model: ChatModel) {
                             discardingDraft = null
                         }
                     },
-                    archived = { machine, session ->
-                        model.forgetTranscript(ChatKey(machine.id, session.id))
-                        if (selected?.machine?.id == machine.id && selected?.session == session.id) select(machine, null)
-                        refresh++
-                    },
+                    setArchived = ::setArchived,
                 )
             },
         ) {
@@ -374,6 +391,10 @@ internal fun Farcaster(model: ChatModel) {
                             Conversation(
                                 model, chatKey, transcript, connectionProblem, connecting || reconnecting,
                                 reconnect = ::reconnectCurrent,
+                                restore = if (chat?.drawer?.archived == true) ({
+                                    setArchived(current.machine, chat, false)
+                                }) else null,
+                                awaitingSession = chat?.drawer?.awaitingSession == true,
                                 editProjectSetup = if (failedSetup != null) {{ editingSetup = true }} else null,
                             )
                         }
@@ -513,7 +534,7 @@ private fun ChatHeader(chat: Chat?, machine: Machine?, draft: ProjectTab?, count
             Text(title, style = if (rtl) style.copy(fontFamily = vazirmatn) else style,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (chat != null) {
+        if (chat != null && !chat.drawer.archived && !chat.drawer.awaitingSession) {
             val label = when (count) { null -> "Diff"; 0u -> "Clean"; 1u -> "1 file"; else -> "$count files" }
             val tint = if ((count ?: 0u) > 0u) colors.accent else colors.muted
             Row(
