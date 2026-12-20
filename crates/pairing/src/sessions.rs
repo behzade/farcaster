@@ -1444,14 +1444,32 @@ pub fn parse_relay_url(input: &str) -> Result<Option<RelayUrl>, Error> {
     Ok(Some(RelayUrl::from(url)))
 }
 
-/// Poll the relay only after the direct attempt fails.
+/// Prefer a quick LAN connection without making a relay wait for the full
+/// discovery timeout. Only race connection setup, never a request.
 pub async fn with_relay_fallback<E>(
     direct: impl Future<Output = Result<Client, E>>,
     relay: impl Future<Output = Result<Option<Client>, E>>,
 ) -> Result<Client, E> {
-    match direct.await {
-        Ok(client) => Ok(client),
-        Err(error) => relay.await?.ok_or(error),
+    // UniFFI can poll this future outside a Tokio runtime.
+    let head_start = crate::run(async {
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        Ok(())
+    });
+    tokio::pin!(direct, relay);
+    tokio::select! {
+        biased;
+        result = &mut direct => match result {
+            Ok(client) => Ok(client),
+            Err(error) => relay.await?.ok_or(error),
+        },
+        result = async {
+            let _ = head_start.await;
+            (&mut relay).await
+        } => match result {
+            Ok(Some(client)) => Ok(client),
+            Ok(None) => direct.await,
+            Err(error) => direct.await.or(Err(error)),
+        },
     }
 }
 

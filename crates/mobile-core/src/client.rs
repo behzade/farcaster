@@ -11,6 +11,7 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 
 use farcaster_conversation::{
@@ -123,6 +124,11 @@ enum Dial {
     Automatic,
     Reconnect(Option<String>),
     PreferDirect(Arc<Client>),
+}
+
+#[derive(Default)]
+struct DialState {
+    unavailable_at: Option<Instant>,
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
@@ -570,7 +576,7 @@ pub struct MobileClient {
     routes_changed: tokio::sync::Notify,
     relay: tokio::sync::Mutex<Option<RelaySession>>,
     network: tokio::sync::watch::Sender<Option<LanNetwork>>,
-    dials: Mutex<HashMap<DeviceId, Arc<tokio::sync::Mutex<()>>>>,
+    dials: Mutex<HashMap<DeviceId, Arc<tokio::sync::Mutex<DialState>>>>,
     transcriptions: Mutex<HashMap<DeviceId, Arc<tokio::sync::Mutex<()>>>>,
     sends: Mutex<HashMap<(DeviceId, i64), Arc<SendQueue>>>,
     launch: tokio::sync::Mutex<()>,
@@ -1608,17 +1614,27 @@ impl MobileClient {
 
     async fn connected(&self, id: &str) -> Result<Arc<Client>, MobileError> {
         let owner = self.machine_id(id)?;
-        let _dial = self.connection_gate(owner).await?;
+        let requested = Instant::now();
+        let mut dial = self.connection_gate(owner).await?;
         if let Some(client) = self.clients.lock().await.get(&owner) {
             return Ok(client.clone());
         }
-        self.dial_peer(id, Dial::Automatic).await
+        // History, the drawer and the outbox can all start together. Share a
+        // failed attempt with its waiters, but let a new request retry at once.
+        if dial.unavailable_at.is_some_and(|at| at >= requested) {
+            return Err(MobileError::DesktopUnavailable);
+        }
+        let result = self.dial_peer(id, Dial::Automatic).await;
+        if matches!(result, Err(MobileError::DesktopUnavailable)) {
+            dial.unavailable_at = Some(Instant::now());
+        }
+        result
     }
 
     async fn connection_gate(
         &self,
         owner: DeviceId,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>, MobileError> {
+    ) -> Result<tokio::sync::OwnedMutexGuard<DialState>, MobileError> {
         let gate = self
             .dials
             .lock()
@@ -1648,7 +1664,13 @@ impl MobileClient {
         network: Option<LanNetwork>,
         dial: &Dial,
     ) -> Result<Arc<Client>, MobileError> {
-        let peer = self.store()?.peer(id).cloned().ok_or_else(state_error)?;
+        let (peer, use_relay) = {
+            let store = self.store()?;
+            let peer = store.peer(id).cloned().ok_or_else(state_error)?;
+            let use_relay = store.appearance.relay_url.is_some()
+                && matches!(dial, Dial::Automatic | Dial::Reconnect(None));
+            (peer, use_relay)
+        };
         let manual = match dial {
             Dial::Reconnect(Some(address)) => {
                 Some(peer.manual_route(address).ok_or_else(|| {
@@ -1679,9 +1701,6 @@ impl MobileClient {
             .map_err(MobileError::from)
         };
         let relay = async {
-            if !matches!(dial, Dial::Automatic | Dial::Reconnect(None)) {
-                return Ok(None);
-            }
             let Some(relay) = self.configured_relay().await? else {
                 return Ok(None);
             };
@@ -1691,7 +1710,11 @@ impl MobileClient {
                 .map(Some)
                 .map_err(MobileError::from)
         };
-        let client = Arc::new(with_relay_fallback(direct, relay).await?);
+        let client = Arc::new(if use_relay {
+            with_relay_fallback(direct, relay).await?
+        } else {
+            direct.await?
+        });
         if !matches!(dial, Dial::Automatic) {
             match remote::request(client.clone(), Request::Projects).await? {
                 Response::Projects { .. } => {}

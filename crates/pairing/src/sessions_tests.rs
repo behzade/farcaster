@@ -1186,10 +1186,14 @@ async fn configured_relay_keeps_device_authorization_in_both_directions() {
             .await
         }
     });
-    let a_to_b = with_relay_fallback(async { Err(Error::Connection) }, async {
-        a.connect(second_id).await.map(Some)
-    })
+    let a_to_b = tokio::time::timeout(
+        Duration::from_secs(3),
+        with_relay_fallback(std::future::pending(), async {
+            a.connect(second_id).await.map(Some)
+        }),
+    )
     .await
+    .expect("relay must not wait for LAN discovery to finish")
     .expect("connect from first to second via relay fallback");
     let b_to_a = b
         .connect(first_id)
