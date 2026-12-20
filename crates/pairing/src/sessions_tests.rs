@@ -981,6 +981,175 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
     }
 }
 
+// Hold or split individual replies on a real paired connection.
+async fn accept_connection(endpoint: &iroh::Endpoint) -> Connection {
+    endpoint
+        .accept()
+        .await
+        .expect("incoming")
+        .await
+        .expect("accept")
+}
+
+async fn rpc_pair() -> (Client, iroh::Endpoint, Connection) {
+    let key = DeviceKey::generate();
+    let host = key.public();
+    let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+    let endpoint = bind_endpoint(key, address, Some(ALPN)).await.expect("bind");
+    let SocketAddr::V4(address) = endpoint.bound_sockets()[0] else {
+        unreachable!()
+    };
+    let peer = Peer::new(host, address).expect("paired desktop");
+    let (client, ordinary) = tokio::join!(
+        Client::connect_direct(DeviceKey::generate(), &peer),
+        accept_connection(&endpoint)
+    );
+    (client.expect("connect"), endpoint, ordinary)
+}
+
+async fn next_request(connection: &Connection) -> (Request, SendStream) {
+    let (send, mut receive) = connection.accept_bi().await.expect("request stream");
+    let bytes = receive
+        .read_to_end(MAX_REQUEST_BYTES)
+        .await
+        .expect("request");
+    (
+        serde_json::from_slice(&bytes).expect("decode request"),
+        send,
+    )
+}
+
+async fn next_history_read(connection: &Connection) -> SendStream {
+    let (request, send) = next_request(connection).await;
+    assert!(matches!(
+        request,
+        Request::Transcript {
+            session: 9,
+            before: None,
+            revision: Some(31)
+        }
+    ));
+    send
+}
+
+async fn refresh_history(client: &Client) -> Result<RemoteResponse, Error> {
+    client
+        .request(RemoteRequest::Transcript {
+            session: MachineSessionId::new(client.machine(), 9),
+            before: None,
+            revision: Some(31),
+        })
+        .await
+}
+
+#[tokio::test]
+async fn latest_history_replaces_a_stalled_connection() {
+    let (client, endpoint, _ordinary) = rpc_pair().await;
+    let desktop = async {
+        let old = accept_connection(&endpoint).await;
+        let _held = next_history_read(&old).await;
+        let fresh = accept_connection(&endpoint).await;
+        // The next poll must reuse the connection that answered the retry.
+        for _ in 0..2 {
+            send_response(next_history_read(&fresh).await, Response::Current).await;
+        }
+        fresh
+    };
+    let phone = async {
+        for _ in 0..2 {
+            assert!(matches!(
+                refresh_history(&client).await,
+                Ok(RemoteResponse::Current)
+            ));
+        }
+    };
+    timeout(HISTORY_STALL * 3, async { tokio::join!(phone, desktop) })
+        .await
+        .expect("history stayed on the stalled connection");
+}
+
+// Keep the stream open until the phone returns, even if the desktop goes silent.
+async fn refresh_with_reply<T>(
+    client: &Client,
+    endpoint: &iroh::Endpoint,
+    limit: Duration,
+    reply: impl AsyncFnOnce(&mut SendStream) -> T,
+) -> Result<RemoteResponse, Error> {
+    let desktop = async {
+        let history = accept_connection(endpoint).await;
+        let mut send = next_history_read(&history).await;
+        (reply(&mut send).await, history, send)
+    };
+    timeout(limit, async {
+        tokio::join!(refresh_history(client), desktop).0
+    })
+    .await
+    .expect("history refresh blocked")
+}
+
+#[tokio::test]
+async fn latest_history_does_not_repeat_a_progressing_download() {
+    let (client, endpoint, _ordinary) = rpc_pair().await;
+    let response = refresh_with_reply(&client, &endpoint, HISTORY_STALL * 3, async |send| {
+        let frame = encode_response(&Response::Current);
+        send.write_all(&frame[..1]).await.expect("first piece");
+        let wait = HISTORY_STALL + Duration::from_millis(250);
+        assert!(
+            timeout(wait, endpoint.accept()).await.is_err(),
+            "redundant connection"
+        );
+        send.write_all(&frame[1..]).await.expect("remaining bytes");
+        send.finish().expect("finish response");
+    })
+    .await;
+    assert!(matches!(response, Ok(RemoteResponse::Current)));
+}
+
+#[tokio::test]
+async fn silent_history_returns_after_the_fresh_handshake_times_out() {
+    let (client, endpoint, _ordinary) = rpc_pair().await;
+    let limit = HISTORY_STALL + IO_TIMEOUT + Duration::from_secs(2);
+    let result = refresh_with_reply(&client, &endpoint, limit, async |_| {
+        endpoint.accept().await.expect("fresh connection")
+    })
+    .await;
+    assert!(matches!(result, Err(Error::Timeout)));
+}
+
+#[tokio::test]
+async fn retiring_a_route_cancels_history_but_lets_a_single_submission_finish() {
+    let (client, endpoint, ordinary) = rpc_pair().await;
+    let started = AtomicBool::new(false);
+    let send = client.request_tracked(
+        RemoteRequest::StartChat {
+            from: MachineSessionId::new(client.machine(), -1),
+            id: [7; 16],
+            text: "once".into(),
+        },
+        &started,
+    );
+    let desktop = async {
+        let (prompt, reply) = next_request(&ordinary).await;
+        assert!(matches!(prompt, Request::StartChat { .. }));
+        assert!(started.load(Ordering::Acquire));
+        tokio::select! {
+            _ = endpoint.accept() => panic!("a second connection was opened for the prompt"),
+            _ = ordinary.accept_bi() => panic!("a prompt was repeated"),
+            _ = tokio::time::sleep(HISTORY_STALL + Duration::from_millis(250)) => {},
+        }
+        let refresh = refresh_with_reply(&client, &endpoint, HISTORY_STALL, async |_| {
+            client.retire();
+        })
+        .await;
+        assert!(matches!(refresh, Err(Error::Connection)));
+        send_response(reply, Response::Submitted).await;
+    };
+    let (result, _) = timeout(HISTORY_STALL * 3, async { tokio::join!(send, desktop) })
+        .await
+        .expect("prompt");
+    assert!(matches!(result, Ok(RemoteResponse::Submitted)));
+}
+
 #[tokio::test]
 async fn first_submission_after_an_idle_close_reconnects_once_for_concurrent_requests() {
     let identity = DeviceKey::generate();

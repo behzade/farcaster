@@ -16,10 +16,11 @@ pub use farcaster_agent_protocol::{QuestionRequest, QuestionResponse};
 use farcaster_conversation::RunStatus;
 use iroh::{
     EndpointAddr,
-    endpoint::{Connection, IncomingAddr},
+    endpoint::{Connection, IncomingAddr, RecvStream, SendStream},
 };
 use serde::{Deserialize, Serialize};
 use tokio::{sync::Semaphore, time::timeout};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     DeviceId, DeviceKey, Error, IO_TIMEOUT, Peer, RelayUrl, bind_endpoint, bind_session_endpoint,
@@ -52,6 +53,7 @@ const MAX_ATTACHMENTS_REQUEST_BYTES: usize = MAX_FILE_DATA_BYTES * 2 + MAX_REQUE
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const ALPN: &[u8] = b"farcaster/sessions/2";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
+const HISTORY_STALL: Duration = Duration::from_secs(2);
 pub const DESKTOP_REQUEST_TIMEOUT: &str = "The desktop did not finish the request in time.";
 const HANDLER_TIMEOUT: Duration = Duration::from_secs(20);
 const DICTATION_TIMEOUT: Duration = Duration::from_secs(45);
@@ -962,7 +964,7 @@ pub struct Client {
     ordinary_request: tokio::sync::Mutex<()>,
     transcript_connection: tokio::sync::Mutex<Option<Connection>>,
     target: EndpointAddr,
-    retired: AtomicBool,
+    retired: CancellationToken,
 }
 
 #[derive(Clone, Copy)]
@@ -1018,7 +1020,7 @@ impl Client {
             ordinary_request: tokio::sync::Mutex::new(()),
             transcript_connection: tokio::sync::Mutex::new(None),
             target,
-            retired: AtomicBool::new(false),
+            retired: CancellationToken::new(),
         })
     }
 
@@ -1092,7 +1094,7 @@ impl Client {
     }
 
     pub fn retire(&self) {
-        self.retired.store(true, Ordering::Release);
+        self.retired.cancel();
     }
 
     pub fn machine(&self) -> DeviceId {
@@ -1110,7 +1112,7 @@ impl Client {
         &self,
         request: &Request,
         independent: bool,
-    ) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), Error> {
+    ) -> Result<(SendStream, RecvStream), Error> {
         if independent {
             return self
                 .reconnect()
@@ -1145,6 +1147,79 @@ impl Client {
         connection.open_bi().await.map_err(|_| Error::Connection)
     }
 
+    async fn exchange(
+        &self,
+        (mut send, mut receive): (SendStream, RecvStream),
+        bytes: &[u8],
+        started: &AtomicBool,
+    ) -> Result<RemoteResponse, Error> {
+        if self.retired.is_cancelled() {
+            return Err(Error::Connection);
+        }
+        started.store(true, Ordering::Release);
+        send.write_all(bytes).await.map_err(|_| Error::Connection)?;
+        send.finish().map_err(|_| Error::Connection)?;
+        let response = receive
+            .read_to_end(MAX_RESPONSE_BYTES)
+            .await
+            .map_err(|_| Error::Connection)?;
+        decode_response(&response).map(|r| r.on_machine(self.machine()))
+    }
+
+    // Count only stream data. Keepalives and acknowledgements can arrive
+    // even when a history response has stalled.
+    fn history_frames(&self) -> u64 {
+        self.transcript_connection
+            .try_lock()
+            .ok()
+            .and_then(|lane| lane.as_ref().map(|c| c.stats().frame_rx.stream))
+            .unwrap_or_default()
+    }
+
+    async fn latest_history(
+        &self,
+        first: impl Future<Output = Result<RemoteResponse, Error>>,
+        bytes: &[u8],
+        started: &AtomicBool,
+    ) -> Result<RemoteResponse, Error> {
+        tokio::pin!(first);
+        let stalled_at = loop {
+            let before = self.history_frames();
+            if let Ok(result) = timeout(HISTORY_STALL, &mut first).await {
+                return result;
+            }
+            if self.history_frames() == before {
+                break before;
+            }
+        };
+
+        // A half-open connection can accept a write and then go silent.
+        // Race one fresh read against it within the original request deadline.
+        let retry = async {
+            let connection = self.reconnect().await?;
+            let streams = connection.open_bi().await.map_err(|_| Error::Connection)?;
+            let response = self.exchange(streams, bytes, started).await?;
+            if let Ok(mut lane) = self.transcript_connection.try_lock() {
+                *lane = Some(connection);
+            }
+            Ok(response)
+        };
+        tokio::pin!(retry);
+        tokio::select! {
+            result = &mut first => match result {
+                Err(Error::Connection | Error::Timeout) => retry.await,
+                other => other,
+            },
+            result = &mut retry => match result {
+                // If the handshake timed out and the original read is still
+                // silent, let the caller try another route to the desktop.
+                Err(Error::Timeout) if self.history_frames() == stalled_at => Err(Error::Timeout),
+                Err(Error::Connection | Error::Timeout) => first.await,
+                other => other,
+            },
+        }
+    }
+
     pub async fn request(&self, request: RemoteRequest) -> Result<RemoteResponse, Error> {
         self.request_tracked(request, &AtomicBool::new(false)).await
     }
@@ -1155,11 +1230,10 @@ impl Client {
         request: RemoteRequest,
         started: &AtomicBool,
     ) -> Result<RemoteResponse, Error> {
-        if self.retired.load(Ordering::Acquire) {
+        if self.retired.is_cancelled() {
             return Err(Error::Connection);
         }
-        let machine = self.machine();
-        let request = request.for_machine(machine)?;
+        let request = request.for_machine(self.machine())?;
         // The desktop handles ordinary streams in order. Reuse the connection for
         // one request at a time and let overlapping work reach the desktop separately.
         // Stop also needs its own route when it interrupts a locally cancelled send.
@@ -1182,20 +1256,19 @@ impl Client {
             if bytes.len() > request.wire_limit() {
                 return Err(Error::Protocol);
             }
-            let (mut send, mut receive) = self.request_stream(&request, independent).await?;
-            if self.retired.load(Ordering::Acquire) {
-                return Err(Error::Connection);
+            let first = async {
+                let streams = self.request_stream(&request, independent).await?;
+                self.exchange(streams, &bytes, started).await
+            };
+            if matches!(request, Request::Transcript { before: None, .. }) {
+                let refresh = self.latest_history(first, &bytes, started);
+                self.retired
+                    .run_until_cancelled(refresh)
+                    .await
+                    .unwrap_or(Err(Error::Connection))
+            } else {
+                first.await
             }
-            started.store(true, Ordering::Release);
-            send.write_all(&bytes)
-                .await
-                .map_err(|_| Error::Connection)?;
-            send.finish().map_err(|_| Error::Connection)?;
-            let response = receive
-                .read_to_end(MAX_RESPONSE_BYTES)
-                .await
-                .map_err(|_| Error::Connection)?;
-            decode_response(&response).map(|r| r.on_machine(machine))
         })
         .await
         .map_err(|_| Error::Timeout)?
