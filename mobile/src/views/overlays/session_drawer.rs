@@ -1,6 +1,7 @@
 use farcaster_mobile_core::catalog::{DrawerCatalog, DrawerEntry, DrawerSession, drawer_order};
 
 use farcaster_conversation::RunStatus;
+use farcaster_pairing::sessions::{MachineSessionId, RemoteRequest as Request, RemoteSession};
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -21,7 +22,10 @@ use crate::views::theme::MobileTheme;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
     Project(usize, usize),
+    Folder(usize, usize),
+    Section(&'static str, usize),
     Session(usize, usize),
+    Fixed(usize, usize),
     More,
     Empty,
 }
@@ -33,17 +37,30 @@ fn drawer_entries(groups: &[MachineGroup], grouped: bool) -> Vec<Entry> {
             sessions: group.sessions.iter().map(DrawerSession::from).collect(),
         })
         .collect();
-    let mut entries = drawer_order(catalogs, grouped)
-        .into_iter()
-        .map(|entry| match entry {
+    let sections = drawer_order(catalogs, grouped);
+    let mut entries = Vec::new();
+    let mut append = |heading: Option<&'static str>,
+                      rows: Vec<DrawerEntry>,
+                      session: fn(usize, usize) -> Entry| {
+        if let Some(title) = heading
+            && !rows.is_empty()
+        {
+            entries.push(Entry::Section(title, rows.len()));
+        }
+        entries.extend(rows.into_iter().map(|entry| match entry {
             DrawerEntry::Project { machine, index } => {
                 Entry::Project(machine as usize, index as usize)
             }
-            DrawerEntry::Session { machine, index } => {
-                Entry::Session(machine as usize, index as usize)
+            DrawerEntry::Folder { machine, index } => {
+                Entry::Folder(machine as usize, index as usize)
             }
-        })
-        .collect::<Vec<_>>();
+            DrawerEntry::Session { machine, index } => session(machine as usize, index as usize),
+        }));
+    };
+    append(Some("Pinned"), sections.pinned, Entry::Session);
+    append(None, sections.active, Entry::Session);
+    append(Some("Working"), sections.working, Entry::Fixed);
+    append(Some("Archived"), sections.archived, Entry::Fixed);
     if entries.is_empty() && !groups.is_empty() {
         entries.push(Entry::Empty);
     }
@@ -51,6 +68,36 @@ fn drawer_entries(groups: &[MachineGroup], grouped: bool) -> Vec<Entry> {
         entries.push(Entry::More);
     }
     entries
+}
+
+// Touch menus offer the same relative move as a drag. A move stays within
+// the current group, pin list and machine, even in an interleaved catalog.
+fn move_targets(
+    entries: &[Entry],
+    groups: &[MachineGroup],
+    index: usize,
+) -> [Option<MachineSessionId>; 2] {
+    let Entry::Session(machine, row) = entries[index] else {
+        return [None; 2];
+    };
+    let sessions = &groups[machine].sessions;
+    let Some(source) = sessions[row].sidebar.as_ref() else {
+        return [None; 2];
+    };
+    [-1, 1].map(|step| {
+        let mut i = index;
+        loop {
+            i = i.checked_add_signed(step)?;
+            let Entry::Session(other, row) = *entries.get(i)? else {
+                return None;
+            };
+            if other == machine {
+                let target = &sessions[row];
+                return (target.sidebar.as_ref()?.pin.is_some() == source.pin.is_some())
+                    .then_some(target.id);
+            }
+        }
+    })
 }
 
 fn session_title_text(title: &str) -> (String, bool) {
@@ -63,15 +110,37 @@ fn session_title_text(title: &str) -> (String, bool) {
     (text, rtl)
 }
 
+fn session_action(
+    screen: &WeakEntity<SessionScreen>,
+    id: MachineSessionId,
+    label: &'static str,
+    request: impl Fn(MachineSessionId) -> Request + 'static,
+) -> PopupMenuItem {
+    let screen = screen.clone();
+    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+        let _ = screen.update(cx, |screen, cx| {
+            screen.change_drawer_session(id, request(id), cx)
+        });
+    })
+}
+
 fn row_metadata(
-    id: farcaster_pairing::sessions::MachineSessionId,
+    session: &RemoteSession,
     status: RunStatus,
-    backend: &str,
+    targets: [Option<MachineSessionId>; 2],
+    grouped: bool,
     reveal: &str,
     screen: WeakEntity<SessionScreen>,
     theme: &MobileTheme,
 ) -> impl IntoElement {
     let c = theme.colors;
+    let id = session.id;
+    let archived = session.archived();
+    let pinned = session
+        .sidebar
+        .as_ref()
+        .is_some_and(|item| item.pin.is_some());
+    let can_pin = !archived && session.sidebar.is_some();
     let (glyph, color) = match status {
         RunStatus::Invalid => (None, c.subtle),
         RunStatus::Draft => (Some(MobileIcon::Question), c.subtle),
@@ -88,7 +157,7 @@ fn row_metadata(
         .text_color(color)
         .children(glyph.map(|g| icon(g, px(15.))));
     let mut metadata = div().flex_none().flex().items_center().gap(px(4.));
-    if id.local > 0 {
+    if id.local > 0 || can_pin || archived {
         let status_slot = div()
             .size(px(16.))
             .flex_none()
@@ -112,21 +181,50 @@ fn row_metadata(
             .size(px(24.))
             .p_0()
             .accessibility_label(if status == RunStatus::Invalid {
-                "Archive session".to_owned()
+                "Session actions".to_owned()
             } else {
-                format!("{} · Archive session", status.label())
+                format!("{} · Session actions", status.label())
             })
             .child(status_slot)
             .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
-                let screen = screen.clone();
-                menu.item(
-                    PopupMenuItem::new("Archive session")
-                        .icon(MobileIcon::Archive)
-                        .on_click(move |_, _, cx| {
-                            let _ = screen
-                                .update(cx, |screen, cx| screen.archive_drawer_session(id, cx));
-                        }),
-                )
+                let mut menu = menu;
+                if can_pin {
+                    let label = if pinned { "Unpin" } else { "Pin" };
+                    menu = menu.item(session_action(&screen, id, label, move |session| {
+                        Request::SetPinned {
+                            session,
+                            pinned: !pinned,
+                        }
+                    }));
+                }
+                for (target, after) in [(targets[0], false), (targets[1], true)] {
+                    let Some(target) = target else { continue };
+                    let label = if after { "Move down" } else { "Move up" };
+                    menu = menu.item(session_action(&screen, id, label, move |session| {
+                        Request::MoveSession {
+                            session,
+                            target,
+                            after,
+                            grouped,
+                        }
+                    }));
+                }
+                if archived || id.local > 0 {
+                    let label = if archived {
+                        "Restore session"
+                    } else {
+                        "Archive session"
+                    };
+                    let item = session_action(&screen, id, label, move |session| {
+                        if archived {
+                            Request::Restore { session }
+                        } else {
+                            Request::Archive { session }
+                        }
+                    });
+                    menu = menu.item(item.icon(MobileIcon::Archive));
+                }
+                menu
             });
         metadata = metadata.child(
             div()
@@ -140,7 +238,7 @@ fn row_metadata(
     metadata.child(
         div()
             .text_color(c.muted)
-            .child(icon(MobileIcon::for_harness(backend), px(15.))),
+            .child(icon(MobileIcon::for_harness(&session.backend), px(15.))),
     )
 }
 
@@ -149,10 +247,10 @@ fn row_metadata(
 mod tests;
 
 pub(crate) fn render_session_drawer(
-    archive_error: Option<String>,
+    action_error: Option<String>,
     groups: Vec<MachineGroup>,
     grouped: bool,
-    selected: Option<farcaster_pairing::sessions::MachineSessionId>,
+    selected: Option<MachineSessionId>,
     can_create: bool,
     closing: bool,
     width: Pixels,
@@ -328,7 +426,7 @@ pub(crate) fn render_session_drawer(
                                 }),
                         ),
                 )
-                .when_some(archive_error, |drawer, error| {
+                .when_some(action_error, |drawer, error| {
                     drawer.child(
                         div()
                             .px(px(12.))
@@ -342,9 +440,33 @@ pub(crate) fn render_session_drawer(
                         range
                             .map(|index| {
                                 let (group, session) = match entries[index] {
-                                    Entry::Session(g, i) => (&groups[g], &groups[g].sessions[i]),
-                                    Entry::Project(g, i) => {
-                                        let project = &groups[g].sessions[i].project;
+                                    Entry::Session(g, i) | Entry::Fixed(g, i) => {
+                                        (&groups[g], &groups[g].sessions[i])
+                                    }
+                                    Entry::Section(title, count) => {
+                                        return div()
+                                            .h(px(53.))
+                                            .px(px(12.))
+                                            .flex()
+                                            .items_center()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(colors.muted)
+                                            .child(format!("{title} · {count}"))
+                                            .into_any_element();
+                                    }
+                                    Entry::Project(g, i) | Entry::Folder(g, i) => {
+                                        let session = &groups[g].sessions[i];
+                                        let project = if matches!(entries[index], Entry::Folder(..))
+                                        {
+                                            session
+                                                .sidebar
+                                                .as_ref()
+                                                .and_then(|item| item.folder.as_ref())
+                                                .map(|folder| &folder.name)
+                                                .unwrap_or(&session.project)
+                                        } else {
+                                            &session.project
+                                        };
                                         return div()
                                             .h(px(53.))
                                             .px(px(12.))
@@ -412,14 +534,21 @@ pub(crate) fn render_session_drawer(
                                     RunStatus::Invalid
                                 });
                                 let metadata = row_metadata(
-                                    id,
+                                    session,
                                     status,
-                                    &session.backend,
+                                    move_targets(&entries, &groups, index),
+                                    grouped,
                                     &reveal,
                                     screen.clone(),
                                     theme,
                                 );
-                                let content = if grouped {
+                                let content = if grouped
+                                    && !session.archived()
+                                    && session
+                                        .sidebar
+                                        .as_ref()
+                                        .is_none_or(|item| item.pin.is_none())
+                                {
                                     div()
                                         .flex()
                                         .items_center()

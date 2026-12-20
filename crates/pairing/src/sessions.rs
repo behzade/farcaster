@@ -770,6 +770,10 @@ impl RemoteSession {
             .is_some_and(|item| item.awaiting_session)
     }
 
+    pub fn can_edit(&self) -> bool {
+        !self.archived() && !self.awaiting_session()
+    }
+
     /// Legacy local drafts use the positive ID of their source chat.
     pub fn submission_target(&self) -> MachineSessionId {
         if self.draft {

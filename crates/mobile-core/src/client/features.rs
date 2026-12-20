@@ -687,6 +687,8 @@ impl MobileClient {
                     updated_ms,
                     project_uid,
                     project: project.name.clone(),
+                    draft: true,
+                    ..Default::default()
                 },
                 project,
                 draft_machine,
@@ -939,15 +941,43 @@ impl MobileClient {
     }
 
     pub async fn archive(&self, machine: String, session: i64) -> Result<(), MobileError> {
-        let client = self.connected(&machine).await?;
-        let session = MachineSessionId::new(client.machine(), session);
-        match self.rpc(client, Request::Archive { session }).await? {
-            Response::Archived => {
-                self.cache.invalidate(session.machine, Some(session.local));
-                Ok(())
-            }
-            other => Err(MobileError::from_response(other)),
-        }
+        self.update_sidebar(&machine, session, |session| Request::Archive { session })
+            .await
+    }
+
+    pub async fn restore_session(&self, machine: String, session: i64) -> Result<(), MobileError> {
+        self.update_sidebar(&machine, session, |session| Request::Restore { session })
+            .await
+    }
+
+    pub async fn set_pinned(
+        &self,
+        machine: String,
+        session: i64,
+        pinned: bool,
+    ) -> Result<(), MobileError> {
+        self.update_sidebar(&machine, session, |session| Request::SetPinned {
+            session,
+            pinned,
+        })
+        .await
+    }
+
+    pub async fn move_session(
+        &self,
+        machine: String,
+        session: i64,
+        target: i64,
+        after: bool,
+        grouped: bool,
+    ) -> Result<(), MobileError> {
+        self.update_sidebar(&machine, session, |session| Request::MoveSession {
+            session,
+            target: session.with_local(target),
+            after,
+            grouped,
+        })
+        .await
     }
 
     pub async fn checkout_files(
@@ -2281,6 +2311,29 @@ impl MobileClient {
         Ok(self
             .rpc(client, Request::Checkout { session, query })
             .await?)
+    }
+
+    async fn update_sidebar(
+        &self,
+        machine: &str,
+        session: i64,
+        request: impl FnOnce(MachineSessionId) -> Request,
+    ) -> Result<(), MobileError> {
+        let client = self.connected(machine).await?;
+        let session = MachineSessionId::new(client.machine(), session);
+        let request = request(session);
+        let archive = match request {
+            Request::Archive { .. } => Some(true),
+            Request::Restore { .. } => Some(false),
+            _ => None,
+        };
+        match (archive, self.rpc(client, request).await?) {
+            (Some(true), Response::Archived) => self.cache.set_archived(session, true),
+            (Some(false), Response::SidebarUpdated) => self.cache.set_archived(session, false),
+            (None, Response::SidebarUpdated) => self.cache.order_changed(),
+            (_, other) => return Err(MobileError::from_response(other)),
+        }
+        Ok(())
     }
 
     async fn session_info(

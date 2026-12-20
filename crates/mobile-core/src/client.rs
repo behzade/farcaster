@@ -181,6 +181,8 @@ impl From<RemoteSession> for Chat {
 pub struct CatalogPage {
     pub chats: Vec<Chat>,
     pub next_offset: Option<u32>,
+    #[serde(default)]
+    pub counts: Option<crate::catalog::DrawerCounts>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -406,6 +408,10 @@ impl PendingSend {
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "UniFFI exposes the chat as a record on Started"
+)]
 pub enum SendResult {
     Submitted { cleared_draft: Option<String> },
     Started { chat: Chat },
@@ -823,7 +829,7 @@ impl MobileClient {
             .rpc(
                 client,
                 Request::Catalog {
-                    sidebar: false,
+                    sidebar: true,
                     query,
                     offset: offset as usize,
                 },
@@ -833,7 +839,7 @@ impl MobileClient {
             Response::Catalog {
                 sessions,
                 more,
-                counts: _,
+                counts,
                 machine_name,
             } => {
                 if !machine_name.is_empty() {
@@ -847,10 +853,15 @@ impl MobileClient {
                         store.peers = peers;
                     }
                 }
-                let count = sessions.len() as u32;
                 let page = CatalogPage {
+                    next_offset: crate::catalog::next_catalog_offset(
+                        offset,
+                        sessions.len(),
+                        more,
+                        counts,
+                    ),
                     chats: sessions.into_iter().map(Chat::from).collect(),
-                    next_offset: (more && count > 0).then(|| offset.saturating_add(count)),
+                    counts: counts.map(Into::into),
                 };
                 if initial {
                     self.cache.save_catalog(owner, generation, &page);

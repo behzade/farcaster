@@ -104,6 +104,11 @@ impl Cache {
         for chat in &mut page.chats {
             chat.running = false;
             chat.status = None;
+            chat.drawer.working = None;
+        }
+        if let Some(counts) = &mut page.counts {
+            counts.active = counts.active.saturating_add(counts.working);
+            counts.working = 0;
         }
         Some(page)
     }
@@ -201,10 +206,54 @@ impl Cache {
         Ok(())
     }
 
-    pub(super) fn invalidate(&self, owner: DeviceId, session: Option<i64>) {
+    // Prevent an older response from overwriting a confirmed change.
+    fn begin_change(&self) -> std::sync::MutexGuard<'_, State> {
         let mut state = self.state();
-        // An older request can still finish after an archive or unpair.
         state.generation = state.generation.wrapping_add(1);
+        state
+    }
+
+    pub(super) fn order_changed(&self) {
+        // Keep the last usable list until the next refresh succeeds.
+        drop(self.begin_change());
+    }
+
+    // Archive and restore keep the transcript readable even if the desktop
+    // disconnects before the next refresh.
+    pub(super) fn set_archived(&self, session: MachineSessionId, archived: bool) {
+        let _guard = self.begin_change();
+        let Some(mut page) = self.catalog(session.machine) else {
+            return;
+        };
+        if let Some(chat) = page.chats.iter_mut().find(|chat| chat.id == session.local) {
+            if chat.drawer.archived == archived {
+                return;
+            }
+            chat.drawer.archived = archived;
+            if let Some(counts) = &mut page.counts {
+                let active = if chat.drawer.pin.is_some() {
+                    &mut counts.pinned
+                } else {
+                    &mut counts.active
+                };
+                let (from, to) = if archived {
+                    (active, &mut counts.archived)
+                } else {
+                    (&mut counts.archived, active)
+                };
+                *from = from.saturating_sub(1);
+                *to = to.saturating_add(1);
+            }
+        } else {
+            // Search results can include chats outside this cached page.
+            page.counts = None;
+        }
+        page.next_offset = None;
+        let _ = drafts::write(&self.directory(session.machine).join("catalog"), &page);
+    }
+
+    pub(super) fn invalidate(&self, owner: DeviceId, session: Option<i64>) {
+        let mut state = self.begin_change();
         state.recent.retain(|tail| {
             tail.session.machine != owner || session.is_some_and(|id| id != tail.session.local)
         });
@@ -213,6 +262,7 @@ impl Cache {
             if let Some(mut page) = self.catalog(owner) {
                 page.chats.retain(|chat| chat.id != id);
                 page.next_offset = None;
+                page.counts = None;
                 let _ = drafts::write(&self.directory(owner).join("catalog"), &page);
             }
         } else {

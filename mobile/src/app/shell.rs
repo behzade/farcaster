@@ -1,4 +1,5 @@
 use farcaster_chat_ui::list::{LOADING_EARLIER, earlier_history_gap, transcript_list_grouped};
+use farcaster_pairing::sessions::RemoteRequest as Request;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Context, Focusable, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -301,10 +302,52 @@ impl Render for SessionScreen {
                         )
                     }),
             )
-            .when_some(question, |root, panel| {
-                root.child(div().pl(insets.left).pr(insets.right).child(panel))
-            })
+            .when_some(
+                question.filter(|_| session.is_none_or(|session| session.can_edit())),
+                |root, panel| root.child(div().pl(insets.left).pr(insets.right).child(panel)),
+            )
             .when_some(session, |root, session| {
+                if session.archived() {
+                    let id = session.id;
+                    let error = self.drawer_error.as_ref().filter(|(key, _)| *key == id);
+                    return root
+                        .when_some(error, |root, (_, message)| {
+                            root.child(
+                                div()
+                                    .px(px(18.))
+                                    .text_color(colors.error)
+                                    .child(message.clone()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("restore-archived")
+                                .role(gpui::Role::Button)
+                                .aria_label("Restore session")
+                                .px(px(18.))
+                                .py(px(14.))
+                                .mb(insets.bottom)
+                                .text_color(colors.accent)
+                                .child("Restore session")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.change_drawer_session(
+                                        id,
+                                        Request::Restore { session: id },
+                                        cx,
+                                    );
+                                })),
+                        );
+                }
+                if session.awaiting_session() {
+                    return root.child(
+                        div()
+                            .px(px(18.))
+                            .py(px(14.))
+                            .mb(insets.bottom)
+                            .text_color(colors.muted)
+                            .child("Waiting for the desktop to save the conversation…"),
+                    );
+                }
                 root.child(render_composer(
                     &self.composer,
                     self.draft_attachment.as_ref(),
@@ -337,7 +380,9 @@ impl Render for SessionScreen {
                 matches!(self.overlay, Overlay::Drawer | Overlay::DrawerClosing(_)),
                 |root| {
                     root.child(render_session_drawer(
-                        self.drawer_archive_error.clone(),
+                        self.drawer_error
+                            .as_ref()
+                            .map(|(_, message)| message.clone()),
                         self.machine_groups(),
                         self.group_sessions_by_project,
                         session.map(|session| session.id),

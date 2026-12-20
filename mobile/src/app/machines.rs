@@ -3,7 +3,7 @@ use super::{
     remote::{Remote, SavedPrompt},
 };
 use farcaster_pairing::sessions::{
-    RemoteRequest as Request, RemoteResponse as Response, RemoteSession as Session,
+    RemoteRequest as Request, RemoteResponse as Response, RemoteSession as Session, SidebarCounts,
 };
 use gpui::{App, Context, Task, Window};
 use serde::{Deserialize, Serialize};
@@ -20,11 +20,53 @@ pub(super) struct SavedMachine {
 
 pub(super) struct Machine {
     pub(super) saved: SavedMachine,
-    sessions: Arc<Vec<Session>>,
+    sessions: SessionList,
     drafts: Option<drafts::Drafts>,
     online: Option<bool>,
-    more: bool,
     lookup: Option<Task<()>>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct SessionList {
+    pub(super) rows: Arc<Vec<Session>>,
+    next_offset: Option<u32>,
+}
+
+impl SessionList {
+    pub(super) fn request(&mut self, query: &str, append: bool) -> Option<(u32, Request)> {
+        let offset = if append {
+            self.next_offset?
+        } else {
+            self.next_offset = None;
+            0
+        };
+        let request = Request::Catalog {
+            query: query.to_owned(),
+            offset: offset as usize,
+            sidebar: true,
+        };
+        Some((offset, request))
+    }
+
+    pub(super) fn update(
+        &mut self,
+        offset: u32,
+        sessions: Vec<Session>,
+        more: bool,
+        counts: Option<SidebarCounts>,
+    ) {
+        self.next_offset = farcaster_mobile_core::catalog::next_catalog_offset(
+            offset,
+            sessions.len(),
+            more,
+            counts,
+        );
+        if offset == 0 {
+            self.rows = Arc::new(sessions);
+        } else {
+            Arc::make_mut(&mut self.rows).extend(sessions);
+        }
+    }
 }
 
 pub(crate) struct MachineGroup {
@@ -51,7 +93,6 @@ impl Machine {
             sessions: Default::default(),
             drafts: None,
             online: None,
-            more: false,
             lookup: None,
         }
     }
@@ -103,7 +144,6 @@ impl SessionScreen {
                     drafts::open(None, None, None, &mut None),
                 )),
                 online: Some(self.remote.connected()),
-                more: self.remote.more,
                 lookup: None,
             });
         }
@@ -157,7 +197,6 @@ impl SessionScreen {
             next.saved.pending,
         );
         self.remote.sessions = next.sessions;
-        self.remote.more = next.more;
         self.drafts = next.drafts.unwrap_or_else(|| {
             drafts::open(
                 self.checkpoint_path.as_deref(),
@@ -253,8 +292,8 @@ impl SessionScreen {
                     Some(false) => "Offline",
                     None => "Checking…",
                 },
-                sessions: m.sessions.clone(),
-                more: m.more,
+                sessions: m.sessions.rows.clone(),
+                more: m.sessions.next_offset.is_some(),
             })
             .collect::<Vec<_>>();
         if let Some(peer) = self.pairing.confirmed_peer() {
@@ -269,8 +308,8 @@ impl SessionScreen {
                     "Offline"
                 },
                 active: true,
-                more: self.remote.more,
-                sessions: self.remote.sessions.clone(),
+                more: self.remote.sessions.next_offset.is_some(),
+                sessions: self.remote.sessions.rows.clone(),
             });
         }
         groups.sort_by(|a, b| (&a.name, &a.key).cmp(&(&b.name, &b.key)));
@@ -278,9 +317,7 @@ impl SessionScreen {
     }
 
     pub(crate) fn load_more_sessions(&mut self, cx: &mut Context<Self>) {
-        if self.remote.more {
-            self.refresh_catalog(true, cx);
-        }
+        self.refresh_catalog(true, cx);
         self.refresh_machines(true, cx);
     }
 
@@ -288,21 +325,14 @@ impl SessionScreen {
         let Some(path) = self.pairing_key_path() else {
             return;
         };
-        let query = self.sidebar_search.read(cx).value().to_string();
+        let query = self.sidebar_search.read(cx).value();
         for machine in &mut self.machines {
-            if append && !machine.more {
+            let Some((offset, request)) = machine.sessions.request(&query, append) else {
                 continue;
-            }
-            let offset = if append {
-                machine.sessions.len()
-            } else {
-                machine.more = false;
-                0
             };
             let peer = machine.saved.peer.clone();
             let id = machine.saved.peer.peer_id.clone();
             let path = path.clone();
-            let query = query.clone();
             machine.lookup = Some(cx.spawn(async move |weak, cx| {
                 if !append {
                     cx.background_executor()
@@ -312,13 +342,7 @@ impl SessionScreen {
                 let result = farcaster_pairing::run(async move {
                     let key = farcaster_pairing::load_or_create_identity(&path)?;
                     let client = peer.connect(key).await?;
-                    let response = client
-                        .request(Request::Catalog {
-                            query,
-                            offset,
-                            sidebar: false,
-                        })
-                        .await?;
+                    let response = client.request(request).await?;
                     Ok((client.lan_address(), response))
                 })
                 .await;
@@ -333,7 +357,7 @@ impl SessionScreen {
                     if let Ok((
                         addr,
                         Response::Catalog {
-                            counts: _,
+                            counts,
                             sessions,
                             more,
                             machine_name,
@@ -344,12 +368,7 @@ impl SessionScreen {
                             machine.saved.peer.add_address(*addr.ip());
                         }
                         machine.saved.peer.name = machine_name;
-                        if append {
-                            Arc::make_mut(&mut machine.sessions).extend(sessions);
-                        } else {
-                            machine.sessions = Arc::new(sessions);
-                        }
-                        machine.more = more;
+                        machine.sessions.update(offset, sessions, more, counts);
                         machine.online = Some(true);
                         this.save();
                     } else {

@@ -21,6 +21,7 @@ pub(crate) fn render_header(
     cx: &Context<SessionScreen>,
 ) -> Div {
     let colors = theme.colors;
+    let can_edit = session.is_some_and(RemoteSession::can_edit);
     let context = match (machine, session) {
         (Some(machine), Some(session)) => Some(format!("{machine} · {}", session.project)),
         (None, Some(session)) => Some(session.project.clone()),
@@ -87,7 +88,7 @@ pub(crate) fn render_header(
                         )
                         .on_click(cx.listener(|this, _, window, cx| this.open_drawer(window, cx))),
                 )
-                .when(session.is_some(), |row| {
+                .when(can_edit, |row| {
                     let (label, color) = match file_count {
                         None => ("Diff".into(), colors.muted),
                         Some(0) => ("Clean".into(), colors.muted),

@@ -142,8 +142,7 @@ pub(super) struct Remote {
     residents: ResidentLayouts<ResidentTranscript>,
     joining: Option<MachineSessionId>,
     pub(super) revision: Option<u64>,
-    pub(super) sessions: Arc<Vec<Session>>,
-    pub(super) more: bool,
+    pub(super) sessions: super::machines::SessionList,
     pub(super) selected: Option<Session>,
     pub(super) restore_id: Option<MachineSessionId>,
     restore_desktop_draft: bool,
@@ -159,6 +158,12 @@ pub(super) struct Remote {
 }
 
 impl Remote {
+    fn awaiting_session(&self, id: MachineSessionId) -> bool {
+        self.selected
+            .as_ref()
+            .is_some_and(|row| row.id == id && row.awaiting_session())
+    }
+
     pub(super) fn new(
         owner: Option<farcaster_pairing::DeviceId>,
         restore_id: Option<MachineSessionId>,
@@ -391,35 +396,24 @@ impl SessionScreen {
             return;
         };
         let owner = client.machine();
-        let offset = if append {
-            self.remote.sessions.len()
-        } else {
-            self.remote.more = false;
-            0
+        let query = self.sidebar_search.read(cx).value();
+        let Some((offset, message)) = self.remote.sessions.request(&query, append) else {
+            return;
         };
-        let query = self.sidebar_search.read(cx).value().to_string();
         self.remote.catalog = Some(cx.spawn(async move |weak, cx| {
             if !append {
                 cx.background_executor()
                     .timer(Duration::from_millis(180))
                     .await;
             }
-            let result = request(
-                client,
-                Request::Catalog {
-                    query,
-                    offset,
-                    sidebar: false,
-                },
-            )
-            .await;
+            let result = request(client, message).await;
             let _ = weak.update(cx, |screen, cx| {
                 if screen.machine_id() != Some(owner) {
                     return;
                 }
                 match result {
                     Ok(Response::Catalog {
-                        counts: _,
+                        counts,
                         sessions,
                         more,
                         machine_name,
@@ -431,16 +425,24 @@ impl SessionScreen {
                             peer.name = machine_name;
                             screen.save();
                         }
-                        if append {
-                            Arc::make_mut(&mut screen.remote.sessions).extend(sessions);
-                        } else {
-                            screen.remote.sessions = Arc::new(sessions);
+                        if let Some(selected) = screen.remote.selected.as_mut()
+                            && let Some(row) = sessions.iter().find(|row| row.id == selected.id)
+                            && row.archived() != selected.archived()
+                        {
+                            let id = row.id;
+                            selected.sidebar.clone_from(&row.sidebar);
+                            screen.request_info(id, Request::SessionInfo { session: id }, cx);
+                            screen.refresh_checkout(0, cx);
                         }
-                        screen.remote.more = more;
+                        screen
+                            .remote
+                            .sessions
+                            .update(offset, sessions, more, counts);
                         if let Some(restore) = screen.remote.restore_id
                             && let Some(session) = screen
                                 .remote
                                 .sessions
+                                .rows
                                 .iter()
                                 .find(|session| {
                                     session.id == restore
@@ -459,7 +461,12 @@ impl SessionScreen {
         }));
     }
 
-    pub(crate) fn archive_drawer_session(&mut self, id: MachineSessionId, cx: &mut Context<Self>) {
+    pub(crate) fn change_drawer_session(
+        &mut self,
+        id: MachineSessionId,
+        request: Request,
+        cx: &mut Context<Self>,
+    ) {
         let Some(peer) = self.paired_machine(id.machine).cloned() else {
             return;
         };
@@ -472,7 +479,8 @@ impl SessionScreen {
             .as_ref()
             .filter(|client| client.machine() == id.machine)
             .cloned();
-        self.drawer_archive_error = None;
+        let restore = matches!(request, Request::Restore { .. });
+        self.drawer_error = None;
         cx.spawn(async move |weak, cx| {
             let result = farcaster_pairing::run(async move {
                 let client = match existing {
@@ -482,29 +490,39 @@ impl SessionScreen {
                             .await?,
                     ),
                 };
-                client.request(Request::Archive { session: id }).await
+                client.request(request).await
             })
             .await;
             let _ = weak.update(cx, |screen, cx| {
-                match result {
-                    Ok(Response::Archived) => {
-                        if screen.remote_selected_key() == Some(id) {
+                screen.drawer_error = match result {
+                    Ok(response @ (Response::Archived | Response::SidebarUpdated)) => {
+                        if matches!(response, Response::Archived)
+                            && screen.remote_selected_key() == Some(id)
+                        {
                             screen.remote.follow = None;
                             screen.clear_unavailable_selection(cx);
+                        } else if restore
+                            && let Some(selected) =
+                                screen.remote.selected.as_mut().filter(|row| row.id == id)
+                        {
+                            if let Some(item) = &mut selected.sidebar {
+                                item.archived = false;
+                            }
+                            screen.request_info(id, Request::SessionInfo { session: id }, cx);
+                            screen.refresh_checkout(0, cx);
                         }
                         screen.refresh_catalog(false, cx);
                         screen.refresh_machines(false, cx);
+                        None
                     }
                     Ok(Response::Rejected(e)) if e == "Invalid request." => {
-                        screen.drawer_archive_error =
-                            Some("Update Farcaster on the paired desktop to archive chats.".into())
+                        Some("Update Farcaster on the paired desktop to change sessions.".into())
                     }
-                    Ok(Response::Rejected(e)) => screen.drawer_archive_error = Some(e),
-                    Err(e) => screen.drawer_archive_error = Some(connection_error(e)),
-                    _ => {
-                        screen.drawer_archive_error = Some("Could not confirm the archive.".into())
-                    }
+                    Ok(Response::Rejected(e)) => Some(e),
+                    Err(e) => Some(connection_error(e)),
+                    _ => Some("Could not confirm the change.".into()),
                 }
+                .map(|message| (id, message));
                 cx.notify();
             });
         })
@@ -536,7 +554,7 @@ impl SessionScreen {
             return;
         }
         if saved.local < 0 && session.id.local > 0 {
-            if self.remote.restore_desktop_draft {
+            if self.remote.restore_desktop_draft || self.remote.awaiting_session(saved) {
                 self.capture_draft(cx);
                 self.move_voice_messages(saved, session.id);
                 self.drafts
@@ -563,6 +581,7 @@ impl SessionScreen {
         if let Some(session) = self
             .remote
             .sessions
+            .rows
             .iter()
             .find(|session| session.id == id)
             .cloned()
@@ -673,7 +692,8 @@ impl SessionScreen {
         let changing = matches!(&message, Request::SetControls { .. });
         self.remote.saving_controls = changing.then_some(id);
         cx.notify();
-        let restoring = self.remote.selected.is_none() && self.remote.restore_id == Some(id);
+        let restoring = self.remote.awaiting_session(id)
+            || self.remote.selected.is_none() && self.remote.restore_id == Some(id);
         self.remote.info = Some(cx.spawn(async move |weak, cx| {
             let mut result = request(client.clone(), message).await;
             if restoring && id.local < 0 && matches!(&result, Ok(Response::Rejected(e)) if e == "This session is no longer available.") {
@@ -693,9 +713,7 @@ impl SessionScreen {
                 screen.remote.saving_controls = None;
                 match result {
                     Ok(Response::SessionInfo { session, controls }) if session.id == id || (restoring && id.local < 0 && session.id == id.with_local(id.local.saturating_abs())) => {
-                        if screen.remote.restore_id.is_some() {
-                            screen.restore_selection(id, session, cx);
-                        }
+                        screen.apply_session_info(id, session, cx);
                         screen.remote.controls = controls;
                     }
                     Ok(Response::Rejected(e)) if changing => {
@@ -725,6 +743,41 @@ impl SessionScreen {
                 cx.notify();
             });
         }));
+    }
+
+    fn apply_session_info(
+        &mut self,
+        id: MachineSessionId,
+        session: Session,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote.restore_id.is_some() || session.id != id {
+            self.restore_selection(id, session, cx);
+            return;
+        }
+        let Some(selected) = &mut self.remote.selected else {
+            return;
+        };
+        let awaiting = session.awaiting_session() && !session.archived();
+        if selected.archived() != session.archived()
+            || selected.awaiting_session() != session.awaiting_session()
+        {
+            selected.sidebar = session.sidebar;
+        }
+        // Submitted drafts have no transcript to follow until the desktop
+        // promotes them to a positive session ID.
+        if awaiting {
+            self.remote.follow = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                let _ = weak.update(cx, |screen, cx| {
+                    if screen.remote.awaiting_session(id) {
+                        screen.request_info(id, Request::SessionInfo { session: id }, cx);
+                    }
+                });
+            }));
+        }
     }
 
     fn switch_draft(&mut self, id: MachineSessionId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1104,7 +1157,12 @@ impl SessionScreen {
         let Some(client) = self.remote.client.clone() else {
             return false;
         };
-        let Some(selected) = self.remote.selected.as_ref().filter(|s| s.id == session) else {
+        let Some(selected) = self
+            .remote
+            .selected
+            .as_ref()
+            .filter(|s| s.id == session && s.can_edit())
+        else {
             return false;
         };
         let target = selected.submission_target();
@@ -1348,6 +1406,7 @@ impl SessionScreen {
 }
 
 pub(super) fn new_chat(mut source: Session) -> Session {
+    source.sidebar = None;
     source.id = source.id.with_local(-source.id.local);
     source.title = "New chat".to_owned();
     source.preview.clear();

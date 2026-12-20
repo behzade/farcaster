@@ -102,7 +102,7 @@ pub(crate) struct SessionScreen {
     project_preferences: std::collections::HashMap<String, new_chat::ProjectPreference>,
     new_chat: Option<NewChatPicker>,
     drawer_close: Option<Task<()>>,
-    drawer_archive_error: Option<String>,
+    drawer_error: Option<(farcaster_pairing::sessions::MachineSessionId, String)>,
     drawer_swipe: Option<gpui::Pixels>,
     settings_swipe: Option<gpui::Pixels>,
     settings_open_id: usize,
@@ -294,7 +294,7 @@ impl SessionScreen {
             project_preferences: checkpoint.project_preferences,
             new_chat: None,
             drawer_close: None,
-            drawer_archive_error: None,
+            drawer_error: None,
             drawer_swipe: None,
             settings_swipe: None,
             settings_open_id: 0,
@@ -441,7 +441,7 @@ impl SessionScreen {
     pub(crate) fn open_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_keyboard(window, cx);
         self.drawer_close = None;
-        self.drawer_archive_error = None;
+        self.drawer_error = None;
         self.overlay = Overlay::Drawer;
         self.refresh_catalog(false, cx);
         self.refresh_machines(false, cx);

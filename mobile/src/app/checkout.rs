@@ -98,6 +98,9 @@ impl SessionScreen {
         else {
             return;
         };
+        if !session.can_edit() {
+            return;
+        }
         let selected = session.id;
         let session = session.submission_target();
         self.remote.checkout.task = Some(cx.spawn(async move |weak, cx| {

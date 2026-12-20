@@ -75,7 +75,70 @@ fn restart_restores_a_contiguous_tail_without_stale_actions() {
 }
 
 #[test]
-fn late_responses_cannot_revive_archived_or_forgotten_chats() {
+fn archive_and_restore_keep_history_and_outlast_a_late_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::new(dir.path());
+    let id = key();
+    let generation = cache.generation();
+    let mut catalog = CatalogPage {
+        chats: vec![Chat {
+            id: id.local,
+            title: "Saved".into(),
+            backend: "test".into(),
+            project: "Project".into(),
+            preview: String::new(),
+            draft: false,
+            running: true,
+            status: Some("Working".into()),
+            drawer: crate::catalog::DrawerSession {
+                pin: Some(0),
+                working: Some(0),
+                position: Some(7),
+                ..Default::default()
+            },
+        }],
+        next_offset: Some(100),
+        counts: Some(crate::catalog::DrawerCounts {
+            pinned: 1,
+            ..Default::default()
+        }),
+    };
+    cache.save_catalog(id.machine, generation, &catalog);
+    cache
+        .update(id, generation, None, 1, &page(0, 1, &["Saved chat"]))
+        .unwrap();
+    for archived in [true, false] {
+        cache.set_archived(id, archived);
+        cache.save_catalog(id.machine, generation, &catalog);
+        let restarted = Cache::new(dir.path());
+        let current = restarted.catalog(id.machine).unwrap();
+        let chat = &current.chats[0];
+        assert_eq!(chat.drawer.archived, archived);
+        assert_eq!(current.next_offset, None);
+        assert_eq!(chat.drawer.pin, Some(0));
+        assert!(!chat.running && chat.status.is_none() && chat.drawer.working.is_none());
+        let counts = current.counts.unwrap();
+        assert_eq!(
+            (counts.archived, counts.pinned),
+            if archived { (1, 0) } else { (0, 1) }
+        );
+        assert_eq!(restarted.history(id).unwrap().rows[0].text, "Saved chat");
+    }
+    let before_move = cache.generation();
+    cache.order_changed();
+    catalog.chats.clear();
+    cache.save_catalog(id.machine, before_move, &catalog);
+    // Archiving a result outside the first page must not remove that page.
+    cache.set_archived(id.with_local(id.local + 1), true);
+    let saved = Cache::new(dir.path())
+        .catalog(id.machine)
+        .expect("offline drawer");
+    assert_eq!(saved.chats[0].id, id.local);
+    assert!(saved.counts.is_none() && saved.next_offset.is_none());
+}
+
+#[test]
+fn late_responses_cannot_revive_deleted_or_forgotten_chats() {
     let dir = tempfile::tempdir().unwrap();
     let cache = Cache::new(dir.path());
     let session = key();
