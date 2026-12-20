@@ -46,8 +46,27 @@ pub async fn read(
                 Ok(Response::Current) if let Some(revision) = revision => {
                     Ok(TranscriptRead::Resident(revision))
                 }
-                Ok(Response::Transcript { revision, page }) => {
-                    Ok(TranscriptRead::Page(revision, page))
+                Ok(Response::Transcript {
+                    revision: current,
+                    page,
+                }) => {
+                    let end = before.unwrap_or(page.total);
+                    let Some(start) = end.checked_sub(page.rows.len()) else {
+                        return Err(RemoteFailure::Unexpected);
+                    };
+                    if end > page.total
+                        || page.first > start
+                        || end - page.first > farcaster_pairing::sessions::TRANSCRIPT_PAGE_SIZE
+                        || (page.first != start && (before.is_some() || revision.is_none()))
+                        || !page
+                            .rows
+                            .iter()
+                            .zip(start..)
+                            .all(|(row, index)| row.index == index as u64)
+                    {
+                        return Err(RemoteFailure::Unexpected);
+                    }
+                    Ok(TranscriptRead::Page(current, page))
                 }
                 Ok(Response::Rejected(message))
                     if message == "This session is no longer available." =>

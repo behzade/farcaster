@@ -15,7 +15,7 @@ use std::{
 };
 
 use farcaster_conversation::{
-    RunStatus, ToolExecutionState, ToolReviewState, TranscriptItem, TranscriptKind,
+    RunStatus,
     activity::{ActivityPart, activity_header_for_parts},
     transcript_loading::TranscriptRead,
 };
@@ -192,126 +192,56 @@ pub struct Project {
     pub updated_ms: Option<u64>,
 }
 
-#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
-pub enum RowKind {
-    User,
-    Assistant,
-    Thinking,
-    Tool,
-    Error,
-    Notice,
-}
-
-impl From<TranscriptKind> for RowKind {
-    fn from(kind: TranscriptKind) -> Self {
-        match kind {
-            TranscriptKind::User => Self::User,
-            TranscriptKind::Assistant
-            | TranscriptKind::AgentResult
-            | TranscriptKind::PeerMessage => Self::Assistant,
-            TranscriptKind::Thinking => Self::Thinking,
-            TranscriptKind::Tool => Self::Tool,
-            TranscriptKind::Error => Self::Error,
-            TranscriptKind::Notice | TranscriptKind::Compaction(_) | TranscriptKind::Custom => {
-                Self::Notice
-            }
-        }
-    }
-}
-
-#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
-pub struct Row {
-    pub index: u64,
-    pub kind: RowKind,
-    pub label: String,
-    pub text: String,
-    pub attachments: Vec<String>,
-    pub output: String,
-    pub streaming: bool,
-    pub html: Option<String>,
-    pub activity: Option<ActivityPart>,
-    pub tool: Option<ActivityTool>,
-    pub submission_id: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
-pub enum ActivityToolStatus {
-    AwaitingApproval,
-    Rejected,
-    Running,
-    Succeeded,
-    Failed,
-}
-
-#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
-pub struct ActivityTool {
-    pub status: Option<ActivityToolStatus>,
-    pub command: Option<String>,
-    pub targets: Vec<String>,
-    pub review_detail: Option<String>,
-    pub additions: Option<u64>,
-    pub deletions: Option<u64>,
-}
-
-impl ActivityTool {
-    fn from_item(item: &TranscriptItem, text: &mut String) -> Option<Self> {
-        if item.kind != TranscriptKind::Tool {
-            return None;
-        }
-        let review = item.tool_review.as_ref();
-        let status = match review.map(|review| review.state) {
-            Some(ToolReviewState::Reviewing) => Some(ActivityToolStatus::AwaitingApproval),
-            Some(ToolReviewState::Blocked) => Some(ActivityToolStatus::Rejected),
-            _ => match item.tool_execution_state() {
-                Some(ToolExecutionState::Running) => Some(ActivityToolStatus::Running),
-                Some(ToolExecutionState::Succeeded) => Some(ActivityToolStatus::Succeeded),
-                Some(ToolExecutionState::Failed) => Some(ActivityToolStatus::Failed),
-                _ => None,
-            },
-        };
-        let details = item.tool_details.as_deref();
-        let command = details
-            .and_then(|details| details.display_command())
-            .map(|command| command.into_owned());
-        let presentation = item.tool_presentation.as_ref();
-        let path = presentation.map(|tool| tool.path());
-        let mut targets = Vec::new();
-        for target in details
-            .into_iter()
-            .flat_map(|details| details.metadata.targets.iter().map(String::as_str))
-            .chain(path)
-            .filter(|target| !target.trim().is_empty())
-        {
-            if !targets.iter().any(|seen| seen == target) {
-                targets.push(target.to_owned());
-            }
-        }
-        if let Some(remaining) = details.and_then(|details| {
-            details.remaining_arguments(text, |field, value| {
-                (field == "command" && command.is_some())
-                    || (matches!(field, "path" | "file_path" | "filePath" | "target")
-                        && value
-                            .as_str()
-                            .is_some_and(|path| targets.iter().any(|target| target == path)))
-            })
-        }) {
-            *text = remaining;
-        }
-        Some(Self {
-            status,
-            command,
-            targets,
-            review_detail: review.and_then(|review| review.detail.clone()),
-            additions: presentation.map(|tool| tool.counts().0 as u64),
-            deletions: presentation.map(|tool| tool.counts().1 as u64),
-        })
-    }
-}
+pub use farcaster_pairing::sessions::{ActivityTool, ActivityToolStatus, Row, RowKind};
 
 #[cfg(feature = "bindings")]
-mod activity_binding {
+mod transcript_binding {
+    use super::{ActivityTool, ActivityToolStatus, Row, RowKind};
     use farcaster_conversation::activity::{ActivityPart, ToolCategory};
+
+    #[uniffi::remote(Enum)]
+    enum RowKind {
+        User,
+        Assistant,
+        Thinking,
+        Tool,
+        Error,
+        Notice,
+    }
+
+    #[uniffi::remote(Record)]
+    struct Row {
+        index: u64,
+        kind: RowKind,
+        label: String,
+        text: String,
+        attachments: Vec<String>,
+        output: String,
+        streaming: bool,
+        html: Option<String>,
+        activity: Option<ActivityPart>,
+        tool: Option<ActivityTool>,
+        submission_id: Option<String>,
+    }
+
+    #[uniffi::remote(Enum)]
+    enum ActivityToolStatus {
+        AwaitingApproval,
+        Rejected,
+        Running,
+        Succeeded,
+        Failed,
+    }
+
+    #[uniffi::remote(Record)]
+    struct ActivityTool {
+        status: Option<ActivityToolStatus>,
+        command: Option<String>,
+        targets: Vec<String>,
+        review_detail: Option<String>,
+        additions: Option<u64>,
+        deletions: Option<u64>,
+    }
 
     #[uniffi::remote(Enum)]
     enum ToolCategory {
@@ -340,7 +270,7 @@ pub fn activity_heading(parts: Vec<ActivityPart>) -> String {
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct HistoryPage {
-    pub revision: u64,
+    pub revision: Option<u64>,
     pub first: u64,
     pub total: u64,
     pub rows: Vec<Row>,
@@ -348,9 +278,34 @@ pub struct HistoryPage {
     pub status: Option<String>,
     pub questions: Option<Questions>,
     pub context_percent: Option<u8>,
-    pub queued: Vec<String>,
-    pub steering: Vec<String>,
-    pub submission_ids: Vec<String>,
+    pub queued: u32,
+    pub steering: u32,
+}
+
+fn history_status(page: &sessions::Transcript) -> Option<RunStatus> {
+    match page.status {
+        None | Some(RunStatus::Draft | RunStatus::Done | RunStatus::Invalid) => {
+            page.running.then_some(RunStatus::Working)
+        }
+        status => status,
+    }
+}
+
+impl HistoryPage {
+    fn from_live(revision: u64, page: sessions::Transcript) -> Self {
+        Self {
+            revision: Some(revision),
+            first: page.first as u64,
+            total: page.total as u64,
+            running: page.running,
+            status: history_status(&page).map(|status| status.label().to_owned()),
+            questions: page.question.map(Questions::from),
+            context_percent: page.context_percent,
+            queued: page.queued,
+            steering: page.steering,
+            rows: page.rows.into_iter().map(Arc::unwrap_or_clone).collect(),
+        }
+    }
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
@@ -580,7 +535,6 @@ pub struct MobileClient {
     transcriptions: Mutex<HashMap<DeviceId, Arc<tokio::sync::Mutex<()>>>>,
     sends: Mutex<HashMap<(DeviceId, i64), Arc<SendQueue>>>,
     launch: tokio::sync::Mutex<()>,
-    markdown: Mutex<HashMap<String, Option<String>>>,
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Object))]
@@ -659,7 +613,6 @@ impl MobileClient {
             transcriptions: Default::default(),
             sends: Default::default(),
             launch: Default::default(),
-            markdown: Default::default(),
         };
         client.import_synthetic_drafts()?;
         Ok(client)
@@ -1027,74 +980,7 @@ impl MobileClient {
             Ok(TranscriptRead::Resident(_)) => Ok(HistoryUpdate::Unchanged),
             Ok(TranscriptRead::Missing) => Ok(HistoryUpdate::Missing),
             Ok(TranscriptRead::Page(revision, page)) => Ok(HistoryUpdate::Page {
-                page: HistoryPage {
-                    revision,
-                    first: page.first as u64,
-                    total: page.total as u64,
-                    running: page.running,
-                    status: match page.status {
-                        None | Some(RunStatus::Draft | RunStatus::Done | RunStatus::Invalid) => {
-                            page.running.then_some(RunStatus::Working)
-                        }
-                        status => status,
-                    }
-                    .map(|status| status.label().to_owned()),
-                    questions: page.question.map(Questions::from),
-                    context_percent: page.context_percent,
-                    queued: page.queued,
-                    steering: page.steering,
-                    submission_ids: page
-                        .rows
-                        .iter()
-                        .filter(|row| row.kind == TranscriptKind::User)
-                        .filter_map(|row| row.submission_id.clone())
-                        .collect(),
-                    rows: page
-                        .rows
-                        .iter()
-                        .enumerate()
-                        .map(|(index, row)| {
-                            let mut text = row.complete_text();
-                            let tool = ActivityTool::from_item(row, &mut text);
-                            let output = if row.tool_output == text {
-                                String::new()
-                            } else {
-                                row.tool_output.clone()
-                            };
-                            let kind = RowKind::from(row.kind);
-                            let html = if matches!(kind, RowKind::Assistant | RowKind::User) {
-                                self.history_markdown(&text)
-                            } else {
-                                None
-                            };
-                            let image = row.kind == TranscriptKind::User
-                                && (!row.images.is_empty()
-                                    || row.label == sessions::ATTACHED_IMAGE_LABEL);
-                            Row {
-                                index: (page.first + index) as u64,
-                                kind,
-                                label: if image && row.label == sessions::ATTACHED_IMAGE_LABEL {
-                                    String::new()
-                                } else {
-                                    row.label.clone()
-                                },
-                                text,
-                                attachments: row
-                                    .files
-                                    .iter()
-                                    .map(|file| file.name.clone())
-                                    .chain(image.then(|| sessions::ATTACHED_IMAGE_LABEL.to_owned()))
-                                    .collect(),
-                                output,
-                                streaming: row.streaming,
-                                html,
-                                activity: ActivityPart::from_item(row),
-                                tool,
-                                submission_id: row.submission_id.clone(),
-                            }
-                        })
-                        .collect(),
-                },
+                page: HistoryPage::from_live(revision, page),
             }),
             Err(RemoteFailure::Connection(error)) => {
                 self.forget_connection(&client).await;
@@ -1562,26 +1448,6 @@ impl MobileClient {
         chat.status = None;
         self.mark_legacy_draft(chat.id)?;
         Ok(chat)
-    }
-
-    fn history_markdown(&self, text: &str) -> Option<String> {
-        const MAX_ENTRY_BYTES: usize = 16 * 1024;
-        const MAX_ENTRIES: usize = 128;
-        if let Ok(cache) = self.markdown.lock()
-            && let Some(html) = cache.get(text)
-        {
-            return html.clone();
-        }
-        let html = farcaster_conversation::markdown_structure::markdown_html(text);
-        if text.len() + html.as_ref().map_or(0, String::len) <= MAX_ENTRY_BYTES
-            && let Ok(mut cache) = self.markdown.lock()
-        {
-            if cache.len() >= MAX_ENTRIES {
-                cache.clear();
-            }
-            cache.insert(text.to_string(), html.clone());
-        }
-        html
     }
 
     fn store(&self) -> Result<std::sync::MutexGuard<'_, Store>, MobileError> {
@@ -2351,7 +2217,7 @@ async fn transcript_contains(
     let submission = sessions::submission_key(id);
     match remote::read(client, session, None, None).await {
         Ok(TranscriptRead::Page(_, page)) => page.rows.iter().any(|row| {
-            row.kind == TranscriptKind::User && row.submission_id.as_deref() == Some(&submission)
+            row.kind == RowKind::User && row.submission_id.as_deref() == Some(&submission)
         }),
         _ => false,
     }

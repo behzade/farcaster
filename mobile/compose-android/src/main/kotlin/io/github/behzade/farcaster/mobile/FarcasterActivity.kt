@@ -89,7 +89,6 @@ internal class Editor {
     var unqueuedVoice by mutableStateOf(false)
     var voiceBusy by mutableStateOf(false)
     var dismissing by mutableStateOf(false)
-    val unconfirmedEchoes = mutableStateMapOf<String, ULong>()
     var savingError by mutableStateOf<String?>(null)
     var stagingMessage by mutableStateOf<StagingMessage?>(null)
     var retrying by mutableStateOf(false)
@@ -315,7 +314,6 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         editor.pending = pending
         editor.unqueuedVoice = unqueuedVoice
         val keys = pending.map { it.key }.toSet()
-        editor.unconfirmedEchoes.keys.retainAll(keys)
         editor.pendingImages.keys.retainAll(keys)
     }
 
@@ -408,6 +406,10 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun transcript(key: ChatKey): ResidentHistory = checkNotNull(transcripts.get(key))
+
+    fun forgetTranscript(key: ChatKey) {
+        transcripts.remove(key)
+    }
 
     fun forgetTranscripts(machine: String) {
         sharedDrafts.forget(machine)
@@ -642,7 +644,6 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
                         handling({ editor.savingError = it }) {
                             val submission = local { stageMessage(key.machine, key.id, draft, steer) }
                             staging.image?.let { editor.pendingImages[submission] = it }
-                            transcripts.get(key)?.page?.total?.let { editor.unconfirmedEchoes[submission] = it }
                             if (editor.sharedDrafts) sharedDrafts.staged(key, draft.text)
                             acknowledge(editor)
                             AndroidConnection.outboxChanged(key)

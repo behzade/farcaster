@@ -50,7 +50,11 @@ use crate::{
 
 type Reply = async_channel::Sender<Response>;
 type Envelope = (DeviceId, RequestOrigin, Request, Reply);
-type SavedDisplay = Arc<Mutex<Option<(TranscriptStamp, Arc<ConversationState>)>>>;
+#[derive(Default)]
+struct SavedDisplay {
+    document: Mutex<Option<(TranscriptStamp, Arc<ConversationState>)>>,
+    pages: link::TranscriptCache,
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum RequestOrigin {
@@ -64,7 +68,7 @@ pub(super) struct MobileSessions {
     listener: relay::DeviceListener,
     requests: Option<async_channel::Sender<Envelope>>,
     dispatcher: Option<Task<()>>,
-    saved_display: SavedDisplay,
+    saved_display: Arc<SavedDisplay>,
     pub(in crate::app) archives: HashMap<u64, async_channel::Sender<Result<(), String>>>,
     pending: HashMap<String, (Reply, Option<Session>)>,
     recent: VecDeque<String>,
@@ -1354,7 +1358,7 @@ enum Work {
     Ready(Response),
     Transcript {
         session: Box<SessionSummary>,
-        saved_display: SavedDisplay,
+        saved_display: Arc<SavedDisplay>,
         snapshots:
             async_channel::Receiver<(Option<Arc<RuntimeSnapshot>>, Option<link::QuestionRequest>)>,
         status: crate::runtime::RunStatus,
@@ -1603,8 +1607,8 @@ fn transcript(
             .collect(),
         running: resident.map_or(session.is_running, |snapshot| snapshot.conversation.running),
         status: Some(status),
-        steering: queue.steering.clone(),
-        queued: queue.follow_up.clone(),
+        steering: queue.steering.len() as u32,
+        queued: queue.follow_up.len() as u32,
     };
     let receipts = page
         .rows
@@ -1627,7 +1631,9 @@ fn transcript(
             }
         }
     }
-    page.into_response(revision)
+    saved_display
+        .pages
+        .respond(session.app_session_id, page, revision)
         .map_err(|error| error.to_string())
 }
 
@@ -1636,7 +1642,7 @@ fn saved_transcript(
     locator: TranscriptSession<'_>,
 ) -> Result<Arc<ConversationState>, String> {
     let repository = persistence::shared()?;
-    let cached = cache.lock().ok().and_then(|cache| cache.clone());
+    let cached = cache.document.lock().ok().and_then(|cache| cache.clone());
     let revision = cached.as_ref().map(|(stamp, _)| Some(*stamp));
     match persistence::read_display(
         &repository,
@@ -1649,7 +1655,7 @@ fn saved_transcript(
         TranscriptRead::Page(_, page) => {
             let stamp = page.stamp;
             let conversation = Arc::new(page.content);
-            if let Ok(mut cache) = cache.lock() {
+            if let Ok(mut cache) = cache.document.lock() {
                 *cache = Some((stamp, conversation.clone()));
             }
             Ok(conversation)

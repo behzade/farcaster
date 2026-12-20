@@ -9,7 +9,7 @@ mod history;
 use farcaster_chat_ui::{list::TranscriptListState, resident::ResidentLayouts};
 use farcaster_conversation::transcript_loading::TranscriptRead;
 use farcaster_conversation::{
-    ConversationState, EncodedImage, FileAttachment, RunStatus, TranscriptItem, TranscriptKind,
+    ConversationState, EncodedImage, FileAttachment, RunStatus, TranscriptItem,
 };
 use farcaster_pairing::{
     Error,
@@ -60,7 +60,6 @@ pub(crate) struct PendingPrompt {
     submission: String,
     text: Arc<str>,
     attachment: Option<Upload>,
-    first_new_row: Option<usize>,
     pub(crate) item: Arc<TranscriptItem>,
     pub(crate) error: Option<String>,
 }
@@ -73,8 +72,6 @@ pub(super) struct SavedPrompt {
     #[serde(default, alias = "image", skip_serializing_if = "Option::is_none")]
     attachment: Option<Upload>,
     error: Option<String>,
-    #[serde(default)]
-    first_new_row: Option<usize>,
 }
 
 impl SavedPrompt {
@@ -115,30 +112,7 @@ impl SavedPrompt {
             item,
             text: self.text.into(),
             attachment: self.attachment,
-            first_new_row: self.first_new_row,
             error: self.error,
-        })
-    }
-}
-
-impl PendingPrompt {
-    fn shadowed_by_transcript(&self, first: usize, rows: &[Arc<TranscriptItem>]) -> bool {
-        if self.attachment.is_some()
-            || self
-                .error
-                .as_deref()
-                .is_some_and(|error| error != "Could not confirm delivery.")
-        {
-            return false;
-        }
-        let start = self.first_new_row.unwrap_or(first).saturating_sub(first);
-        // An older desktop can show the message using its backend's ID.
-        // Hide the local presentation while that row is visible. This is not
-        // a delivery receipt and does not remove the saved pending message.
-        rows.get(start..).is_some_and(|new| {
-            new.iter().any(|row| {
-                row.kind == TranscriptKind::User && row.complete_text() == self.text.as_ref()
-            })
         })
     }
 }
@@ -253,7 +227,6 @@ impl Remote {
                 text: prompt.text.to_string(),
                 attachment: prompt.attachment.clone(),
                 error: prompt.error.clone(),
-                first_new_row: prompt.first_new_row,
             })
             .collect()
     }
@@ -958,7 +931,8 @@ impl SessionScreen {
                             && !page.rows.is_empty()
                             && page.first + page.rows.len() == before =>
                     {
-                        Arc::make_mut(&mut screen.remote.rows).splice(0..0, page.rows);
+                        Arc::make_mut(&mut screen.remote.rows)
+                            .splice(0..0, page.rows.into_iter().map(history::item));
                         screen.remote.first = page.first;
                         if let Some(start) = screen.transcript_rows.prepend(
                             &screen.remote.rows,
@@ -995,32 +969,24 @@ impl SessionScreen {
         self.remote.running = page.running;
         self.remote.status = page.status;
         let status_changed = self.remote.transcript_status() != previous_status;
-        self.remote.queued = page.queued.len();
-        self.remote.steering = page.steering.len();
+        self.remote.queued = page.queued as usize;
+        self.remote.steering = page.steering as usize;
         let old_first = self.remote.first;
         let rows = Arc::make_mut(&mut self.remote.rows);
         let old_len = rows.len();
-        if page.first < old_first
-            || page.first > old_first + old_len
-            || page.total < old_first + old_len
-        {
-            self.remote.first = page.first;
-            *rows = page.rows;
-            self.transcript_rows.reset(rows, page.first, &self.rows);
+        let changed = page.total - page.rows.len();
+        if changed == page.first || changed < old_first || changed > old_first + old_len {
+            self.remote.first = changed;
+            *rows = page.rows.into_iter().map(history::item).collect();
+            self.transcript_rows.reset(rows, changed, &self.rows);
             self.voice.tail.clear();
             self.remote.prompting_tail.clear();
             self.expanded.clear();
             return;
         }
-        let start = page.first - old_first;
-        let shared = rows[start..]
-            .iter()
-            .zip(&page.rows)
-            .take_while(|(old, new)| old == new)
-            .count();
-        let dirty = start + shared;
+        let dirty = changed - old_first;
         rows.truncate(dirty);
-        rows.extend(page.rows.into_iter().skip(shared));
+        rows.extend(page.rows.into_iter().map(history::item));
         if dirty < old_len || rows.len() != old_len {
             self.transcript_rows
                 .update_tail(rows, old_first, old_first + dirty, &self.rows);
@@ -1071,7 +1037,6 @@ impl SessionScreen {
             .pending
             .iter()
             .filter(|prompt| prompt.session == session)
-            .filter(|prompt| !prompt.shadowed_by_transcript(self.remote.first, &self.remote.rows))
             .map(|prompt| prompt.id)
             .collect();
         if tail != self.remote.prompting_tail {
@@ -1168,10 +1133,6 @@ impl SessionScreen {
             text: text.clone(),
             attachment: attachment.clone(),
             error: None,
-            first_new_row: self
-                .remote
-                .revision
-                .map(|_| self.remote.first + self.remote.rows.len()),
         };
         let Some(pending) = saved.into_pending(client.machine()) else {
             return false;

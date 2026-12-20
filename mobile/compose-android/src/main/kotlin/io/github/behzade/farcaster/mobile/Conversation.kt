@@ -4,8 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import coil3.compose.AsyncImage
@@ -31,23 +32,6 @@ import io.github.behzade.farcaster.mobile.core.Row as TranscriptRow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-
-internal class ResidentHistory {
-    val list = LazyListState()
-    var details by mutableStateOf<ChatDetails?>(null)
-    var rows by mutableStateOf(emptyList<TranscriptRow>())
-    var page by mutableStateOf<HistoryPage?>(null)
-    var missing by mutableStateOf(false)
-    var answered by mutableStateOf<Questions?>(null)
-    var questionForm: QuestionForm? = null
-    val expandedActivity = mutableStateMapOf<ULong, Boolean>()
-    val expandedActivityItems = mutableStateMapOf<ULong, Boolean>()
-    val first get() = rows.lastOrNull()?.index ?: page?.first ?: 0uL
-    val segments by derivedStateOf { groupRows(rows) }
-    val submissionIds by derivedStateOf {
-        rows.asSequence().filter { it.kind == RowKind.USER }.mapNotNull { it.submissionId }.toSet()
-    }
-}
 
 @Composable
 internal fun ColumnScope.Conversation(
@@ -76,12 +60,16 @@ internal fun ColumnScope.Conversation(
     var pendingRetry by remember(key) { mutableStateOf<String?>(null) }
     var discardSavedVoice by remember(key) { mutableStateOf(false) }
     val jump by remember { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 80 } }
-    val running = page?.running ?: (details?.chat?.running == true)
+    val live = transcript.livePage
 
     LaunchedEffect(model, key, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             handling({ editor.savingError = it }) { model.loadEditor(key, editor) }
         }
+    }
+
+    LifecycleResumeEffect(key) {
+        onPauseOrDispose { transcript.verified = false }
     }
 
     DisposableEffect(key) { onDispose { model.flushEditor(key, editor) } }
@@ -97,45 +85,37 @@ internal fun ColumnScope.Conversation(
         }
     }
 
-    LaunchedEffect(key, historyRetry, page == null, transcript.missing) {
-        if (key.id > 0 && page == null && !transcript.missing) {
-            delay(8_000)
+    LaunchedEffect(key, historyRetry, page == null, transcript.missing, transcript.verified) {
+        slowHistory = false
+        if (key.id > 0 && !transcript.verified && !transcript.missing) {
+            delay(if (page == null) 8_000 else 350)
             slowHistory = true
-        } else {
-            slowHistory = false
         }
     }
 
-    LaunchedEffect(model, key, lifecycle, editor.receipts, historyRetry) {
+    val palette = colors
+    LaunchedEffect(model, key, lifecycle, editor.receipts, historyRetry, palette) {
+        if (key.id < 0) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (key.id < 0) return@repeatOnLifecycle
-            while (true) {
-                handling({ problem = it }) {
-                    val previous = transcript.page
-                    when (val update = model.call { history(key.machine, key.id, null, previous?.revision) }) {
-                        HistoryUpdate.Unchanged -> Unit
+            transcript.restyle(palette)
+            while (!transcript.missing) {
+                handling({
+                    problem = it
+                    transcript.verified = false
+                }) {
+                    val revision = transcript.revision
+                    when (val update = model.call { history(key.machine, key.id, null, revision) }) {
+                        HistoryUpdate.Unchanged -> transcript.verified = true
                         HistoryUpdate.Missing -> {
-                            transcript.missing = true
-                            transcript.page = null
-                            transcript.rows = emptyList()
+                            transcript.unavailable()
+                            model.forgetTranscript(key)
+                            model.catalogs.removeChat(key.machine, key.id)
                         }
-                        is HistoryUpdate.Page -> {
-                            val current = update.page
-                            val follow = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 24
-                            val latest = transcript.rows.firstOrNull()?.index
-                            val overlap = previous != null && current.first <= previous.total && current.total >= previous.total
-                            transcript.rows = current.rows.asReversed() +
-                                if (overlap) transcript.rows.filter { it.index < current.first } else emptyList()
-                            transcript.page = current
-                            transcript.missing = false
-                            if (follow && transcript.rows.firstOrNull()?.index?.let { it != latest } == true) {
-                                list.requestScrollToItem(0)
-                            }
-                        }
+                        is HistoryUpdate.Page -> transcript.replace(update.page, palette)
                     }
                     problem = null
                 }
-                delay(if (transcript.page?.running == true) 300 else 1_500)
+                delay(if (transcript.livePage?.running == true) 300 else 1_500)
             }
         }
     }
@@ -144,7 +124,7 @@ internal fun ColumnScope.Conversation(
         if (key.id < 0) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             snapshotFlow {
-                if (!editor.loaded || editor.staging) emptyList()
+                if (!editor.loaded || editor.staging || !transcript.verified) emptyList()
                 else editor.pending.mapNotNull { it.key.takeIf(transcript.submissionIds::contains) }
             }.collectLatest { ids ->
                 if (ids.isNotEmpty()) while (true) {
@@ -159,7 +139,7 @@ internal fun ColumnScope.Conversation(
 
     fun loadEarlier() {
         val before = first
-        if (earlier || before == 0uL) return
+        if (earlier || before == 0uL || !transcript.verified) return
         earlier = true
         earlierProblem = null
         scope.launch {
@@ -168,39 +148,26 @@ internal fun ColumnScope.Conversation(
                     val update = model.call { history(key.machine, key.id, before, null) }
                     if (update !is HistoryUpdate.Page) {
                         earlierProblem = "Earlier history could not be loaded."
-                    } else if (transcript.first == before) {
-                        val older = update.page.rows.filter { it.index < before }
-                        if (older.isEmpty() || older.last().index + 1uL != before) {
-                            earlierProblem = "Earlier history could not be joined to the current transcript."
-                        } else {
-                            if (transcript.rows.lastOrNull()?.isActivity() == true && older.last().isActivity()) {
-                                val previous = transcript.expandedActivity.remove(before)
-                                val merged = older.asReversed().takeWhile { it.isActivity() }
-                                if (previous == true) transcript.expandedActivity[merged.last().index] = true
-                                val anchor = list.firstVisibleItemIndex
-                                if (list.layoutInfo.visibleItemsInfo.any { it.index == anchor && it.key == before.toLong() }) {
-                                    val shift = if (previous == true) merged.size else 0
-                                    list.requestScrollToItem(anchor + shift, list.firstVisibleItemScrollOffset)
-                                }
-                            }
-                            transcript.rows = transcript.rows + older.asReversed()
-                        }
+                    } else if (update.page.rows.isEmpty() || update.page.rows.last().index + 1uL != before) {
+                        earlierProblem = "Earlier history could not be joined to the current transcript."
+                    } else {
+                        transcript.prepend(update.page, before, palette)
                     }
                 }
             } finally { earlier = false }
         }
     }
 
-    val questions = page?.questions?.takeUnless { it == transcript.answered }
+    val questions = live?.questions?.takeUnless { it == transcript.answered }
     val form = remember(transcript, questions) {
         questions?.let { request ->
             transcript.questionForm?.takeIf { it.request == request }
                 ?: QuestionForm(request).also { transcript.questionForm = it }
         }
     }
-    val segments = transcript.segments
-    LaunchedEffect(first, earlier, earlierProblem) {
-        if (first == 0uL || earlier || earlierProblem != null) return@LaunchedEffect
+    val entries = transcript.entries
+    LaunchedEffect(first, earlier, earlierProblem, transcript.verified) {
+        if (!transcript.verified || first == 0uL || earlier || earlierProblem != null) return@LaunchedEffect
         snapshotFlow {
             val layout = list.layoutInfo
             layout.visibleItemsInfo.lastOrNull()?.index?.let { it >= layout.totalItemsCount - 3 } == true
@@ -214,16 +181,6 @@ internal fun ColumnScope.Conversation(
     var retryingVoice by remember(key) { mutableStateOf(false) }
     val visibleSubmissions = if (pending.isEmpty()) emptySet() else transcript.submissionIds
     val unresolved = pending.filterNot { it.key in visibleSubmissions }
-    val echoed = buildMap {
-        unresolved.mapNotNull { message ->
-            if (message.voice || message.attachment != null) return@mapNotNull null
-            legacyEchoIndex(transcript.rows, editor.unconfirmedEchoes[message.key], message.text)
-                ?.let { it to message }
-        }.groupBy({ it.first }, { it.second }).forEach { (index, matches) ->
-            matches.singleOrNull()?.let { put(index, it) }
-        }
-    }
-    val echoedKeys = echoed.values.mapTo(hashSetOf()) { it.key }
     val retryCandidate = unresolved.firstOrNull {
         it.key == pendingRetry && it.key != sendingKey && !it.waitingForConnection && it.canRetry && !it.failed
     }
@@ -260,17 +217,18 @@ internal fun ColumnScope.Conversation(
     LaunchedEffect(retryCandidate == null) {
         if (retryCandidate == null) pendingRetry = null
     }
-    LaunchedEffect(staging) {
-        if (staging != null) list.requestScrollToItem(0)
-    }
-    val pendingVoice = pending.lastOrNull { it.voice }?.key
-    LaunchedEffect(pendingVoice) {
-        if (pendingVoice != null) list.requestScrollToItem(0)
+    // Saving can finish between two frames. Follow the durable row even if
+    // Compose never saw "Saving…" or anchored the list on the previous reply.
+    val newestPending = pending.lastOrNull()?.key
+    LaunchedEffect(staging, newestPending) {
+        if (staging != null || newestPending != null) list.requestScrollToItem(0)
     }
     Box(Modifier.weight(1f).fillMaxWidth()) {
-        if (segments.isEmpty() && page?.status == null && staging == null && pending.isEmpty() && !recoveredVoice) {
+        val empty = entries.isEmpty() && page?.status == null && staging == null && pending.isEmpty() && !recoveredVoice
+        if (empty) {
             val message = when {
                 transcript.missing -> "This chat is no longer available."
+                page != null && !transcript.verified -> if (problem != null) "Offline · No saved messages" else "Checking for new messages…"
                 page != null || key.id < 0 && editor.loaded -> "No messages yet"
                 problem != null || connectionProblem != null -> "Could not load session"
                 slowHistory -> "Still waiting for the desktop"
@@ -284,13 +242,25 @@ internal fun ColumnScope.Conversation(
             }
         } else {
             Column(Modifier.fillMaxSize()) {
+                val historyNotice = when {
+                    key.id < 0 || transcript.verified -> null
+                    transcript.missing -> "This chat is no longer available."
+                    page != null && problem != null -> "Showing saved history"
+                    page != null -> if (slowHistory) "Checking for new messages…" else null
+                    problem == null -> "Loading history…"
+                    else -> null
+                }
+                historyNotice?.let {
+                    Text(it, Modifier.padding(horizontal = screenInset, vertical = 4.dp),
+                        color = colors.muted, style = MaterialTheme.typography.bodySmall)
+                }
                 Problem(problem, Modifier.padding(horizontal = screenInset))
                 LazyColumn(
                     state = list, reverseLayout = true, modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = screenInset, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Top),
                 ) {
-                    page?.status?.let { status ->
+                    live?.status?.let { status ->
                         item(key = "run-status") {
                             Row(
                                 Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -321,54 +291,45 @@ internal fun ColumnScope.Conversation(
                             dismissLabel = "Discard recording",
                         )
                     }
-                    val waiting = unresolved.asReversed().filterNot { it.key in echoedKeys }
+                    val waiting = unresolved.asReversed()
                     items(waiting, key = { "pending:${it.key}" }) { message ->
                         PendingBubble(message.text, message.attachment, editor.pendingImages[message.key], actions(message))
                     }
                     val hasOutgoing = staging != null || recoveredVoice || waiting.isNotEmpty()
-                    for ((index, group) in segments.withIndex()) {
-                        val id = group.last().index
-                        if (group.first().isActivity()) {
+                    itemsIndexed(entries, key = { _, entry -> entry.key }, contentType = { _, entry -> entry.contentType }) { index, entry ->
+                        val row = entry.row
+                        val id = row.index
+                        if (entry.detail) {
+                            val showing = transcript.expandedActivityItems[id] == true
+                            ActivityDetail(row, showing) {
+                                if (showing) transcript.expandedActivityItems.remove(id)
+                                else transcript.expandedActivityItems[id] = true
+                            }
+                        } else if (entry.activity != null) {
                             val expanded = transcript.expandedActivity[id] == true
-                            if (expanded) {
-                                items(group, key = { "activity-detail:${it.index}" }, contentType = { "activity-detail" }) { row ->
-                                    val showing = transcript.expandedActivityItems[row.index] == true
-                                    ActivityDetail(row, showing) {
-                                        if (showing) transcript.expandedActivityItems.remove(row.index)
-                                        else transcript.expandedActivityItems[row.index] = true
-                                    }
+                            ActivityHeading(checkNotNull(entry.heading), expanded) {
+                                val heading = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == entry.key }
+                                if (expanded) transcript.expandedActivity.remove(id)
+                                else transcript.expandedActivity[id] = true
+                                if (heading != null) {
+                                    val shift = if (expanded) -entry.activity.size else entry.activity.size
+                                    list.requestScrollToItem(heading.index + shift, -heading.offset)
                                 }
                             }
-                            item(key = id.toLong(), contentType = "activity-heading") {
-                                ActivityHeading(group, expanded) {
-                                    val heading = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id.toLong() }
-                                    if (expanded) transcript.expandedActivity.remove(id)
-                                    else transcript.expandedActivity[id] = true
-                                    if (heading != null) {
-                                        // In the reversed list the details precede the heading in index order.
-                                        val shift = if (expanded) -group.size else group.size
-                                        list.requestScrollToItem(heading.index + shift, -heading.offset)
-                                    }
-                                }
-                            }
-                        } else item(key = id.toLong(), contentType = group.first().kind) {
-                            // Rows are newest first. Local messages follow the newest server row.
-                            val row = group.first()
-                            val next = segments.getOrNull(index - 1)?.first()
+                        } else {
+                            val next = entries.getOrNull(index - 1)
                             val nextKind = next?.kind ?: RowKind.USER.takeIf { hasOutgoing }
                             val gap = when {
-                                nextKind == null || next?.isActivity() == true -> 0.dp
+                                nextKind == null || next?.activity != null -> 0.dp
                                 row.kind == RowKind.USER && nextKind == RowKind.USER -> 0.dp
                                 else -> 12.dp
                             }
-                            Box(Modifier.padding(bottom = gap)) {
-                                Message(row, actions = echoed[id]?.let(::actions))
-                            }
+                            Box(Modifier.padding(bottom = gap)) { Message(row, body = entry.body) }
                         }
                     }
                     if (first > 0uL) item(key = "earlier") {
                         Column {
-                            TextButton(onClick = ::loadEarlier, enabled = !earlier) {
+                            TextButton(onClick = ::loadEarlier, enabled = !earlier && transcript.verified) {
                                 Text(if (earlier) "Loading earlier messages…" else "Load earlier messages")
                             }
                             Problem(earlierProblem)
@@ -389,8 +350,8 @@ internal fun ColumnScope.Conversation(
             transcript.answered = questions
         }
     }
-    val queued = page?.queued.orEmpty().size
-    val steering = page?.steering.orEmpty().size
+    val queued = live?.queued?.toInt() ?: 0
+    val steering = live?.steering?.toInt() ?: 0
     if (queued > 0 || steering > 0) {
         Text(
             listOfNotNull(steering.takeIf { it > 0 }?.let { "$it steering" }, queued.takeIf { it > 0 }?.let { "$it queued" }).joinToString(" · "),
@@ -408,8 +369,10 @@ internal fun ColumnScope.Conversation(
         }
     }
     Problem(editor.savingError, Modifier.padding(horizontal = screenInset, vertical = 2.dp))
-    Composer(model, key, editor, details?.controls, page?.contextPercent, running, transcript.missing, connecting,
-        connectionProblem != null, reconnect, { transcript.details = it })
+    val offline = connectionProblem != null || problem != null
+    val checking = key.id > 0 && !transcript.verified && !offline
+    Composer(model, key, editor, details?.controls, page?.contextPercent, live?.running == true, transcript.missing,
+        connecting || checking, offline, reconnect, { transcript.details = it })
 
     retryCandidate?.let { message ->
         ConfirmDeliveryRetry(dismiss = { pendingRetry = null }, enabled = canChangeDelivery) {
@@ -526,7 +489,7 @@ private fun Composer(
                 if (disconnected && !connecting) {
                     TextButton(onClick = reconnect) { Text("Reconnect", maxLines = 1) }
                 } else if (controls != null && (controls.models.isNotEmpty() || controls.selected != null)) {
-                    ModelMenus(controls.models, controls.selected, controls.effort, !running && !updating, ::setModel)
+                    ModelMenus(controls.models, controls.selected, controls.effort, !connecting && !running && !updating, ::setModel)
                 }
                 if (contextPercent != null) Text(
                     "$contextPercent%", Modifier.padding(horizontal = 4.dp),
@@ -574,21 +537,8 @@ private fun Composer(
     }
 }
 
-private fun TranscriptRow.isActivity() = activity != null
-private fun groupRows(rows: List<TranscriptRow>): List<List<TranscriptRow>> {
-    val result = mutableListOf<MutableList<TranscriptRow>>()
-    for (row in rows) {
-        val group = result.lastOrNull()
-        if (group?.lastOrNull()?.isActivity() == true && row.isActivity()) group.add(row)
-        else result.add(mutableListOf(row))
-    }
-    return result
-}
-
 @Composable
-private fun ActivityHeading(group: List<TranscriptRow>, expanded: Boolean, toggle: () -> Unit) {
-    val parts = remember(group) { group.asReversed().mapNotNull(TranscriptRow::activity) }
-    val heading = remember(parts) { activityHeading(parts) }
+private fun ActivityHeading(heading: String, expanded: Boolean, toggle: () -> Unit) {
     val action = if (expanded) "Collapse" else "Expand"
     Row(
         Modifier.fillMaxWidth().heightIn(min = 40.dp)
@@ -733,6 +683,7 @@ private fun Message(
     row: TranscriptRow,
     image: ByteArray? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
+    body: List<MessageBlock>? = null,
 ) {
     val user = row.kind == RowKind.USER
     var imageReady by remember(image) { mutableStateOf(false) }
@@ -751,7 +702,7 @@ private fun Message(
                 (row.kind == RowKind.ERROR || row.kind == RowKind.NOTICE || row.kind == RowKind.ASSISTANT || user && row.text.isBlank())
             ) Text(row.label, color = tint, style = MaterialTheme.typography.labelLarge)
             if (row.text.isNotBlank()) SelectionContainer {
-                MarkdownMessage(row.text, row.html, tint, wrap = user)
+                MarkdownMessage(row.text, body, tint, wrap = user)
             }
             if (image != null) {
                 AsyncImage(

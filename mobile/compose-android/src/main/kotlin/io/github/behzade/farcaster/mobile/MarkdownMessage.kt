@@ -25,6 +25,7 @@ import androidx.compose.ui.text.fromHtml
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.behzade.farcaster.mobile.core.Row as TranscriptRow
 import kotlinx.coroutines.launch
 
 private val codeBlocks = Regex("""<pre><code(?: [^>]*)?>([\s\S]*?)</code></pre>""")
@@ -66,33 +67,40 @@ private val renderedBlocks = object : LruCache<MarkdownBlock, AnnotatedString>(5
     }
 }
 
+internal class MessageBlock(val display: AnnotatedString, val code: Boolean = false)
+
+internal fun TranscriptRow.renderMessage(palette: Palette): List<MessageBlock> {
+    val markup = html ?: return listOf(MessageBlock(AnnotatedString(text).withRtlFont()))
+    val inline = SpanStyle(fontFamily = lilex, fontSize = 14.sp, color = palette.code, background = palette.panel)
+    return buildList {
+        fun appendBlock(content: String, code: Boolean) {
+            val key = MarkdownBlock(content, code, palette.link, inline)
+            val display = checkNotNull(renderedBlocks.get(key))
+            if (display.isNotEmpty()) add(MessageBlock(display, code))
+        }
+        var start = 0
+        for (match in codeBlocks.findAll(markup)) {
+            if (match.range.first > start) appendBlock(markup.substring(start, match.range.first), false)
+            appendBlock(match.groupValues[1].trimEnd(), true)
+            start = match.range.last + 1
+        }
+        if (start < markup.length) appendBlock(markup.substring(start), false)
+    }
+}
+
 @Composable
-internal fun MarkdownMessage(text: String, html: String?, tint: Color, wrap: Boolean) {
+internal fun MarkdownMessage(text: String, body: List<MessageBlock>?, tint: Color, wrap: Boolean) {
     val paragraph = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.ContentOrLtr)
     val width = if (wrap) Modifier else Modifier.fillMaxWidth()
-    if (html == null) {
+    if (body == null) {
         val display = remember(text) { AnnotatedString(text).withRtlFont() }
         Text(display, width, color = tint, style = paragraph)
         return
     }
-    val sections = remember(html) {
-        val blocks = mutableListOf<Pair<String, Boolean>>()
-        var start = 0
-        for (match in codeBlocks.findAll(html)) {
-            if (match.range.first > start) blocks.add(html.substring(start, match.range.first) to false)
-            blocks.add(match.groupValues[1].trimEnd() to true)
-            start = match.range.last + 1
-        }
-        if (start < html.length) blocks.add(html.substring(start) to false)
-        blocks
-    }
-    val inline = SpanStyle(fontFamily = lilex, fontSize = 14.sp, color = colors.code, background = colors.panel)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for ((content, code) in sections) {
-            val block = MarkdownBlock(content, code, colors.link, inline)
-            val display = remember(block) { checkNotNull(renderedBlocks.get(block)) }
-            if (display.isEmpty()) continue
-            if (code) {
+        for (block in body) {
+            val display = block.display
+            if (block.code) {
                 val clipboard = LocalClipboard.current
                 val scope = rememberCoroutineScope()
                 Row(Modifier.fillMaxWidth().background(colors.panel, MaterialTheme.shapes.small),

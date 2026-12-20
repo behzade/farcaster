@@ -3,7 +3,6 @@
 
 use std::{
     future::Future,
-    hash::{DefaultHasher, Hash, Hasher},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     sync::{
         Arc,
@@ -14,7 +13,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 pub use farcaster_agent_protocol::{QuestionRequest, QuestionResponse};
-use farcaster_conversation::{RunStatus, TranscriptItem, TranscriptKind};
+use farcaster_conversation::RunStatus;
 use iroh::{
     EndpointAddr,
     endpoint::{Connection, IncomingAddr},
@@ -27,6 +26,12 @@ use crate::{
     is_lan,
 };
 
+mod transcript;
+pub use farcaster_conversation::display::{
+    ATTACHED_IMAGE_LABEL, ActivityTool, ActivityToolStatus, Row, RowKind,
+};
+pub use transcript::{Transcript, TranscriptCache};
+
 pub const PAIRING_PORT: u16 = 7433;
 pub const SESSION_PORT: u16 = 7434;
 pub const CATALOG_PAGE_SIZE: usize = 100;
@@ -35,7 +40,6 @@ pub const MAX_PROMPT_BYTES: usize = 32 * 1024;
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 pub const MAX_IMAGE_BYTES: usize = 768 * 1024;
 pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
-pub const ATTACHED_IMAGE_LABEL: &str = "Attached image";
 const MAX_IMAGE_DATA_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 const MAX_FILE_DATA_BYTES: usize = MAX_FILE_BYTES.div_ceil(3) * 4;
 pub const MAX_AUDIO_BYTES: usize = 32 * 16_000 * 2;
@@ -46,7 +50,7 @@ const MAX_AUDIO_DATA_BYTES: usize = MAX_AUDIO_BYTES.div_ceil(3) * 4;
 const MAX_WIRE_REQUEST_BYTES: usize = MAX_FILE_DATA_BYTES + MAX_REQUEST_BYTES;
 const MAX_ATTACHMENTS_REQUEST_BYTES: usize = MAX_FILE_DATA_BYTES * 2 + MAX_REQUEST_BYTES;
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const ALPN: &[u8] = b"farcaster/sessions/1";
+const ALPN: &[u8] = b"farcaster/sessions/2";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 pub const DESKTOP_REQUEST_TIMEOUT: &str = "The desktop did not finish the request in time.";
 const HANDLER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -722,99 +726,6 @@ impl Controls {
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct Transcript {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub question: Option<QuestionRequest>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_percent: Option<u8>,
-    pub first: usize,
-    pub total: usize,
-    pub rows: Vec<Arc<TranscriptItem>>,
-    pub running: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<RunStatus>,
-    pub steering: Vec<String>,
-    pub queued: Vec<String>,
-}
-
-impl Transcript {
-    pub fn into_response(mut self, revision: Option<u64>) -> Result<Response, serde_json::Error> {
-        for row in &mut self.rows {
-            if row.kind == TranscriptKind::User && !row.images.is_empty() && row.label.is_empty() {
-                Arc::make_mut(row).label = ATTACHED_IMAGE_LABEL.into();
-            }
-        }
-        // Leave room for the response tag and the revision field.
-        const PAGE_BYTES: usize = MAX_RESPONSE_BYTES - 128;
-        let mut bytes = serde_json::to_vec(&self)?;
-        if bytes.len() > PAGE_BYTES {
-            let rows = std::mem::take(&mut self.rows);
-            let mut used = serde_json::to_vec(&self)?.len();
-            if used > PAGE_BYTES / 2 {
-                // Mobile displays queue counts. Keep them when prompt text dominates the page.
-                self.steering
-                    .iter_mut()
-                    .chain(&mut self.queued)
-                    .for_each(String::clear);
-                used = serde_json::to_vec(&self)?.len();
-            }
-            let mut keep = 0;
-            for row in rows.iter().rev() {
-                let size = serde_json::to_vec(row)?.len();
-                if used.saturating_add(size).saturating_add(1) > PAGE_BYTES {
-                    break;
-                }
-                keep += 1;
-                used += size + 1;
-            }
-            let skip = rows.len() - keep;
-            self.first += skip;
-            if keep == 0
-                && let Some(row) = rows.last()
-            {
-                // Keep its index so the caller can continue to the preceding page.
-                self.first -= 1;
-                self.rows.push(Arc::new(TranscriptItem {
-                    kind: row.kind,
-                    label: row.label.chars().take(240).collect(),
-                    text: "Full output is available on the paired device.".into(),
-                    images: Arc::default(),
-                    files: Arc::default(),
-                    stream_chunks: Arc::default(),
-                    streaming: false,
-                    is_error: row.is_error,
-                    tool_call_id: None,
-                    tool_output: String::new(),
-                    tool_presentation: None,
-                    tool_details: None,
-                    tool_review: None,
-                    invocation: None,
-                    submission_id: row
-                        .submission_id
-                        .as_ref()
-                        .filter(|id| id.len() <= 128)
-                        .cloned(),
-                }));
-            } else {
-                self.rows = rows.into_iter().skip(skip).collect();
-            }
-            bytes = serde_json::to_vec(&self)?;
-        }
-        let mut fingerprint = DefaultHasher::new();
-        bytes.hash(&mut fingerprint);
-        let current = fingerprint.finish();
-        Ok(if revision == Some(current) {
-            Response::Current
-        } else {
-            Response::Transcript {
-                revision: current,
-                page: self,
-            }
-        })
-    }
-}
-
-#[derive(Serialize, Deserialize)]
 pub enum SessionResponse<I, P> {
     RelayOffer(Option<String>),
     Harnesses {
@@ -1190,9 +1101,7 @@ impl Client {
                 .read_to_end(MAX_RESPONSE_BYTES)
                 .await
                 .map_err(|_| Error::Connection)?;
-            serde_json::from_slice::<Response>(&response)
-                .map(|r| r.on_machine(machine))
-                .map_err(|_| Error::Protocol)
+            decode_response(&response).map(|r| r.on_machine(machine))
         })
         .await
         .map_err(|_| Error::Timeout)?
@@ -1568,11 +1477,42 @@ async fn serve_connection<F, Reply, Authorize>(
     connection.close(0u32.into(), b"");
 }
 
-async fn send_response(mut send: iroh::endpoint::SendStream, response: Response) {
-    let bytes = match serde_json::to_vec(&response) {
+// A zero byte can't start JSON. Only compress large history and catalog pages,
+// and enforce the same limit on both the received and expanded frames.
+fn decode_response(bytes: &[u8]) -> Result<Response, Error> {
+    let expanded;
+    let json = if let Some(frame) = bytes.strip_prefix(&[0]) {
+        expanded = miniz_oxide::inflate::decompress_to_vec_with_limit(frame, MAX_RESPONSE_BYTES)
+            .map_err(|_| Error::Protocol)?;
+        expanded.as_slice()
+    } else {
+        bytes
+    };
+    serde_json::from_slice(json).map_err(|_| Error::Protocol)
+}
+
+fn encode_response(response: &Response) -> Vec<u8> {
+    let bytes = match serde_json::to_vec(response) {
         Ok(bytes) if bytes.len() <= MAX_RESPONSE_BYTES => bytes,
         _ => br#"{"Rejected":"The paired device could not return this data."}"#.to_vec(),
     };
+    if bytes.len() >= 4096
+        && matches!(
+            response,
+            Response::Transcript { .. } | Response::Catalog { .. }
+        )
+    {
+        let mut frame = miniz_oxide::deflate::compress_to_vec(&bytes, 1);
+        if frame.len() + 1 < bytes.len() {
+            frame.insert(0, 0);
+            return frame;
+        }
+    }
+    bytes
+}
+
+async fn send_response(mut send: iroh::endpoint::SendStream, response: Response) {
+    let bytes = encode_response(&response);
     if matches!(
         timeout(IO_TIMEOUT, send.write_all(&bytes)).await,
         Ok(Ok(()))

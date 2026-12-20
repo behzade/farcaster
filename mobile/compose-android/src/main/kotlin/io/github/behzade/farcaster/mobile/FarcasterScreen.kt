@@ -317,6 +317,7 @@ internal fun Farcaster(model: ChatModel) {
                         }
                     },
                     archived = { machine, session ->
+                        model.forgetTranscript(ChatKey(machine.id, session.id))
                         if (selected?.machine?.id == machine.id && selected?.session == session.id) select(machine, null)
                         refresh++
                     },

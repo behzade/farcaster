@@ -153,83 +153,6 @@ fn image_attachment_rejects_invalid_or_oversize_data() {
     assert!(invalid.bytes().is_none());
 }
 
-#[test]
-fn oversized_history_pages_keep_a_contiguous_suffix() {
-    let mut conversation = farcaster_conversation::ConversationState::default();
-    conversation.push_extension_notice("X".repeat(MAX_RESPONSE_BYTES / 2));
-    let mut latest = conversation.items[0].clone();
-    Arc::make_mut(&mut latest).text = "Y".repeat(MAX_RESPONSE_BYTES / 2);
-    let page = Transcript {
-        question: None,
-        context_percent: None,
-        first: 18,
-        total: 26,
-        rows: vec![conversation.items[0].clone(), latest],
-        running: false,
-        status: None,
-        steering: Vec::new(),
-        queued: Vec::new(),
-    };
-    let response = page.into_response(None).expect("build transcript response");
-    assert!(
-        serde_json::to_vec(&response)
-            .expect("serialize transcript response")
-            .len()
-            <= MAX_RESPONSE_BYTES
-    );
-    let Response::Transcript { revision, page } = response else {
-        panic!("expected transcript")
-    };
-    assert_eq!((page.first, page.total, page.rows.len()), (19, 26, 1));
-    assert!(page.rows[0].text.starts_with('Y'));
-    assert!(matches!(
-        page.into_response(Some(revision))
-            .expect("check unchanged transcript revision"),
-        Response::Current
-    ));
-}
-
-#[test]
-fn an_individually_oversized_row_preserves_the_history_index() {
-    let mut conversation = farcaster_conversation::ConversationState::default();
-    conversation.push_extension_notice("X".repeat(MAX_RESPONSE_BYTES));
-    let mut row = conversation.items[0].clone();
-    let item = Arc::make_mut(&mut row);
-    item.kind = TranscriptKind::User;
-    item.submission_id = Some("mobile-receipt".into());
-    let response = Transcript {
-        question: None,
-        context_percent: None,
-        first: 18,
-        total: 26,
-        rows: vec![row],
-        running: false,
-        status: None,
-        steering: Vec::new(),
-        queued: Vec::new(),
-    }
-    .into_response(None)
-    .expect("build transcript response for oversized row");
-    assert!(
-        serde_json::to_vec(&response)
-            .expect("serialize transcript response")
-            .len()
-            <= MAX_RESPONSE_BYTES
-    );
-    let Response::Transcript { page, .. } = response else {
-        panic!("expected transcript")
-    };
-    assert_eq!((page.first, page.total, page.rows.len()), (18, 26, 1));
-    assert_eq!(
-        page.rows[0].submission_id.as_deref(),
-        Some("mobile-receipt")
-    );
-    assert_eq!(
-        page.rows[0].text,
-        "Full output is available on the paired device."
-    );
-}
-
 #[tokio::test]
 async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     let server = DeviceKey::generate();
@@ -289,11 +212,11 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                                 context_percent: None,
                                 first: 0,
                                 total: 2,
-                                rows: conversation.items.iter().cloned().collect(),
+                                rows: vec![Arc::new(Row::from_item(0, &conversation.items[0]))],
                                 running: true,
                                 status: Some(RunStatus::Compacting),
-                                steering: vec![],
-                                queued: vec!["Review this".to_owned()],
+                                steering: 0,
+                                queued: 1,
                             },
                         }
                     }
@@ -453,7 +376,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     };
     assert_eq!((revision, page.first, page.total), (12, 0, 2));
     assert_eq!(page.rows[0].text, "Actual transcript row");
-    assert_eq!(page.queued, ["Review this"]);
+    assert_eq!(page.queued, 1);
     assert_eq!(page.status, Some(RunStatus::Compacting));
     let answer = |session| RemoteRequest::AnswerQuestions {
         session,
@@ -660,29 +583,6 @@ async fn discovery_answers_only_for_its_own_machine_identity() {
         .is_err()
     );
     server.abort();
-}
-
-#[test]
-fn context_changes_invalidate_a_transcript_revision_and_old_pages_still_load() {
-    let mut page: Transcript = serde_json::from_value(serde_json::json!({
-        "first":0,"total":0,"running":false,"rows":[],"steering":[],"queued":[]
-    }))
-    .expect("deserialize legacy transcript");
-    assert_eq!(page.context_percent, None);
-    assert_eq!(page.status, None);
-    page.context_percent = Some(42);
-    let Response::Transcript { mut page, revision } = page
-        .into_response(None)
-        .expect("build original transcript response")
-    else {
-        unreachable!()
-    };
-    page.context_percent = Some(43);
-    assert!(matches!(
-        page.into_response(Some(revision))
-            .expect("build response after context changes"),
-        Response::Transcript { .. }
-    ));
 }
 
 #[test]
@@ -1030,41 +930,6 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
     for host in hosts {
         host.abort();
     }
-}
-
-#[test]
-fn pending_question_arrival_and_dismissal_change_an_unchanged_transcripts_revision() {
-    let page: Transcript = serde_json::from_value(serde_json::json!({
-        "first":0,"total":0,"running":true,"rows":[],"steering":[],"queued":[]
-    }))
-    .expect("deserialize running transcript");
-    assert!(page.question.is_none());
-    let Response::Transcript {
-        mut page,
-        revision: old,
-    } = page
-        .into_response(None)
-        .expect("build transcript before question arrives")
-    else {
-        panic!()
-    };
-    page.question = Some(QuestionRequest {
-        id: "request".into(),
-        blocking: false,
-        questions: vec![],
-    });
-    let Response::Transcript { mut page, revision } = page
-        .into_response(Some(old))
-        .expect("build transcript with pending question")
-    else {
-        panic!()
-    };
-    page.question = None;
-    assert!(matches!(
-        page.into_response(Some(revision))
-            .expect("build transcript after question dismissal"),
-        Response::Transcript { .. }
-    ));
 }
 
 #[tokio::test]

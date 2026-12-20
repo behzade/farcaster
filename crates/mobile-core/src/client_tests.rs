@@ -613,13 +613,15 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
                                 page: sessions::Transcript {
                                     first: 0,
                                     total: conversation.items.len(),
-                                    rows: conversation.items.iter().cloned().collect(),
+                                    rows: conversation.items.iter().enumerate()
+                                        .map(|(index, item)| Arc::new(Row::from_item(index, item)))
+                                        .collect(),
                                     question: None,
                                     context_percent: None,
                                     running: false,
                                     status: None,
-                                    steering: vec![],
-                                    queued: vec![],
+                                    steering: 0,
+                                    queued: 0,
                                 },
                             }
                         }
@@ -1852,8 +1854,8 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
                                     context_percent: None,
                                     running: false,
                                     status: None,
-                                    queued: vec![],
-                                    steering: vec![],
+                                    queued: 0,
+                                    steering: 0,
                                 },
                             }
                         }
