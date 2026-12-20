@@ -1,34 +1,27 @@
 package io.github.behzade.farcaster.mobile
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -291,41 +284,25 @@ internal fun ColumnScope.Conversation(
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                Problem(problem, Modifier.padding(horizontal = 12.dp))
+                Problem(problem, Modifier.padding(horizontal = screenInset))
                 LazyColumn(
                     state = list, reverseLayout = true, modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Bottom),
+                    contentPadding = PaddingValues(horizontal = screenInset, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Top),
                 ) {
                     page?.status?.let { status ->
                         item(key = "run-status") {
                             Row(
-                                Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                Modifier.fillMaxWidth().padding(top = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                val color = when (status) {
-                                    "Failed" -> colors.error
-                                    "Needs input" -> colors.warning
-                                    else -> colors.indicator
-                                }
-                                Box(Modifier.size(7.dp).background(color, CircleShape))
-                                Text(status, color = colors.muted, style = MaterialTheme.typography.bodySmall)
-                            }
+                            ) { SessionStatus(status) }
                         }
                     }
                     if (staging != null) item(key = "staging") {
-                        Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Message(TranscriptRow(
-                                0uL, RowKind.USER, "", staging.text, listOfNotNull(staging.attachment),
-                                "", false, null, null, tool = null, submissionId = null,
-                            ), staging.image)
-                            Text(
-                                "Saving…",
-                                Modifier.padding(start = 4.dp)
-                                    .semantics { liveRegion = LiveRegionMode.Polite },
-                                color = colors.muted, style = MaterialTheme.typography.bodySmall,
-                            )
+                        PendingBubble(staging.text, staging.attachment, staging.image) {
+                            Text("Saving…", Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                color = colors.muted, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     if (recoveredVoice) item(key = "saved-voice") {
@@ -344,10 +321,12 @@ internal fun ColumnScope.Conversation(
                             dismissLabel = "Discard recording",
                         )
                     }
-                    items(unresolved.asReversed().filterNot { it.key in echoedKeys }, key = { "pending:${it.key}" }) { message ->
+                    val waiting = unresolved.asReversed().filterNot { it.key in echoedKeys }
+                    items(waiting, key = { "pending:${it.key}" }) { message ->
                         PendingBubble(message.text, message.attachment, editor.pendingImages[message.key], actions(message))
                     }
-                    for (group in segments) {
+                    val hasOutgoing = staging != null || recoveredVoice || waiting.isNotEmpty()
+                    for ((index, group) in segments.withIndex()) {
                         val id = group.last().index
                         if (group.first().isActivity()) {
                             val expanded = transcript.expandedActivity[id] == true
@@ -373,8 +352,17 @@ internal fun ColumnScope.Conversation(
                                 }
                             }
                         } else item(key = id.toLong(), contentType = group.first().kind) {
-                            Box(Modifier.padding(top = 8.dp)) {
-                                Message(group.first(), actions = echoed[id]?.let(::actions))
+                            // Rows are newest first. Local messages follow the newest server row.
+                            val row = group.first()
+                            val next = segments.getOrNull(index - 1)?.first()
+                            val nextKind = next?.kind ?: RowKind.USER.takeIf { hasOutgoing }
+                            val gap = when {
+                                nextKind == null || next?.isActivity() == true -> 0.dp
+                                row.kind == RowKind.USER && nextKind == RowKind.USER -> 0.dp
+                                else -> 12.dp
+                            }
+                            Box(Modifier.padding(bottom = gap)) {
+                                Message(row, actions = echoed[id]?.let(::actions))
                             }
                         }
                     }
@@ -406,11 +394,11 @@ internal fun ColumnScope.Conversation(
     if (queued > 0 || steering > 0) {
         Text(
             listOfNotNull(steering.takeIf { it > 0 }?.let { "$it steering" }, queued.takeIf { it > 0 }?.let { "$it queued" }).joinToString(" · "),
-            Modifier.padding(start = 16.dp, bottom = 4.dp), color = colors.muted, style = MaterialTheme.typography.bodySmall,
+            Modifier.padding(start = screenInset, bottom = 4.dp), color = colors.muted, style = MaterialTheme.typography.bodySmall,
         )
     }
     editor.conflictingDraft?.let { desktop ->
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = screenInset)) {
             Text("This draft was also edited on the desktop.")
             SelectionContainer { Text(desktop.text.ifEmpty { "(Empty draft)" }, Modifier.heightIn(max = 100.dp).verticalScroll(rememberScrollState())) }
             Row {
@@ -419,7 +407,7 @@ internal fun ColumnScope.Conversation(
             }
         }
     }
-    Problem(editor.savingError, Modifier.padding(horizontal = 14.dp, vertical = 2.dp))
+    Problem(editor.savingError, Modifier.padding(horizontal = screenInset, vertical = 2.dp))
     Composer(model, key, editor, details?.controls, page?.contextPercent, running, transcript.missing, connecting,
         connectionProblem != null, reconnect, { transcript.details = it })
 
@@ -530,31 +518,22 @@ private fun Composer(
                 }
             }
         },
-        modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 10.dp),
+        modifier = Modifier.padding(horizontal = screenInset).padding(bottom = 8.dp),
     ) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            ComposerAttachButton(enabled && !editor.attachmentBusy, attachments.pick)
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                val selected = controls?.selected
+        ComposerToolbar(
+            attachment = { ComposerAttachButton(enabled && !editor.attachmentBusy, attachments.pick) },
+            choices = {
                 if (disconnected && !connecting) {
-                    TextButton(onClick = reconnect) { Text("Find machine", maxLines = 1) }
-                } else {
-                    if (controls != null && (controls.models.isNotEmpty() || selected != null)) {
-                        ComposerMenu(
-                            selected?.label ?: "Model", "Choose model", controls.models, ModelOption::label,
-                            !running && !updating,
-                        ) { choice -> setModel(choice, controls.effort.takeIf { it in choice.efforts } ?: choice.efforts.firstOrNull()) }
-                    }
-                    if (selected != null && selected.efforts.size > 1) ComposerMenu(
-                        controls.effort ?: "Default", "Choose effort", selected.efforts, { it ?: "Default" },
-                        !running && !updating,
-                    ) { effort -> setModel(selected, effort) }
+                    TextButton(onClick = reconnect) { Text("Reconnect", maxLines = 1) }
+                } else if (controls != null && (controls.models.isNotEmpty() || controls.selected != null)) {
+                    ModelMenus(controls.models, controls.selected, controls.effort, !running && !updating, ::setModel)
                 }
                 if (contextPercent != null) Text(
                     "$contextPercent%", Modifier.padding(horizontal = 4.dp),
                     color = colors.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1,
                 )
-            }
+            },
+        ) {
             val populated = editor.text.text.isNotBlank() || editor.attachment != null
             val canSend = enabled && !updating &&
                 !voiceBusy && !editor.attachmentBusy
@@ -565,7 +544,7 @@ private fun Composer(
                 IconButton(onClick = {
                     scope.launch { handling(onError) { model.call { stop(key.machine, key.id) } } }
                 }, modifier = Modifier.size(44.dp)) {
-                    Box(Modifier.size(30.dp).background(colors.highlight, CircleShape), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(30.dp).background(colors.highlight, MaterialTheme.shapes.medium), contentAlignment = Alignment.Center) {
                         Glyph(R.drawable.fc_stop, "Stop", 17.dp, colors.error)
                     }
                 }
@@ -581,12 +560,7 @@ private fun Composer(
                         tooltip = { PlainTooltip { Text("Steer") } },
                         state = rememberTooltipState(),
                     ) {
-                        FilledTonalIconButton(
-                            onClick = { model.submit(key, true) },
-                            enabled = canSend,
-                        ) {
-                            Glyph(R.drawable.fc_arrow_up, "Steer message", tint = LocalContentColor.current)
-                        }
+                        ComposerSendButton(canSend, label = "Steer message") { model.submit(key, true) }
                     }
                 } else if (action == MobileAction.SEND) {
                     ComposerSendButton(canSend) { model.submit(key, false) }
@@ -616,15 +590,17 @@ private fun ActivityHeading(group: List<TranscriptRow>, expanded: Boolean, toggl
     val parts = remember(group) { group.asReversed().mapNotNull(TranscriptRow::activity) }
     val heading = remember(parts) { activityHeading(parts) }
     val action = if (expanded) "Collapse" else "Expand"
-    Text(
-        heading,
-        Modifier.fillMaxWidth()
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 40.dp)
             .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
-            .clickable(onClickLabel = "$action activity details", role = Role.Button, onClick = toggle)
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-        color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        style = MaterialTheme.typography.labelLarge,
-    )
+            .clickable(onClickLabel = "$action activity details", role = Role.Button, onClick = toggle),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Glyph(if (expanded) R.drawable.fc_caret_down else R.drawable.fc_caret_right, size = 14.dp)
+        Text(heading, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelLarge)
+    }
 }
 
 @Composable
@@ -670,15 +646,15 @@ private fun ActivityDetail(row: TranscriptRow, expanded: Boolean, toggle: () -> 
                 Text("+$additions", color = colors.success, style = MaterialTheme.typography.labelSmall)
                 Text("−$deletions", color = colors.error, style = MaterialTheme.typography.labelSmall)
             }
-            if (expandable) Glyph(if (expanded) R.drawable.fc_arrow_up else R.drawable.fc_caret_down, size = 14.dp)
+            if (expandable) Glyph(if (expanded) R.drawable.fc_caret_down else R.drawable.fc_caret_right, size = 14.dp)
         }
         if (expanded) {
             if (details.isNotEmpty()) SelectionContainer {
-                Text(details.joinToString("\n"), fontFamily = lilex, fontSize = 12.sp)
+                Text(details.joinToString("\n"), fontFamily = lilex, style = MaterialTheme.typography.bodySmall)
             }
             if (row.text.isNotBlank() || row.attachments.isNotEmpty()) Message(row)
             if (row.output.isNotBlank()) SelectionContainer {
-                Text(row.output, fontFamily = lilex, fontSize = 12.sp)
+                Text(row.output, fontFamily = lilex, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -721,7 +697,7 @@ private fun RowScope.PendingMessageActions(
     details: (() -> Unit)?,
     dismissLabel: String = "Dismiss message",
 ) {
-    Text(status, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+    Text(status, Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
         color = colors.muted, style = MaterialTheme.typography.bodySmall)
     if (details != null) {
         IconButton(onClick = details, modifier = Modifier.size(36.dp)) {
@@ -765,22 +741,17 @@ private fun Message(
         RowKind.NOTICE, RowKind.THINKING -> colors.muted
         else -> colors.text
     }
-    val shape = RoundedCornerShape(12.dp)
-    val bubble = if (user) Modifier.fillMaxWidth()
-        .clip(shape).background(colors.highlight).border(1.dp, colors.border.copy(alpha = 0.35f), shape)
-        .padding(horizontal = 14.dp)
-    else Modifier.fillMaxWidth().padding(horizontal = 4.dp)
-    Row(bubble, verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = if (user) Alignment.TopEnd else Alignment.TopStart) {
         Column(
-            Modifier.weight(1f).padding(vertical = 11.dp),
+            if (user) Modifier.background(colors.highlight, MaterialTheme.shapes.large)
+                .padding(horizontal = 14.dp, vertical = 10.dp) else Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (row.label.isNotBlank() && row.label != row.text &&
                 (row.kind == RowKind.ERROR || row.kind == RowKind.NOTICE || row.kind == RowKind.ASSISTANT || user && row.text.isBlank())
             ) Text(row.label, color = tint, style = MaterialTheme.typography.labelLarge)
             if (row.text.isNotBlank()) SelectionContainer {
-                val style = MaterialTheme.typography.bodyLarge
-                MarkdownMessage(row.text, row.html, tint, if (user) style.copy(fontWeight = FontWeight.Medium) else style)
+                MarkdownMessage(row.text, row.html, tint, wrap = user)
             }
             if (image != null) {
                 AsyncImage(
@@ -797,7 +768,7 @@ private fun Message(
                 Glyph(R.drawable.fc_paperclip, size = 14.dp, tint = colors.file)
                 Text(file, color = colors.file, style = MaterialTheme.typography.labelMedium)
             }
-            if (actions != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, content = actions)
+            if (actions != null) Row(verticalAlignment = Alignment.CenterVertically, content = actions)
         }
     }
 }
@@ -838,11 +809,11 @@ private fun QuestionsCard(
         if (form.index == questions.items.lastIndex) finish(false)
         else form.index++
     }
-    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.4f).dp
+    val maxHeight = windowSize.height * 0.4f
     val scroll = key(form, question.id) { rememberScrollState() }
     Column(
         Modifier.fillMaxWidth().heightIn(max = maxHeight)
-            .background(colors.panel).verticalScroll(scroll).padding(12.dp),
+            .background(colors.panel).verticalScroll(scroll).padding(horizontal = screenInset, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         key(question.id) {
@@ -856,6 +827,7 @@ private fun QuestionsCard(
             Text(question.prompt)
             for (choice in question.options) OutlinedButton(
                 onClick = { choose(choice.label) }, enabled = enabled, modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.small,
             ) {
                 Column(Modifier.fillMaxWidth()) {
                     Text(choice.label)
@@ -867,12 +839,13 @@ private fun QuestionsCard(
             if (question.freeText) {
                 val entered = values[question.id].orEmpty()
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        entered, { values[question.id] = it }, Modifier.weight(1f),
-                        enabled = enabled, label = { Text("Your answer") },
+                    PanelTextField(
+                        entered, { values[question.id] = it }, "Your answer", Modifier.weight(1f),
+                        enabled = enabled, singleLine = false,
                         visualTransformation = if (question.secret) PasswordVisualTransformation() else VisualTransformation.None,
                     )
-                    Button(enabled = enabled && entered.isNotBlank(), onClick = { choose(entered) }) { Text("Submit") }
+                    Button(enabled = enabled && entered.isNotBlank(), shape = MaterialTheme.shapes.small,
+                        onClick = { choose(entered) }) { Text("Submit") }
                 }
             }
         }

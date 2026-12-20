@@ -99,14 +99,30 @@ impl From<io::Error> for MobileError {
 pub struct Machine {
     pub id: String,
     pub label: String,
-    pub addresses: Vec<MachineAddress>,
 }
 
-#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
 #[derive(Debug, Eq, PartialEq)]
-pub struct MachineAddress {
-    pub address: String,
-    pub enabled: bool,
+pub enum ConnectionRoute {
+    Direct { address: String },
+    Relay,
+}
+
+impl From<&Client> for ConnectionRoute {
+    fn from(client: &Client) -> Self {
+        match client.lan_address() {
+            Some(address) => Self::Direct {
+                address: address.ip().to_string(),
+            },
+            None => Self::Relay,
+        }
+    }
+}
+
+enum Dial {
+    Automatic,
+    Reconnect(Option<String>),
+    PreferDirect(Arc<Client>),
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
@@ -519,6 +535,12 @@ struct Store {
     appearance: Appearance,
 }
 
+impl Store {
+    fn peer(&self, id: &str) -> Option<&ConfirmedPeer> {
+        self.peers.iter().find(|peer| peer.peer_id == id)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DeliveryPhase {
     Preparing,
@@ -545,6 +567,7 @@ pub struct MobileClient {
     directory: PathBuf,
     store: Mutex<Store>,
     clients: tokio::sync::Mutex<HashMap<DeviceId, Arc<Client>>>,
+    routes_changed: tokio::sync::Notify,
     relay: tokio::sync::Mutex<Option<RelaySession>>,
     network: tokio::sync::watch::Sender<Option<LanNetwork>>,
     dials: Mutex<HashMap<DeviceId, Arc<tokio::sync::Mutex<()>>>>,
@@ -575,9 +598,11 @@ impl MobileClient {
         let machines_path = directory.join("compose-machines.json");
         let saved = read_json::<Vec<serde_json::Value>>(&machines_path)?;
         let migrate = saved.as_ref().is_none_or(|peers| {
-            peers
-                .iter()
-                .any(|peer| peer.get("host").is_some() || peer.get("previous_addresses").is_some())
+            peers.iter().any(|peer| {
+                ["host", "previous_addresses", "disabled_addresses"]
+                    .iter()
+                    .any(|field| peer.get(field).is_some())
+            })
         });
         let peers = match saved {
             Some(peers) => serde_json::from_value::<Vec<ConfirmedPeer>>(peers.into())
@@ -590,13 +615,12 @@ impl MobileClient {
                 .collect(),
         };
         let mut valid = Vec::<ConfirmedPeer>::new();
-        for peer in peers.into_iter().filter_map(ConfirmedPeer::validate) {
+        for mut peer in peers.into_iter().filter_map(ConfirmedPeer::validate) {
+            // Mobile discovers routes by identity, even for previously disabled IPs.
+            peer.disabled_addresses.clear();
             if let Some(entry) = valid.iter_mut().find(|entry| entry.peer_id == peer.peer_id) {
                 for address in peer.addresses {
                     entry.add_address(address);
-                }
-                for address in peer.disabled_addresses {
-                    entry.set_address_enabled(address, false);
                 }
             } else {
                 valid.push(peer);
@@ -622,6 +646,7 @@ impl MobileClient {
                 appearance,
             }),
             clients: Default::default(),
+            routes_changed: Default::default(),
             relay: Default::default(),
             network: tokio::sync::watch::channel(None).0,
             dials: Default::default(),
@@ -655,9 +680,7 @@ impl MobileClient {
             return;
         }
         let previous = relay.take();
-        for (_, client) in clients.drain() {
-            client.retire();
-        }
+        self.retire_clients(&mut clients, |_| true);
         self.network.send_replace(Some(network));
         drop(clients);
         drop(relay);
@@ -708,6 +731,54 @@ impl MobileClient {
 
     pub fn machines(&self) -> Result<Vec<Machine>, MobileError> {
         Ok(self.store()?.peers.iter().map(machine).collect())
+    }
+
+    /// Return the current routes, or wait for a change if the caller has them already.
+    pub async fn connection_routes(
+        &self,
+        previous: Option<HashMap<String, ConnectionRoute>>,
+    ) -> HashMap<String, ConnectionRoute> {
+        loop {
+            let changed = self.routes_changed.notified();
+            let routes = self
+                .clients
+                .lock()
+                .await
+                .iter()
+                .map(|(id, client)| (id.to_string(), ConnectionRoute::from(client.as_ref())))
+                .collect();
+            if previous.as_ref() != Some(&routes) {
+                return routes;
+            }
+            changed.await;
+        }
+    }
+
+    pub async fn reconnect(
+        &self,
+        id: String,
+        address: Option<String>,
+    ) -> Result<Machine, MobileError> {
+        let owner = self.machine_id(&id)?;
+        let _dial = self.connection_gate(owner).await?;
+        let address = address.filter(|address| !address.trim().is_empty());
+        self.dial_peer(&id, Dial::Reconnect(address)).await?;
+        self.store()?.peer(&id).map(machine).ok_or_else(state_error)
+    }
+
+    pub async fn prefer_direct(&self, id: String) -> Result<bool, MobileError> {
+        let owner = self.machine_id(&id)?;
+        let relay = self.clients.lock().await.get(&owner).cloned();
+        let Some(relay) = relay.filter(|client| client.relay_url().is_some()) else {
+            return Ok(false);
+        };
+        // Do not take the dial lock. Normal traffic can keep using the relay
+        // until a direct request succeeds on the same network.
+        match self.dial_peer(&id, Dial::PreferDirect(relay)).await {
+            Ok(_) => Ok(true),
+            Err(MobileError::DesktopUnavailable) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     pub async fn begin_pairing(
@@ -761,9 +832,7 @@ impl MobileClient {
         };
         self.save_peers(&peers)?;
         store.peers = peers;
-        if let Some(client) = clients.remove(&peer.id()) {
-            client.retire();
-        }
+        self.retire_clients(&mut clients, |client| client.machine() == peer.id());
         Ok(machine(&confirmed))
     }
 
@@ -1525,9 +1594,7 @@ impl MobileClient {
 
     fn machine_id(&self, id: &str) -> Result<DeviceId, MobileError> {
         self.store()?
-            .peers
-            .iter()
-            .find(|peer| peer.peer_id == id)
+            .peer(id)
             .and_then(ConfirmedPeer::device_id)
             .ok_or_else(|| MobileError::message("This desktop is no longer paired."))
     }
@@ -1545,7 +1612,7 @@ impl MobileClient {
         if let Some(client) = self.clients.lock().await.get(&owner) {
             return Ok(client.clone());
         }
-        self.dial_peer(id, owner, false).await
+        self.dial_peer(id, Dial::Automatic).await
     }
 
     async fn connection_gate(
@@ -1562,30 +1629,41 @@ impl MobileClient {
         Ok(gate.lock_owned().await)
     }
 
-    async fn dial_peer(
-        &self,
-        id: &str,
-        owner: DeviceId,
-        find_machine: bool,
-    ) -> Result<Arc<Client>, MobileError> {
+    async fn dial_peer(&self, id: &str, dial: Dial) -> Result<Arc<Client>, MobileError> {
         let mut changes = self.network.subscribe();
         let network = changes.borrow_and_update().clone();
-        let peer = self
-            .store()?
-            .peers
-            .iter()
-            .find(|peer| peer.peer_id == id)
-            .cloned()
-            .ok_or_else(state_error)?;
         let generation = network.as_ref().map(|network| network.generation);
-        let no_enabled_routes = peer.addresses.iter().all(|ip| !peer.is_address_enabled(ip));
+        let client = tokio::select! {
+            _ = changes.changed() => return Err(network_changed()),
+            result = self.connect_peer(id, network, &dial) => result?,
+        };
+        self.replace_client(client.clone(), generation, &dial)
+            .await?;
+        Ok(client)
+    }
+
+    async fn connect_peer(
+        &self,
+        id: &str,
+        network: Option<LanNetwork>,
+        dial: &Dial,
+    ) -> Result<Arc<Client>, MobileError> {
+        let peer = self.store()?.peer(id).cloned().ok_or_else(state_error)?;
+        let manual = match dial {
+            Dial::Reconnect(Some(address)) => {
+                Some(peer.manual_route(address).ok_or_else(|| {
+                    MobileError::message("Enter the desktop’s local IPv4 address.")
+                })?)
+            }
+            _ => None,
+        };
         let key = self.directory.join("pairing.key");
         let direct = async {
-            if no_enabled_routes && !find_machine {
-                return Err(MobileError::message("Enable a LAN address in Settings."));
-            }
             farcaster_pairing::run(async move {
                 let identity = load_or_create_identity(&key)?;
+                if let Some(route) = manual {
+                    return Client::connect_direct(identity, &route).await;
+                }
                 let subnets: Option<Vec<_>> = network.map(|network| {
                     network
                         .routes
@@ -1595,35 +1673,32 @@ impl MobileClient {
                         })
                         .collect()
                 });
-                if no_enabled_routes {
-                    Client::discover(
-                        identity,
-                        owner,
-                        &peer.disabled_addresses,
-                        subnets.as_deref(),
-                    )
-                    .await
-                } else {
-                    peer.connect_on(identity, subnets.as_deref()).await
-                }
+                peer.connect_on(identity, subnets.as_deref()).await
             })
             .await
             .map_err(MobileError::from)
         };
         let relay = async {
+            if !matches!(dial, Dial::Automatic | Dial::Reconnect(None)) {
+                return Ok(None);
+            }
             let Some(relay) = self.configured_relay().await? else {
                 return Ok(None);
             };
+            let owner = self.machine_id(id)?;
             farcaster_pairing::run(async move { relay.connect(owner).await })
                 .await
                 .map(Some)
                 .map_err(MobileError::from)
         };
-        let client = Arc::new(tokio::select! {
-            _ = changes.changed() => return Err(network_changed()),
-            result = with_relay_fallback(direct, relay) => result?,
-        });
-        self.replace_client(client.clone(), generation).await?;
+        let client = Arc::new(with_relay_fallback(direct, relay).await?);
+        if !matches!(dial, Dial::Automatic) {
+            match remote::request(client.clone(), Request::Projects).await? {
+                Response::Projects { .. } => {}
+                Response::Rejected(message) if message == "Invalid request." => {}
+                response => return Err(MobileError::from_response(response)),
+            }
+        }
         Ok(client)
     }
 
@@ -1631,8 +1706,16 @@ impl MobileClient {
         &self,
         client: Arc<Client>,
         generation: Option<u64>,
+        dial: &Dial,
     ) -> Result<(), MobileError> {
         let mut clients = self.clients.lock().await;
+        if let Dial::PreferDirect(relay) = dial
+            && !clients
+                .get(&client.machine())
+                .is_some_and(|cached| Arc::ptr_eq(cached, relay))
+        {
+            return Err(network_changed());
+        }
         if self
             .network
             .borrow()
@@ -1662,9 +1745,9 @@ impl MobileClient {
             self.save_peers(&peers)?;
             store.peers = peers;
         }
-        if let Some(previous) = clients.insert(client.machine(), client) {
-            previous.retire();
-        }
+        // In-flight requests own the previous client and can finish on it.
+        clients.insert(client.machine(), client);
+        self.routes_changed.notify_waiters();
         Ok(())
     }
 
@@ -1686,16 +1769,23 @@ impl MobileClient {
         Ok(Some(opened))
     }
 
+    fn retire_clients(
+        &self,
+        clients: &mut HashMap<DeviceId, Arc<Client>>,
+        matches: impl Fn(&Arc<Client>) -> bool,
+    ) {
+        let count = clients.len();
+        for (_, client) in clients.extract_if(|_, client| matches(client)) {
+            client.retire();
+        }
+        if clients.len() != count {
+            self.routes_changed.notify_waiters();
+        }
+    }
+
     async fn forget_connection(&self, client: &Arc<Client>) {
         let mut clients = self.clients.lock().await;
-        let owner = client.machine();
-        if clients
-            .get(&owner)
-            .is_some_and(|cached| Arc::ptr_eq(cached, client))
-        {
-            client.retire();
-            clients.remove(&owner);
-        }
+        self.retire_clients(&mut clients, |cached| Arc::ptr_eq(cached, client));
     }
 
     async fn rpc(&self, client: Arc<Client>, request: Request) -> Result<Response, Error> {
@@ -1723,12 +1813,7 @@ impl MobileClient {
         f: impl FnOnce(&mut Drafts) -> Result<T, MobileError>,
     ) -> Result<T, MobileError> {
         let mut store = self.store()?;
-        let peer = store
-            .peers
-            .iter()
-            .find(|peer| peer.peer_id == id)
-            .cloned()
-            .ok_or_else(state_error)?;
+        let peer = store.peer(id).cloned().ok_or_else(state_error)?;
         let owner = peer.device_id().ok_or_else(state_error)?;
         let session = if follow_promotion {
             self.promoted_session(owner, session)?.unwrap_or(session)
@@ -2278,14 +2363,6 @@ fn machine(peer: &ConfirmedPeer) -> Machine {
     Machine {
         id: peer.peer_id.clone(),
         label: peer.label(),
-        addresses: peer
-            .addresses
-            .iter()
-            .map(|ip| MachineAddress {
-                address: ip.to_string(),
-                enabled: peer.is_address_enabled(ip),
-            })
-            .collect(),
     }
 }
 

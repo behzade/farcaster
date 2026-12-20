@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -79,7 +80,7 @@ internal fun NewChatSheet(
     open: suspend (ProjectChoice) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
+    val search = rememberTextFieldState()
     var problem by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val groups = choices.groups.values.toList()
@@ -89,26 +90,25 @@ internal fun NewChatSheet(
     }
     val nameCounts = remember(available) { available.groupingBy { it.project.name }.eachCount() }
 
-    FarcasterSheet("New chat", 470.dp, dismiss, canDismiss = !busy) {
+    FarcasterSheet("New session", 470.dp, dismiss, canDismiss = !busy) {
         Column(
             Modifier.fillMaxWidth().weight(1f, fill = false).imePadding(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            OutlinedTextField(
-                query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("Search projects") },
-            )
-            Text("Project", color = colors.muted, style = MaterialTheme.typography.labelLarge)
+            SearchField(search, "Search projects")
+            val query = search.text.toString().trim()
+            val matches = available.filter { it.project.name.contains(query, ignoreCase = true) }
             val issue = problem ?: choices.error.takeIf { available.isEmpty() && !choices.loading }
             Problem(issue)
             if ((available.isEmpty() && choices.loading) || busy) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
+            if (matches.isEmpty() && !choices.loading && issue == null) {
+                Text(if (query.isEmpty()) "No projects available" else "No matching projects",
+                    Modifier.padding(vertical = 12.dp), color = colors.muted, style = MaterialTheme.typography.bodyMedium)
+            }
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                items(
-                    available.filter { it.project.name.contains(query.trim(), ignoreCase = true) },
-                    key = ProjectChoice::key,
-                ) { entry ->
+                items(matches, key = ProjectChoice::key) { entry ->
                     Row(
                         Modifier.fillMaxWidth().clickable(enabled = !busy) {
                             if (!busy) {
@@ -118,12 +118,12 @@ internal fun NewChatSheet(
                                     finally { busy = false }
                                 }
                             }
-                        }.padding(vertical = 13.dp, horizontal = 4.dp),
+                        }.heightIn(min = 48.dp).padding(horizontal = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Glyph(R.drawable.fc_folder, tint = colors.accent)
-                        Text(entry.project.name)
+                        Glyph(R.drawable.fc_folder)
+                        Text(entry.project.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         if (nameCounts.getValue(entry.project.name) > 1) {
                             val duplicatesOnMachine = available.count {
                                 it.project.name == entry.project.name && it.machine.id == entry.machine.id
@@ -131,7 +131,7 @@ internal fun NewChatSheet(
                             val detail = if (duplicatesOnMachine > 1) {
                                 entry.project.id.take(3).joinToString("") { "%02x".format(it) }
                             } else entry.machine.label
-                            Text(detail, color = colors.muted)
+                            Text(detail, color = colors.muted, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -312,7 +312,7 @@ internal fun ColumnScope.ProjectDraftSession(
     }
 
     Column(
-        Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(12.dp),
+        Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = screenInset, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
     ) {
         val saved = recovery
@@ -393,7 +393,7 @@ internal fun ColumnScope.ProjectDraftSession(
         )
         val controlsContent: @Composable () -> Unit = {
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -461,34 +461,24 @@ internal fun ColumnScope.ProjectDraftSession(
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!repairing) ComposerAttachButton(draftReady && configure, attachments.pick)
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    if (!legacy) {
-                        val models = controls?.models.orEmpty()
-                        ComposerMenu(selectedModel?.label ?: "Model", "Choose model", models, ModelOption::label,
-                            configure && !loading && models.isNotEmpty(),
-                        ) {
-                            chosen = it
-                            if (effort !in it.efforts) effort = it.efforts.firstOrNull()
-                            modelProvider = it.provider
-                            modelId = it.id
-                            pickedEffort = effort
-                        }
-                        val efforts = selectedModel?.efforts.orEmpty()
-                        if (efforts.size > 1) ComposerMenu(effort ?: "Default", "Choose effort", efforts,
-                            { it ?: "Default" }, configure && !loading,
-                        ) {
-                            effort = it
-                            modelProvider = selectedModel?.provider
-                            modelId = selectedModel?.id
-                            pickedEffort = it
-                        }
+            ComposerToolbar(
+                attachment = { if (!repairing) ComposerAttachButton(draftReady && configure, attachments.pick) },
+                choices = {
+                    if (!legacy) ModelMenus(
+                        controls?.models.orEmpty(), selectedModel, effort, configure && !loading,
+                    ) { option, level ->
+                        chosen = option
+                        effort = level
+                        modelProvider = option.provider
+                        modelId = option.id
+                        pickedEffort = level
                     }
-                }
+                },
+            ) {
                 if (repairing) {
                     TextButton(onClick = closeRepair, enabled = !submitting) { Text("Cancel") }
                     FilledTonalButton(
+                        shape = MaterialTheme.shapes.small,
                         enabled = configure && !missingCheckout && !loading &&
                             !legacy && selectedHarness != null && selectedModel != null,
                         onClick = { launch(launchOptions()) },
@@ -553,6 +543,7 @@ internal fun ColumnScope.ProjectDraftSession(
                     }
                 }
             },
+            scrollableParent = true,
             toolbar = { controlsContent() },
         )
         Problem(problem ?: if (missingCheckout) "Choose a checkout. The previous checkout is no longer available." else null)

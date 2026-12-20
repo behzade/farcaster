@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use farcaster_pairing::{DeviceKey, Peer, sessions::Request as HostRequest};
+use farcaster_pairing::{DeviceKey, Peer, RelayUrl, sessions::Request as HostRequest};
 
 use super::*;
 
@@ -75,35 +75,41 @@ fn loads_existing_pairing_and_drafts_without_overwriting_checkpoint() {
     assert_eq!(fs::read(path).unwrap(), checkpoint);
 }
 
-#[tokio::test]
-#[ignore = "requires a local iroh relay at FARCASTER_TEST_RELAY_URL"]
-async fn saved_relay_url_connects_and_forgetting_last_machine_closes_it() {
+fn paired_relay_devices(path: &Path) -> (RelayUrl, DeviceKey, DeviceKey) {
     let url = parse_relay_url(&std::env::var("FARCASTER_TEST_RELAY_URL").unwrap())
         .unwrap()
         .unwrap();
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path();
-    let phone = load_or_create_identity(&path.join("pairing.key"))
-        .unwrap()
-        .public();
+    let phone = load_or_create_identity(&path.join("pairing.key")).unwrap();
     let desktop = DeviceKey::generate();
-    let desktop_id = desktop.public();
-    let machine = desktop_id.to_string();
     drafts::write(
         &path.join("compose-machines.json"),
-        &serde_json::json!([{
-            "peer_id": machine,
-            "addresses": ["192.168.10.2"],
-            "disabled_addresses": ["192.168.10.2"],
-        }]),
+        &serde_json::json!([{"peer_id": desktop.public().to_string(), "addresses": ["192.168.10.2"]}]),
     )
     .unwrap();
+    (url, phone, desktop)
+}
+
+#[tokio::test]
+#[ignore = "requires a local iroh relay at FARCASTER_TEST_RELAY_URL"]
+async fn relay_stays_usable_during_direct_recovery_and_closes_on_forget() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let (url, phone_key, desktop) = paired_relay_devices(path);
+    let phone = phone_key.public();
+    let desktop_id = desktop.public();
+    let machine = desktop_id.to_string();
     let mut appearance = Appearance::legacy(&LegacyCheckpoint::default(), &[]);
     appearance.relay_url = Some(url.as_str().trim_end_matches('/').to_owned());
     drafts::write(&path.join("compose-settings.json"), &appearance).unwrap();
     let mobile = MobileClient::open(path.display().to_string()).unwrap();
+    mobile
+        .set_lan_network(LanNetwork {
+            generation: 1,
+            routes: vec![],
+        })
+        .await;
 
-    let host = RelaySession::bind(desktop, url.clone(), true)
+    let host = RelaySession::bind(desktop.clone(), url.clone(), true)
         .await
         .unwrap();
     let server = tokio::spawn({
@@ -111,48 +117,88 @@ async fn saved_relay_url_connects_and_forgetting_last_machine_closes_it() {
         async move {
             host.serve(
                 move |device| device == phone,
-                |_, _| async { farcaster_pairing::sessions::Response::Rejected("test".into()) },
+                |_, _| async { sessions::Response::Rejected("test".into()) },
             )
             .await
         }
     });
     let connection = mobile.connected(&machine).await.unwrap();
     assert_eq!(connection.relay_url(), Some(&url));
+    let routes = mobile.connection_routes(None).await;
+    assert_eq!(routes[&machine], ConnectionRoute::Relay);
+    assert!(!mobile.prefer_direct(machine.clone()).await.unwrap());
     mobile.set_relay_url(url.to_string()).await.unwrap();
     assert!(Arc::ptr_eq(
         &connection,
         &mobile.connected(&machine).await.unwrap()
     ));
+
+    // Use a private test port so the developer's desktop can keep running.
+    let (ready, address) = tokio::sync::oneshot::channel();
+    let lan = tokio::spawn(sessions::serve(
+        desktop,
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+        |address| {
+            let _ = ready.send(address);
+        },
+        move |device| device == phone,
+        |_, _| async { sessions::Response::Projects { projects: vec![] } },
+    ));
+    let peer = Peer::new(desktop_id, address.await.unwrap()).unwrap();
+    let direct = Arc::new(Client::connect_direct(phone_key, &peer).await.unwrap());
+    let upgrade = Dial::PreferDirect(connection.clone());
+    let mut watching = std::pin::pin!(mobile.connection_routes(Some(routes)));
+    assert!(
+        futures_lite::future::poll_once(&mut watching)
+            .await
+            .is_none()
+    );
+    mobile
+        .replace_client(direct.clone(), Some(1), &upgrade)
+        .await
+        .unwrap();
+    let routes = tokio::time::timeout(Duration::from_secs(2), watching)
+        .await
+        .unwrap();
+    assert_eq!(
+        routes[&machine],
+        ConnectionRoute::Direct {
+            address: "127.0.0.1".into()
+        }
+    );
+    assert!(
+        mobile
+            .replace_client(direct, Some(1), &upgrade)
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        connection.request(Request::Projects).await.unwrap(),
+        Response::Rejected(_)
+    ));
+    assert!(mobile.projects(machine.clone()).await.unwrap().is_empty());
     let held_relay = mobile.relay.lock().await.clone().unwrap();
     mobile.forget_machine(machine).await.unwrap();
 
+    assert!(mobile.connection_routes(None).await.is_empty());
     assert!(mobile.relay.lock().await.is_none());
     assert!(matches!(
         held_relay.connect(desktop_id).await,
         Err(Error::Connection)
     ));
     server.abort();
+    lan.abort();
     host.close().await;
 }
 
 #[tokio::test]
 #[ignore = "requires a local iroh relay at FARCASTER_TEST_RELAY_URL"]
 async fn shared_relay_is_only_saved_after_the_paired_host_confirms_it_over_the_relay() {
-    let url = parse_relay_url(&std::env::var("FARCASTER_TEST_RELAY_URL").unwrap())
-        .unwrap()
-        .unwrap();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path();
-    let phone = load_or_create_identity(&path.join("pairing.key"))
-        .unwrap()
-        .public();
-    let desktop = DeviceKey::generate();
+    let (url, phone, desktop) = paired_relay_devices(path);
+    let phone = phone.public();
     let machine = desktop.public().to_string();
-    drafts::write(
-        &path.join("compose-machines.json"),
-        &serde_json::json!([{"peer_id": machine, "addresses": ["192.168.10.2"]}]),
-    )
-    .unwrap();
     let mobile = MobileClient::open(path.display().to_string()).unwrap();
     let accepting = Arc::new(AtomicBool::new(false));
     let host = RelaySession::bind(desktop, url.clone(), true)
@@ -451,13 +497,6 @@ fn upgrades_saved_machine_routes_to_current_addresses() {
         assert_eq!(machines.len(), 1);
         assert_eq!(machines[0].id, id);
         assert_eq!(machines[0].label, "My Mac");
-        assert_eq!(
-            machines[0].addresses,
-            expected.map(|address| MachineAddress {
-                address: address.to_owned(),
-                enabled: true,
-            })
-        );
     }
     let saved: serde_json::Value = read_json(&path).unwrap().unwrap();
     assert_eq!(saved[0]["addresses"], serde_json::json!(expected));
@@ -466,43 +505,50 @@ fn upgrades_saved_machine_routes_to_current_addresses() {
 }
 
 #[tokio::test]
-async fn disabling_an_address_survives_restart_and_requires_explicit_reenable() {
+async fn pairing_again_restores_disabled_routes_and_preserves_the_selected_chat() {
     let directory = tempfile::tempdir().unwrap();
     let location = directory.path().display().to_string();
-    let id = DeviceKey::generate().public().to_string();
-    let address = "10.22.10.81".to_owned();
+    let desktop = PairingEndpoint::bind(
+        DeviceKey::generate(),
+        SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0),
+    )
+    .await
+    .unwrap();
+    let id = desktop.id().to_string();
     let path = directory.path().join("compose-machines.json");
     drafts::write(
         &path,
-        &serde_json::json!([{"peer_id": id, "addresses": [address]}]),
+        &serde_json::json!([{
+            "peer_id": id, "alias": "My Mac",
+            "addresses": ["192.168.1.166", "127.0.0.1"],
+            "disabled_addresses": ["127.0.0.1"]
+        }]),
     )
     .unwrap();
     let client = MobileClient::open(location.clone()).unwrap();
-    client
-        .set_address_enabled(id.clone(), address.clone(), false)
-        .await
-        .unwrap();
-    let client = MobileClient::open(location.clone()).unwrap();
-    assert!(!client.machines().unwrap()[0].addresses[0].enabled);
-    assert!(
-        client
-            .connected(&id)
-            .await
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("Enable a LAN address")
+    let saved: serde_json::Value = read_json(&path).unwrap().unwrap();
+    assert!(saved[0].get("disabled_addresses").is_none());
+    client.select_chat(Some(id.clone()), Some(9)).unwrap();
+    let invite = desktop.invite().unwrap();
+    let (approval, pending) = tokio::join!(
+        desktop.accept_pairing(&invite),
+        client.begin_pairing(invite.to_uri())
     );
-    assert!(
-        client
-            .reconnect(id.clone(), Some(address.clone()))
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("Enable this LAN address")
-    );
-    client.set_address_enabled(id, address, true).await.unwrap();
-    assert!(MobileClient::open(location).unwrap().machines().unwrap()[0].addresses[0].enabled);
+    let approval = approval.unwrap();
+    let (accepted, confirmed) =
+        tokio::join!(approval.approve(), client.confirm_pairing(pending.unwrap()));
+    accepted.unwrap();
+    assert_eq!(confirmed.unwrap().label, "My Mac");
+    drop(client);
+
+    let restored = MobileClient::open(location).unwrap();
+    assert_eq!(restored.appearance().unwrap().session, Some(9));
+    let store = restored.store().unwrap();
+    let [peer] = store.peers.as_slice() else {
+        panic!("pairing again must keep a single device");
+    };
+    assert!(peer.manual_route("192.168.1.166").is_some());
+    assert!(peer.manual_route("127.0.0.1").is_some());
 }
 
 #[test]
@@ -803,7 +849,7 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
             link.request(Request::Projects).await,
             Err(Error::Connection)
         ));
-        assert!(client.replace_client(link, Some(1)).await.is_err());
+        assert!(client.replace_client(link, Some(1), &Dial::Automatic).await.is_err());
         assert!(client.clients.lock().await.is_empty());
         let observed = observed.lock().unwrap();
         assert_eq!(observed.len(), 2);

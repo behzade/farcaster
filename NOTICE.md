@@ -15,12 +15,13 @@ patterns were adapted from the Issues project.
 - Commit: `2df4b944983889305e4e196408b400d06f571bfd`
 - Upstream license: GPL-3.0-or-later
 
-The desktop app bundles Source Sans 3 from Adobe’s
+The desktop and Compose Android apps bundle Source Sans 3 from Adobe’s
 [3.052R release](https://github.com/adobe-fonts/source-sans/tree/ed1808970eb3c7301c9a523bee26473ba0bb62fa).
-Copyright 2010–2022 Adobe. See `THIRD_PARTY_LICENSES/SOURCE-SANS-3-OFL.txt`
-for the SIL Open Font License 1.1.
+Copyright 2010–2022 Adobe. The SIL Open Font License 1.1 ships in
+`THIRD_PARTY_LICENSES/SOURCE-SANS-3-OFL.txt` on desktop and
+`assets/source-sans-3-OFL.txt` on Android.
 
-The mobile app bundles IBM Plex Sans from [IBM Plex](https://github.com/IBM/plex)
+The GPUI mobile app bundles IBM Plex Sans from [IBM Plex](https://github.com/IBM/plex)
 commit `bf260093582f04622aacc1e9f9ca604d7ccd0c42`. Copyright IBM Corp.
 See `assets/ibm-plex-sans/OFL.txt` for the SIL Open Font License 1.1.
 

@@ -19,6 +19,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.behzade.farcaster.mobile.core.Chat
+import io.github.behzade.farcaster.mobile.core.ConnectionRoute
 import io.github.behzade.farcaster.mobile.core.Draft
 import io.github.behzade.farcaster.mobile.core.LaunchOptions
 import io.github.behzade.farcaster.mobile.core.MobileClient
@@ -255,8 +256,24 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     }
 
     val catalogs = SessionCatalogs(this, viewModelScope)
+    var routes by mutableStateOf(emptyMap<String, ConnectionRoute>())
+        private set
 
     init {
+        viewModelScope.launch {
+            handling({ android.util.Log.w("Farcaster", "Could not read device connections.") }) {
+                while (true) {
+                    val previous = routes
+                    routes = local { connectionRoutes(previous) }
+                    for ((device, route) in routes) {
+                        if (route is ConnectionRoute.Direct && previous[device] is ConnectionRoute.Relay) {
+                            wakeOutbox()
+                            if (catalogs[device].online != true) catalogs.refreshCurrent(device)
+                        }
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             AndroidConnection.outboxUpdates.collect { (key, result, problem) ->
                 val editor = editors[key] ?: return@collect
@@ -280,6 +297,16 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun wakeOutbox() = AndroidConnection.wakeOutbox()
+
+    suspend fun retryDirect(device: String) {
+        var interval = 30_000L
+        while (routes[device] is ConnectionRoute.Relay) {
+            delay(interval)
+            // A failed probe leaves the relay in use.
+            handling({}) { call { preferDirect(device) } }
+            interval = (interval * 2).coerceAtMost(300_000L)
+        }
+    }
 
     private suspend fun refreshPending(key: ChatKey, editor: Editor) {
         val (pending, unqueuedVoice) = local {

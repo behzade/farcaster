@@ -28,12 +28,13 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import java.io.IOException
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
@@ -90,6 +91,7 @@ class PairingScannerActivity : Activity(), SurfaceHolder.Callback {
             text = "Point the camera at the Farcaster pairing QR code"
             setTextColor(PILL_TEXT)
             setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(), 0xaa000000.toInt())
+            typeface = resources.getFont(R.font.source_sans_regular)
             textSize = 16f
             gravity = Gravity.CENTER
         }
@@ -116,7 +118,7 @@ class PairingScannerActivity : Activity(), SurfaceHolder.Callback {
     private fun pill(label: String): Button {
         val shape = GradientDrawable().apply {
             color = ColorStateList(PILL_STATES, intArrayOf(0x33a3b86c, 0xcc222321.toInt()))
-            cornerRadius = dp(32).toFloat()
+            cornerRadius = dp(8).toFloat()
             setStroke(dp(1), ColorStateList(PILL_STATES, intArrayOf(ACCENT, 0x55d6caad)))
         }
         return Button(this).apply {
@@ -125,7 +127,8 @@ class PairingScannerActivity : Activity(), SurfaceHolder.Callback {
             text = label
             contentDescription = label
             setTextColor(ColorStateList(PILL_STATES, intArrayOf(ACCENT, PILL_TEXT)))
-            textSize = 16f
+            typeface = resources.getFont(R.font.source_sans_semibold)
+            textSize = 14f
             minHeight = dp(48)
             setPadding(dp(20), dp(10), dp(20), dp(10))
         }
@@ -157,19 +160,9 @@ class PairingScannerActivity : Activity(), SurfaceHolder.Callback {
             controls.setPadding(left + dp(16), dp(12), right + dp(16), bottom + dp(16))
         }
         padBars(0, 0, 0, 0)
-        layout.setOnApplyWindowInsetsListener { _, insets ->
-            if (Build.VERSION.SDK_INT >= 30) {
-                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                padBars(safe.left, safe.top, safe.right, safe.bottom)
-            } else {
-                val cutout = if (Build.VERSION.SDK_INT >= 28) insets.displayCutout else null
-                padBars(
-                    maxOf(insets.systemWindowInsetLeft, cutout?.safeInsetLeft ?: 0),
-                    maxOf(insets.systemWindowInsetTop, cutout?.safeInsetTop ?: 0),
-                    maxOf(insets.systemWindowInsetRight, cutout?.safeInsetRight ?: 0),
-                    maxOf(insets.systemWindowInsetBottom, cutout?.safeInsetBottom ?: 0),
-                )
-            }
+        ViewCompat.setOnApplyWindowInsetsListener(layout) { _, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            padBars(safe.left, safe.top, safe.right, safe.bottom)
             insets
         }
     }

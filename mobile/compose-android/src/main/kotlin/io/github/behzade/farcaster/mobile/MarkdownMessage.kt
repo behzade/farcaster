@@ -4,10 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import android.content.ClipData
 import android.util.LruCache
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -20,7 +20,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.fromHtml
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
@@ -47,26 +47,32 @@ private fun AnnotatedString.withRtlFont(): AnnotatedString {
     return styled.toAnnotatedString()
 }
 
-private data class MarkdownBlock(val content: String, val code: Boolean, val link: Color)
+private data class MarkdownBlock(val content: String, val code: Boolean, val link: Color, val inlineCode: SpanStyle)
 private val renderedBlocks = object : LruCache<MarkdownBlock, AnnotatedString>(512 * 1024) {
     override fun sizeOf(key: MarkdownBlock, value: AnnotatedString) = key.content.length + value.length
 
     override fun create(key: MarkdownBlock): AnnotatedString {
-        val rendered = AnnotatedString.fromHtml(
-            if (key.code) key.content.replace("\n", "<br />").replace(" ", "&nbsp;") else key.content.trim(),
-            linkStyles = TextLinkStyles(style = SpanStyle(color = key.link)),
-        )
+        // Android's HTML reader preserves <tt> as a monospace span but strips <code>.
+        val html = if (key.code) key.content.replace("\n", "<br />").replace(" ", "&nbsp;")
+            else key.content.trim().replace("<code>", "<tt>").replace("</code>", "</tt>")
+        val rendered = AnnotatedString.fromHtml(html, linkStyles = TextLinkStyles(style = SpanStyle(color = key.link)))
         if (key.code) return rendered
-        return rendered.subSequence(0, rendered.text.trimEnd('\n', '\r').length).withRtlFont()
+        val body = rendered.subSequence(0, rendered.text.trimEnd('\n', '\r').length)
+        val inline = body.spanStyles.filter { it.item.fontFamily == FontFamily.Monospace }
+        if (inline.isEmpty()) return body.withRtlFont()
+        val styled = AnnotatedString.Builder(body)
+        for (span in inline) styled.addStyle(key.inlineCode, span.start, span.end)
+        return styled.toAnnotatedString().withRtlFont()
     }
 }
 
 @Composable
-internal fun MarkdownMessage(text: String, html: String?, tint: Color, style: TextStyle) {
-    val paragraph = style.copy(textDirection = TextDirection.ContentOrLtr)
+internal fun MarkdownMessage(text: String, html: String?, tint: Color, wrap: Boolean) {
+    val paragraph = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.ContentOrLtr)
+    val width = if (wrap) Modifier else Modifier.fillMaxWidth()
     if (html == null) {
         val display = remember(text) { AnnotatedString(text).withRtlFont() }
-        Text(display, Modifier.fillMaxWidth(), color = tint, style = paragraph)
+        Text(display, width, color = tint, style = paragraph)
         return
     }
     val sections = remember(html) {
@@ -80,21 +86,20 @@ internal fun MarkdownMessage(text: String, html: String?, tint: Color, style: Te
         if (start < html.length) blocks.add(html.substring(start) to false)
         blocks
     }
+    val inline = SpanStyle(fontFamily = lilex, fontSize = 14.sp, color = colors.code, background = colors.panel)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for ((content, code) in sections) {
-            val link = colors.link
-            val display = remember(content, code, link) {
-                checkNotNull(renderedBlocks.get(MarkdownBlock(content, code, link)))
-            }
+            val block = MarkdownBlock(content, code, colors.link, inline)
+            val display = remember(block) { checkNotNull(renderedBlocks.get(block)) }
             if (display.isEmpty()) continue
             if (code) {
                 val clipboard = LocalClipboard.current
                 val scope = rememberCoroutineScope()
-                Row(Modifier.fillMaxWidth().background(colors.panel, RoundedCornerShape(6.dp)),
+                Row(Modifier.fillMaxWidth().background(colors.panel, MaterialTheme.shapes.small),
                     verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(10.dp)) {
-                        Text(display, softWrap = false, fontFamily = lilex, fontSize = 12.sp, color = tint,
-                            style = TextStyle(textDirection = TextDirection.Ltr))
+                        Text(display, softWrap = false, fontFamily = lilex, color = tint,
+                            style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr))
                     }
                     IconButton(onClick = {
                         scope.launch {
@@ -104,7 +109,7 @@ internal fun MarkdownMessage(text: String, html: String?, tint: Color, style: Te
                     }) { Glyph(R.drawable.fc_copy, "Copy code", size = 15.dp) }
                 }
             } else {
-                Text(display, Modifier.fillMaxWidth(), color = tint, style = paragraph)
+                Text(display, width, color = tint, style = paragraph)
             }
         }
     }

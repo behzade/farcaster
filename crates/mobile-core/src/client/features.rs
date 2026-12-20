@@ -578,14 +578,7 @@ impl MobileClient {
             return Ok(());
         }
         self.update_appearance(|state| state.relay_url = value)?;
-        clients.retain(|_, client| {
-            if client.relay_url().is_some() {
-                client.retire();
-                false
-            } else {
-                true
-            }
-        });
+        self.retire_clients(&mut clients, |client| client.relay_url().is_some());
         drop(clients);
         let previous = relay.take();
         drop(relay);
@@ -815,9 +808,7 @@ impl MobileClient {
         } else {
             None
         };
-        if let Some(client) = clients.remove(&owner) {
-            client.retire();
-        }
+        self.retire_clients(&mut clients, |client| client.machine() == owner);
         let result = self.update_appearance(|state| {
             state
                 .project_tabs
@@ -839,98 +830,6 @@ impl MobileClient {
             previous.close().await;
         }
         result
-    }
-
-    pub async fn reconnect(
-        &self,
-        id: String,
-        address: Option<String>,
-    ) -> Result<Machine, MobileError> {
-        let owner = self.machine_id(&id)?;
-        let _dial = self.connection_gate(owner).await?;
-        if let Some(address) = address.filter(|address| !address.trim().is_empty()) {
-            let mut changes = self.network.subscribe();
-            let generation = changes
-                .borrow_and_update()
-                .as_ref()
-                .map(|network| network.generation);
-            let peer = {
-                let store = self.store()?;
-                let peer = store
-                    .peers
-                    .iter()
-                    .find(|peer| peer.peer_id == id)
-                    .ok_or_else(state_error)?;
-                peer.manual_route(&address).ok_or_else(|| {
-                    if ConfirmedPeer::address_from_input(&address)
-                        .is_some_and(|ip| !peer.is_address_enabled(&ip))
-                    {
-                        MobileError::message("Enable this LAN address first.")
-                    } else {
-                        MobileError::message("Enter the desktop’s local IPv4 address.")
-                    }
-                })?
-            };
-            let key = self.directory.join("pairing.key");
-            let dial = farcaster_pairing::run(async move {
-                let client = Client::connect_direct(load_or_create_identity(&key)?, &peer).await?;
-                match client.request(Request::Projects).await? {
-                    Response::Projects { .. } => Ok(client),
-                    Response::Rejected(message) if message == "Invalid request." => Ok(client),
-                    _ => Err(Error::Denied),
-                }
-            });
-            let client = tokio::select! {
-                _ = changes.changed() => return Err(network_changed()),
-                result = dial => result?,
-            };
-            self.replace_client(Arc::new(client), generation).await?;
-        } else {
-            self.dial_peer(&id, owner, true).await?;
-        }
-        self.machines()?
-            .into_iter()
-            .find(|entry| entry.id == id)
-            .ok_or_else(state_error)
-    }
-
-    pub async fn set_address_enabled(
-        &self,
-        id: String,
-        address: String,
-        enabled: bool,
-    ) -> Result<(), MobileError> {
-        let owner = self.machine_id(&id)?;
-        let address = address.parse().map_err(|_| state_error())?;
-        let _dial = self.connection_gate(owner).await?;
-        let mut clients = self.clients.lock().await;
-        {
-            let mut store = self.store()?;
-            let mut peers = store.peers.clone();
-            let peer = peers
-                .iter_mut()
-                .find(|peer| peer.peer_id == id && peer.addresses.contains(&address))
-                .ok_or_else(state_error)?;
-            if peer.is_address_enabled(&address) == enabled {
-                return Ok(());
-            }
-            peer.set_address_enabled(address, enabled);
-            self.save_peers(&peers)?;
-            store.peers = peers;
-        }
-        if let Some(client) = clients.get(&owner).filter(|client| {
-            if enabled {
-                client.relay_url().is_some()
-            } else {
-                client
-                    .lan_address()
-                    .is_some_and(|route| *route.ip() == address)
-            }
-        }) {
-            client.retire();
-            clients.remove(&owner);
-        }
-        Ok(())
     }
 
     pub async fn chat_details(

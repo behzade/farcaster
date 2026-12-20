@@ -1,7 +1,6 @@
 package io.github.behzade.farcaster.mobile
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -15,7 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.behzade.farcaster.mobile.core.ChangedFile
@@ -72,41 +70,56 @@ internal fun CheckoutScreen(model: ChatModel, chat: ChatKey, close: () -> Unit) 
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
             ) {
                 Row(
-                    Modifier.fillMaxWidth().background(colors.composer).statusBarsPadding().padding(end = 14.dp),
+                    Modifier.fillMaxWidth().statusBarsPadding().heightIn(min = 48.dp).padding(end = screenInset),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(onClick = ::back) { Glyph(R.drawable.fc_arrow_left, "Back") }
-                    Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
-                        Text(current?.path ?: "Checkout changes", style = MaterialTheme.typography.titleMedium,
+                    Column(Modifier.weight(1f).padding(vertical = 8.dp, horizontal = 4.dp)) {
+                        Text(current?.path ?: "Changes", style = MaterialTheme.typography.titleMedium,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val detail = listOfNotNull(branch.takeIf(String::isNotBlank), current?.status).joinToString(" · ")
                         if (detail.isNotEmpty()) Row(
                             horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Glyph(R.drawable.fc_git_branch, size = 14.dp)
-                            Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.muted)
+                            Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.muted,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     val total = count
-                    if (current == null && total != null) Text(if (total == 1u) "1 file" else "$total files", color = colors.muted)
+                    if (current == null && total != null) Text(if (total == 1u) "1 file" else "$total files",
+                        color = colors.muted, style = MaterialTheme.typography.bodyMedium)
                 }
-                Problem(failure, Modifier.padding(horizontal = 12.dp))
+                HorizontalDivider(Modifier.padding(horizontal = screenInset))
+                Problem(failure, Modifier.padding(horizontal = screenInset))
                 if (failure != null) TextButton(onClick = { retry++ }) { Text("Retry") }
                 val patch = diff
                 if (current == null) {
                     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     LazyColumn(Modifier.weight(1f)) {
-                        if (count == 0u) item { Text("Working tree is clean", Modifier.padding(16.dp), color = colors.muted) }
+                        if (count == 0u) item { Text("Working tree is clean", Modifier.padding(screenInset), color = colors.muted) }
                         items(files, key = ChangedFile::rowKey) { file ->
                             Row(
-                                Modifier.fillMaxWidth().clickable { current = file }.padding(horizontal = 14.dp, vertical = 13.dp),
+                                Modifier.fillMaxWidth().clickable { current = file }.heightIn(min = 48.dp)
+                                    .padding(horizontal = screenInset, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(file.status, color = colors.accent, fontFamily = lilex, fontSize = 12.sp)
-                                Text(file.path, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                val kind = file.status.substringBefore(" · ")
+                                val layer = file.status.substringAfter(" · ", "")
+                                Column(Modifier.weight(1f)) {
+                                    Text(file.path, style = MaterialTheme.typography.bodyMedium)
+                                    if (layer.isNotBlank()) Text(layer, color = colors.subtle,
+                                        style = MaterialTheme.typography.bodySmall)
+                                }
+                                val tint = when (kind) {
+                                    "A", "?" -> colors.success
+                                    "D" -> colors.error
+                                    "M" -> colors.warning
+                                    else -> colors.muted
+                                }
+                                Text(kind, color = tint, style = MaterialTheme.typography.labelMedium, fontFamily = lilex)
                             }
-                            HorizontalDivider()
                         }
                         val offset = next
                         if (offset != null) item {
@@ -114,8 +127,8 @@ internal fun CheckoutScreen(model: ChatModel, chat: ChatKey, close: () -> Unit) 
                         }
                     }
                 } else if (patch != null) {
-                    if (patch.truncated) Text("Diff truncated", Modifier.padding(12.dp), color = colors.muted)
-                    if (patch.patch.isBlank()) Text("No text changes", Modifier.padding(12.dp), color = colors.muted)
+                    if (patch.truncated) Text("Diff truncated", Modifier.padding(screenInset), color = colors.muted)
+                    if (patch.patch.isBlank()) Text("No text changes", Modifier.padding(screenInset), color = colors.muted)
                     else {
                         val lines = remember(patch.patch) { patch.patch.split('\n') }
                         SelectionContainer(Modifier.weight(1f)) {
@@ -128,8 +141,8 @@ internal fun CheckoutScreen(model: ChatModel, chat: ChatKey, close: () -> Unit) 
                                         line.startsWith("-") -> colors.error
                                         else -> colors.text
                                     }
-                                    Text(line, Modifier.padding(horizontal = 12.dp), color = tint,
-                                        fontFamily = lilex, fontSize = 12.sp, softWrap = false)
+                                    Text(line, Modifier.padding(horizontal = screenInset), color = tint,
+                                        fontFamily = lilex, style = MaterialTheme.typography.bodySmall, softWrap = false)
                                 }
                             }
                         }

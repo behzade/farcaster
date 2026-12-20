@@ -6,22 +6,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +56,7 @@ internal fun SessionDrawer(
         if (visible) machineIds.forEach { catalogs.refresh(it, query) }
     }
 
+    val now = remember(visible, refresh) { System.currentTimeMillis().toULong() }
     val tabsByMachine = projectTabs.filter {
         it.project.name.contains(query, ignoreCase = true) ||
             "New session".contains(query, ignoreCase = true)
@@ -78,8 +74,8 @@ internal fun SessionDrawer(
     ModalDrawerSheet(
         drawerState = drawer,
         modifier = Modifier.widthIn(max = 386.dp).fillMaxWidth(0.9f),
-        drawerShape = RoundedCornerShape(0.dp),
-        drawerContainerColor = colors.composer,
+        drawerShape = RectangleShape,
+        drawerContainerColor = colors.panel,
         drawerContentColor = colors.text,
     ) {
         Column(
@@ -87,39 +83,27 @@ internal fun SessionDrawer(
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Modifier.fillMaxWidth().padding(end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextField(
-                    state = search,
-                    lineLimits = TextFieldLineLimits.SingleLine,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f).height(44.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp),
-                    placeholder = { Text("Search sessions", color = colors.subtle, style = MaterialTheme.typography.bodyMedium) },
-                    leadingIcon = { Glyph(R.drawable.fc_magnifying_glass, size = 16.dp) },
-                    trailingIcon = if (search.text.isEmpty()) null else ({
-                        IconButton(onClick = { search.setTextAndPlaceCursorAtEnd("") }) {
-                            Glyph(R.drawable.fc_x, "Clear search", 14.dp)
-                        }
-                    }),
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = colors.surface, unfocusedContainerColor = colors.surface,
-                        focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-                        cursorColor = colors.accent,
-                    ),
-                )
-                IconButton(onClick = create) { Glyph(R.drawable.fc_plus, "New chat", tint = colors.accent) }
-                IconButton(onClick = close) { Glyph(R.drawable.fc_x, "Close sessions") }
+                IconButton(onClick = close) { Glyph(R.drawable.fc_sidebar_simple, "Close sessions", 20.dp) }
+                Text("Sessions", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (machines.isNotEmpty()) TextButton(onClick = create) {
+                    Glyph(R.drawable.fc_plus, size = 16.dp, tint = colors.accent)
+                    Spacer(Modifier.width(4.dp))
+                    Text("New session")
+                }
             }
-            HorizontalDivider()
-            Problem(actionError, Modifier.padding(horizontal = 12.dp))
-            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
+            if (machines.isNotEmpty()) Box(Modifier.padding(horizontal = screenInset).padding(top = 4.dp, bottom = 12.dp)) {
+                SearchField(search, "Search sessions")
+            }
+            HorizontalDivider(Modifier.padding(horizontal = screenInset))
+            Problem(actionError, Modifier.padding(horizontal = screenInset))
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) {
                 if (machines.isEmpty()) item {
-                    TextButton(onClick = settings) { Text("Pair with another Farcaster device") }
+                    EmptyChat("Pair with another Farcaster device", Modifier.fillParentMaxSize(),
+                        action = "Open pairing", perform = settings)
                 }
                 for (entry in sections) {
                     when (entry) {
@@ -128,7 +112,7 @@ internal fun SessionDrawer(
                             val heading = project.order.project.ifBlank { "Other sessions" }
                             item(key = "project:${project.order.projectUid ?: "${entry.machine}:$heading"}") {
                                 Row(
-                                    Modifier.fillMaxWidth().padding(start = 12.dp, top = 13.dp, bottom = 5.dp),
+                                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -145,9 +129,9 @@ internal fun SessionDrawer(
                                 is DrawerRow.Session -> item(key = "${machine.id}:${row.chat.id}") {
                                     val chat = row.chat
                                     SessionRow(
-                                        chat, chat.title.ifBlank { "New chat" }, chat.project, machineLabel,
-                                        activeDraft == null && selected?.machine?.id == machine.id && selected.session == chat.id,
-                                        grouped, open = { choose(machine, chat) },
+                                        row, machineLabel, now, grouped,
+                                        selected = activeDraft == null && selected?.machine?.id == machine.id && selected.session == chat.id,
+                                        open = { choose(machine, chat) },
                                         action = {
                                             pendingAction = DrawerAction("Archive session?", chat.title, "Archive") {
                                                 model.call { archive(machine.id, chat.id) }
@@ -160,9 +144,9 @@ internal fun SessionDrawer(
                                 }
                                 is DrawerRow.Draft -> item(key = "draft:${row.tab.id.joinToString(",")}") {
                                     SessionRow(
-                                        null, "New session", row.tab.project.name, machineLabel,
-                                        activeDraft?.id?.contentEquals(row.tab.id) == true,
-                                        grouped, open = { chooseDraft(machine, row.tab) },
+                                        row, machineLabel, now, grouped,
+                                        selected = activeDraft?.id?.contentEquals(row.tab.id) == true,
+                                        open = { chooseDraft(machine, row.tab) },
                                         action = {
                                             pendingAction = DrawerAction("Discard draft?", row.tab.project.name, "Discard") {
                                                 discardDraft(row.tab)
@@ -194,19 +178,21 @@ internal fun SessionDrawer(
                     }, enabled = next.any { !catalogs[it].loading }) { Text("More sessions") }
                 }
             }
-            HorizontalDivider()
+            HorizontalDivider(Modifier.padding(horizontal = screenInset))
+            val desktop = machines.firstOrNull { it.id == selected?.machine?.id } ?: machines.firstOrNull()
+            val online = desktop?.let { catalogs[it.id].online }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                    .clickable(role = Role.Button, onClickLabel = "Settings", onClick = settings)
+                    .padding(horizontal = screenInset),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = settings) { Glyph(R.drawable.fc_gear_six, "Settings") }
-                val desktop = machines.firstOrNull { it.id == selected?.machine?.id } ?: machines.firstOrNull()
-                val status = desktop?.let { catalogs[it.id] }
-                TextButton(onClick = settings) {
-                    Glyph(R.drawable.fc_globe, size = 14.dp, tint = if (status?.online == true) colors.success else colors.muted)
-                    Spacer(Modifier.width(6.dp))
-                    Text(desktop?.label ?: "Unpaired", color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+                Glyph(R.drawable.fc_globe, when (online) { true -> "Online"; false -> "Offline"; null -> null },
+                    tint = if (online == true) colors.success else colors.muted)
+                Text(desktop?.label ?: "Unpaired", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Glyph(R.drawable.fc_gear_six, "Settings")
             }
         }
     }
@@ -243,84 +229,85 @@ private sealed interface DrawerRow {
     data class Draft(val tab: ProjectTab) : DrawerRow { override val order get() = tab.drawer }
 }
 
+private fun DrawerSession.age(now: ULong): String? {
+    val updated = updatedMs ?: return null
+    val minutes = (now - updated.coerceAtMost(now)) / 60_000u
+    return when {
+        minutes == 0uL -> "now"
+        minutes < 60uL -> "${minutes}m"
+        minutes < 1440uL -> "${minutes / 60u}h"
+        else -> "${minutes / 1440u}d"
+    }
+}
+
 @Composable
 private fun SessionRow(
-    chat: Chat?, title: String, project: String, machine: String?, selected: Boolean, grouped: Boolean,
-    open: () -> Unit, action: (() -> Unit)? = null,
+    row: DrawerRow, machine: String?, now: ULong, grouped: Boolean, selected: Boolean,
+    open: () -> Unit, action: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
-    val showMenu = chat?.draft == false && action != null
-    Box(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .background(if (selected) colors.highlight else colors.panel)
+    val chat = (row as? DrawerRow.Session)?.chat
+    val title = chat?.title?.takeIf(String::isNotBlank) ?: "New session"
+    val status = if (chat == null || chat.draft) "Draft" else chat.status ?: "Working".takeIf { chat.running }
+    val project = when (row) {
+        is DrawerRow.Session -> row.chat.project
+        is DrawerRow.Draft -> row.tab.project.name
+    }
+    val context = listOfNotNull(project.takeIf { !grouped && it.isNotBlank() }, machine, row.order.age(now)).joinToString(" · ")
+    val actions = when {
+        chat == null -> action
+        chat.draft -> null
+        else -> ({ menu = true })
+    }
+    val actionLabel = if (chat == null) "Discard draft" else "Session actions"
+    Column(
+        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
+            .then(if (selected) Modifier.background(colors.panelSelection) else Modifier)
             .semantics { this.selected = selected }
-            .combinedClickable(
-                role = Role.Button,
-                onClick = open,
-                onLongClickLabel = "Session actions",
-                onLongClick = if (showMenu) ({ menu = true }) else if (chat == null) action else null,
-            )
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        contentAlignment = Alignment.CenterStart,
+            .combinedClickable(role = Role.Button, onClick = open,
+                onLongClickLabel = actionLabel.takeIf { actions != null }, onLongClick = actions)
+            .padding(start = if (grouped) 28.dp else 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
     ) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier.heightIn(min = 28.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (grouped) {
-                    SessionTitle(title, Modifier.weight(1f))
-                    if (machine != null) SessionContext(machine, Modifier.widthIn(max = 76.dp))
-                } else {
-                    val context = listOfNotNull(project.takeIf(String::isNotBlank), machine).joinToString(" · ")
-                    SessionContext(context, Modifier.weight(1f))
+        val rtl = remember(title) { TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(title, 0, title.length) }
+        val style = MaterialTheme.typography.bodyMedium
+        Text(
+            title, Modifier.fillMaxWidth(), color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            style = if (rtl) style.copy(
+                fontFamily = vazirmatn, textAlign = TextAlign.Right, textDirection = TextDirection.Rtl,
+            ) else style.copy(textDirection = TextDirection.Ltr),
+        )
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(context, Modifier.weight(1f), color = colors.subtle, style = MaterialTheme.typography.bodySmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box {
+                val trigger = if (actions == null) Modifier else
+                    Modifier.clickable(role = Role.Button, onClickLabel = actionLabel, onClick = actions)
+                Row(trigger, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (status != null) SessionStatus(status)
+                    else Glyph(R.drawable.fc_dots_three, actionLabel, size = 18.dp)
+                    if (chat == null) Glyph(R.drawable.fc_x, actionLabel, size = 14.dp)
                 }
-                if (chat != null) SessionMetadata(chat, if (showMenu) ({ menu = true }) else null)
-                else {
-                    SessionContext("Draft", Modifier)
-                    if (action != null) IconButton(onClick = action, modifier = Modifier.size(28.dp)) {
-                        Glyph(R.drawable.fc_x, "Discard draft", 14.dp)
-                    }
+                if (chat != null && menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
+                    SessionProvider(chat)
+                    DropdownMenuItem(
+                        text = { Text("Archive") },
+                        leadingIcon = { Glyph(R.drawable.fc_archive) },
+                        onClick = { menu = false; action() },
+                    )
                 }
-            }
-            if (!grouped) SessionTitle(title, Modifier.fillMaxWidth())
-        }
-        if (showMenu) Box(Modifier.align(Alignment.TopEnd)) {
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(
-                    text = { Text("Archive") },
-                    leadingIcon = { Glyph(R.drawable.fc_archive) },
-                    onClick = { menu = false; action() },
-                )
             }
         }
     }
 }
 
 @Composable
-private fun SessionTitle(title: String, modifier: Modifier) {
-    val rtl = remember(title) { TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(title, 0, title.length) }
-    val style = MaterialTheme.typography.bodyMedium
-    Text(
-        title, modifier, color = colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        style = if (rtl) style.copy(
-            fontFamily = vazirmatn, fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Right, textDirection = TextDirection.Rtl,
-        ) else style.copy(textDirection = TextDirection.Ltr),
-    )
-}
-
-@Composable
-private fun SessionContext(label: String, modifier: Modifier) {
-    Text(label, modifier, color = colors.subtle, style = MaterialTheme.typography.bodySmall,
-        maxLines = 1, overflow = TextOverflow.Ellipsis)
-}
-
-@Composable
-private fun SessionMetadata(chat: Chat, actions: (() -> Unit)?) {
-    val status = chat.status ?: if (chat.running) "Working" else null
-    val statusIcon = when (status) {
+internal fun RowScope.SessionStatus(status: String) {
+    val (icon, tint) = when (status) {
         "Done" -> R.drawable.fc_check_circle to colors.success
         "Needs input" -> R.drawable.fc_warning_circle to colors.warning
         "Waiting" -> R.drawable.fc_hourglass to colors.indicator
@@ -329,9 +316,16 @@ private fun SessionMetadata(chat: Chat, actions: (() -> Unit)?) {
         "Compacting" -> R.drawable.fc_arrows_clockwise to colors.indicator
         "Retrying" -> R.drawable.fc_repeat to colors.indicator
         "Stopped" -> R.drawable.fc_stop to colors.indicator
-        "Draft" -> if (chat.draft) null else R.drawable.fc_question to colors.subtle
-        else -> null
+        "Draft" -> R.drawable.fc_pencil_simple to colors.subtle
+        else -> null to colors.muted
     }
+    if (icon != null) Glyph(icon, status.takeIf { it == "Done" }, 16.dp, tint)
+    if (status != "Done") Text(status, color = tint, style = MaterialTheme.typography.bodySmall,
+        maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+private fun SessionProvider(chat: Chat) {
     val (providerIcon, provider) = when (chat.backend.lowercase()) {
         "antigravity-acp", "antigravity" -> R.drawable.fc_harness_antigravity to "Antigravity"
         "claude" -> R.drawable.fc_harness_claude to "Claude"
@@ -341,13 +335,12 @@ private fun SessionMetadata(chat: Chat, actions: (() -> Unit)?) {
         "pi" -> R.drawable.fc_harness_pi to "Pi"
         else -> R.drawable.fc_code to chat.backend.ifBlank { "Unknown provider" }
     }
-    val statusAction = if (actions == null) Modifier else Modifier
-        .semantics { if (statusIcon == null) contentDescription = "Session actions" }
-        .clickable(onClickLabel = "Session actions", role = Role.Button, onClick = actions)
-    Box(Modifier.size(28.dp).then(statusAction), contentAlignment = Alignment.Center) {
-        if (statusIcon != null) Glyph(statusIcon.first, status, 16.dp, statusIcon.second)
-    }
-    Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-        Glyph(providerIcon, provider, 16.dp)
+    Row(
+        Modifier.padding(horizontal = screenInset, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Glyph(providerIcon, size = 16.dp)
+        Text(provider, color = colors.muted, style = MaterialTheme.typography.bodyMedium)
     }
 }

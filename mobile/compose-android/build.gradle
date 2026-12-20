@@ -9,9 +9,10 @@ def generated = layout.buildDirectory.dir('generated/farcaster')
 def projectAssets = file('../../assets')
 def icons = [
     'caret-down', 'arrow-left', 'arrow-up', 'arrow-down', 'gear-six', 'paperclip',
-    'plus', 'x', 'folder', 'magnifying-glass', 'git-branch',
+    'plus', 'x', 'folder', 'magnifying-glass', 'git-branch', 'sidebar-simple',
+    'pencil-simple', 'caret-right', 'dots-three',
     'archive', 'stop', 'globe', 'warning-circle', 'check', 'hourglass', 'copy',
-    'code', 'check-circle', 'x-circle', 'spinner-gap', 'arrows-clockwise', 'repeat', 'question',
+    'code', 'check-circle', 'x-circle', 'spinner-gap', 'arrows-clockwise', 'repeat',
 ]
 def harnesses = ['antigravity', 'claude', 'codex', 'cursor', 'opencode', 'pi']
 def svgFiles = icons.collectEntries { [(it): new File(projectAssets, "phosphor-icons/${it}.svg")] } +
@@ -21,10 +22,10 @@ def artwork = tasks.register('generateFarcasterArtwork', Sync) {
         into 'drawable-nodpi'
         rename { 'farcaster_mark.png' }
     }
-    from(new File(projectAssets, 'ibm-plex-sans')) {
+    from(new File(projectAssets, 'source-sans-3')) {
         into 'font'
-        include 'IBMPlexSans-Regular.ttf', 'IBMPlexSans-Medium.ttf', 'IBMPlexSans-SemiBold.ttf'
-        rename { name -> name.replace('IBMPlexSans-', 'plex_').toLowerCase() }
+        include 'SourceSans3-*.ttf'
+        rename { name -> name.replace('SourceSans3-', 'source_sans_').toLowerCase(Locale.ROOT) }
     }
     from(new File(projectAssets, 'lilex/Lilex-Regular.ttf')) {
         into 'font'
@@ -95,7 +96,7 @@ def artwork = tasks.register('generateFarcasterArtwork', Sync) {
 }
 def themeAssets = tasks.register('copyFarcasterThemes', Sync) {
     from(new File(projectAssets, 'themes')) { include '*.css' }
-    ['ibm-plex-sans', 'lilex', 'vazirmatn'].each { family ->
+    ['source-sans-3', 'lilex', 'vazirmatn'].each { family ->
         from(new File(projectAssets, "${family}/OFL.txt")) { rename { "${family}-OFL.txt" } }
     }
     into generated.map { it.dir('assets') }

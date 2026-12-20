@@ -5,29 +5,23 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -76,6 +70,7 @@ internal fun Farcaster(model: ChatModel) {
     var editingSetup by remember(activeTabId, chatKey) { mutableStateOf(false) }
     var connectionProblem by remember(chatKey) { mutableStateOf<String?>(null) }
     var connecting by remember(chatKey) { mutableStateOf(false) }
+    var reconnecting by remember(machineId) { mutableStateOf(false) }
     var count by remember(chatKey) { mutableStateOf<UInt?>(null) }
 
     LaunchedEffect(model, lifecycle) {
@@ -87,8 +82,38 @@ internal fun Farcaster(model: ChatModel) {
         }
     }
 
+    for ((device, route) in model.routes) {
+        if (route is ConnectionRoute.Relay) key(device) {
+            LaunchedEffect(model, lifecycle) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    model.retryDirect(device)
+                }
+            }
+        }
+    }
+
     suspend fun reloadMachines() {
         machines = model.local { machines() }
+    }
+
+    fun refreshDevice(machine: Machine) {
+        model.wakeOutbox()
+        model.catalogs.refreshCurrent(machine.id)
+        if (selected?.machine?.id == machine.id) refresh++
+    }
+
+    fun reconnectCurrent() {
+        if (current == null || reconnecting) return
+        reconnecting = true
+        scope.launch {
+            try {
+                handling({ connectionProblem = it }) {
+                    val device = model.call { reconnect(current.machine.id, null) }
+                    connectionProblem = null
+                    refreshDevice(device)
+                }
+            } finally { reconnecting = false }
+        }
     }
 
     fun select(machine: Machine, session: Long?, summary: Chat? = null) {
@@ -186,10 +211,19 @@ internal fun Farcaster(model: ChatModel) {
         }
     }
 
-    LaunchedEffect(model, machineId) {
-        if (machineId != null && model.catalogs[machineId].online == null && !model.catalogs[machineId].loading) {
-            model.catalogs.refresh(machineId, "")
+    LaunchedEffect(model, machineId, lifecycle) {
+        if (machineId == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val catalog = model.catalogs[machineId]
+            if (!catalog.loading && (catalog.online != true || model.routes[machineId] == null)) {
+                model.catalogs.refreshCurrent(machineId)
+            }
         }
+    }
+
+    val online = machineId?.let { model.catalogs[it].online }
+    LaunchedEffect(machineId, online) {
+        if (online == true) handling({ problem = it }) { reloadMachines() }
     }
 
     LaunchedEffect(machineId, id, activeTabId, refresh, lifecycle) {
@@ -298,7 +332,7 @@ internal fun Farcaster(model: ChatModel) {
                         chat, machines.firstOrNull { it.id == current?.machine?.id } ?: current?.machine,
                         activeDraft, count, ::showDrawer, { checkout = true },
                     )
-                    Problem(problem, Modifier.padding(horizontal = 14.dp))
+                    Problem(problem, Modifier.padding(horizontal = screenInset))
                     val draft = activeDraft
                     val setup = failedSetup.takeIf { editingSetup }
                     if (draft != null && current != null && (id == null || setup != null)) {
@@ -336,30 +370,32 @@ internal fun Farcaster(model: ChatModel) {
                     } else if (chatKey != null && transcript != null && current != null) {
                         key(chatKey) {
                             Conversation(
-                                model, chatKey, transcript, connectionProblem, connecting,
-                                reconnect = { openSheet(Sheet.Connection) },
+                                model, chatKey, transcript, connectionProblem, connecting || reconnecting,
+                                reconnect = ::reconnectCurrent,
                                 editProjectSetup = if (failedSetup != null) {{ editingSetup = true }} else null,
                             )
                         }
                     } else {
-                        val online = machineId?.let { model.catalogs[it].online }
                         val title = when {
                             settings == null && problem == null -> "Connecting to the paired device…"
                             machines.isEmpty() -> "Pair with another Farcaster device"
-                            online == null -> "Connecting to the paired device…"
+                            online == null || reconnecting -> "Connecting to the paired device…"
                             online == false -> "Paired device unavailable"
                             else -> "Choose a session"
                         }
                         val action = when {
                             settings == null && problem == null -> null
                             machines.isEmpty() -> "Open pairing"
-                            online == null -> null
-                            online == false -> "Find machine"
+                            online == null || reconnecting -> null
+                            online == false -> "Reconnect"
                             else -> "Open sessions"
                         }
                         EmptyChat(title, Modifier.weight(1f), action = action) {
-                            if (machines.isEmpty() || online == false) openSheet(Sheet.Connection)
-                            else showDrawer()
+                            when {
+                                machines.isEmpty() -> openSheet(Sheet.Connection)
+                                online == false -> reconnectCurrent()
+                                else -> showDrawer()
+                            }
                         }
                     }
                 }
@@ -374,7 +410,7 @@ internal fun Farcaster(model: ChatModel) {
         }
         when (val page = sheet) {
             Sheet.Connection, Sheet.Appearance -> SettingsSheet(
-                model, machines, current?.machine, settings, page,
+                model, machines, settings, page,
                 dismiss = { sheet = null },
                 changed = { updated -> settings = updated },
                 paired = { machine ->
@@ -383,31 +419,24 @@ internal fun Farcaster(model: ChatModel) {
                         if (activeDraft == null) {
                             select(machine, selected?.takeIf { it.machine.id == machine.id }?.session)
                         }
-                        model.catalogs.refreshCurrent(machine.id)
-                        refresh++
+                        refreshDevice(machine)
                     }
                 },
-                reconnected = { machine ->
-                    scope.launch {
-                        handling({ problem = it }) { reloadMachines() }
-                        model.catalogs.refreshCurrent(machine.id)
-                        if (selected?.machine?.id == machine.id && selected?.session != null) refresh++
-                    }
-                },
+                reconnected = ::refreshDevice,
                 machinesChanged = {
                     scope.launch { handling({ problem = it }) {
                         val previous = machines
                         reloadMachines()
-                        for (removed in previous.filter { old -> machines.none { it.id == old.id } }) {
+                        val machineIds = machines.map(Machine::id).toSet()
+                        for (removed in previous) if (removed.id !in machineIds) {
                             model.catalogs.forget(removed.id)
                             model.forgetTranscripts(removed.id)
                         }
-                        val machineIds = machines.map(Machine::id).toSet()
                         projectTabs = projectTabs.filter { it.machine in machineIds && it.draftMachine in machineIds }
                         if (activeDraft?.let { active -> projectTabs.none { it.id.contentEquals(active.id) } } == true) {
                             activeDraft = null
                         }
-                        if (machines.none { it.id == selected?.machine?.id }) {
+                        if (selected?.machine?.id !in machineIds) {
                             activeDraft = null
                             selected = machines.firstOrNull()?.let { Selection(it, null) }
                         }
@@ -447,42 +476,54 @@ internal fun Farcaster(model: ChatModel) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatHeader(chat: Chat?, machine: Machine?, draft: ProjectTab?, count: UInt?, open: () -> Unit, diff: () -> Unit) {
+    // A landscape keyboard can leave barely enough room for the editor and its controls.
+    val window = windowSize
+    if (window.height < 480.dp && WindowInsets.isImeVisible) {
+        Spacer(Modifier.statusBarsPadding())
+        return
+    }
+    val project = (draft?.project?.name ?: chat?.project)?.takeIf(String::isNotBlank)
+    val title = chat?.title?.takeIf(String::isNotBlank) ?: if (draft != null) "New session" else "Sessions"
     Row(
-        Modifier.fillMaxWidth().background(colors.composer).statusBarsPadding()
-            .heightIn(min = 56.dp).padding(horizontal = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().statusBarsPadding(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(
-            Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(8.dp))
-                .semantics { contentDescription = "Open sessions" }.clickable(role = Role.Button, onClick = open),
-            verticalArrangement = Arrangement.Center,
+        Row(
+            Modifier.weight(1f).heightIn(min = 48.dp)
+                .clickable(role = Role.Button, onClickLabel = "Open sessions", onClick = open)
+                .padding(start = screenInset, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            val context = listOfNotNull(machine?.label, draft?.project?.name ?: chat?.project?.takeIf(String::isNotBlank))
-            if (context.isNotEmpty()) Text(
-                context.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = colors.muted, fontSize = 11.sp, lineHeight = 14.sp,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(
-                    chat?.title?.takeIf(String::isNotBlank) ?: if (draft != null) "New session" else "Sessions",
-                    Modifier.weight(1f, fill = false),
-                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Glyph(R.drawable.fc_caret_down, size = 13.dp)
+            Glyph(R.drawable.fc_sidebar_simple, "Sessions", 20.dp)
+            Spacer(Modifier.width(4.dp))
+            val context = project ?: machine?.label
+            if (!context.isNullOrBlank()) {
+                Text(context, Modifier.widthIn(max = minOf(window.width / 5, 100.dp)), color = colors.muted,
+                    style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("/", color = colors.subtle, style = MaterialTheme.typography.bodyMedium)
             }
+            val rtl = remember(title) { containsRtlText(title) }
+            val style = MaterialTheme.typography.titleMedium
+            Text(title, style = if (rtl) style.copy(fontFamily = vazirmatn) else style,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (chat != null) {
             val label = when (count) { null -> "Diff"; 0u -> "Clean"; 1u -> "1 file"; else -> "$count files" }
-            Box(
-                Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(8.dp)).background(colors.surface)
-                    .border(1.dp, colors.border.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+            val tint = if ((count ?: 0u) > 0u) colors.accent else colors.muted
+            Row(
+                Modifier.heightIn(min = 48.dp)
                     .semantics { contentDescription = "Checkout changes, $label" }
-                    .clickable(role = Role.Button, onClick = diff).padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) { Text(label, color = if ((count ?: 0u) > 0u) colors.accent else colors.muted, style = MaterialTheme.typography.labelLarge) }
+                    .clickable(role = Role.Button, onClick = diff).padding(start = 8.dp, end = screenInset),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Glyph(R.drawable.fc_git_branch, size = 17.dp, tint = tint)
+                Text(count?.takeIf { it > 0u }?.toString() ?: label, color = tint,
+                    maxLines = 1, style = MaterialTheme.typography.labelLarge)
+            }
         }
     }
 }
@@ -498,11 +539,8 @@ internal fun EmptyChat(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Image(painterResource(R.drawable.farcaster_mark), null, Modifier.size(46.dp))
-        Text(title, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Text(title, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
         if (detail != null) Text(detail, color = colors.muted, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
-        if (action != null) TextButton(
-            onClick = perform, shape = RoundedCornerShape(8.dp),
-            colors = ButtonDefaults.textButtonColors(containerColor = colors.panel),
-        ) { Text(action) }
+        if (action != null) TextButton(onClick = perform) { Text(action) }
     }
 }
