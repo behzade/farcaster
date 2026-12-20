@@ -974,18 +974,6 @@ fn submission_delivery_only_treats_registered_names_as_commands() {
     );
 }
 
-#[test]
-fn enter_prompts_when_idle_and_steers_while_running() {
-    assert_eq!(prompt_mode_for_enter(false), PromptMode::Normal);
-    assert_eq!(prompt_mode_for_enter(true), PromptMode::Steer);
-}
-
-#[test]
-fn tab_prompts_when_idle_and_queues_a_follow_up_while_running() {
-    assert_eq!(prompt_mode_for_follow_up(false), PromptMode::Normal);
-    assert_eq!(prompt_mode_for_follow_up(true), PromptMode::FollowUp);
-}
-
 #[gpui::test]
 fn first_send_waits_for_the_managed_worktree_route(cx: &mut gpui::TestAppContext) {
     use crate::agents::Backend;

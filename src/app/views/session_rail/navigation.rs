@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 #[cfg(test)]
 use std::path::Path;
 
@@ -5,7 +6,7 @@ use std::path::Path;
 use crate::sessions::SessionCatalog;
 use gpui::{Context, Window};
 
-use super::FarcasterApp;
+use super::{FarcasterApp, RailSessionIdentity};
 use crate::{
     app::views::run_panel::{RECENT_WORKERS, worker_navigation_rows},
     sessions::SessionSummary,
@@ -63,7 +64,71 @@ fn visible_worker_indices(total: usize, selected: Option<usize>, expanded: bool)
     }
 }
 
+pub(in crate::app) struct SendAdvance {
+    navigation_intent: u64,
+    order: HashMap<RailSessionIdentity, usize>,
+}
+
 impl FarcasterApp {
+    // Capture the order before the send moves the selected chat into Working.
+    pub(in crate::app) fn prepare_send_advance(&self, cx: &mut Context<Self>) -> SendAdvance {
+        let mut order = HashMap::new();
+        if let Some(selected) = self.selected_rail_identity() {
+            order.extend(
+                self.prepared_active_rows(cx)
+                    .visible_items()
+                    .skip_while(|item| !selected.matches(item))
+                    .skip(1)
+                    .enumerate()
+                    .map(|(index, item)| (RailSessionIdentity::for_item(item), index)),
+            );
+            self.exclude_working_chats(&mut order);
+        }
+        SendAdvance {
+            navigation_intent: self.lifecycle.navigation_intent,
+            order,
+        }
+    }
+
+    fn exclude_working_chats(&self, order: &mut HashMap<RailSessionIdentity, usize>) {
+        // Pinned and grouped chats may be working without changing sections.
+        for id in &self.activity.working_sessions {
+            order.remove(id);
+        }
+    }
+
+    pub(in crate::app) fn advance_after_send(
+        &mut self,
+        mut advance: SendAdvance,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lifecycle.navigation_intent != advance.navigation_intent
+            || self.composer.sessions.current_buffer() != target
+            || !self.composer.focus.is_focused(window)
+            || !self.composer.input.read(cx).value().is_empty()
+            || self.has_composer_attachments()
+        {
+            return;
+        }
+
+        self.exclude_working_chats(&mut advance.order);
+        let rows = self.prepared_active_rows(cx);
+        let next = rows
+            .visible_items()
+            .filter_map(|item| {
+                let rank = advance.order.get(&RailSessionIdentity::for_item(item))?;
+                Some((*rank, item))
+            })
+            .min_by_key(|(rank, _)| *rank);
+        if let Some((_, item)) = next {
+            self.select_visible_session(item.clone(), window, cx);
+        } else {
+            self.new_session(self.project.path.clone(), window, cx);
+        }
+    }
+
     pub(in crate::app) fn switch_worker(
         &mut self,
         direction: isize,

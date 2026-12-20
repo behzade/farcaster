@@ -311,6 +311,7 @@ impl FarcasterApp {
                 focus: inputs.composer_focus,
                 pending_restore: None,
                 pending_submissions: HashMap::new(),
+                pending_advance: None,
                 _subscription: subscriptions.composer,
             },
             navigation: navigation::NavigationState {

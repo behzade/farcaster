@@ -17,10 +17,17 @@ use crate::{
         sessions::{ComposerSessions, ComposerSnapshot, session_target},
         user_invocations,
     },
+    app::views::SendAdvance,
     protocol::{PromptImage, PromptMode},
     runtime::{RunStatus, RuntimeCommand},
     sessions::{SessionCatalog, SessionKey, normalize_session_path},
 };
+
+pub(in crate::app) enum ComposerSubmit {
+    Send,
+    SendAndAdvance,
+    FollowUp,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::app) struct PendingSubmission {
@@ -40,6 +47,7 @@ pub(in crate::app) struct FirstSend {
     path: std::path::PathBuf,
     text: String,
     mode: PromptMode,
+    advance: Option<SendAdvance>,
     editor: String,
     images: Vec<ComposerImage>,
     pastes: Vec<ComposerPaste>,
@@ -60,6 +68,26 @@ impl FirstSend {
 }
 
 impl FarcasterApp {
+    pub(in crate::app) fn submit_composer(
+        &mut self,
+        action: ComposerSubmit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = self.composer.input.read(cx).value().trim().to_owned();
+        if value.is_empty() && !self.has_composer_attachments() {
+            return;
+        }
+        let mode = match (self.snapshot.conversation.running, &action) {
+            (false, _) => PromptMode::Normal,
+            (true, ComposerSubmit::FollowUp) => PromptMode::FollowUp,
+            (true, _) => PromptMode::Steer,
+        };
+        let advance =
+            matches!(action, ComposerSubmit::SendAndAdvance).then(|| self.prepare_send_advance(cx));
+        self.submit_to_project(value, mode, advance, false, window, cx);
+    }
+
     pub(crate) fn submit(
         &mut self,
         value: String,
@@ -67,13 +95,14 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.submit_to_project(value, mode, false, window, cx);
+        self.submit_to_project(value, mode, None, false, window, cx);
     }
 
     fn submit_to_project(
         &mut self,
         value: String,
         mode: PromptMode,
+        advance: Option<SendAdvance>,
         verified: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -115,6 +144,7 @@ impl FarcasterApp {
                 path: project.clone(),
                 text: value,
                 mode,
+                advance,
                 editor: self.composer.input.read(cx).value().to_string(),
                 images: self.current_composer_images().to_vec(),
                 pastes: self.current_composer_pastes().to_vec(),
@@ -142,7 +172,7 @@ impl FarcasterApp {
                                     app.notify_session_rail(cx);
                                 } else {
                                     app.apply_project_launch(launch);
-                                    app.submit_to_project(first.text, first.mode, true, window, cx);
+                                    app.submit_to_project(first.text, first.mode, first.advance, true, window, cx);
                                 }
                             }
                             Err(error) => {
@@ -268,6 +298,7 @@ impl FarcasterApp {
             allow_while_running,
         }) {
             Ok(()) => {
+                self.composer.pending_advance = advance.map(|plan| (submission_id.clone(), plan));
                 if let Some(key) = inactive_session {
                     self.request_rail_archive(key, false, window, cx);
                 }
@@ -370,18 +401,6 @@ impl FarcasterApp {
                 .is_none_or(|id| !self.sessions.pending_folder_drafts.contains_key(id))
     }
 
-    pub(crate) fn enter_mode(&self) -> PromptMode {
-        prompt_mode_for_enter(self.snapshot.conversation.running)
-    }
-
-    pub(crate) fn submit_follow_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.composer.input.read(cx).value().trim().to_owned();
-        if !value.is_empty() || self.has_composer_attachments() {
-            let mode = prompt_mode_for_follow_up(self.snapshot.conversation.running);
-            self.submit(value, mode, window, cx);
-        }
-    }
-
     pub(in crate::app) fn resolve_pending_submission(
         &mut self,
         window: &mut Window,
@@ -395,13 +414,22 @@ impl FarcasterApp {
                 && self.project.pending_trust_command.is_none()
                 && let Some(first) = self.project.first_send.take()
             {
-                self.submit(first.text, first.mode, window, cx);
+                self.submit_to_project(first.text, first.mode, first.advance, false, window, cx);
             }
         }
         let completed = take_resolved_pending_submissions(&mut self.composer.pending_submissions);
         for (target, pending, outcome, session) in completed {
+            let advance = self
+                .composer
+                .pending_advance
+                .take_if(|(id, _)| *id == pending.id);
             if !restores_composer(outcome) {
                 self.save_composer_attachments(&target);
+                if let Some((_, advance)) = advance
+                    && outcome == crate::agents::PromptOutcome::Accepted
+                {
+                    self.advance_after_send(advance, &target, window, cx);
+                }
                 continue;
             }
 
@@ -638,22 +666,6 @@ fn submission_delivery(
         (PromptMode::Normal, true)
     } else {
         (requested, false)
-    }
-}
-
-fn prompt_mode_for_enter(running: bool) -> PromptMode {
-    if running {
-        PromptMode::Steer
-    } else {
-        PromptMode::Normal
-    }
-}
-
-fn prompt_mode_for_follow_up(running: bool) -> PromptMode {
-    if running {
-        PromptMode::FollowUp
-    } else {
-        PromptMode::Normal
     }
 }
 

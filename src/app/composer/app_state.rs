@@ -14,5 +14,6 @@ pub(in crate::app) struct ComposerState {
     pub(in crate::app) focus: FocusHandle,
     pub(in crate::app) pending_restore: Option<(String, ComposerSnapshot)>,
     pub(in crate::app) pending_submissions: HashMap<String, PendingSubmission>,
+    pub(in crate::app) pending_advance: Option<(String, views::SendAdvance)>,
     pub(in crate::app) _subscription: Subscription,
 }

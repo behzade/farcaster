@@ -14,6 +14,7 @@ use super::super::usage::{ComposerUsage, composer_usage};
 use super::ComposerAction;
 use crate::{
     app::FarcasterApp,
+    app::composer::submissions::ComposerSubmit,
     app::ui::assets::AppIcon,
     app::ui::primitives::{AppIconSize, ButtonTone, icon_button_with_size},
     app::ui::theme::{MONO_FONT_FAMILY, theme},
@@ -142,11 +143,7 @@ impl FarcasterApp {
                                 if action == ComposerAction::Stop {
                                     this.signal_composer(RuntimeSignal::Abort);
                                 } else {
-                                    let value =
-                                        this.composer.input.read(cx).value().trim().to_owned();
-                                    if !value.is_empty() || this.has_composer_attachments() {
-                                        this.submit(value, this.enter_mode(), window, cx);
-                                    }
+                                    this.submit_composer(ComposerSubmit::Send, window, cx);
                                 }
                             });
                         },

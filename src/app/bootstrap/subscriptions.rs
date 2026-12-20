@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::composer::submissions::ComposerSubmit;
 
 pub(super) struct BootstrapSubscriptions {
     pub(super) composer: Subscription,
@@ -121,12 +122,17 @@ fn subscribe_composer(
                     .sessions
                     .capture_current(input_snapshot(state.read(cx)));
             }
-            InputEvent::PressEnter { shift: false, .. } => {
+            InputEvent::PressEnter {
+                shift: false,
+                secondary,
+            } => {
                 if !this.accept_composer_completion(window, cx) {
-                    let value = state.read(cx).value().trim().to_owned();
-                    if !value.is_empty() || this.has_composer_attachments() {
-                        this.submit(value, this.enter_mode(), window, cx);
-                    }
+                    let action = if *secondary {
+                        ComposerSubmit::SendAndAdvance
+                    } else {
+                        ComposerSubmit::Send
+                    };
+                    this.submit_composer(action, window, cx);
                 }
             }
             InputEvent::PressEnter { .. } | InputEvent::Focus => {}

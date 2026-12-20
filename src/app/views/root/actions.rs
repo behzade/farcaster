@@ -1,6 +1,7 @@
 use gpui::{Context, InteractiveElement as _};
 
 use super::super::FarcasterApp;
+use crate::app::composer::submissions::ComposerSubmit;
 use crate::app::ui::keyboard::{ClipboardCopyAlias, ClipboardPasteAlias, CopySelection};
 use crate::app::workspace::{CycleWorkspaceBackward, CycleWorkspaceForward};
 use crate::app::{
@@ -45,7 +46,7 @@ pub(in crate::app::views) fn bind_actions(
         this.dismiss_surface(window, cx);
     }))
     .on_action(cx.listener(|this, _: &SubmitFollowUp, window, cx| {
-        this.submit_follow_up(window, cx);
+        this.submit_composer(ComposerSubmit::FollowUp, window, cx);
     }))
     .on_action(cx.listener(|this, _: &NewSession, window, cx| {
         this.open_picker(
@@ -136,10 +137,7 @@ pub(in crate::app::views) fn bind_actions(
     }))
     .on_action(cx.listener(|this, _: &ToggleArchivedSessions, _, cx| this.toggle_archive(cx)))
     .on_action(cx.listener(|this, _: &SubmitPrompt, window, cx| {
-        let value = this.composer.input.read(cx).value().trim().to_owned();
-        if !value.is_empty() || this.has_composer_attachments() {
-            this.submit(value, this.enter_mode(), window, cx);
-        }
+        this.submit_composer(ComposerSubmit::Send, window, cx);
     }))
     .on_action(cx.listener(|this, _: &AbortRun, _, _| {
         this.signal_composer(crate::runtime::RuntimeSignal::Abort);

@@ -1,8 +1,10 @@
 use super::super::session_from_row;
 use super::*;
-use crate::agents::Backend;
+use crate::agents::{Backend, PromptOutcome};
 use crate::app::views::session_rail::groups::{ActiveSessionItem, session_rail_lists};
-use crate::app::{AppSurface, draft_target};
+use crate::app::{AppSurface, draft_target, ui::keybindings::application_key};
+use crate::protocol::PromptMode;
+use crate::runtime::{RuntimeCommand, RuntimeEvent, TestRuntime};
 
 fn step_matching<T>(
     active: &[T],
@@ -248,6 +250,208 @@ fn unassigned_session(name: &str, project: &Path) -> SessionSummary {
         false,
         String::new(),
     )
+}
+
+fn setup_composer(
+    cx: &mut gpui::VisualTestContext,
+    app: &gpui::Entity<FarcasterApp>,
+    project: &Path,
+    chats: &[SessionSummary],
+    selected: Option<&SessionSummary>,
+) -> String {
+    crate::app::project::trust::apply(project, crate::projects::TrustChoice::TrustProject)
+        .expect("trust test project");
+    cx.update(|window, cx| {
+        let target = app.update(cx, |app, cx| {
+            app.sessions.all = chats.to_vec().into();
+            app.sessions.visible = app.sessions.all.clone().into();
+            app.sessions.archived_expanded = true;
+            let snapshot = std::sync::Arc::make_mut(&mut app.snapshot);
+            snapshot.harness = Some(Backend::Pi);
+            if let Some(chat) = selected {
+                snapshot.selected_session = Some(chat.path.clone());
+                app.sessions.drafts.clear();
+                app.sessions.selected_draft = None;
+                app.switch_composer_target(
+                    crate::sessions::session_buffer(chat.harness, &chat.path),
+                    window,
+                    cx,
+                );
+            }
+            app.sync_working_sessions();
+            app.notify_session_rail(cx);
+            app.composer.focus.focus(window, cx);
+            app.composer.sessions.current_target().to_owned()
+        });
+        window.draw(cx).clear(cx);
+        target
+    })
+}
+
+fn resolve_send(
+    cx: &mut gpui::VisualTestContext,
+    runtime: &TestRuntime,
+    expected_target: &str,
+    outcome: PromptOutcome,
+) -> PromptMode {
+    let mut sends =
+        std::iter::from_fn(|| runtime.try_recv_command()).filter_map(|command| match command {
+            RuntimeCommand::Prompt {
+                submission_id,
+                target,
+                mode,
+                ..
+            } => Some((submission_id, target, mode)),
+            _ => None,
+        });
+    let (id, target, mode) = sends.next().expect("composer sent a prompt");
+    assert_eq!(target, expected_target);
+    assert!(sends.next().is_none(), "multiple prompts for one key press");
+    runtime.send_event(RuntimeEvent::PromptResult {
+        submission_id: Some(id),
+        session: crate::sessions::session_path(&target).map(Path::to_owned),
+        target,
+        outcome,
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    mode
+}
+
+#[gpui::test]
+fn send_and_advance_uses_original_order(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(module_path!(), "::send_and_advance_uses_original_order"),
+        cx,
+        |cx, app, runtime, project| {
+            let mut chats = [5, 4, 3, 2, 1]
+                .map(|id| unassigned_session(&id.to_string(), project).with_app_session_id(id));
+            chats[1].is_running = true;
+            let [source, _, pending, next, other] = &chats;
+            let target = setup_composer(cx, app, project, &chats, Some(source));
+            cx.simulate_input("run this");
+            cx.simulate_keystrokes(&application_key("enter"));
+
+            // Pin a later chat and start the original next chat while the send is pending.
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    assert_eq!(
+                        app.selected_rail_root().expect("sending chat").path,
+                        source.path
+                    );
+                    app.set_session_pinned(other.app_session_id, true, cx);
+                    app.set_session_pinned(pending.app_session_id, true, cx);
+                })
+            });
+            runtime.send_event(RuntimeEvent::SessionStatus {
+                target: crate::sessions::session_target(&pending.path),
+                session: Some(pending.path.clone()),
+                record: None,
+                detail: None,
+                status: crate::runtime::RunStatus::Working,
+            });
+            assert_eq!(
+                resolve_send(cx, runtime, &target, PromptOutcome::Accepted),
+                PromptMode::Normal
+            );
+            cx.update(|window, cx| {
+                assert_eq!(
+                    app.read(cx).selected_rail_root().expect("next chat").path,
+                    next.path
+                );
+                assert!(app.read(cx).composer.focus.is_focused(window));
+            });
+        },
+    );
+}
+
+#[gpui::test]
+fn send_and_advance_at_end(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(module_path!(), "::send_and_advance_at_end"),
+        cx,
+        |cx, app, runtime, project| {
+            let mut archived = unassigned_session("old", project).with_app_session_id(12);
+            archived.archived = true;
+            let target = setup_composer(cx, app, project, &[archived], None);
+            let shortcut = application_key("enter");
+            cx.simulate_input("hello");
+            cx.simulate_keystrokes(&shortcut);
+            resolve_send(
+                cx,
+                runtime,
+                &target,
+                PromptOutcome::RejectedBeforeAcceptance,
+            );
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                assert_eq!(app.composer.sessions.current_buffer(), target);
+                assert_eq!(app.composer.input.read(cx).value().as_ref(), "hello");
+            });
+            cx.simulate_keystrokes(&shortcut);
+            resolve_send(cx, runtime, &target, PromptOutcome::Accepted);
+            cx.update(|window, cx| {
+                let app = app.read(cx);
+                assert!(app.sessions.selected_draft.is_some());
+                assert_ne!(app.composer.sessions.current_buffer(), target);
+                assert_eq!(app.project.path, project);
+                assert!(app.composer.input.read(cx).value().is_empty());
+                assert!(app.composer.focus.is_focused(window));
+            });
+        },
+    );
+}
+
+#[gpui::test]
+fn send_and_advance_respects_later_input(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(module_path!(), "::send_and_advance_respects_later_input"),
+        cx,
+        |cx, app, runtime, project| {
+            let original = setup_composer(cx, app, project, &[], None);
+            let current = |cx: &mut gpui::VisualTestContext| {
+                cx.update(|_, cx| app.read(cx).composer.sessions.current_buffer().to_owned())
+            };
+            let accepted = |cx: &mut gpui::VisualTestContext| {
+                resolve_send(cx, runtime, &original, PromptOutcome::Accepted)
+            };
+            let shortcut = application_key("enter");
+
+            cx.simulate_input("one");
+            cx.simulate_keystrokes("tab");
+            assert_eq!(accepted(cx), PromptMode::Normal);
+            assert_eq!(current(cx), original);
+
+            cx.simulate_input("two");
+            cx.simulate_keystrokes(&shortcut);
+            cx.simulate_input("three");
+            assert_eq!(accepted(cx), PromptMode::Steer);
+            cx.update(|_, cx| {
+                assert_eq!(
+                    app.read(cx).composer.input.read(cx).value().as_ref(),
+                    "three"
+                )
+            });
+
+            for (key, mode) in [("enter", PromptMode::Steer), ("tab", PromptMode::FollowUp)] {
+                cx.simulate_keystrokes(key);
+                assert_eq!(accepted(cx), mode);
+                assert_eq!(current(cx), original);
+                cx.simulate_input("more");
+            }
+
+            cx.simulate_keystrokes(&shortcut);
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| app.new_session(project.into(), window, cx))
+            });
+            cx.run_until_parked();
+            let manual = current(cx);
+            assert_ne!(manual, original);
+            accepted(cx);
+            assert_eq!(current(cx), manual);
+        },
+    );
 }
 
 #[gpui::test]

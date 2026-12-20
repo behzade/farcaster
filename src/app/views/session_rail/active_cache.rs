@@ -157,7 +157,6 @@ impl PreparedActiveRows {
             .map(active_item_identity)
     }
 
-    #[cfg(test)]
     pub(super) fn visible_items(&self) -> impl Iterator<Item = &ActiveSessionItem> {
         self.rows.iter().filter_map(|row| row.item())
     }

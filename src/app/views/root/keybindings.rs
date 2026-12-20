@@ -48,6 +48,11 @@ pub(super) fn render_help(voice_shortcut: &str, cx: &gpui::App) -> impl IntoElem
                 "enter".into(),
                 "Accept suggestion; otherwise send prompt or steer during a run",
             ),
+            (
+                "Composer",
+                crate::app::ui::keybindings::application_key("enter"),
+                "Send and open the next idle chat or a new draft",
+            ),
             ("Composer", "shift-enter".into(), "Insert newline"),
             (
                 "Composer",
