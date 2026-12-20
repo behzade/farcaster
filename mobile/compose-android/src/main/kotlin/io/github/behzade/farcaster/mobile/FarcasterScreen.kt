@@ -27,6 +27,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.behzade.farcaster.mobile.core.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -41,6 +42,11 @@ internal fun Farcaster(model: ChatModel) {
     val scope = rememberCoroutineScope()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val focus = LocalFocusManager.current
+    LaunchedEffect(drawer, focus) {
+        // Skip the initial state so restoring the screen preserves focus.
+        snapshotFlow { drawer.targetValue }.drop(1).collect { focus.clearFocus() }
+    }
+
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var machines by remember { mutableStateOf(emptyList<Machine>()) }
     var selected by remember { mutableStateOf<Selection?>(null) }
@@ -293,7 +299,6 @@ internal fun Farcaster(model: ChatModel) {
         }
         fun showDrawer() { if (!draftBusy) scope.launch { drawer.open() } }
         fun closeDrawer() {
-            focus.clearFocus()
             if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) scope.launch { drawer.close() }
         }
         fun openSheet(page: Sheet) {
