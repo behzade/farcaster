@@ -76,9 +76,7 @@ fn numbers_follow_visible_order_and_skip_unsubmitted_drafts() {
         .into_iter()
         .filter_map(|row| match row {
             super::folders::FolderRow::Session(item) => Some(*item),
-            super::folders::FolderRow::Header(_) | super::folders::FolderRow::Project { .. } => {
-                None
-            }
+            _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -131,7 +129,7 @@ fn zero_shortcut_selects_first_unsubmitted_draft(cx: &mut gpui::TestAppContext) 
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     app.sessions.drafts = drafts.to_vec();
-                    app.sessions.order = vec![30, 20, 10];
+                    app.sessions.order = crate::sessions::SessionOrder::from_legacy(&[30, 20, 10]);
                     app.sessions.selected_draft = Some("draft-10".into());
                     app.navigation.chat.focus.focus(window, cx);
                     cx.notify();
@@ -451,7 +449,7 @@ fn session_accessible_name_contains_state_and_relative_time() {
     );
 }
 
-fn item(
+pub(super) fn item(
     id: &str,
     app_session_id: i64,
     project: &str,

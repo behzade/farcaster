@@ -60,11 +60,23 @@ impl PreparedActiveRows {
     }
 }
 
+fn panel_card(selector: &'static str, panel: Panel) -> gpui::Div {
+    div()
+        .debug_selector(move || selector.into())
+        .child(
+            div()
+                .h(theme().border)
+                .mx(super::rail_inset())
+                .bg(theme().colors.border.opacity(0.55)),
+        )
+        .child(panel)
+}
+
 impl FarcasterApp {
     fn render_archive_panel(
         &self,
         layout: &RailLayout,
-        archived_count: usize,
+        prepared: &PreparedActiveRows,
         entity: &WeakEntity<Self>,
     ) -> Panel {
         let collapsed = !self.sessions.archived_expanded || layout.dragging;
@@ -72,10 +84,10 @@ impl FarcasterApp {
         state.set_collapsed(collapsed);
         let toggle_entity = entity.clone();
         let resize_entity = entity.clone();
-        let bounds = self.archive_bounds(collapsed, archived_count);
+        let bounds = self.archive_bounds(collapsed, prepared);
         Panel::new("archived-panel", &state, bounds, "Archived")
             .icon(AppIcon::Archive)
-            .count(archived_count)
+            .count(prepared.archived_count)
             .flush_body()
             .on_toggle(move |_, cx| {
                 let _ = toggle_entity.update(cx, |this, cx| this.toggle_archive(cx));
@@ -95,6 +107,137 @@ impl FarcasterApp {
                 .into_any_element()])
     }
 
+    fn active_item_row(
+        &self,
+        item: &ActiveSessionItem,
+        activity: &RailActivity,
+        selected_root: Option<&crate::sessions::SessionKey>,
+        active_row_entity: &WeakEntity<Self>,
+    ) -> gpui::AnyElement {
+        let sessions = &self.sessions;
+        let filter = self.filtered_status();
+        let drop_position = sessions
+            .drop_target
+            .filter(|(target, _)| *target == item.app_session_id())
+            .map(|(_, position)| position);
+        match item {
+            ActiveSessionItem::Draft(draft) => {
+                let selected = sessions.selected_draft.as_deref() == Some(draft.id.as_str());
+                let status = filter.unwrap_or_else(|| self.draft_rail_status(draft));
+                DraftRow::new(
+                    draft,
+                    DraftRowInput {
+                        selected,
+                        status,
+                        archived: false,
+                        drop_position,
+                        layout: self.row_layout(item, status),
+                    },
+                    active_row_entity.clone(),
+                )
+                .into_any_element()
+            }
+            ActiveSessionItem::Session(chat) => {
+                let key = chat.session.catalog_key();
+                let Some(session) = sessions.visible.by_key(&key) else {
+                    return div().into_any_element();
+                };
+                let selected = selected_root == Some(&key);
+                let badge = filter.unwrap_or_else(|| {
+                    self.rail_row_status(session, activity.waiting.contains(&key))
+                });
+                let editing = sessions
+                    .editing_title
+                    .as_ref()
+                    .is_some_and(|edit| edit.path == session.path);
+                SessionRow::new(
+                    super::SessionRailItem {
+                        session: session.clone(),
+                        kind: chat.kind,
+                    },
+                    SessionRowInput {
+                        selected,
+                        color: sessions
+                            .folders
+                            .session_colors
+                            .get(&chat.session.app_session_id)
+                            .copied()
+                            .map(palette_color),
+                        status: Some(badge),
+                        drop_position,
+                        draggable: filter.is_none(),
+                        title_editor: editing.then(|| sessions.title_input.clone()),
+                        subagents: self.sessions.all.child_count(session),
+                        layout: self.row_layout(item, badge),
+                    },
+                    active_row_entity.clone(),
+                )
+                .into_any_element()
+            }
+        }
+    }
+
+    fn render_working_panel(
+        &self,
+        prepared: &PreparedActiveRows,
+        entity: WeakEntity<Self>,
+        activity: Rc<RailActivity>,
+    ) -> Option<Panel> {
+        let working = prepared.working.clone();
+        let count = working.len();
+        if count == 0 {
+            return None;
+        }
+        let expanded = self.working_expanded();
+        let selected = self
+            .selected_rail_root()
+            .map(|session| session.catalog_key());
+        let row_entity = entity.clone();
+        let rows = gpui::uniform_list("working-session-rows", count, move |range, _, cx| {
+            let Some(owner) = row_entity.upgrade() else {
+                return Vec::new();
+            };
+            let app = owner.read(cx);
+            range
+                .filter_map(|index| {
+                    let item = working.get(index)?.item()?;
+                    Some(app.active_item_row(item, &activity, selected.as_ref(), &row_entity))
+                })
+                .collect::<Vec<_>>()
+        })
+        .track_scroll(&self.views.working_list)
+        .size_full();
+        let bounds = self.working_bounds(count);
+        Some(
+            Panel::new(
+                "working-panel",
+                &crate::app::ui::primitives::ResizeState::restored(None, !expanded),
+                bounds,
+                "Working",
+            )
+            .icon(AppIcon::SpinnerGap)
+            .count(count)
+            .flush_body()
+            .on_toggle(move |_, cx| {
+                let _ = entity.update(cx, |app, cx| {
+                    let mut order = app.sessions.order.clone();
+                    order.working_collapsed = expanded;
+                    app.apply_session_order(order, cx);
+                });
+            })
+            .children([div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .overflow_y_hidden()
+                .child(rows)
+                .child(super::rendering::session_scrollbar(
+                    &self.views.working_list,
+                ))
+                .into_any_element()]),
+        )
+    }
+
     fn active_session_list(
         &self,
         entity: WeakEntity<Self>,
@@ -111,6 +254,7 @@ impl FarcasterApp {
             .selected_rail_root()
             .map(|session| session.catalog_key());
         let last_active_row = prepared.last_drop_target(self);
+        let active_start = prepared.active_start;
         let active_rows = prepared.rows;
         let active_drop_list = session_list.clone();
         let filter = self.filtered_status();
@@ -139,66 +283,41 @@ impl FarcasterApp {
                     .map(|(_, position)| *position),
             };
             let row = match active_rows.get(index).map(std::rc::Rc::as_ref) {
+                Some(FolderRow::Pinned(count)) => super::rendering::session_section_header()
+                    .id("pinned-sessions")
+                    .debug_selector(|| "pinned-sessions".into())
+                    .px(super::rail_inset())
+                    .child(app_icon(AppIcon::PushPin, AppIconSize::Inline))
+                    .child("Pinned")
+                    .child(
+                        div()
+                            .text_size(theme().type_scale.caption)
+                            .child(count.to_string()),
+                    )
+                    .into_any_element(),
                 Some(FolderRow::Session(item)) => {
-                    let drop_position = sessions
-                        .drop_target
-                        .filter(|(target, _)| *target == item.app_session_id())
-                        .map(|(_, position)| position);
-                    match item.as_ref() {
-                        ActiveSessionItem::Draft(draft) => {
-                            let selected =
-                                sessions.selected_draft.as_deref() == Some(draft.id.as_str());
-                            let status = filter.unwrap_or_else(|| app.draft_rail_status(draft));
-                            DraftRow::new(
-                                draft,
-                                DraftRowInput {
-                                    selected,
-                                    status,
-                                    archived: false,
-                                    drop_position,
-                                    layout: app.row_layout(item, status),
-                                },
-                                active_row_entity.clone(),
+                    let row = app.active_item_row(
+                        item,
+                        &activity,
+                        selected_root.as_ref(),
+                        &active_row_entity,
+                    );
+                    if index + 1 == active_start && filter.is_none() {
+                        div()
+                            .relative()
+                            .child(row)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left(super::rail_inset())
+                                    .right(super::rail_inset())
+                                    .h(theme().border)
+                                    .bg(theme().colors.border.opacity(0.55)),
                             )
                             .into_any_element()
-                        }
-                        ActiveSessionItem::Session(chat) => {
-                            let key = chat.session.catalog_key();
-                            let Some(session) = sessions.visible.by_key(&key) else {
-                                return div().into_any_element();
-                            };
-                            let selected = selected_root.as_ref() == Some(&key);
-                            let badge = filter.unwrap_or_else(|| {
-                                app.rail_row_status(session, activity.waiting.contains(&key))
-                            });
-                            let editing = sessions
-                                .editing_title
-                                .as_ref()
-                                .is_some_and(|edit| edit.path == session.path);
-                            SessionRow::new(
-                                super::SessionRailItem {
-                                    session: session.clone(),
-                                    kind: chat.kind,
-                                },
-                                SessionRowInput {
-                                    selected,
-                                    color: sessions
-                                        .folders
-                                        .session_colors
-                                        .get(&chat.session.app_session_id)
-                                        .copied()
-                                        .map(palette_color),
-                                    status: Some(badge),
-                                    drop_position,
-                                    draggable: filter.is_none(),
-                                    title_editor: editing.then(|| sessions.title_input.clone()),
-                                    subagents: app.sessions.all.child_count(session),
-                                    layout: app.row_layout(item, badge),
-                                },
-                                active_row_entity.clone(),
-                            )
-                            .into_any_element()
-                        }
+                    } else {
+                        row
                     }
                 }
                 Some(FolderRow::Header(folder)) => folder_header(
@@ -308,7 +427,11 @@ impl FarcasterApp {
         let compact = layout.width < theme().size(270.0);
         let filter = self.filtered_status();
         let active_entry_count = prepared.active_count;
-        let archived_panel = self.render_archive_panel(&layout, prepared.archived_count, &entity);
+        let working_panel = self.render_working_panel(&prepared, entity.clone(), activity.clone());
+        let working_height = working_panel
+            .as_ref()
+            .map_or(gpui::px(0.), |panel| panel.height() + theme().border);
+        let archived_panel = self.render_archive_panel(&layout, &prepared, &entity);
         let empty_label = (active_entry_count == 0
             && notice.is_none()
             && (filter.is_some()
@@ -337,7 +460,7 @@ impl FarcasterApp {
                 .panel_space
                 .filter(|_| filter.is_none())
                 .map_or(layout.height, |room| {
-                    room + theme().layout.folders_min - archived_panel.height()
+                    room + theme().layout.folders_min - archived_panel.height() - working_height
                 });
             prepared.list_height(available)
         };
@@ -515,15 +638,11 @@ impl FarcasterApp {
                     .when(filter.is_none(), |rail| {
                         rail.child(
                             div()
-                                .debug_selector(|| "archive-card".into())
                                 .flex_none()
-                                .child(
-                                    div()
-                                        .h(theme().border)
-                                        .mx(super::rail_inset())
-                                        .bg(theme().colors.border.opacity(0.55)),
-                                )
-                                .child(archived_panel),
+                                .when_some(working_panel, |rail, panel| {
+                                    rail.child(panel_card("working-card", panel))
+                                })
+                                .child(panel_card("archive-card", archived_panel)),
                         )
                     }),
             )

@@ -13,6 +13,7 @@ mod inactive_rail;
 mod navigation;
 mod rendering;
 mod rows;
+mod sections;
 #[cfg(test)]
 mod tests;
 
@@ -29,9 +30,7 @@ use gpui::{Pixels, px};
 
 use self::{
     drag::DraggedSession,
-    groups::{
-        ActiveSessionItem, SessionRailItem, merge_visible_session_order, reordered_session_ids,
-    },
+    groups::{ActiveSessionItem, SessionRailItem},
     rendering::archived_panel_slot,
 };
 use super::super::FarcasterApp;
@@ -40,7 +39,7 @@ use crate::{
     app::session::archive::RailSessionIdentity,
     app::ui::primitives::{ReorderPosition, ResizeBounds, panel_bounds},
     app::ui::theme::theme,
-    sessions::{AppSessionId, DraftSession, SessionSummary},
+    sessions::{DraftSession, SessionSummary},
 };
 
 pub(in crate::app) use folders::project_labels;
@@ -70,18 +69,6 @@ pub(super) fn clamped_session_rail_width(width: f32) -> Pixels {
 }
 
 impl RailSessionIdentity {
-    fn for_draft(draft: &DraftSession) -> Self {
-        AppSessionId::new(draft.app_session_id)
-            .map_or_else(|| Self::Draft(draft.id.clone()), Self::App)
-    }
-
-    fn for_session(session: &SessionSummary) -> Self {
-        AppSessionId::new(session.app_session_id).map_or_else(
-            || Self::Session(session.path.clone(), session.native_identity()),
-            Self::App,
-        )
-    }
-
     fn for_item(item: &ActiveSessionItem) -> Self {
         match item {
             ActiveSessionItem::Draft(draft) => Self::for_draft(draft),
@@ -104,7 +91,7 @@ impl RailSessionIdentity {
 fn session_from_row(row: folders::FolderRow) -> Option<ActiveSessionItem> {
     match row {
         folders::FolderRow::Session(item) => Some(*item),
-        folders::FolderRow::Header(..) | folders::FolderRow::Project { .. } => None,
+        _ => None,
     }
 }
 
@@ -296,13 +283,24 @@ impl FarcasterApp {
         if self.native_workspace_modal_active() {
             return;
         }
-        match target {
+        let key = active_item_identity(&target);
+        let archived = match target {
             ActiveSessionItem::Draft(draft) => {
                 self.resume_draft_and_focus(draft.id, draft.project, window, cx);
+                draft.archived
             }
             ActiveSessionItem::Session(item) => {
                 self.select_rail_session(item.session.catalog_key(), window, cx);
+                item.kind == SessionRailKind::Archived
             }
+        };
+        if archived {
+            self.views.archived_session_rail.update(cx, |view, cx| {
+                view.reveal = Some(SessionReveal::SessionID(key));
+                cx.notify();
+            });
+        } else {
+            self.reveal_active_session_row(key, cx);
         }
     }
 
@@ -335,20 +333,24 @@ impl FarcasterApp {
                 filter.is_some(),
             )
         };
-        if let Some(status) = filter {
-            let waiting = self.waiting_roots();
-            rows.retain(|row| match row {
-                folders::FolderRow::Session(item) => self.item_status(item, &waiting) == status,
-                _ => false,
-            });
+        if filter.is_some() {
+            rows.retain(|row| matches!(row, folders::FolderRow::Session(_)));
         }
         rows
     }
 
     fn visible_session_targets(&self) -> Vec<ActiveSessionItem> {
-        self.session_folder_rows(self.visible_active_items())
+        let sections = self.session_sections(self.visible_active_items());
+        sections
+            .rows
             .into_iter()
             .filter_map(session_from_row)
+            .chain(
+                sections
+                    .working
+                    .into_iter()
+                    .filter(|_| self.working_expanded()),
+            )
             .collect()
     }
 
@@ -386,7 +388,7 @@ impl FarcasterApp {
         )
     }
 
-    fn present_rail_draft(&self, draft: &mut DraftSession) {
+    pub(in crate::app) fn present_rail_draft(&self, draft: &mut DraftSession) {
         if draft.submitted || self.composer.pending_submissions.is_empty() {
             return;
         }
@@ -457,9 +459,23 @@ impl FarcasterApp {
             .unwrap_or(theme().layout.window_height)
     }
 
-    fn archive_bounds(&self, collapsed: bool, archived: usize) -> ResizeBounds {
-        let room = self.panel_budget();
-        let rows = archived.min(rendering::archived_panel_rows(room));
+    fn working_bounds(&self, count: usize) -> ResizeBounds {
+        let archive = rendering::archived_panel_slot(1, !self.sessions.archived_expanded);
+        let room = self.panel_budget() - archive.floor - theme().border;
+        panel_bounds(
+            room,
+            archived_panel_slot(count.min(3), !self.working_expanded()),
+        )
+    }
+
+    fn archive_bounds(&self, collapsed: bool, prepared: &PreparedActiveRows) -> ResizeBounds {
+        let mut room = self.panel_budget();
+        if !prepared.working.is_empty() {
+            room -= self.working_bounds(prepared.working.len()).height + theme().border;
+        }
+        let rows = prepared
+            .archived_count
+            .min(rendering::archived_panel_rows(room));
         panel_bounds(room, archived_panel_slot(rows, collapsed))
     }
 
@@ -476,8 +492,8 @@ impl FarcasterApp {
     }
 
     fn begin_archive_resize(&mut self, pointer_y: Pixels, cx: &mut gpui::Context<Self>) {
-        let count = self.prepared_active_rows(cx).archived_count;
-        let bounds = self.archive_bounds(false, count);
+        let prepared = self.prepared_active_rows(cx);
+        let bounds = self.archive_bounds(false, &prepared);
         self.views.archived_panel.begin_resize(bounds, pointer_y);
         self.notify_session_rail_shell(cx);
     }
@@ -487,8 +503,8 @@ impl FarcasterApp {
         pointer_y: Pixels,
         cx: &mut gpui::Context<Self>,
     ) {
-        let count = self.prepared_active_rows(cx).archived_count;
-        let bounds = self.archive_bounds(false, count);
+        let prepared = self.prepared_active_rows(cx);
+        let bounds = self.archive_bounds(false, &prepared);
         if self.views.archived_panel.update_resize(bounds, pointer_y) {
             self.notify_session_rail_shell(cx);
         }
@@ -545,37 +561,17 @@ impl FarcasterApp {
             self.clear_session_drop_target(cx);
             return;
         };
-        if !self.settings.group_sessions_by_project {
-            let target_folder = self.sessions.folders.folder_for(target);
-            if !self.assign_session_folder(drag.app_session_id, target_folder, cx) {
-                return;
-            }
+        let source = drag.app_session_id;
+        if source <= 0 || target <= 0 || source == target {
+            return;
         }
-        let visible = self
-            .active_rail_lists(self.sessions.project_filter.as_deref())
-            .active
-            .iter()
-            .map(ActiveSessionItem::app_session_id)
-            .collect::<Vec<_>>();
-        if let Some(order) = reordered_session_ids(&visible, drag.app_session_id, target, position)
-        {
-            let all = self
-                .active_rail_lists(None)
-                .active
-                .iter()
-                .map(ActiveSessionItem::app_session_id)
-                .collect::<Vec<_>>();
-            let active_order = merge_visible_session_order(&all, &order);
-            let active_ids = all.into_iter().collect::<HashSet<_>>();
-            self.sessions.order.retain(|id| !active_ids.contains(id));
-            self.sessions.order.extend(active_order);
-            if let Err(error) =
-                crate::app::project::registry::save_app_session_order(&self.sessions.order)
-            {
-                self.sessions.error = Some(error);
-            }
-        }
-        self.notify_session_rail(cx);
+        self.move_session_relative(
+            source,
+            target,
+            position == ReorderPosition::After,
+            self.settings.group_sessions_by_project,
+            cx,
+        );
     }
 
     fn complete_session_category_drop(

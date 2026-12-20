@@ -15,6 +15,20 @@ pub(in crate::app) enum RailSessionIdentity {
     Session(PathBuf, crate::sessions::NativeSessionIdentity),
 }
 
+impl RailSessionIdentity {
+    pub(in crate::app) fn for_draft(draft: &DraftSession) -> Self {
+        AppSessionId::new(draft.app_session_id)
+            .map_or_else(|| Self::Draft(draft.id.clone()), Self::App)
+    }
+
+    pub(in crate::app) fn for_session(session: &SessionSummary) -> Self {
+        AppSessionId::new(session.app_session_id).map_or_else(
+            || Self::Session(session.path.clone(), session.native_identity()),
+            Self::App,
+        )
+    }
+}
+
 pub(in crate::app) enum ArchiveConfirmationTarget {
     Session {
         path: PathBuf,
@@ -449,7 +463,11 @@ impl FarcasterApp {
             changed = true;
         }
         if changed {
-            self.notify_active_archive_change(visible_key.as_ref(), draft_id.as_deref(), cx);
+            if self.sync_working_sessions() {
+                self.invalidate_active_rail_rows(cx);
+            } else {
+                self.notify_active_archive_change(visible_key.as_ref(), draft_id.as_deref(), cx);
+            }
             self.update_archive_membership(visible_key.as_ref(), draft_id.as_deref(), cx);
         }
     }

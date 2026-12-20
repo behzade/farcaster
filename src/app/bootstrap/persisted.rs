@@ -5,7 +5,7 @@ pub(super) struct PersistedState {
     pub(super) projects: projects::ProjectList,
     pub(super) drafts: Vec<sessions::DraftSession>,
     pub(super) error: Option<String>,
-    pub(super) session_order: Vec<i64>,
+    pub(super) session_order: sessions::SessionOrder,
     pub(super) session_folders: crate::app::session_folders::SessionFolders,
     pub(super) initial_draft: sessions::DraftSession,
     pub(super) initial_session: Option<SessionSummary>,
@@ -52,13 +52,14 @@ pub(super) fn load(
 
     let session_order_timing =
         crate::app::infrastructure::performance::StartupTiming::new("app.load_session_order");
-    let session_order = match project_registry::load_app_session_order() {
-        Ok(order) => order,
-        Err(load_error) => {
-            error.get_or_insert(load_error);
-            Vec::new()
-        }
-    };
+    let session_order =
+        match crate::app::persistence::open().and_then(|store| store.load_session_order()) {
+            Ok(order) => order,
+            Err(load_error) => {
+                error.get_or_insert(load_error);
+                Default::default()
+            }
+        };
     drop(session_order_timing);
     let session_folders =
         match crate::app::persistence::open().and_then(|store| store.load_session_folders()) {

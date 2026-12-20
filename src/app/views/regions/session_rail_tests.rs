@@ -396,8 +396,15 @@ fn check_first_submit_rows(test_name: &str, cx: &mut gpui::TestAppContext, catal
             cx.update(|_, cx| {
                 let rail = app.read(cx).views.session_rail.read(cx);
                 let rows = rail.rows.borrow();
+                let working = rail
+                    .prepared
+                    .as_ref()
+                    .expect("rail was drawn")
+                    .working_identities()
+                    .collect::<Vec<_>>();
                 let chats: Vec<_> = rows
                     .iter()
+                    .chain(&working)
                     .filter(|row| row.starts_with("draft:") || row.starts_with("session:"))
                     .map(String::as_str)
                     .collect();

@@ -279,6 +279,7 @@ impl FarcasterApp {
                         None,
                         false,
                     );
+                    self.sync_working_sessions();
                 }
                 self.notify_session_rail(cx);
                 self.composer.sessions.record_submission(&target, &value);

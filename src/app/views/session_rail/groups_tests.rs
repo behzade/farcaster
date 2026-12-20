@@ -97,7 +97,7 @@ fn active_sidebar_counts_archives_without_preparing_their_rows() {
             sessions.iter(),
             &drafts,
             |p| filter.is_none_or(|f| f == p),
-            &[1, 2],
+            &SessionOrder::from_legacy(&[1, 2]),
             |_| {},
         );
         let archived = archived_session_rows_for_roots(sessions.iter(), &drafts, |p| {
@@ -244,34 +244,6 @@ fn manual_order_overrides_id_order_and_new_ids_stay_first() {
 }
 
 #[test]
-fn reorder_uses_before_and_after_insertion_gaps() {
-    assert_eq!(
-        reordered_session_ids(&[4, 3, 2, 1], 4, 2, ReorderPosition::After),
-        Some(vec![3, 2, 4, 1])
-    );
-    assert_eq!(
-        reordered_session_ids(&[4, 3, 2, 1], 4, 1, ReorderPosition::After),
-        Some(vec![3, 2, 1, 4])
-    );
-    assert_eq!(
-        reordered_session_ids(&[4, 3, 2, 1], 1, 3, ReorderPosition::Before),
-        Some(vec![4, 1, 3, 2])
-    );
-    assert_eq!(
-        reordered_session_ids(&[4, 3, 2, 1], 3, 3, ReorderPosition::Before),
-        None
-    );
-}
-
-#[test]
-fn filtered_reorder_preserves_hidden_row_positions() {
-    assert_eq!(
-        merge_visible_session_order(&[5, 4, 3, 2, 1], &[1, 3, 5]),
-        [1, 4, 3, 2, 5]
-    );
-}
-
-#[test]
 fn project_filter_keeps_a_flat_subset() {
     let alpha = PathBuf::from("/alpha");
     let beta = PathBuf::from("/beta");
@@ -395,7 +367,9 @@ fn prepared_active_rail_splices_archive_and_restore_in_display_order(
                     app.sessions.visible = fixture.to_vec().into();
                     app.sessions.drafts.clear();
                     app.sessions.selected_draft = None;
-                    app.sessions.order = vec![3, 1, 2];
+                    app.sessions.order = crate::sessions::SessionOrder::from_legacy(&[3, 1, 2]);
+                    // A pinned chat stays in place through a run, in both layouts.
+                    app.sessions.order.set_pinned(3, true);
                     for grouped in [false, true] {
                         app.settings.group_sessions_by_project = grouped;
                         app.notify_session_rail(cx);
@@ -416,15 +390,15 @@ fn prepared_active_rail_splices_archive_and_restore_in_display_order(
                         ] {
                             runtime.send_event(crate::runtime::RuntimeEvent::SessionStatus {
                                 detail: None,
-                                target: crate::sessions::session_target(&fixture[0].path),
-                                session: Some(fixture[0].path.clone()),
+                                target: crate::sessions::session_target(&fixture[2].path),
+                                session: Some(fixture[2].path.clone()),
                                 record: Some(crate::agent_activity::SessionStatusRecord::for_row(
-                                    &fixture[0],
+                                    &fixture[2],
                                 )),
                                 status,
                             });
                             app.drain_runtime(cx);
-                            assert_eq!(app.rail_row_status(&fixture[0], false), status);
+                            assert_eq!(app.rail_row_status(&fixture[2], false), status);
                             assert_eq!(ids(&app.prepared_active_rows(cx)), [3, 1, 2]);
                         }
                         app.select_rail_session(target.clone(), window, cx);

@@ -5,12 +5,9 @@ use std::path::Path;
 use crate::sessions::SessionCatalog;
 use gpui::{Context, Window};
 
-use super::{FarcasterApp, active_item_identity};
+use super::FarcasterApp;
 use crate::{
-    app::{
-        views::SessionReveal,
-        views::run_panel::{RECENT_WORKERS, worker_navigation_rows},
-    },
+    app::views::run_panel::{RECENT_WORKERS, worker_navigation_rows},
     sessions::SessionSummary,
 };
 
@@ -157,17 +154,8 @@ impl FarcasterApp {
                 target
             }
         };
-        let key = active_item_identity(&target);
         self.select_visible_session(target, window, cx);
-        if matches!(step, SessionStep::Archived(_)) {
-            self.sessions.archived_expanded = true;
-            self.views.archived_session_rail.update(cx, |view, cx| {
-                view.reveal = Some(SessionReveal::SessionID(key));
-                cx.notify();
-            });
-        } else {
-            self.reveal_active_session_row(key, cx);
-        }
+        self.sessions.archived_expanded = matches!(step, SessionStep::Archived(_));
         self.notify_session_rail_shell(cx);
         cx.notify();
     }

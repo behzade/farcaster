@@ -1,4 +1,4 @@
-use std::{cell::RefCell, cmp::Reverse, collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui::ListState;
 
@@ -15,10 +15,11 @@ use crate::{
 #[derive(Clone)]
 pub(in crate::app::views) struct PreparedActiveRows {
     pub(super) rows: PersistentVec<Rc<FolderRow>>,
+    pub(super) working: Rc<Vec<Rc<FolderRow>>>,
+    pub(super) active_start: usize,
     pub(super) active_count: usize,
     pub(super) archived_count: usize,
     unfiled_count: usize,
-    manual_order: Rc<HashMap<i64, usize>>,
     neighbors: Rc<RefCell<SelectableNeighbors>>,
 }
 
@@ -34,7 +35,11 @@ impl FarcasterApp {
         );
         let lists = self.active_rail_lists(self.sessions.project_filter.as_deref());
         let mut active_count = lists.active.len();
-        let rows = self.session_folder_rows(lists.active);
+        let super::sections::SessionSections {
+            rows,
+            working,
+            active_start,
+        } = self.session_sections(lists.active);
         if self.sessions.status_filter.is_some() {
             active_count = rows.len();
         }
@@ -43,6 +48,7 @@ impl FarcasterApp {
             identities,
             rows.iter()
                 .map(|row| match row {
+                    FolderRow::Pinned(_) => "pinned".to_owned(),
                     FolderRow::Session(item) => active_item_identity(item),
                     FolderRow::Header(folder) => format!("folder:{}", folder.id),
                     FolderRow::Project { path, .. } => format!("project:{}", path.display()),
@@ -50,27 +56,31 @@ impl FarcasterApp {
                 .collect(),
         );
         let rows: PersistentVec<_> = rows.into_iter().map(Rc::new).collect();
+        let working = Rc::new(
+            working
+                .into_iter()
+                .map(|item| Rc::new(FolderRow::session(item)))
+                .collect::<Vec<_>>(),
+        );
         let mut neighbors = SelectableNeighbors::default();
-        for row in rows.iter() {
+        for row in rows
+            .iter()
+            .chain(working.iter().filter(|_| self.working_expanded()))
+        {
             neighbors.insert_before(row, None);
         }
         PreparedActiveRows {
             neighbors: Rc::new(RefCell::new(neighbors)),
             unfiled_count: rows
                 .iter()
+                .skip(active_start)
                 .take_while(|row| matches!(row.as_ref(), FolderRow::Session(_)))
                 .count(),
             rows,
+            working,
+            active_start,
             active_count,
             archived_count: lists.archived_count,
-            manual_order: Rc::new(
-                self.sessions
-                    .order
-                    .iter()
-                    .enumerate()
-                    .map(|(i, id)| (*id, i))
-                    .collect(),
-            ),
         }
     }
 }
@@ -88,12 +98,8 @@ struct Neighbor {
 }
 
 fn selectable_item(row: &FolderRow) -> Option<&ActiveSessionItem> {
-    match row {
-        FolderRow::Session(item) if !matches!(item.as_ref(), ActiveSessionItem::Draft(draft) if !draft.submitted) => {
-            Some(item)
-        }
-        _ => None,
-    }
+    row.item()
+        .filter(|item| !matches!(item, ActiveSessionItem::Draft(draft) if !draft.submitted))
 }
 
 impl SelectableNeighbors {
@@ -144,12 +150,16 @@ impl SelectableNeighbors {
 }
 
 impl PreparedActiveRows {
+    pub(in crate::app::views) fn working_identities(&self) -> impl Iterator<Item = String> + '_ {
+        self.working
+            .iter()
+            .filter_map(|row| row.item())
+            .map(active_item_identity)
+    }
+
     #[cfg(test)]
     pub(super) fn visible_items(&self) -> impl Iterator<Item = &ActiveSessionItem> {
-        self.rows.iter().filter_map(|row| match &**row {
-            FolderRow::Session(item) => Some(item.as_ref()),
-            _ => None,
-        })
+        self.rows.iter().filter_map(|row| row.item())
     }
 
     pub(super) fn replacement(&self, selected: &RailSessionIdentity) -> Option<ActiveSessionItem> {
@@ -165,21 +175,20 @@ impl PreparedActiveRows {
     }
 
     pub(super) fn last_drop_target(&self, app: &FarcasterApp) -> Option<(usize, i64)> {
-        if app.sessions.status_filter.is_some()
+        if self.unfiled_count == 0
+            || app.sessions.status_filter.is_some()
             || app.settings.group_sessions_by_project
             || !app.sessions.folders.folders.is_empty()
         {
             return None;
         }
-        let index = self.active_count.checked_sub(1)?;
-        let FolderRow::Session(item) = &**self.rows.get(index)? else {
-            return None;
-        };
+        let index = self.rows.len().checked_sub(1)?;
+        let item = self.rows.get(index)?.item()?;
         Some((index, item.app_session_id()))
     }
 
     fn project_headers(&self) -> impl Iterator<Item = (usize, &std::path::Path, &str)> {
-        let mut index = 0;
+        let mut index = self.active_start;
         std::iter::from_fn(move || {
             let start = index;
             let FolderRow::Project {
@@ -286,6 +295,10 @@ impl PreparedActiveRows {
         }
 
         let grouped = app.settings.group_sessions_by_project;
+        let placement = app.item_placement(&item);
+        if placement.pin.is_some() || placement.working_position(grouped).is_some() {
+            return false;
+        }
         let folder = match &item {
             ActiveSessionItem::Draft(draft) => crate::app::session_folders::draft_folder(
                 draft,
@@ -294,11 +307,11 @@ impl PreparedActiveRows {
             ),
             _ => app.sessions.folders.folder_for(item.app_session_id()),
         };
-        let mut start = 0;
+        let mut start = self.active_start;
         let end;
         let mut header = None;
         if grouped || folder.is_some() {
-            let mut position = self.unfiled_count;
+            let mut position = start + self.unfiled_count;
             let found = loop {
                 let Some(row) = self.rows.get(position) else {
                     break None;
@@ -362,16 +375,10 @@ impl PreparedActiveRows {
             end = start + if collapsed { 0 } else { count };
             header = Some((index, collapsed));
         } else {
-            end = self.unfiled_count;
+            end = start + self.unfiled_count;
         }
 
-        let key_for = |item: &ActiveSessionItem| {
-            (
-                !matches!(item, ActiveSessionItem::Draft(draft) if !draft.submitted),
-                self.manual_order.get(&item.app_session_id()).copied(),
-                Reverse(item.app_session_id()),
-            )
-        };
+        let key_for = |item: &ActiveSessionItem| item.order_key(&app.sessions.order);
         if !header.is_some_and(|(_, collapsed)| collapsed) {
             let key = key_for(&item);
             let mut low = start;
@@ -401,11 +408,12 @@ impl PreparedActiveRows {
                 identities
                     .borrow_mut()
                     .insert(low, active_item_identity(&item));
-                let restored = Rc::new(FolderRow::Session(Box::new(item)));
+                let restored = Rc::new(FolderRow::session(item));
                 if selectable_item(&restored).is_some() {
                     let next = self
                         .rows
                         .iter_range(low..self.rows.len())
+                        .chain(self.working.iter().filter(|_| app.working_expanded()))
                         .find_map(|row| selectable_item(row).map(RailSessionIdentity::for_item));
                     self.neighbors.borrow_mut().insert_before(&restored, next);
                 }

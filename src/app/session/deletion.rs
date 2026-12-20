@@ -120,6 +120,7 @@ impl FarcasterApp {
             &self.sessions.drafts,
             &self.sessions.folders,
             &self.sessions.pending_folder_drafts,
+            &self.sessions.order,
             folder,
         );
         if deletion.drafts.iter().any(|id| {

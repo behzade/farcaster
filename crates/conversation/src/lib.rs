@@ -87,6 +87,13 @@ pub enum RunStatus {
 }
 
 impl RunStatus {
+    pub fn is_working(self) -> bool {
+        matches!(
+            self,
+            Self::Working | Self::Compacting | Self::Retrying | Self::Waiting
+        )
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Invalid => "",

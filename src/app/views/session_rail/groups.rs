@@ -1,12 +1,8 @@
-use std::{
-    cmp::Reverse,
-    collections::{HashMap, HashSet},
-    path::Path,
-};
+use std::path::Path;
 
-use crate::{
-    app::ui::primitives::ReorderPosition,
-    sessions::{DraftSession, SessionSummary},
+use crate::sessions::{
+    DraftSession, SessionOrder, SessionSummary,
+    sidebar::{self, Row},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,6 +32,13 @@ impl ActiveSessionItem {
         }
     }
 
+    pub(super) fn order_key(&self, order: &SessionOrder) -> sidebar::ActiveKey {
+        order.active_key(
+            self.app_session_id(),
+            matches!(self, Self::Draft(draft) if !draft.submitted),
+        )
+    }
+
     pub(super) fn project(&self) -> &Path {
         match self {
             Self::Draft(draft) => draft.project.as_path(),
@@ -44,18 +47,7 @@ impl ActiveSessionItem {
     }
 }
 
-pub(super) fn session_archive_order(row: &SessionSummary) -> (u64, i64) {
-    let recency = row
-        .modified
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|age| age.as_millis().try_into().unwrap_or(u64::MAX))
-        .unwrap_or_default();
-    (recency, row.app_session_id)
-}
-
-pub(super) fn draft_archive_order(draft: &DraftSession) -> (u64, i64) {
-    (draft.created_ms, draft.app_session_id)
-}
+pub(super) use crate::sessions::sidebar::{draft_archive_order, session_archive_order};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct SessionRailLists {
@@ -90,7 +82,7 @@ pub(super) fn session_rail_lists_for_roots<'a>(
         roots,
         drafts,
         |p| project_filter.is_none_or(|f| f == p),
-        manual_order,
+        &SessionOrder::from_legacy(manual_order),
         true,
         |_| {},
     )
@@ -100,17 +92,10 @@ pub(super) fn active_session_rail_lists_for_roots<'a, 'd>(
     roots: impl IntoIterator<Item = &'a SessionSummary>,
     drafts: impl IntoIterator<Item = &'d DraftSession>,
     project_filter: impl Fn(&Path) -> bool,
-    manual_order: &[i64],
+    order: &SessionOrder,
     present_draft: impl Fn(&mut DraftSession),
 ) -> SessionRailLists {
-    build_session_rail_lists(
-        roots,
-        drafts,
-        project_filter,
-        manual_order,
-        false,
-        present_draft,
-    )
+    build_session_rail_lists(roots, drafts, project_filter, order, false, present_draft)
 }
 
 pub(super) fn archived_session_rows_for_roots<'a, 'd>(
@@ -122,7 +107,7 @@ pub(super) fn archived_session_rows_for_roots<'a, 'd>(
         roots.into_iter().filter(|row| row.archived),
         drafts.into_iter().filter(|draft| draft.archived),
         project_filter,
-        &[],
+        &SessionOrder::default(),
         true,
         |_| {},
     )
@@ -133,144 +118,43 @@ fn build_session_rail_lists<'a, 'd>(
     roots: impl IntoIterator<Item = &'a SessionSummary>,
     drafts: impl IntoIterator<Item = &'d DraftSession>,
     project_filter: impl Fn(&Path) -> bool,
-    manual_order: &[i64],
+    order: &SessionOrder,
     include_archived: bool,
     present_draft: impl Fn(&mut DraftSession),
 ) -> SessionRailLists {
     #[cfg(test)]
     tests::record_list_build();
-    let mut active = Vec::new();
-    let mut archived = Vec::new();
-    let mut archived_count = 0;
-    let mut shadowed = HashSet::new();
-    for draft in drafts
+    let drafts = drafts
         .into_iter()
         .filter(|draft| project_filter(&draft.project))
-    {
-        if draft.archived {
-            archived_count += 1;
-            if draft.app_session_id > 0 {
-                shadowed.insert(draft.app_session_id);
+        .cloned()
+        .map(|mut draft| {
+            if !draft.archived {
+                present_draft(&mut draft);
             }
-            if include_archived {
-                archived.push(ActiveSessionItem::Draft(draft.clone()));
-            }
-        } else {
-            let mut row = draft.clone();
-            present_draft(&mut row);
-            active.push(ActiveSessionItem::Draft(row));
-        }
-    }
-
-    for session in roots
-        .into_iter()
-        .filter(|session| project_filter(&session.project))
-    {
-        let (items, kind) = if session.archived {
-            if shadowed.contains(&session.app_session_id) {
-                continue;
-            }
-            archived_count += 1;
-            if !include_archived {
-                continue;
-            }
-            (&mut archived, SessionRailKind::Archived)
-        } else {
-            (&mut active, SessionRailKind::Project)
-        };
-        items.push(ActiveSessionItem::Session(SessionRailItem {
-            session: session.clone(),
-            kind,
-        }));
-    }
-
-    active.sort_by(|left, right| {
-        right
-            .app_session_id()
-            .cmp(&left.app_session_id())
-            .then_with(|| active_kind_rank(left).cmp(&active_kind_rank(right)))
-    });
-    active.dedup_by(|left, right| {
-        let id = left.app_session_id();
-        id > 0 && id == right.app_session_id()
-    });
-    apply_manual_order(&mut active, manual_order, ActiveSessionItem::app_session_id);
-    active.sort_by_key(|item| !matches!(item, ActiveSessionItem::Draft(draft) if !draft.submitted));
-    archived.sort_by_key(|item| {
-        Reverse(match item {
-            ActiveSessionItem::Draft(draft) => draft_archive_order(draft),
-            ActiveSessionItem::Session(item) => session_archive_order(&item.session),
-        })
-    });
-
-    SessionRailLists {
-        active,
-        archived,
-        archived_count,
-    }
-}
-
-fn apply_manual_order<T>(items: &mut [T], order: &[i64], app_session_id: impl Fn(&T) -> i64) {
-    if order.is_empty() || items.len() < 2 {
-        return;
-    }
-    let rank = order
-        .iter()
-        .enumerate()
-        .map(|(index, id)| (*id, index))
-        .collect::<HashMap<_, _>>();
-    items.sort_by(|left, right| {
-        match (
-            rank.get(&app_session_id(left)),
-            rank.get(&app_session_id(right)),
-        ) {
-            (Some(left), Some(right)) => left.cmp(right),
-            (None, Some(_)) => std::cmp::Ordering::Less,
-            (Some(_), None) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }
-    });
-}
-
-pub(super) fn merge_visible_session_order(all: &[i64], visible: &[i64]) -> Vec<i64> {
-    let visible_ids = visible
-        .iter()
-        .copied()
-        .collect::<std::collections::HashSet<_>>();
-    let mut reordered = visible.iter().copied();
-    all.iter()
-        .map(|id| {
-            if visible_ids.contains(id) {
-                reordered.next().unwrap_or(*id)
+            draft
+        });
+    let catalog = sidebar::catalog(
+        roots.into_iter().filter(|row| project_filter(&row.project)),
+        drafts,
+        order,
+        include_archived,
+    );
+    let item = |row| match row {
+        Row::Draft(draft) => ActiveSessionItem::Draft(draft),
+        Row::Session(session) => ActiveSessionItem::Session(SessionRailItem {
+            kind: if session.archived {
+                SessionRailKind::Archived
             } else {
-                *id
-            }
-        })
-        .collect()
-}
-
-pub(super) fn reordered_session_ids(
-    visible: &[i64],
-    source: i64,
-    target: i64,
-    position: ReorderPosition,
-) -> Option<Vec<i64>> {
-    if source == target {
-        return None;
-    }
-    let mut order = visible.to_vec();
-    let source_index = order.iter().position(|id| *id == source)?;
-    order.remove(source_index);
-    let target_index = order.iter().position(|id| *id == target)?;
-    let insertion = target_index + usize::from(position == ReorderPosition::After);
-    order.insert(insertion, source);
-    (order != visible).then_some(order)
-}
-
-const fn active_kind_rank(item: &ActiveSessionItem) -> u8 {
-    match item {
-        ActiveSessionItem::Draft(_) => 0,
-        ActiveSessionItem::Session(_) => 1,
+                SessionRailKind::Project
+            },
+            session: session.clone(),
+        }),
+    };
+    SessionRailLists {
+        active: catalog.active.into_iter().map(item).collect(),
+        archived: catalog.archived.into_iter().map(item).collect(),
+        archived_count: catalog.archived_count,
     }
 }
 

@@ -91,6 +91,7 @@ struct DirtyRegions {
     rail: bool,
     rail_repaint: bool,
     active_rows: bool,
+    working_synced: bool,
     archived_rail: bool,
     archive_keys: bool,
     transcript: bool,
@@ -105,6 +106,13 @@ impl DirtyRegions {
     fn active_rows_changed(&mut self, changed: bool) {
         self.active_rows |= changed;
         self.rail |= changed;
+    }
+
+    // Apply each run transition in event order, even when a single drain
+    // contains several completions. Repaint only once at the end.
+    fn sync_working(&mut self, app: &mut FarcasterApp) {
+        self.active_rows_changed(app.sync_working_sessions());
+        self.working_synced = true;
     }
 
     fn archive_change(&mut self, change: ArchiveChange) {
@@ -255,7 +263,10 @@ impl DirtyRegions {
             .is_some_and(|row| &row.catalog_key() == root);
     }
 
-    fn notify(self, app: &mut FarcasterApp, cx: &mut Context<FarcasterApp>) {
+    fn notify(mut self, app: &mut FarcasterApp, cx: &mut Context<FarcasterApp>) {
+        if self.rail && !self.working_synced {
+            self.sync_working(app);
+        }
         if self.workgraph_session {
             app.refresh_workgraph_sidebar(cx);
         }
@@ -521,9 +532,10 @@ impl FarcasterApp {
         session: &SessionSummary,
         dirty: &mut DirtyRegions,
         cx: &Context<Self>,
-    ) {
+    ) -> bool {
         let catalog = &self.sessions.all;
         let previous = catalog.matching_record(session);
+        let running_changed = previous.is_some_and(|row| row.is_running) != session.is_running;
         let identity = session.native_identity();
         let previous_identity = previous
             .map(SessionSummary::native_identity)
@@ -560,6 +572,7 @@ impl FarcasterApp {
                 .and_then(|row| catalog.root_for_row(row))
                 .is_none_or(|root| root.catalog_key() != prepared);
         }
+        running_changed
     }
 
     fn adopt_catalog_draft(&mut self, row: &SessionSummary, dirty: &mut DirtyRegions) {
@@ -1035,6 +1048,7 @@ impl FarcasterApp {
         dirty: &mut DirtyRegions,
         cx: &mut Context<Self>,
     ) {
+        dirty.working_synced = false;
         match event {
             RuntimeEvent::SelectionRejected(sequence) => {
                 self.finish_selection_route(sequence, false, cx);
@@ -1114,7 +1128,7 @@ impl FarcasterApp {
                     session.project.clone(),
                 );
                 dirty.composer |= self.snapshot.selected_session.as_ref() == Some(&session.path);
-                self.update_worker_catalog_row(&session, dirty, cx);
+                let running_changed = self.update_worker_catalog_row(&session, dirty, cx);
                 let query = self.navigation.search.read(cx).value();
                 let previous = self.sessions.visible.by_key(&session.catalog_key());
                 dirty.rail |= previous.is_none_or(|old| old.is_running != session.is_running);
@@ -1152,6 +1166,9 @@ impl FarcasterApp {
                 dirty.workgraph_session |=
                     previous_workgraph_session != self.active_workgraph_session();
                 dirty.active_rows_changed(self.reconcile_submitted_drafts(cx));
+                if running_changed {
+                    dirty.sync_working(self);
+                }
             }
             RuntimeEvent::AgentActivityUpdated {
                 key: activity_key,
@@ -1165,7 +1182,10 @@ impl FarcasterApp {
                 let active = activity.lifecycle.has_active_work();
                 let changed =
                     merge_keyed_activity(&mut self.activity.agents, activity_key.clone(), activity);
-                dirty.rail |= changed && was_active != active;
+                if changed && was_active != active {
+                    dirty.rail = true;
+                    dirty.sync_working(self);
+                }
                 let new_focus = !self.activity.row_focus.contains_key(&activity_key);
                 if (changed || new_focus)
                     && let Some(root) = self
@@ -1367,6 +1387,7 @@ impl FarcasterApp {
                     record.as_ref(),
                 );
                 dirty.active_rows_changed(self.reconcile_submitted_drafts(cx));
+                dirty.sync_working(self);
             }
             RuntimeEvent::ImportPreview {
                 generation,

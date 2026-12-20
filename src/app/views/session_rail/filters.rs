@@ -6,15 +6,11 @@ use std::{
 use gpui::Context;
 
 use super::{
-    ActiveSessionItem, FarcasterApp, GroupTarget, RailSessionIdentity, SessionReveal,
-    rows::RowLayout, session_row_identity,
+    ActiveSessionItem, FarcasterApp, GroupTarget, RailSessionIdentity, rows::RowLayout,
+    session_row_identity,
 };
 use crate::{
-    app::{
-        infrastructure::performance::{OperationKind, OperationTiming},
-        session::status::roots_waiting_for_active_descendants,
-        session_folders::draft_folder,
-    },
+    app::session_folders::draft_folder,
     runtime::RunStatus,
     sessions::{DraftSession, SessionKey},
 };
@@ -70,12 +66,6 @@ impl FarcasterApp {
             .map(|filter| filter.status)
     }
 
-    pub(super) fn waiting_roots(&self) -> HashSet<SessionKey> {
-        let _timing =
-            OperationTiming::new(OperationKind::SidebarFamilyStatus, self.sessions.all.len());
-        roots_waiting_for_active_descendants(&self.sessions.all, &self.activity.agents)
-    }
-
     pub(super) fn item_status(
         &self,
         item: &ActiveSessionItem,
@@ -101,8 +91,13 @@ impl FarcasterApp {
         } else {
             None
         };
+        let placement = self.item_placement(item);
+        let pinned = placement.pin.is_some();
+        let grouped = self.settings.group_sessions_by_project;
         RowLayout {
-            grouped: !filtered && self.settings.group_sessions_by_project,
+            pinned,
+            working: placement.working_position(grouped).is_some(),
+            grouped: !filtered && grouped && !pinned,
             filtered,
             recent,
             detail,
@@ -142,6 +137,9 @@ impl FarcasterApp {
         id: i64,
         draft: Option<&DraftSession>,
     ) -> Option<GroupTarget> {
+        if self.sessions.order.is_pinned(id) {
+            return None;
+        }
         if self.settings.group_sessions_by_project {
             return Some(GroupTarget::Project(
                 self.project.default_for(project).to_owned(),
@@ -261,11 +259,18 @@ impl FarcasterApp {
                     self.save_session_folders(folders, cx);
                 }
             }
-            None => {}
+            None => {
+                if !self.working_expanded()
+                    && let Some(selected) = self.selected_rail_identity()
+                    && self.activity.working_sessions.contains(&selected)
+                    && self.can_move_to_working(&selected)
+                {
+                    let mut order = self.sessions.order.clone();
+                    order.working_collapsed = false;
+                    self.apply_session_order(order, cx);
+                }
+            }
         }
-        self.views.session_rail.update(cx, |view, cx| {
-            view.reveal = Some(SessionReveal::SessionID(key));
-            cx.notify();
-        });
+        self.reveal_active_session_row(key, cx);
     }
 }

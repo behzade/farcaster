@@ -9,9 +9,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, CursorStyle, Div, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce,
-    Rgba, Role, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    AnyElement, App, CursorStyle, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Pixels, RenderOnce, Rgba, Role,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
     prelude::FluentBuilder as _,
 };
 use gpui_component::{
@@ -28,8 +28,7 @@ use super::{
 use crate::{
     app::ui::assets::AppIcon,
     app::ui::primitives::{
-        AppIconSize, AppTooltip as _, ContextMenuTrigger, ReorderPosition, ReorderTargetExt as _,
-        app_icon, line_indicator,
+        AppIconSize, AppTooltip as _, ContextMenuTrigger, ReorderPosition, app_icon, line_indicator,
     },
     app::ui::theme::theme,
     app::{FarcasterApp, PickerScope, ProjectPickerIntent},
@@ -37,6 +36,8 @@ use crate::{
 
 #[derive(Default)]
 pub(super) struct RowLayout {
+    pub(super) pinned: bool,
+    pub(super) working: bool,
     pub(super) grouped: bool,
     pub(super) filtered: bool,
     pub(super) recent: bool,
@@ -133,22 +134,20 @@ impl RenderOnce for SessionRow {
         let move_path = session.path.clone();
         let move_project = session.project.clone();
         let move_entity = entity.clone();
-        let target_app_session_id = session.app_session_id;
         let drag = DraggedSession {
-            app_session_id: target_app_session_id,
+            app_session_id: session.app_session_id,
             kind: item.kind,
             title: session.title.clone(),
             project: project_label(&session.project),
         };
-        let drag_move_entity = entity.clone();
-        let drop_entity = entity.clone();
-        let drag_entity = entity.clone();
         let age = relative_age(session.modified);
-        let target_kind = item.kind;
-        let is_archived = target_kind == SessionRailKind::Archived;
+        let is_archived = item.kind == SessionRailKind::Archived;
         let status_text = status.map(run_status_label).unwrap_or_default();
         let accessible_state = if is_archived { "Archived" } else { status_text };
         let mut accessible_label = session_accessible_label(&session.title, accessible_state, &age);
+        if layout.pinned {
+            accessible_label.push_str(". Pinned");
+        }
         if let Some(detail) = &layout.detail {
             accessible_label.push_str(". ");
             accessible_label.push_str(detail);
@@ -163,37 +162,20 @@ impl RenderOnce for SessionRow {
             entity.clone(),
         );
         let menu = item.menu(entity.clone());
-        let options = is_archived.then(|| archived_options(&identity, &action_group, menu.clone()));
+        let options = row_options(
+            &identity,
+            session.app_session_id,
+            layout.pinned,
+            &action_group,
+            entity.clone(),
+            is_archived.then(|| menu.clone()),
+        );
         let row = session_row(identity.clone(), selected, variable_height)
             .aria_label(accessible_label)
             .group(action_group)
             .when_some(color, |row, color| row.child(line_indicator(color)))
-            .when(draggable, move |row| {
-                row.on_drag(drag, move |drag, _, _, cx| {
-                    let _ = drag_entity.update(cx, |this, cx| this.begin_session_drag(cx));
-                    cx.new(|_| drag.clone())
-                })
-                .can_drop(move |value, _, _| {
-                    value
-                        .downcast_ref::<DraggedSession>()
-                        .is_some_and(|drag| drag.can_drop_on(target_kind, target_app_session_id))
-                })
-                .reorder_target::<DraggedSession>(
-                    drop_position,
-                    theme().colors.indicator,
-                    theme().colors.highlight,
-                    move |position, _, cx| {
-                        let _ = drag_move_entity.update(cx, |this, cx| {
-                            this.update_session_drop_target(target_app_session_id, position, cx);
-                        });
-                    },
-                    move |drag, window, cx| {
-                        cx.stop_propagation();
-                        let _ = drop_entity.update(cx, |this, cx| {
-                            this.complete_session_row_drop(drag, target_kind, window, cx);
-                        });
-                    },
-                )
+            .when(draggable, |row| {
+                drag.bind(row, layout.working, drop_position, &entity)
             })
             .on_click(move |event, window, cx| {
                 if event.click_count() >= 2 {
@@ -425,7 +407,75 @@ pub(super) fn archive_action(
         .into_any_element()
 }
 
-pub(super) fn archived_options(
+pub(super) fn row_options(
+    identity: &str,
+    id: i64,
+    pinned: bool,
+    group: &str,
+    entity: WeakEntity<FarcasterApp>,
+    archived_menu: Option<
+        impl Fn(PopupMenu, &mut Window, &mut gpui::Context<PopupMenu>) -> PopupMenu + 'static,
+    >,
+) -> Option<AnyElement> {
+    if let Some(menu) = archived_menu {
+        return Some(archived_options(identity, group, menu));
+    }
+    if id <= 0 {
+        return None;
+    }
+    let label = if pinned {
+        "Unpin session"
+    } else {
+        "Pin session"
+    };
+    let button = crate::app::ui::primitives::icon_control(format!("pin-{identity}"), label)
+        .debug_selector(move || format!("session-pin-{id}"))
+        .h(session_action_height())
+        .text_color(if pinned {
+            theme().colors.indicator
+        } else {
+            theme().colors.muted
+        })
+        .when(!pinned, |button| {
+            button
+                .opacity(0.)
+                .group_hover(group.to_owned(), |style| style.opacity(1.))
+        })
+        .focus(|style| style.opacity(1.))
+        .hover(|style| style.bg(theme().colors.highlight))
+        .child(app_icon(AppIcon::PushPin, AppIconSize::Inline));
+    Some(
+        crate::app::ui::primitives::on_button_press(button, move |_, cx| {
+            cx.stop_propagation();
+            let _ = entity.update(cx, |app, cx| app.set_session_pinned(id, !pinned, cx));
+        })
+        .into_any_element(),
+    )
+}
+
+pub(super) fn pin_menu_item(
+    menu: PopupMenu,
+    id: i64,
+    archived: bool,
+    entity: WeakEntity<FarcasterApp>,
+    cx: &App,
+) -> PopupMenu {
+    if archived || id <= 0 {
+        return menu;
+    }
+    let pinned = entity
+        .upgrade()
+        .is_some_and(|app| app.read(cx).sessions.order.is_pinned(id));
+    menu.item(
+        PopupMenuItem::new(if pinned { "Unpin" } else { "Pin" })
+            .icon(AppIcon::PushPin)
+            .on_click(move |_, _, cx| {
+                let _ = entity.update(cx, |app, cx| app.set_session_pinned(id, !pinned, cx));
+            }),
+    )
+}
+
+fn archived_options(
     identity: &str,
     group: &str,
     menu: impl Fn(PopupMenu, &mut Window, &mut gpui::Context<PopupMenu>) -> PopupMenu + 'static,
@@ -484,6 +534,13 @@ impl SessionRailItem {
         let can_move = crate::agents::supports_session_move(session.harness);
         let app_session_id = session.app_session_id;
         move |menu, window, cx| {
+            let menu = pin_menu_item(
+                menu,
+                app_session_id,
+                kind == SessionRailKind::Archived,
+                entity.clone(),
+                cx,
+            );
             let rename_path = path.clone();
             let rename_project = project.clone();
             let rename_title = title.clone();

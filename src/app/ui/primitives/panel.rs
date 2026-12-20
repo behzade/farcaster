@@ -213,7 +213,7 @@ impl RenderOnce for Panel {
                         .overflow_y_scrollbar(),
                 )
             })
-            .when(!collapsed, |panel| {
+            .when(!collapsed && on_resize.is_some(), |panel| {
                 panel.child(resize_handle(
                     ElementId::Name(format!("{id}-resize").into()),
                     move |event, window, cx| {

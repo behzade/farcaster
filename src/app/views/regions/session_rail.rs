@@ -298,6 +298,14 @@ impl Render for SessionRailView {
         self.sync_error_expiry(&app, cx);
         let app = app.read(cx);
         let prepared = self.prepared_rows(app);
+        if let Some(SessionReveal::SessionID(key)) = &self.reveal
+            && let Some(index) = prepared.working_identities().position(|row| &row == key)
+        {
+            app.views
+                .working_list
+                .scroll_to_item(index, ScrollStrategy::Nearest);
+            self.reveal = None;
+        }
         let activity = self
             .activity
             .get_or_insert_with(|| Rc::new(app.rail_activity()))

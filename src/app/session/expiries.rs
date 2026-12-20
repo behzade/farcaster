@@ -93,6 +93,7 @@ impl FarcasterApp {
                         this.activity
                             .recent_completion_expiries
                             .remove(&task_target);
+                        this.sync_working_sessions();
                         this.notify_session_rail(cx);
                     }
                 });

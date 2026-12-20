@@ -43,6 +43,7 @@ pub(super) struct FolderHeader {
 
 #[derive(Clone)]
 pub(super) enum FolderRow {
+    Pinned(usize),
     Session(Box<ActiveSessionItem>),
     Header(Box<FolderHeader>),
     Project {
@@ -51,6 +52,19 @@ pub(super) enum FolderRow {
         collapsed: bool,
         count: usize,
     },
+}
+
+impl FolderRow {
+    pub(super) fn session(item: ActiveSessionItem) -> Self {
+        Self::Session(Box::new(item))
+    }
+
+    pub(super) fn item(&self) -> Option<&ActiveSessionItem> {
+        match self {
+            Self::Session(item) => Some(item),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -67,24 +81,19 @@ pub(super) fn folder_rows_with_pending(
     pending: &std::collections::HashMap<String, u64>,
     expand_all: bool,
 ) -> Vec<FolderRow> {
-    let mut sections = std::collections::BTreeMap::<Option<u64>, Vec<ActiveSessionItem>>::new();
-    for item in items {
-        let folder = match &item {
+    let (unfiled, mut sections) =
+        crate::sessions::sidebar::folder_groups(items, |item| match item {
             ActiveSessionItem::Draft(draft) => {
                 crate::app::session_folders::draft_folder(draft, folders, pending)
             }
             _ => folders.folder_for(item.app_session_id()),
-        };
-        sections.entry(folder).or_default().push(item);
-    }
-    let mut rows = sections
-        .remove(&None)
-        .unwrap_or_default()
+        });
+    let mut rows = unfiled
         .into_iter()
-        .map(|item| FolderRow::Session(Box::new(item)))
+        .map(FolderRow::session)
         .collect::<Vec<_>>();
     for folder in &folders.folders {
-        let members = sections.remove(&Some(folder.id)).unwrap_or_default();
+        let members = sections.remove(&folder.id).unwrap_or_default();
         rows.push(FolderRow::Header(Box::new(FolderHeader {
             id: folder.id,
             name: folder.name.clone(),
@@ -93,11 +102,7 @@ pub(super) fn folder_rows_with_pending(
             count: members.len(),
         })));
         if expand_all || !folder.collapsed {
-            rows.extend(
-                members
-                    .into_iter()
-                    .map(|item| FolderRow::Session(Box::new(item))),
-            );
+            rows.extend(members.into_iter().map(FolderRow::session));
         }
     }
     rows
@@ -109,28 +114,24 @@ pub(super) fn project_group_rows(
     order: &[PathBuf],
     defaults: &std::collections::HashMap<PathBuf, PathBuf>,
 ) -> Vec<FolderRow> {
-    let mut projects = std::collections::BTreeMap::<PathBuf, Vec<ActiveSessionItem>>::new();
-    for item in items {
-        projects
-            .entry(
-                defaults
-                    .get(item.project())
-                    .cloned()
-                    .unwrap_or_else(|| item.project().to_path_buf()),
-            )
-            .or_default()
-            .push(item);
-    }
-    let labels = project_labels(projects.keys().cloned().collect());
-    let mut groups = projects.into_iter().zip(labels).collect::<Vec<_>>();
     let positions = order
         .iter()
         .enumerate()
         .map(|(index, path)| (path, index))
         .collect::<std::collections::HashMap<_, _>>();
-    groups.sort_by_key(|((path, _), _)| positions.get(path).copied().unwrap_or(usize::MAX));
+    let groups = crate::sessions::sidebar::project_groups(
+        items,
+        |item| {
+            defaults
+                .get(item.project())
+                .cloned()
+                .unwrap_or_else(|| item.project().to_path_buf())
+        },
+        |path, _| positions.get(path).copied(),
+    );
+    let labels = project_labels(groups.iter().map(|(path, _)| path.clone()).collect());
     let mut rows = Vec::new();
-    for ((path, items), label) in groups {
+    for ((path, items), label) in groups.into_iter().zip(labels) {
         let collapsed = collapsed.contains(&path);
         rows.push(FolderRow::Project {
             path,
@@ -139,11 +140,7 @@ pub(super) fn project_group_rows(
             count: items.len(),
         });
         if !collapsed {
-            rows.extend(
-                items
-                    .into_iter()
-                    .map(|item| FolderRow::Session(Box::new(item))),
-            );
+            rows.extend(items.into_iter().map(FolderRow::session));
         }
     }
     rows
@@ -476,7 +473,9 @@ pub(super) fn folder_header(
             if drag.kind == SessionRailKind::Archived {
                 this.request_chat_archive(drag.app_session_id, false, window, cx);
             }
-            this.assign_session_folder(drag.app_session_id, Some(id), cx);
+            if this.assign_session_folder(drag.app_session_id, Some(id), cx) {
+                this.set_session_pinned(drag.app_session_id, false, cx);
+            }
             this.clear_session_drop_target(cx);
         });
     });

@@ -13,6 +13,7 @@ pub(in crate::app) mod import;
 pub(in crate::app) mod lifecycle;
 #[cfg(test)]
 mod local_display_tests;
+mod ordering;
 mod remembered;
 pub(in crate::app) mod remembered_transcript;
 pub(in crate::app) mod state_writer;

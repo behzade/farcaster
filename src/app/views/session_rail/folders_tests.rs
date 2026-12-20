@@ -360,7 +360,7 @@ fn reordering_project_rows_keeps_hidden_folder_assignments(cx: &mut gpui::TestAp
                         window,
                         cx,
                     );
-                    assert_eq!(app.sessions.order, vec![2, 3]);
+                    assert!(app.sessions.order.position(2) > app.sessions.order.position(3));
                     assert_eq!(
                         serde_json::to_string(&app.sessions.folders).expect("folders"),
                         folders

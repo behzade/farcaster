@@ -23,14 +23,6 @@ pub(in crate::app) fn save(projects: &projects::ProjectList) -> Result<(), Strin
     projects::save_projects(&mut *crate::app::persistence::open()?, projects)
 }
 
-pub(in crate::app) fn load_app_session_order() -> Result<Vec<i64>, String> {
-    crate::app::persistence::open()?.load_app_session_order()
-}
-
-pub(in crate::app) fn save_app_session_order(order: &[i64]) -> Result<(), String> {
-    crate::app::persistence::open()?.save_app_session_order(order)
-}
-
 pub(crate) fn most_recent() -> Option<PathBuf> {
     let projects = load().ok()?.projects;
     crate::app::persistence::open()

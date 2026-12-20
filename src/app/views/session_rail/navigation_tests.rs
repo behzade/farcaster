@@ -47,7 +47,7 @@ fn native_navigation_restores_session_view(cx: &mut gpui::TestAppContext) {
                             draft
                         })
                         .to_vec();
-                    app.sessions.order = vec![1, 2, 3];
+                    app.sessions.order = crate::sessions::SessionOrder::from_legacy(&[1, 2, 3]);
                     for surface in [AppSurface::Editor, AppSurface::Terminal] {
                         app.workspace.surface = AppSurface::Chat;
                         app.sessions.selected_draft = None;

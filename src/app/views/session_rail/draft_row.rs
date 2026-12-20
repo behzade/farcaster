@@ -1,8 +1,8 @@
 use crate::{app::session::status::run_status_label, runtime::RunStatus};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use std::time::{Duration, SystemTime};
@@ -12,14 +12,14 @@ use super::{
     groups::SessionRailKind,
     hover::{draft_hover_details, session_tooltip_content},
     rows::{
-        RowLayout, archive_action, archived_options, project_badge, project_label,
-        project_metadata, relative_age, row_context_menu, session_row, session_row_content,
+        RowLayout, archive_action, pin_menu_item, project_badge, project_label, project_metadata,
+        relative_age, row_context_menu, row_options, session_row, session_row_content,
         session_row_height, session_row_trailing, session_title,
     },
 };
 use crate::{
     app::FarcasterApp,
-    app::ui::primitives::{AppTooltip as _, DeleteButton, ReorderPosition, ReorderTargetExt as _},
+    app::ui::primitives::{AppTooltip as _, DeleteButton, ReorderPosition},
     app::ui::theme::theme,
     sessions::DraftSession,
 };
@@ -149,9 +149,6 @@ impl RenderOnce for DraftRow {
             title: title.clone(),
             project: project_label(&draft.project),
         };
-        let drag_move_entity = entity.clone();
-        let drop_entity = entity.clone();
-        let drag_entity = entity.clone();
         let action_group = format!("draft-actions-{id}");
         let hover_details = draft_hover_details(&draft, title.clone(), status_text);
         let discard_id = id.clone();
@@ -161,9 +158,15 @@ impl RenderOnce for DraftRow {
                 this.discard_draft(&discard_id, window, cx);
             });
         };
-        let discard_menu = {
+        let menu = {
             let discard = discard.clone();
-            move |menu: PopupMenu, _: &mut Window, _: &mut gpui::Context<PopupMenu>| {
+            let pin = entity.clone();
+            let submitted = draft.submitted;
+            move |menu: PopupMenu, _: &mut Window, cx: &mut gpui::Context<PopupMenu>| {
+                let menu = pin_menu_item(menu, target_app_session_id, archived, pin.clone(), cx);
+                if submitted && !archived {
+                    return menu;
+                }
                 let discard = discard.clone();
                 menu.item(
                     PopupMenuItem::new("Discard draft")
@@ -172,8 +175,14 @@ impl RenderOnce for DraftRow {
                 )
             }
         };
-        let options =
-            archived.then(|| archived_options(&identity, &action_group, discard_menu.clone()));
+        let options = row_options(
+            &identity,
+            target_app_session_id,
+            layout.pinned,
+            &action_group,
+            entity.clone(),
+            archived.then(|| menu.clone()),
+        );
         let action = if draft.submitted || archived {
             archive_draft_action(&id, archived, action_group.clone(), entity.clone())
         } else {
@@ -195,46 +204,14 @@ impl RenderOnce for DraftRow {
                     .debug_selector(|| format!("draft-row:{title}"))
                     .app_tooltip_element(move |_, _| session_tooltip_content(&hover_details))
                     .aria_label(format!(
-                        "Open {status_text} session: {title} in {}. {}",
+                        "Open {status_text} session: {title} in {}. {}{}",
                         project.display(),
+                        if layout.pinned { "Pinned. " } else { "" },
                         layout.detail.as_deref().unwrap_or_default()
                     ))
                     .group(action_group)
                     .when(!layout.filtered, |row| {
-                        row.on_drag(drag, move |drag, _, _, cx| {
-                            let _ = drag_entity.update(cx, |this, cx| this.begin_session_drag(cx));
-                            cx.new(|_| drag.clone())
-                        })
-                        .can_drop(move |value, _, _| {
-                            value.downcast_ref::<DraggedSession>().is_some_and(|drag| {
-                                drag.can_drop_on(SessionRailKind::Project, target_app_session_id)
-                            })
-                        })
-                        .reorder_target::<DraggedSession>(
-                            drop_position,
-                            theme().colors.indicator,
-                            theme().colors.highlight,
-                            move |position, _, cx| {
-                                let _ = drag_move_entity.update(cx, |this, cx| {
-                                    this.update_session_drop_target(
-                                        target_app_session_id,
-                                        position,
-                                        cx,
-                                    );
-                                });
-                            },
-                            move |drag, window, cx| {
-                                cx.stop_propagation();
-                                let _ = drop_entity.update(cx, |this, cx| {
-                                    this.complete_session_row_drop(
-                                        drag,
-                                        SessionRailKind::Project,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            },
-                        )
+                        drag.bind(row, layout.working, drop_position, &entity)
                     })
                     .on_click(move |_, window, cx| {
                         let _ = entity.update(cx, |this, cx| {
@@ -252,9 +229,10 @@ impl RenderOnce for DraftRow {
                         session_row_trailing(layout.status(Some(status)), action, options),
                     ))
                     .into_any_element()
-                    .when(!draft.submitted || archived, |row| {
-                        row_context_menu(&identity, row, discard_menu)
-                    }),
+                    .when(
+                        !draft.submitted || archived || target_app_session_id > 0,
+                        |row| row_context_menu(&identity, row, menu),
+                    ),
             )
             .into_any_element()
     }

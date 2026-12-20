@@ -45,6 +45,7 @@ pub(in crate::app) fn folder_deletion(
     drafts: &[DraftSession],
     folders: &SessionFolders,
     pending: &HashMap<String, u64>,
+    order: &crate::sessions::SessionOrder,
     folder: u64,
 ) -> FolderDeletion {
     let mut deletion = FolderDeletion::default();
@@ -55,9 +56,14 @@ pub(in crate::app) fn folder_deletion(
         let Some(family) = session_family_for_path(sessions, &session.path) else {
             continue;
         };
-        if let Some(root) = family.first()
-            && !deletion.roots.contains(&root.path)
-        {
+        let Some(root) = family.first() else {
+            continue;
+        };
+        // A pin keeps its old folder for unpinning, but no longer appears in it.
+        if order.is_pinned(root.app_session_id) {
+            continue;
+        }
+        if !deletion.roots.contains(&root.path) {
             deletion.roots.push(root.path.clone());
         }
         deletion
@@ -66,7 +72,10 @@ pub(in crate::app) fn folder_deletion(
     }
     deletion.drafts = drafts
         .iter()
-        .filter(|draft| draft_folder(draft, folders, pending) == Some(folder))
+        .filter(|draft| {
+            !order.is_pinned(draft.app_session_id)
+                && draft_folder(draft, folders, pending) == Some(folder)
+        })
         .map(|draft| draft.id.clone())
         .collect();
     deletion
@@ -111,7 +120,10 @@ impl FarcasterApp {
             _ => None,
         };
         let previous = self.sessions.folders.folder_for(session);
-        if self.assign_session_folder(session, folder, cx) && archived {
+        if !self.assign_session_folder(session, folder, cx) {
+            return;
+        }
+        if archived {
             match futures::executor::block_on(self.sessions.writer.flush()) {
                 Ok(()) => self.request_session_archive(path, false, window, cx),
                 Err(error) => {
@@ -120,9 +132,11 @@ impl FarcasterApp {
                     self.save_session_folders(next, cx);
                     self.sessions.error = Some(error);
                     self.notify_session_rail(cx);
+                    return;
                 }
             }
         }
+        self.set_session_pinned(session, false, cx);
     }
 
     pub(in crate::app) fn assign_session_folder(
@@ -208,7 +222,11 @@ impl FarcasterApp {
             } else {
                 next.create(name, session);
             }
-            self.save_session_folders(next, cx);
+            if self.save_session_folders(next, cx)
+                && let Some(session) = session
+            {
+                self.set_session_pinned(session, false, cx);
+            }
         }
         self.notify_session_rail(cx);
         cx.notify();

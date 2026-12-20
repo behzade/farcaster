@@ -1,8 +1,11 @@
 use gpui::{
-    Context, FontWeight, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
+    AppContext as _, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Stateful, StatefulInteractiveElement as _, Styled as _, WeakEntity,
+    Window, div,
 };
 
-use super::groups::SessionRailKind;
+use super::{FarcasterApp, groups::SessionRailKind};
+use crate::app::ui::primitives::{ReorderPosition, ReorderTargetExt as _};
 use crate::app::ui::theme::theme;
 
 #[derive(Clone)]
@@ -14,6 +17,50 @@ pub(super) struct DraggedSession {
 }
 
 impl DraggedSession {
+    pub(super) fn bind(
+        self,
+        row: Stateful<Div>,
+        working: bool,
+        position: Option<ReorderPosition>,
+        entity: &WeakEntity<FarcasterApp>,
+    ) -> Stateful<Div> {
+        let target = self.app_session_id;
+        let kind = self.kind;
+        let start = entity.clone();
+        let row = row.on_drag(self, move |drag, _, _, cx| {
+            let _ = start.update(cx, |app, cx| app.begin_session_drag(cx));
+            cx.new(|_| drag.clone())
+        });
+        // Working follows run starts. Its rows can be dragged to a pin, folder
+        // or archive, but cannot accept a manual reorder.
+        if working {
+            return row;
+        }
+        let hover = entity.clone();
+        let drop = entity.clone();
+        row.can_drop(move |value, _, _| {
+            value
+                .downcast_ref::<DraggedSession>()
+                .is_some_and(|drag| drag.can_drop_on(kind, target))
+        })
+        .reorder_target::<DraggedSession>(
+            position,
+            theme().colors.indicator,
+            theme().colors.highlight,
+            move |position, _, cx| {
+                let _ = hover.update(cx, |app, cx| {
+                    app.update_session_drop_target(target, position, cx)
+                });
+            },
+            move |drag, window, cx| {
+                cx.stop_propagation();
+                let _ = drop.update(cx, |app, cx| {
+                    app.complete_session_row_drop(drag, kind, window, cx)
+                });
+            },
+        )
+    }
+
     pub(super) fn can_move_to(&self, kind: SessionRailKind) -> bool {
         self.app_session_id > 0 && self.kind != kind
     }

@@ -78,6 +78,7 @@ impl FarcasterApp {
             window,
             cx,
         );
+        app.sync_working_sessions();
         app.warm_repository_observations(cx);
         app.restore_mobile_sessions(cx);
         app.check_session_store_migrations(window, cx);
@@ -108,7 +109,7 @@ impl FarcasterApp {
             initial_session: None,
             drafts: vec![draft],
             error: None,
-            session_order: Vec::new(),
+            session_order: Default::default(),
             session_folders: Default::default(),
             preferred_harness: Some(crate::agents::Backend::Pi),
             preferred_profile_id: None,
@@ -290,6 +291,7 @@ impl FarcasterApp {
                 row_focus: HashMap::new(),
                 background_jobs: Vec::new(),
                 run_statuses: HashMap::new(),
+                working_sessions: Vec::new(),
                 status_details: HashMap::new(),
                 recent_completions: HashMap::new(),
                 recent_completion_expiries: HashMap::new(),
@@ -430,6 +432,7 @@ impl FarcasterApp {
                     persisted.panel_layout.archived_height,
                     !persisted.panel_layout.archived_expanded,
                 ),
+                working_list: Default::default(),
                 sidebar_resize: None,
                 panel_space: None,
             },

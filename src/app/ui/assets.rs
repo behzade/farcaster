@@ -5,7 +5,7 @@ use gpui::{App, AssetSource, Result, SharedString};
 use gpui_component::IconNamed;
 
 const ICON_ROOT: &str = "icons/phosphor";
-const ICON_PATHS: [&str; 80] = [
+const ICON_PATHS: [&str; 81] = [
     "icons/phosphor/archive.svg",
     "icons/phosphor/arrows-clockwise.svg",
     "icons/phosphor/arrows-out.svg",
@@ -54,6 +54,7 @@ const ICON_PATHS: [&str; 80] = [
     "icons/phosphor/paperclip.svg",
     "icons/phosphor/pencil-simple.svg",
     "icons/phosphor/plus.svg",
+    "icons/push-pin.svg",
     "icons/phosphor/question.svg",
     "icons/phosphor/repeat.svg",
     "icons/phosphor/shield.svg",
@@ -232,6 +233,7 @@ impl AssetSource for AppAssets {
             "icons/phosphor/plus.svg" => {
                 Some(include_bytes!("../../../assets/phosphor-icons/plus.svg"))
             }
+            "icons/push-pin.svg" => Some(include_bytes!("../../../assets/icons/push-pin.svg")),
             "icons/phosphor/question.svg" => Some(include_bytes!(
                 "../../../assets/phosphor-icons/question.svg"
             )),
@@ -457,6 +459,7 @@ pub(crate) enum AppIcon {
     PencilSimple,
     Pi,
     Plus,
+    PushPin,
     Question,
     Repeat,
     Shield,
@@ -572,6 +575,7 @@ impl IconNamed for AppIcon {
             Self::PencilSimple => "pencil-simple",
             Self::Pi => return "icons/workbench/pi.svg".into(),
             Self::Plus => "plus",
+            Self::PushPin => return "icons/push-pin.svg".into(),
             Self::Question => "question",
             Self::Repeat => "repeat",
             Self::Shield => "shield",

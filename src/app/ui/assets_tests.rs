@@ -90,6 +90,7 @@ fn asset_source_serves_themeable_and_editor_brand_icons() {
         AppIcon::Paperclip,
         AppIcon::Pi,
         AppIcon::Plus,
+        AppIcon::PushPin,
         AppIcon::GitBranch,
         AppIcon::Question,
         AppIcon::Repeat,

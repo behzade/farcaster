@@ -24,7 +24,6 @@ impl FarcasterApp {
         key: String,
         cx: &mut Context<Self>,
     ) {
-        self.sessions.archived_expanded = false;
         self.views.session_rail.update(cx, |view, cx| {
             view.reveal = Some(SessionReveal::SessionID(key));
             cx.notify();

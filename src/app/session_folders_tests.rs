@@ -167,6 +167,7 @@ fn folder_deletion_takes_its_chats_drafts_and_subagent_families() {
         &drafts,
         &folders,
         &Default::default(),
+        &Default::default(),
         work_folder,
     );
 
@@ -175,6 +176,20 @@ fn folder_deletion_takes_its_chats_drafts_and_subagent_families() {
         vec![PathBuf::from("/root.jsonl"), PathBuf::from("/filed.jsonl")]
     );
     assert_eq!(deletion.drafts, vec!["work-draft".to_owned()]);
+    let mut order = crate::sessions::SessionOrder::default();
+    order.set_pinned(10, true);
+    order.set_pinned(20, true);
+    let unpinned = folder_deletion(
+        &sessions,
+        &drafts,
+        &folders,
+        &Default::default(),
+        &order,
+        work_folder,
+    );
+    assert_eq!(unpinned.roots, [PathBuf::from("/filed.jsonl")]);
+    assert!(unpinned.drafts.is_empty());
+    assert_eq!(unpinned.family_paths.len(), 1);
     let mut family_paths = deletion.family_paths.into_iter().collect::<Vec<_>>();
     family_paths.sort();
     assert_eq!(

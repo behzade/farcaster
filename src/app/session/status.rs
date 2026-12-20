@@ -4,6 +4,7 @@ use std::{
     sync::Arc,
 };
 
+use crate::app::infrastructure::performance::{OperationKind, OperationTiming};
 use crate::runtime::RunStatus;
 
 use crate::{
@@ -40,6 +41,12 @@ pub(in crate::app) fn run_status_label(status: RunStatus) -> &'static str {
 }
 
 impl crate::app::FarcasterApp {
+    pub(in crate::app) fn waiting_roots(&self) -> HashSet<SessionKey> {
+        let _timing =
+            OperationTiming::new(OperationKind::SidebarFamilyStatus, self.sessions.all.len());
+        roots_waiting_for_active_descendants(&self.sessions.all, &self.activity.agents)
+    }
+
     pub(in crate::app) fn rail_row_status(&self, row: &SessionSummary, waiting: bool) -> RunStatus {
         let status = row_status(&self.sessions.all, &self.activity.run_statuses, row);
         let live = self.snapshot.live_session.as_deref().filter(|path| {
