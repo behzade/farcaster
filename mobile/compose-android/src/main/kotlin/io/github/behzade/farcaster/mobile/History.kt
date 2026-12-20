@@ -135,7 +135,7 @@ internal class ResidentHistory {
         palette = colors
     }
 
-    suspend fun replace(update: HistoryPage, colors: Palette) = changes.withLock {
+    suspend fun replace(update: HistoryPage, colors: Palette, saved: Boolean = false) = changes.withLock {
         val current = timeline
         val latest = current.entries.firstOrNull()
         val row = update.rows.singleOrNull()
@@ -157,7 +157,7 @@ internal class ResidentHistory {
         // Only metadata is observed by the chat screen.
         page = update.copy(revision = null, rows = emptyList())
         missing = false
-        verified = true
+        verified = !saved
     }
 
     suspend fun prepend(older: HistoryPage, before: ULong, colors: Palette) = changes.withLock {

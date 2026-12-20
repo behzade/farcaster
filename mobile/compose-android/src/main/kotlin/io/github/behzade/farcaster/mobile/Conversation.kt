@@ -51,6 +51,7 @@ internal fun ColumnScope.Conversation(
     val page = transcript.page
     val first = transcript.first
     var problem by remember { mutableStateOf<String?>(null) }
+    var readingCache by remember(key) { mutableStateOf(key.id > 0 && page == null && !transcript.missing) }
     var historyRetry by remember { mutableIntStateOf(0) }
     var slowHistory by remember(historyRetry) { mutableStateOf(false) }
     var earlierProblem by remember { mutableStateOf<String?>(null) }
@@ -98,6 +99,14 @@ internal fun ColumnScope.Conversation(
         if (key.id < 0) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             transcript.restyle(palette)
+            if (readingCache) {
+                handling({}) {
+                    model.local { cachedHistory(key.machine, key.id) }?.let {
+                        transcript.replace(it, palette, saved = true)
+                    }
+                }
+                readingCache = false
+            }
             while (!transcript.missing) {
                 handling({
                     problem = it
@@ -224,8 +233,10 @@ internal fun ColumnScope.Conversation(
         if (staging != null || newestPending != null) list.requestScrollToItem(0)
     }
     Box(Modifier.weight(1f).fillMaxWidth()) {
+        // Publish saved history and the outbox together. A cache miss must
+        // still show queued messages without waiting for the network.
         val empty = entries.isEmpty() && page?.status == null && staging == null && pending.isEmpty() && !recoveredVoice
-        if (empty) {
+        if (readingCache || empty) {
             val message = when {
                 transcript.missing -> "This chat is no longer available."
                 page != null && !transcript.verified -> if (problem != null) "Offline · No saved messages" else "Checking for new messages…"

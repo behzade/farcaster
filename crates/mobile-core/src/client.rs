@@ -1,3 +1,4 @@
+mod cache;
 mod features;
 mod voice;
 pub use features::*;
@@ -146,6 +147,7 @@ pub struct LanRoute {
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+#[derive(Serialize, Deserialize)]
 pub struct Chat {
     pub id: i64,
     pub title: String,
@@ -175,6 +177,7 @@ impl From<RemoteSession> for Chat {
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+#[derive(Serialize, Deserialize)]
 pub struct CatalogPage {
     pub chats: Vec<Chat>,
     pub next_offset: Option<u32>,
@@ -526,6 +529,7 @@ struct SendQueue {
 #[cfg_attr(feature = "bindings", derive(uniffi::Object))]
 pub struct MobileClient {
     directory: PathBuf,
+    cache: cache::Cache,
     store: Mutex<Store>,
     clients: tokio::sync::Mutex<HashMap<DeviceId, Arc<Client>>>,
     routes_changed: tokio::sync::Notify,
@@ -553,6 +557,11 @@ impl PairingConfirmation {
 impl MobileClient {
     pub fn open(directory: String) -> Result<Self, MobileError> {
         let directory = PathBuf::from(directory);
+        let cache = directory.join("cache");
+        Self::open_with_cache(directory, &cache)
+    }
+
+    fn open_with_cache(directory: PathBuf, cache: &Path) -> Result<Self, MobileError> {
         let legacy: LegacyCheckpoint =
             read_json(&directory.join("replay.json"))?.unwrap_or_default();
         let machines_path = directory.join("compose-machines.json");
@@ -599,6 +608,7 @@ impl MobileClient {
         }
         let client = Self {
             directory,
+            cache: cache::Cache::new(cache),
             store: Mutex::new(Store {
                 peers: valid,
                 drafts: HashMap::new(),
@@ -621,8 +631,8 @@ impl MobileClient {
 
 #[cfg(feature = "bindings")]
 #[uniffi::export]
-fn open_client(directory: String) -> Result<Arc<MobileClient>, MobileError> {
-    MobileClient::open(directory).map(Arc::new)
+fn open_client(directory: String, cache: String) -> Result<Arc<MobileClient>, MobileError> {
+    MobileClient::open_with_cache(directory.into(), Path::new(&cache)).map(Arc::new)
 }
 
 #[cfg_attr(feature = "bindings", uniffi::export)]
@@ -795,13 +805,20 @@ impl MobileClient {
         Ok(machine(&confirmed))
     }
 
+    pub fn cached_catalog(&self, machine: String) -> Result<Option<CatalogPage>, MobileError> {
+        Ok(self.cache.catalog(self.machine_id(&machine)?))
+    }
+
     pub async fn catalog(
         &self,
         machine: String,
         query: String,
         offset: u32,
     ) -> Result<CatalogPage, MobileError> {
+        let generation = self.cache.generation();
         let client = self.identified(&machine).await?;
+        let owner = client.machine();
+        let initial = query.is_empty() && offset == 0;
         match self
             .rpc(
                 client,
@@ -829,10 +846,14 @@ impl MobileClient {
                     }
                 }
                 let count = sessions.len() as u32;
-                Ok(CatalogPage {
+                let page = CatalogPage {
                     chats: sessions.into_iter().map(Chat::from).collect(),
                     next_offset: (more && count > 0).then(|| offset.saturating_add(count)),
-                })
+                };
+                if initial {
+                    self.cache.save_catalog(owner, generation, &page);
+                }
+                Ok(page)
             }
             other => Err(MobileError::from_response(other)),
         }
@@ -960,6 +981,15 @@ impl MobileClient {
         }
     }
 
+    pub fn cached_history(
+        &self,
+        machine: String,
+        session: i64,
+    ) -> Result<Option<HistoryPage>, MobileError> {
+        let session = MachineSessionId::new(self.machine_id(&machine)?, session);
+        Ok(self.cache.history(session))
+    }
+
     pub async fn history(
         &self,
         machine: String,
@@ -967,21 +997,34 @@ impl MobileClient {
         before: Option<u64>,
         revision: Option<u64>,
     ) -> Result<HistoryUpdate, MobileError> {
+        let generation = self.cache.generation();
         let client = self.connected(&machine).await?;
         let session = MachineSessionId::new(client.machine(), session);
+        let previous = self
+            .cache
+            .resident(session, revision.filter(|_| before.is_none()));
         match remote::read(
             &client,
             session,
             before.map(|start| start as usize),
-            revision,
+            revision.filter(|_| previous.is_some()),
         )
         .await
         {
             Ok(TranscriptRead::Resident(_)) => Ok(HistoryUpdate::Unchanged),
-            Ok(TranscriptRead::Missing) => Ok(HistoryUpdate::Missing),
-            Ok(TranscriptRead::Page(revision, page)) => Ok(HistoryUpdate::Page {
-                page: HistoryPage::from_live(revision, page),
-            }),
+            Ok(TranscriptRead::Missing) => {
+                self.cache.invalidate(session.machine, Some(session.local));
+                Ok(HistoryUpdate::Missing)
+            }
+            Ok(TranscriptRead::Page(revision, page)) => {
+                if before.is_none() {
+                    self.cache
+                        .update(session, generation, previous.as_deref(), revision, &page)?;
+                }
+                Ok(HistoryUpdate::Page {
+                    page: HistoryPage::from_live(revision, page),
+                })
+            }
             Err(RemoteFailure::Connection(error)) => {
                 self.forget_connection(&client).await;
                 Err(error.into())

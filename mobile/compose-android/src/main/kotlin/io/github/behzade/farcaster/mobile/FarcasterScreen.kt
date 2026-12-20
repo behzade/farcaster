@@ -64,6 +64,7 @@ internal fun Farcaster(model: ChatModel) {
     val chatKey = if (machineId != null && id != null) ChatKey(machineId, id) else null
     val transcript = remember(model, chatKey) { chatKey?.let(model::transcript) }
     val chat = transcript?.details?.chat ?: current?.summary
+        ?: chatKey?.let { key -> model.catalogs[key.machine].sessions?.chats?.find { it.id == key.id } }
     val activeTabId = activeDraft?.id?.toList()
     var setupRevision by remember { mutableIntStateOf(0) }
     var failedSetup by remember(activeTabId, chatKey) { mutableStateOf<ProjectRecovery?>(null) }

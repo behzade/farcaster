@@ -11,7 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal class SessionCatalogs(private val model: ChatModel, private val scope: CoroutineScope) {
-    data class Results(val query: String, val chats: List<Chat>, val next: UInt?)
+    class Results(val query: String, val chats: List<Chat>, val next: UInt?)
 
     class Catalog {
         var sessions by mutableStateOf<Results?>(null)
@@ -66,13 +66,26 @@ internal class SessionCatalogs(private val model: ChatModel, private val scope: 
         catalog.loading = true
         val request = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                if (offset == 0u) delay(180)
+                if (query.isNotEmpty() && offset == 0u) delay(180)
+                if (query.isEmpty() && catalog.sessions == null) {
+                    handling({}) {
+                        model.local { cachedCatalog(machine) }?.let {
+                            if (catalog.request === coroutineContext[Job]) {
+                                catalog.sessions = Results(query, it.chats, it.nextOffset)
+                            }
+                        }
+                    }
+                }
                 handling({ if (catalog.request === coroutineContext[Job]) catalog.online = false }) {
-                    val page = model.call { catalog(machine, query, offset) }
-                    if (catalog.request === coroutineContext[Job]) {
+                    val previous = catalog.results(query)
+                    val results = model.call {
+                        val page = catalog(machine, query, offset)
                         val chats = if (offset == 0u) page.chats
-                            else (catalog.results(query)?.chats.orEmpty() + page.chats).distinctBy(Chat::id)
-                        val results = Results(query, chats, page.nextOffset)
+                            else (previous?.chats.orEmpty() + page.chats).distinctBy(Chat::id)
+                        previous?.takeIf { it.next == page.nextOffset && it.chats == chats }
+                            ?: Results(query, chats, page.nextOffset)
+                    }
+                    if (catalog.request === coroutineContext[Job]) {
                         if (query.isEmpty()) catalog.sessions = results else catalog.search = results
                         catalog.online = true
                     }

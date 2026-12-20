@@ -137,7 +137,7 @@ private object AndroidConnection {
         connection?.let { return it }
         System.loadLibrary("farcaster_mobile_core")
         check(AndroidDns.initialize(application)) { "Could not initialize Android networking." }
-        val client = openClient(application.filesDir.absolutePath)
+        val client = openClient(application.filesDir.absolutePath, application.cacheDir.absolutePath)
         val network = AndroidLanNetwork(
             application.getSystemService(ConnectivityManager::class.java),
             client,

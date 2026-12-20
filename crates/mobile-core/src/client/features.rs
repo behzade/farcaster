@@ -809,6 +809,7 @@ impl MobileClient {
             None
         };
         self.retire_clients(&mut clients, |client| client.machine() == owner);
+        self.cache.invalidate(owner, None);
         let result = self.update_appearance(|state| {
             state
                 .project_tabs
@@ -941,7 +942,10 @@ impl MobileClient {
         let client = self.connected(&machine).await?;
         let session = MachineSessionId::new(client.machine(), session);
         match self.rpc(client, Request::Archive { session }).await? {
-            Response::Archived => Ok(()),
+            Response::Archived => {
+                self.cache.invalidate(session.machine, Some(session.local));
+                Ok(())
+            }
             other => Err(MobileError::from_response(other)),
         }
     }
