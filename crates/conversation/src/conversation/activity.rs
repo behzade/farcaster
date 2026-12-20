@@ -3,6 +3,7 @@ pub use farcaster_agent_protocol::ToolCategory;
 use crate::{ToolExecutionState, TranscriptItem, TranscriptKind};
 
 /// The fields needed to summarize a tool or thinking row, independent of its payload.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ActivityPart {
     /// Thinking has no category. Uncategorized tools use `Other`.
     pub category: Option<ToolCategory>,

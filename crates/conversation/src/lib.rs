@@ -1,5 +1,7 @@
 #[path = "conversation/activity.rs"]
 pub mod activity;
+#[path = "conversation/display.rs"]
+pub mod display;
 pub mod markdown_chunks;
 pub mod markdown_structure;
 pub mod transcript_loading;

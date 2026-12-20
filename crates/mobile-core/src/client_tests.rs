@@ -24,32 +24,6 @@ fn draft_offsets_round_trip_persian_and_supplementary_characters() {
 }
 
 #[test]
-fn activity_tool_projects_review_state_and_the_presented_path() {
-    let mut conversation = farcaster_conversation::ConversationState::default();
-    conversation.reduce(&serde_json::json!({
-        "type": "tool_execution_start", "toolCallId": "edit", "toolName": "edit",
-        "args": {"file_path": "src/main.rs", "diff": "-old\n+one\n+two"},
-    }));
-    conversation.reduce(&serde_json::json!({
-        "type": "tool_review_changed", "toolCallId": "edit", "state": "reviewing",
-    }));
-    let mut body = conversation.items[0].complete_text();
-    let tool = ActivityTool::from_item(&conversation.items[0], &mut body).unwrap();
-    assert_eq!(tool.status, Some(ActivityToolStatus::AwaitingApproval));
-    assert_eq!(tool.targets, ["src/main.rs"]);
-    assert!(!body.contains("src/main.rs"));
-    assert_eq!((tool.additions, tool.deletions), (Some(2), Some(1)));
-    conversation.reduce(&serde_json::json!({
-        "type": "tool_review_changed", "toolCallId": "edit", "state": "blocked",
-        "detail": "Approval declined.",
-    }));
-    let mut body = conversation.items[0].complete_text();
-    let tool = ActivityTool::from_item(&conversation.items[0], &mut body).unwrap();
-    assert_eq!(tool.status, Some(ActivityToolStatus::Rejected));
-    assert_eq!(tool.review_detail.as_deref(), Some("Approval declined."));
-}
-
-#[test]
 fn loads_existing_pairing_and_drafts_without_overwriting_checkpoint() {
     let directory = tempfile::tempdir().unwrap();
     let owner = DeviceKey::generate().public();
