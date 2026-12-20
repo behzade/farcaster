@@ -558,9 +558,7 @@ impl FarcasterApp {
             sections.push(
                 section_body(folded)
                     .when(!folded && browser.count > 0, |section| {
-                        section
-                            .max_h(theme().size(540.))
-                            .min_h(theme().size(144. + 26. * browser.count.min(4) as f32))
+                        section.min_h(theme().size(144. + 26. * browser.count.min(4) as f32))
                     })
                     .child(self.render_repository(entity, run_panel, browser, folded)),
             );

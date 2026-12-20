@@ -201,7 +201,8 @@ fn long_change_list_scrolls_below_the_filter(cx: &mut gpui::TestAppContext) {
                 )
                 .into_boxed_str(),
             );
-            cx.simulate_resize(gpui::size(px(1600.), px(660.)));
+            let window_height = px(660.);
+            cx.simulate_resize(gpui::size(px(1600.), window_height));
             cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
                     let repo = &mut app.project.repository;
@@ -227,9 +228,10 @@ fn long_change_list_scrolls_below_the_filter(cx: &mut gpui::TestAppContext) {
             let header = cx.debug_bounds("repository-header-and-filter").unwrap();
             let list = cx.debug_bounds("repository-files").unwrap();
             assert!(list.top() >= header.bottom());
+            let bottom_gap = window_height - list.bottom();
             assert!(
-                list.bottom() <= px(660.),
-                "file list extends below the window: {list:?}"
+                (px(0.)..theme().size(24.)).contains(&bottom_gap),
+                "expected less than one unused file row below the list, got {bottom_gap:?}"
             );
             let initial = cx.debug_bounds(selector);
             assert!(initial.is_none_or(|last| last.top() >= list.bottom()));
