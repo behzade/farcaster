@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,7 +23,9 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.behzade.farcaster.mobile.core.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -57,18 +60,12 @@ internal fun SessionDrawer(
     }
 
     val now = remember(visible, refresh) { System.currentTimeMillis().toULong() }
-    val tabsByMachine = projectTabs.filter {
-        it.project.name.contains(query, ignoreCase = true) ||
-            "New session".contains(query, ignoreCase = true)
-    }.groupBy(ProjectTab::machine)
-    val rows = machineIds.map { machine ->
-        catalogs[machine].results(query)?.chats.orEmpty().map(DrawerRow::Session) +
-            tabsByMachine[machine].orEmpty().map(DrawerRow::Draft)
-    }
-    val sections = remember(rows, grouped) {
-        if (rows.any { it.isNotEmpty() }) drawerOrder(rows.map { chats ->
-            DrawerCatalog(chats.map(DrawerRow::order))
-        }, grouped) else emptyList()
+    val catalogsForQuery = machineIds.map { catalogs[it].results(query) }
+    var sections by remember(machineIds, grouped, query) { mutableStateOf(emptyList<DrawerItem>()) }
+    LaunchedEffect(machineIds, catalogsForQuery, projectTabs, query, grouped) {
+        sections = withContext(Dispatchers.Default) {
+            drawerItems(machineIds, catalogsForQuery, projectTabs, query, grouped)
+        }
     }
 
     ModalDrawerSheet(
@@ -105,58 +102,47 @@ internal fun SessionDrawer(
                     EmptyChat("Pair with another Farcaster device", Modifier.fillParentMaxSize(),
                         action = "Open pairing", perform = settings)
                 }
-                for (entry in sections) {
-                    when (entry) {
-                        is DrawerEntry.Project -> {
-                            val project = rows[entry.machine.toInt()][entry.index.toInt()]
-                            val heading = project.order.project.ifBlank { "Other sessions" }
-                            item(key = "project:${project.order.projectUid ?: "${entry.machine}:$heading"}") {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Glyph(R.drawable.fc_folder, size = 14.dp)
-                                    Text(heading, color = colors.muted, style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
+                items(sections, key = { it.key }, contentType = { it.heading != null }) { entry ->
+                    val machine = machines[entry.machine]
+                    val machineLabel = machine.label.takeIf { machines.size > 1 }
+                    if (entry.heading != null) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Glyph(R.drawable.fc_folder, size = 14.dp)
+                            Text(entry.heading, color = colors.muted, style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        is DrawerEntry.Session -> {
-                            val machine = machines[entry.machine.toInt()]
-                            val machineLabel = machine.label.takeIf { machines.size > 1 }
-                            when (val row = rows[entry.machine.toInt()][entry.index.toInt()]) {
-                                is DrawerRow.Session -> item(key = "${machine.id}:${row.chat.id}") {
-                                    val chat = row.chat
-                                    SessionRow(
-                                        row, machineLabel, now, grouped,
-                                        selected = activeDraft == null && selected?.machine?.id == machine.id && selected.session == chat.id,
-                                        open = { choose(machine, chat) },
-                                        action = {
-                                            pendingAction = DrawerAction("Archive session?", chat.title, "Archive") {
-                                                model.call { archive(machine.id, chat.id) }
-                                                catalogs.removeChat(machine.id, chat.id)
-                                                archived(machine, chat)
-                                            }
-                                            actionError = null
-                                        },
-                                    )
-                                }
-                                is DrawerRow.Draft -> item(key = "draft:${row.tab.id.joinToString(",")}") {
-                                    SessionRow(
-                                        row, machineLabel, now, grouped,
-                                        selected = activeDraft?.id?.contentEquals(row.tab.id) == true,
-                                        open = { chooseDraft(machine, row.tab) },
-                                        action = {
-                                            pendingAction = DrawerAction("Discard draft?", row.tab.project.name, "Discard") {
-                                                discardDraft(row.tab)
-                                            }
-                                            actionError = null
-                                        },
-                                    )
-                                }
-                            }
+                    } else when (val row = entry.row) {
+                        is DrawerRow.Session -> {
+                            val chat = row.chat
+                            SessionRow(
+                                row, machineLabel, now, grouped,
+                                selected = activeDraft == null && selected?.machine?.id == machine.id && selected.session == chat.id,
+                                open = { choose(machine, chat) },
+                                action = {
+                                    pendingAction = DrawerAction("Archive session?", chat.title, "Archive") {
+                                        model.call { archive(machine.id, chat.id) }
+                                        catalogs.removeChat(machine.id, chat.id)
+                                        archived(machine, chat)
+                                    }
+                                    actionError = null
+                                },
+                            )
                         }
+                        is DrawerRow.Draft -> SessionRow(
+                            row, machineLabel, now, grouped,
+                            selected = activeDraft?.id?.contentEquals(row.tab.id) == true,
+                            open = { chooseDraft(machine, row.tab) },
+                            action = {
+                                pendingAction = DrawerAction("Discard draft?", row.tab.project.name, "Discard") {
+                                    discardDraft(row.tab)
+                                }
+                                actionError = null
+                            },
+                        )
                     }
                 }
                 if (sections.isEmpty() && machines.isNotEmpty()) {
@@ -227,6 +213,43 @@ private sealed interface DrawerRow {
 
     data class Session(val chat: Chat) : DrawerRow { override val order get() = chat.drawer }
     data class Draft(val tab: ProjectTab) : DrawerRow { override val order get() = tab.drawer }
+}
+
+private class DrawerItem(val key: String, val machine: Int, val row: DrawerRow, val heading: String? = null)
+
+private fun drawerItems(
+    machines: List<String>,
+    results: List<SessionCatalogs.Results?>,
+    tabs: List<ProjectTab>,
+    query: String,
+    grouped: Boolean,
+): List<DrawerItem> {
+    val drafts = tabs.filter {
+        it.project.name.contains(query, ignoreCase = true) || "New session".contains(query, ignoreCase = true)
+    }.groupBy(ProjectTab::machine)
+    val rows = machines.mapIndexed { index, machine ->
+        results[index]?.chats.orEmpty().map(DrawerRow::Session) + drafts[machine].orEmpty().map(DrawerRow::Draft)
+    }
+    if (rows.all { it.isEmpty() }) return emptyList()
+    return drawerOrder(rows.map { chats -> DrawerCatalog(chats.map(DrawerRow::order)) }, grouped).map { entry ->
+        when (entry) {
+            is DrawerEntry.Project -> {
+                val machine = entry.machine.toInt()
+                val row = rows[machine][entry.index.toInt()]
+                val heading = row.order.project.ifBlank { "Other sessions" }
+                DrawerItem("project:${row.order.projectUid ?: "$machine:$heading"}", machine, row, heading)
+            }
+            is DrawerEntry.Session -> {
+                val machine = entry.machine.toInt()
+                val row = rows[machine][entry.index.toInt()]
+                val key = when (row) {
+                    is DrawerRow.Session -> "${machines[machine]}:${row.chat.id}"
+                    is DrawerRow.Draft -> "draft:${row.tab.id.joinToString(",")}"
+                }
+                DrawerItem(key, machine, row)
+            }
+        }
+    }
 }
 
 private fun DrawerSession.age(now: ULong): String? {
