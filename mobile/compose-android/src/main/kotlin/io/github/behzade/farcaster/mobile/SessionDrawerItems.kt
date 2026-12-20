@@ -21,7 +21,19 @@ internal sealed interface DrawerRow {
 }
 
 internal class DrawerItem(val key: String, val machine: Int, val row: DrawerRow, val heading: String? = null) {
-    val chat get() = (row as? DrawerRow.Session)?.chat?.takeIf { heading == null }
+    val chat = (row as? DrawerRow.Session)?.chat?.takeIf { heading == null }
+    val status = when {
+        heading != null -> null
+        chat == null || chat.drawer.draft -> "Draft"
+        else -> chat.status ?: "Working".takeIf { chat.running }
+    }
+
+    // Project drafts have a separate discard button even when a session also says "Draft".
+    val contentType = when {
+        heading != null -> "heading"
+        row is DrawerRow.Draft -> "project-draft"
+        else -> status ?: "idle"
+    }
 }
 
 internal class DrawerLists(

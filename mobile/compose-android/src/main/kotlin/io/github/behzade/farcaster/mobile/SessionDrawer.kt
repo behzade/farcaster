@@ -1,14 +1,16 @@
 package io.github.behzade.farcaster.mobile
 
 import android.text.TextDirectionHeuristics
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,8 +35,15 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun rememberDrawerListState() = rememberLazyListState(
+    cacheWindow = remember { LazyLayoutCacheWindow(aheadFraction = 0.4f, behindFraction = 0.25f) },
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,13 +102,19 @@ internal fun SessionDrawer(
         catalogs.sidebarChanged(machine.id)
     }
 
+    val list = rememberDrawerListState()
     val now = remember(visible, refresh) { System.currentTimeMillis().toULong() }
     val catalogsForQuery = machineIds.map { catalogs[it].results(query) }
     var sections by remember(machineIds, grouped, query) { mutableStateOf(DrawerLists()) }
     LaunchedEffect(machineIds, catalogsForQuery, projectTabs, query, grouped) {
-        sections = withContext(Dispatchers.Default) {
+        val updated = withContext(Dispatchers.Default) {
             drawerItems(machineIds, catalogsForQuery, projectTabs, query, grouped)
         }
+        // Defer refreshes during a fling, but always show the first results.
+        if (list.isScrollInProgress && !sections.empty) {
+            snapshotFlow { list.isScrollInProgress }.first { !it }
+        }
+        sections = updated
     }
 
     ModalDrawerSheet(
@@ -135,7 +150,6 @@ internal fun SessionDrawer(
             val showingWork = sections.working.isNotEmpty()
             var workingExpanded by rememberSaveable { mutableStateOf(true) }
             var archivedExpanded by rememberSaveable(query.isNotEmpty()) { mutableStateOf(query.isNotEmpty()) }
-            val list = rememberLazyListState()
             val reorder = remember(list, sections) { DrawerReorder(list, sections.movable) }
             val totals = catalogsForQuery.mapNotNull { it?.counts }
             val archivedCount = maxOf(sections.archived.size, totals.sumOf { it.archived.toInt() })
@@ -153,7 +167,7 @@ internal fun SessionDrawer(
                 }
             }
             fun LazyListScope.chats(entries: List<DrawerItem>, draggable: Boolean = false) {
-                items(entries, key = { it.key }, contentType = { it.heading != null }) { entry ->
+                items(entries, key = DrawerItem::key, contentType = DrawerItem::contentType) { entry ->
                     val machine = machines[entry.machine]
                     val machineLabel = machine.label.takeIf { machines.size > 1 }
                     if (entry.heading != null) {
@@ -302,7 +316,8 @@ private fun DrawerSection(
     HorizontalDivider(Modifier.padding(horizontal = screenInset))
     SectionHeading(title, icon, count, expanded, toggle)
     if (expanded) LazyColumn(
-        Modifier.heightIn(max = limit), contentPadding = PaddingValues(horizontal = 8.dp), content = content,
+        Modifier.heightIn(max = limit), state = rememberDrawerListState(),
+        contentPadding = PaddingValues(horizontal = 8.dp), content = content,
     )
 }
 
@@ -346,7 +361,6 @@ private fun SessionRow(
     val row = item.row
     val chat = item.chat
     val title = chat?.title?.takeIf(String::isNotBlank) ?: "New session"
-    val status = if (chat == null || chat.drawer.draft) "Draft" else chat.status ?: "Working".takeIf { chat.running }
     val project = when (row) {
         is DrawerRow.Session -> row.chat.project
         is DrawerRow.Draft -> row.tab.project.name
@@ -389,7 +403,7 @@ private fun SessionRow(
                 val trigger = if (actions == null) Modifier else
                     Modifier.clickable(role = Role.Button, onClickLabel = actionLabel, onClick = actions)
                 Row(trigger, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (status != null) SessionStatus(status)
+                    if (item.status != null) SessionStatus(item.status)
                     else Glyph(R.drawable.fc_dots_three, actionLabel, size = 18.dp)
                     if (chat == null) Glyph(R.drawable.fc_x, actionLabel, size = 14.dp)
                 }
