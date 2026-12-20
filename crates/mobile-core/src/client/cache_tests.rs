@@ -74,6 +74,57 @@ fn restart_restores_a_contiguous_tail_without_stale_actions() {
     assert!(restarted.history(key()).is_none());
 }
 
+fn cached_chat(id: MachineSessionId) -> Chat {
+    Chat {
+        id: id.local,
+        title: "Saved".into(),
+        backend: "test".into(),
+        project: "Project".into(),
+        preview: String::new(),
+        draft: false,
+        running: true,
+        status: Some("Working".into()),
+        drawer: crate::catalog::DrawerSession {
+            pin: Some(0),
+            working: Some(0),
+            position: Some(7),
+            ..Default::default()
+        },
+    }
+}
+
+#[test]
+fn archived_selection_outside_page_one_stays_read_only_until_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::new(dir.path());
+    let id = key();
+    let generation = cache.generation();
+    let mut chat = cached_chat(id);
+    chat.drawer.archived = true;
+    cache.save_selection(id.machine, generation, &chat);
+    cache.save_catalog(
+        id.machine,
+        generation,
+        &CatalogPage {
+            chats: vec![cached_chat(id.with_local(12))],
+            next_offset: Some(100),
+            ..Default::default()
+        },
+    );
+    let restarted = Cache::new(dir.path());
+    let offline = || restarted.catalog(id.machine, Some(id.local)).unwrap().chats;
+    let rows = offline();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[1].drawer.archived && rows[1].id == id.local);
+    assert_eq!(
+        restarted.catalog(id.machine, Some(12)).unwrap().chats.len(),
+        1
+    );
+    restarted.set_archived(id, false);
+    restarted.save_selection(id.machine, generation, &chat);
+    assert_eq!(offline().len(), 1);
+}
+
 #[test]
 fn archive_and_restore_keep_history_and_outlast_a_late_catalog() {
     let dir = tempfile::tempdir().unwrap();
@@ -81,22 +132,7 @@ fn archive_and_restore_keep_history_and_outlast_a_late_catalog() {
     let id = key();
     let generation = cache.generation();
     let mut catalog = CatalogPage {
-        chats: vec![Chat {
-            id: id.local,
-            title: "Saved".into(),
-            backend: "test".into(),
-            project: "Project".into(),
-            preview: String::new(),
-            draft: false,
-            running: true,
-            status: Some("Working".into()),
-            drawer: crate::catalog::DrawerSession {
-                pin: Some(0),
-                working: Some(0),
-                position: Some(7),
-                ..Default::default()
-            },
-        }],
+        chats: vec![cached_chat(id)],
         next_offset: Some(100),
         counts: Some(crate::catalog::DrawerCounts {
             pinned: 1,
@@ -111,7 +147,7 @@ fn archive_and_restore_keep_history_and_outlast_a_late_catalog() {
         cache.set_archived(id, archived);
         cache.save_catalog(id.machine, generation, &catalog);
         let restarted = Cache::new(dir.path());
-        let current = restarted.catalog(id.machine).unwrap();
+        let current = restarted.catalog(id.machine, Some(id.local)).unwrap();
         let chat = &current.chats[0];
         assert_eq!(chat.drawer.archived, archived);
         assert_eq!(current.next_offset, None);
@@ -131,7 +167,7 @@ fn archive_and_restore_keep_history_and_outlast_a_late_catalog() {
     // Archiving a result outside the first page must not remove that page.
     cache.set_archived(id.with_local(id.local + 1), true);
     let saved = Cache::new(dir.path())
-        .catalog(id.machine)
+        .catalog(id.machine, None)
         .expect("offline drawer");
     assert_eq!(saved.chats[0].id, id.local);
     assert!(saved.counts.is_none() && saved.next_offset.is_none());

@@ -99,8 +99,28 @@ impl Cache {
         self.state().generation
     }
 
-    pub(super) fn catalog(&self, owner: DeviceId) -> Option<CatalogPage> {
-        let mut page = read_json::<CatalogPage>(&self.directory(owner).join("catalog")).ok()??;
+    fn selection(&self, owner: DeviceId, id: i64) -> Option<Chat> {
+        read_json::<Chat>(&self.directory(owner).join("selection"))
+            .ok()?
+            .filter(|chat| chat.id == id)
+    }
+
+    pub(super) fn catalog(&self, owner: DeviceId, selected: Option<i64>) -> Option<CatalogPage> {
+        let directory = self.directory(owner);
+        let mut page = read_json::<CatalogPage>(&directory.join("catalog"))
+            .ok()
+            .flatten();
+        // Search and later pages can select an archived chat absent from page one.
+        // Never show a composer for that cached transcript during offline startup.
+        if let Some(id) = selected
+            && page
+                .as_ref()
+                .is_none_or(|p| !p.chats.iter().any(|chat| chat.id == id))
+            && let Some(chat) = self.selection(owner, id)
+        {
+            page.get_or_insert_default().chats.push(chat);
+        }
+        let mut page = page?;
         for chat in &mut page.chats {
             chat.running = false;
             chat.status = None;
@@ -111,6 +131,27 @@ impl Cache {
             counts.working = 0;
         }
         Some(page)
+    }
+
+    pub(super) fn save_selection(&self, owner: DeviceId, generation: u64, chat: &Chat) {
+        let state = self.state();
+        if state.generation != generation {
+            return;
+        }
+        if chat.drawer.archived || chat.drawer.awaiting_session {
+            let directory = self.directory(owner);
+            if fs::create_dir_all(&directory).is_ok() {
+                let _ = drafts::write(&directory.join("selection"), chat);
+            }
+        } else {
+            self.forget_selection(owner, chat.id);
+        }
+    }
+
+    fn forget_selection(&self, owner: DeviceId, id: i64) {
+        if self.selection(owner, id).is_some() {
+            let _ = fs::remove_file(self.directory(owner).join("selection"));
+        }
     }
 
     pub(super) fn save_catalog(&self, owner: DeviceId, generation: u64, page: &CatalogPage) {
@@ -222,7 +263,10 @@ impl Cache {
     // disconnects before the next refresh.
     pub(super) fn set_archived(&self, session: MachineSessionId, archived: bool) {
         let _guard = self.begin_change();
-        let Some(mut page) = self.catalog(session.machine) else {
+        if !archived {
+            self.forget_selection(session.machine, session.local);
+        }
+        let Some(mut page) = self.catalog(session.machine, None) else {
             return;
         };
         if let Some(chat) = page.chats.iter_mut().find(|chat| chat.id == session.local) {
@@ -259,7 +303,8 @@ impl Cache {
         });
         if let Some(id) = session {
             let _ = fs::remove_file(self.path(MachineSessionId::new(owner, id)));
-            if let Some(mut page) = self.catalog(owner) {
+            self.forget_selection(owner, id);
+            if let Some(mut page) = self.catalog(owner, None) {
                 page.chats.retain(|chat| chat.id != id);
                 page.next_offset = None;
                 page.counts = None;

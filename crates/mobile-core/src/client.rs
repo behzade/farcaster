@@ -177,7 +177,7 @@ impl From<RemoteSession> for Chat {
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct CatalogPage {
     pub chats: Vec<Chat>,
     pub next_offset: Option<u32>,
@@ -812,7 +812,15 @@ impl MobileClient {
     }
 
     pub fn cached_catalog(&self, machine: String) -> Result<Option<CatalogPage>, MobileError> {
-        Ok(self.cache.catalog(self.machine_id(&machine)?))
+        let owner = self.machine_id(&machine)?;
+        let selected = {
+            let store = self.store()?;
+            let saved = &store.appearance;
+            saved
+                .session
+                .filter(|_| saved.machine.as_ref() == Some(&machine))
+        };
+        Ok(self.cache.catalog(owner, selected))
     }
 
     pub async fn catalog(

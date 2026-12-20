@@ -851,12 +851,14 @@ impl MobileClient {
         machine: String,
         session: i64,
     ) -> Result<ChatDetails, MobileError> {
+        let generation = self.cache.generation();
         let owner = self.machine_id(&machine)?;
         if let Some(promoted) = self.promoted_session(owner, session)? {
             return self.chat_details(machine, promoted).await;
         }
         match self.chat_details(machine.clone(), session).await {
             Ok(details) => {
+                self.cache.save_selection(owner, generation, &details.chat);
                 self.clear_legacy_draft(MachineSessionId::new(
                     self.machine_id(&machine)?,
                     session,
