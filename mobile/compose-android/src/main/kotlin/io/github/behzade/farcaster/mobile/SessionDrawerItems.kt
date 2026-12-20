@@ -13,6 +13,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.behzade.farcaster.mobile.core.*
 
+internal const val WORKING_STATUS = "Working"
+
 internal sealed interface DrawerRow {
     val order: DrawerSession
 
@@ -20,19 +22,23 @@ internal sealed interface DrawerRow {
     data class Draft(val tab: ProjectTab) : DrawerRow { override val order = tab.drawer.copy(draft = true) }
 }
 
-internal class DrawerItem(val key: String, val machine: Int, val row: DrawerRow, val heading: String? = null) {
+internal class DrawerItem(
+    val key: String, val machine: Int, val row: DrawerRow, val heading: String? = null,
+    inWorkingSection: Boolean = false,
+) {
     val chat = (row as? DrawerRow.Session)?.chat?.takeIf { heading == null }
     val status = when {
         heading != null -> null
         chat == null || chat.drawer.draft -> "Draft"
-        else -> chat.status ?: "Working".takeIf { chat.running }
+        else -> chat.status ?: WORKING_STATUS.takeIf { chat.running }
     }
+    val badge = status?.takeUnless { inWorkingSection && it == WORKING_STATUS }
 
     // Project drafts have a separate discard button even when a session also says "Draft".
     val contentType = when {
         heading != null -> "heading"
         row is DrawerRow.Draft -> "project-draft"
-        else -> status ?: "idle"
+        else -> badge ?: "idle"
     }
 }
 
@@ -62,7 +68,7 @@ internal fun drawerItems(
     }
     if (rows.all { it.isEmpty() }) return DrawerLists()
     val order = drawerOrder(rows.map { chats -> DrawerCatalog(chats.map(DrawerRow::order)) }, grouped)
-    fun item(entry: DrawerEntry): DrawerItem = when (entry) {
+    fun item(entry: DrawerEntry, inWorkingSection: Boolean = false): DrawerItem = when (entry) {
         is DrawerEntry.Project -> {
             val machine = entry.machine.toInt()
             val row = rows[machine][entry.index.toInt()]
@@ -81,10 +87,15 @@ internal fun drawerItems(
                 is DrawerRow.Session -> "${machines[machine]}:${row.chat.id}"
                 is DrawerRow.Draft -> "draft:${row.tab.id.joinToString(",")}"
             }
-            DrawerItem(key, machine, row)
+            DrawerItem(key, machine, row, inWorkingSection = inWorkingSection)
         }
     }
-    return DrawerLists(order.pinned.map(::item), order.active.map(::item), order.working.map(::item), order.archived.map(::item))
+    return DrawerLists(
+        pinned = order.pinned.map(::item),
+        active = order.active.map(::item),
+        working = order.working.map { item(it, inWorkingSection = true) },
+        archived = order.archived.map(::item),
+    )
 }
 
 internal class DrawerReorder(val list: LazyListState, val movable: Map<String, DrawerItem>) {

@@ -255,7 +255,7 @@ internal fun SessionDrawer(
                         }, "More sessions")
                     }
                     if (showingWork) DrawerSection(
-                        "Working", R.drawable.fc_spinner_gap, workingCount, lowerLimit,
+                        WORKING_STATUS, R.drawable.fc_spinner_gap, workingCount, lowerLimit,
                         workingExpanded, { workingExpanded = !workingExpanded },
                     ) {
                         chats(sections.working)
@@ -379,7 +379,10 @@ private fun SessionRow(
     Column(
         Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
             .then(if (selected) Modifier.background(colors.panelSelection) else Modifier)
-            .semantics { this.selected = selected }
+            .semantics {
+                this.selected = selected
+                if (item.badge == null && item.status != null) stateDescription = item.status
+            }
             .then(gestures)
             .padding(start = if (indented) 28.dp else 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
     ) {
@@ -403,8 +406,8 @@ private fun SessionRow(
                 val trigger = if (actions == null) Modifier else
                     Modifier.clickable(role = Role.Button, onClickLabel = actionLabel, onClick = actions)
                 Row(trigger, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (item.status != null) SessionStatus(item.status)
-                    else Glyph(R.drawable.fc_dots_three, actionLabel, size = 18.dp)
+                    if (item.badge != null) SessionStatus(item.badge)
+                    else if (actions != null) Glyph(R.drawable.fc_dots_three, actionLabel, size = 18.dp)
                     if (chat == null) Glyph(R.drawable.fc_x, actionLabel, size = 14.dp)
                 }
                 if (chat != null && menu) DropdownMenu(expanded = true, onDismissRequest = { menu = false }) {
@@ -432,7 +435,7 @@ internal fun RowScope.SessionStatus(status: String) {
         "Needs input" -> R.drawable.fc_warning_circle to colors.warning
         "Waiting" -> R.drawable.fc_hourglass to colors.indicator
         "Failed" -> R.drawable.fc_x_circle to colors.error
-        "Working" -> R.drawable.fc_spinner_gap to colors.indicator
+        WORKING_STATUS -> R.drawable.fc_spinner_gap to colors.indicator
         "Compacting" -> R.drawable.fc_arrows_clockwise to colors.indicator
         "Retrying" -> R.drawable.fc_repeat to colors.indicator
         "Stopped" -> R.drawable.fc_stop to colors.indicator

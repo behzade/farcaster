@@ -87,6 +87,7 @@ const ICON_PATHS: &[&str] = &[
     "icons/phosphor/check.svg",
     "icons/phosphor/check-circle.svg",
     "icons/phosphor/copy.svg",
+    "icons/phosphor/dots-three.svg",
     "icons/phosphor/eraser.svg",
     "icons/phosphor/folder.svg",
     "icons/phosphor/gear-six.svg",
@@ -193,6 +194,9 @@ impl AssetSource for MobileAssets {
             "icons/phosphor/copy.svg" => {
                 Some(include_bytes!("../../../assets/phosphor-icons/copy.svg"))
             }
+            "icons/phosphor/dots-three.svg" => Some(include_bytes!(
+                "../../../assets/phosphor-icons/dots-three.svg"
+            )),
             "icons/phosphor/eraser.svg" => {
                 Some(include_bytes!("../../../assets/phosphor-icons/eraser.svg"))
             }
@@ -283,6 +287,7 @@ pub(crate) enum MobileIcon {
     CaretRight,
     CheckCircle,
     Copy,
+    DotsThree,
     Eraser,
     Folder,
     GearSix,
@@ -339,6 +344,7 @@ impl IconNamed for MobileIcon {
             Self::CaretRight => "caret-right",
             Self::CheckCircle => "check-circle",
             Self::Copy => "copy",
+            Self::DotsThree => "dots-three",
             Self::Eraser => "eraser",
             Self::Folder => "folder",
             Self::GearSix => "gear-six",

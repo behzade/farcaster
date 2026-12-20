@@ -46,7 +46,12 @@ pub(super) struct RowLayout {
 
 impl RowLayout {
     pub(super) fn status(&self, status: Option<RunStatus>) -> Option<RunStatus> {
-        status.filter(|s| !self.filtered && (*s != RunStatus::Done || self.recent))
+        match status {
+            _ if self.filtered => None,
+            Some(RunStatus::Working) if self.working => None,
+            Some(RunStatus::Done) if !self.recent => None,
+            _ => status,
+        }
     }
 
     pub(super) fn question(&self, status: Option<RunStatus>) -> bool {

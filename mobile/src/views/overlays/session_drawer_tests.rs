@@ -102,9 +102,9 @@ fn drawer_separates_archived_pins_and_limits_moves_to_neighbors_on_the_same_desk
             Entry::Session(1, 0),
             Entry::Session(0, 2),
             Entry::Section("Working", 1),
-            Entry::Fixed(0, 3),
+            Entry::Working(0, 3),
             Entry::Section("Archived", 1),
-            Entry::Fixed(0, 4),
+            Entry::Archived(0, 4),
             Entry::More,
         ]
     );

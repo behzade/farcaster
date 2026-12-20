@@ -25,7 +25,8 @@ enum Entry {
     Folder(usize, usize),
     Section(&'static str, usize),
     Session(usize, usize),
-    Fixed(usize, usize),
+    Working(usize, usize),
+    Archived(usize, usize),
     More,
     Empty,
 }
@@ -59,8 +60,12 @@ fn drawer_entries(groups: &[MachineGroup], grouped: bool) -> Vec<Entry> {
     };
     append(Some("Pinned"), sections.pinned, Entry::Session);
     append(None, sections.active, Entry::Session);
-    append(Some("Working"), sections.working, Entry::Fixed);
-    append(Some("Archived"), sections.archived, Entry::Fixed);
+    append(
+        Some(RunStatus::Working.label()),
+        sections.working,
+        Entry::Working,
+    );
+    append(Some("Archived"), sections.archived, Entry::Archived);
     if entries.is_empty() && !groups.is_empty() {
         entries.push(Entry::Empty);
     }
@@ -126,7 +131,7 @@ fn session_action(
 
 fn row_metadata(
     session: &RemoteSession,
-    status: RunStatus,
+    in_working_section: bool,
     targets: [Option<MachineSessionId>; 2],
     grouped: bool,
     reveal: &str,
@@ -141,10 +146,19 @@ fn row_metadata(
         .as_ref()
         .is_some_and(|item| item.pin.is_some());
     let can_pin = !archived && session.sidebar.is_some();
+    let has_actions = id.local > 0 || can_pin || archived;
+    let status = session.status.unwrap_or(if session.running {
+        RunStatus::Working
+    } else {
+        RunStatus::Invalid
+    });
     let (glyph, color) = match status {
         RunStatus::Invalid => (None, c.subtle),
         RunStatus::Draft => (Some(MobileIcon::Question), c.subtle),
         RunStatus::Done => (Some(MobileIcon::CheckCircle), c.success),
+        RunStatus::Working if in_working_section => {
+            (has_actions.then_some(MobileIcon::DotsThree), c.muted)
+        }
         RunStatus::Working => (Some(MobileIcon::SpinnerGap), c.indicator),
         RunStatus::Compacting => (Some(MobileIcon::ArrowsClockwise), c.indicator),
         RunStatus::Retrying => (Some(MobileIcon::Repeat), c.indicator),
@@ -157,7 +171,7 @@ fn row_metadata(
         .text_color(color)
         .children(glyph.map(|g| icon(g, px(15.))));
     let mut metadata = div().flex_none().flex().items_center().gap(px(4.));
-    if id.local > 0 || can_pin || archived {
+    if has_actions {
         let status_slot = div()
             .size(px(16.))
             .flex_none()
@@ -440,9 +454,9 @@ pub(crate) fn render_session_drawer(
                         range
                             .map(|index| {
                                 let (group, session) = match entries[index] {
-                                    Entry::Session(g, i) | Entry::Fixed(g, i) => {
-                                        (&groups[g], &groups[g].sessions[i])
-                                    }
+                                    Entry::Session(g, i)
+                                    | Entry::Working(g, i)
+                                    | Entry::Archived(g, i) => (&groups[g], &groups[g].sessions[i]),
                                     Entry::Section(title, count) => {
                                         return div()
                                             .h(px(53.))
@@ -451,6 +465,11 @@ pub(crate) fn render_session_drawer(
                                             .items_center()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(colors.muted)
+                                            .when(title == RunStatus::Working.label(), |header| {
+                                                header
+                                                    .gap(px(6.))
+                                                    .child(icon(MobileIcon::SpinnerGap, px(15.)))
+                                            })
                                             .child(format!("{title} · {count}"))
                                             .into_any_element();
                                     }
@@ -528,14 +547,9 @@ pub(crate) fn render_session_drawer(
                                     })
                                     .child(title);
                                 let reveal = format!("drawer-metadata-{}-{}", id.machine, id.local);
-                                let status = session.status.unwrap_or(if session.running {
-                                    RunStatus::Working
-                                } else {
-                                    RunStatus::Invalid
-                                });
                                 let metadata = row_metadata(
                                     session,
-                                    status,
+                                    matches!(entries[index], Entry::Working(..)),
                                     move_targets(&entries, &groups, index),
                                     grouped,
                                     &reveal,
