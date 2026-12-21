@@ -1,6 +1,7 @@
 package io.github.behzade.farcaster.mobile
 
 import android.app.Application
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.os.Bundle
 import android.util.LruCache
@@ -56,14 +57,21 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class FarcasterActivity : ComponentActivity() {
     private lateinit var model: ChatModel
+    internal var alertChat by mutableStateOf<ChatKey?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) alertChat = intent.alertTarget(this)
         enableEdgeToEdge()
         setContent {
             model = viewModel()
             Farcaster(model)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.alertTarget(this)?.let { alertChat = it }
     }
 
     override fun onStop() {
@@ -242,6 +250,12 @@ private object AndroidConnection {
     }
 }
 
+internal suspend fun <T> Application.callMobile(action: suspend MobileClient.() -> T): T = withContext(Dispatchers.IO) {
+    val (client, network) = AndroidConnection.open(this@callMobile)
+    network.apply()
+    client.action()
+}
+
 internal class ChatModel(application: Application) : AndroidViewModel(application) {
     val promotedChats get() = AndroidConnection.promotedChats
     val projectOutboxUpdates get() = AndroidConnection.projectOutboxUpdates
@@ -381,11 +395,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         connection.first.action()
     }
 
-    suspend fun <T> call(action: suspend MobileClient.() -> T): T = withContext(Dispatchers.IO) {
-        val (client, network) = connection
-        network.apply()
-        client.action()
-    }
+    suspend fun <T> call(action: suspend MobileClient.() -> T): T = getApplication<Application>().callMobile(action)
 
     fun editor(key: ChatKey): Editor = editors.getOrPut(key) {
         Editor().also { editor ->

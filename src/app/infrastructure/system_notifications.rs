@@ -1,5 +1,18 @@
 use gpui::{App, SystemNotification};
 
+pub(in crate::app) fn dismiss(tag: &str, cx: &mut App) {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        if !cx.has_global::<NotificationAuthorization>() {
+            return;
+        }
+        cx.global_mut::<NotificationAuthorization>()
+            .pending
+            .retain(|n| n.tag.as_ref() != tag);
+    }
+    cx.dismiss_system_notification(tag);
+}
+
 #[cfg(any(not(target_os = "macos"), test))]
 pub(in crate::app) fn show(notification: SystemNotification, cx: &mut App) {
     cx.show_system_notification(notification);

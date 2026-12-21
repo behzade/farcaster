@@ -13,7 +13,7 @@ import kotlinx.coroutines.withContext
 // adds its detail rows to the list the UI indexes.
 internal class HistoryEntry(
     row: TranscriptRow,
-    body: List<MessageBlock>? = null,
+    body: List<MessageSection>? = null,
     val activity: List<TranscriptRow>? = null,
 ) {
     val kind = row.kind

@@ -604,11 +604,7 @@ impl RuntimeOwner {
                 if settled || waiting {
                     self.normal_prompt_in_flight = false;
                     if notify_completion {
-                        if self.active_snapshot().conversation.ended_in_error() {
-                            self.notify_attention("Turn failed", None);
-                        } else {
-                            self.notify_turn_completed();
-                        }
+                        self.notify_turn_result();
                     }
                     self.send(SessionCommand::LoadState);
                     if settled {
@@ -661,7 +657,11 @@ impl RuntimeOwner {
     pub(super) fn fail(&mut self, error: String) {
         let details = failure_details(&error);
         if self.active_snapshot().status != "Failed" {
-            self.notify_attention("Agent failed", Some(&failure_summary(&details)));
+            self.notify_attention(
+                NotificationKind::Failed,
+                "Agent failed",
+                failure_summary(&details),
+            );
         }
         let starting = !self.startup_state_loaded || !self.startup_history_loaded;
         let preserve_history = !self.pending_session_controls.is_empty()

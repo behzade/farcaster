@@ -930,9 +930,19 @@ fn notification_target_comes_from_the_emitting_runtime() {
     );
 }
 
+pub(super) fn notification_kinds(events: &mpsc::Receiver<RuntimeEvent>) -> Vec<NotificationKind> {
+    events
+        .try_iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::SystemNotification { kind, .. } => Some(kind),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn completion_notification_waits_for_settlement_and_is_not_repeated() {
-    let (mut owner, events) = owner_without_process(PathBuf::from("/project"));
+    let (mut owner, events) = outbox_recovery_tests::notification_owner();
     owner.active_session = Some(PathBuf::from("/sessions/live"));
     owner.snapshot.selected_session = Some(PathBuf::from("/sessions/history"));
     owner.parked_snapshot = Some(owner.snapshot.clone());
@@ -940,11 +950,7 @@ fn completion_notification_waits_for_settlement_and_is_not_repeated() {
     owner.apply_process_item(SessionEvent::Activity(
         json!({"type":"agent_end","willRetry":true}).into(),
     ));
-    assert!(
-        !events
-            .try_iter()
-            .any(|event| matches!(event, RuntimeEvent::TurnCompletedNotification { .. }))
-    );
+    assert!(notification_kinds(&events).is_empty());
 
     owner.apply_process_item(SessionEvent::Activity(
         json!({"type":"agent_settled"}).into(),
@@ -952,7 +958,11 @@ fn completion_notification_waits_for_settlement_and_is_not_repeated() {
     let completed = events
         .try_iter()
         .filter_map(|event| match event {
-            RuntimeEvent::TurnCompletedNotification { target, .. } => Some(target),
+            RuntimeEvent::SystemNotification {
+                kind: NotificationKind::Completed,
+                target,
+                ..
+            } => Some(target),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -967,28 +977,20 @@ fn completion_notification_waits_for_settlement_and_is_not_repeated() {
     owner.apply_process_item(SessionEvent::Activity(
         json!({"type":"agent_settled"}).into(),
     ));
-    assert!(
-        !events
-            .try_iter()
-            .any(|event| matches!(event, RuntimeEvent::TurnCompletedNotification { .. }))
-    );
+    assert!(notification_kinds(&events).is_empty());
 }
 
 #[test]
 fn idle_and_compaction_settlement_do_not_send_completion_notification() {
     for compacting in [false, true] {
-        let (mut owner, events) = owner_without_process(PathBuf::from("/project"));
+        let (mut owner, events) = outbox_recovery_tests::notification_owner();
         let conversation = conversation_mut(owner.active_snapshot_mut());
         conversation.running = compacting;
         conversation.compacting = compacting;
         owner.apply_process_item(SessionEvent::Activity(
             json!({"type":"agent_settled"}).into(),
         ));
-        assert!(
-            !events
-                .try_iter()
-                .any(|event| matches!(event, RuntimeEvent::TurnCompletedNotification { .. }))
-        );
+        assert!(notification_kinds(&events).is_empty());
     }
 }
 

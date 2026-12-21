@@ -178,7 +178,7 @@ impl Supervisor {
             | RuntimeEvent::DraftPromptCommitted { .. }
             | RuntimeEvent::DraftIdentitySaved { .. }
             | RuntimeEvent::SystemNotification { .. }
-            | RuntimeEvent::TurnCompletedNotification { .. }) => {
+            | RuntimeEvent::SessionInputResolved(_)) => {
                 let _ = self.event_tx.send(event);
             }
             RuntimeEvent::Snapshot { snapshot, .. } => {
@@ -227,21 +227,10 @@ impl Supervisor {
                     persist_configurations(self.catalog_state.as_ref(), &self.configurations);
                 }
                 if snapshot.conversation.settled {
-                    if let Some(dialogs) = self.active_dialogs.get_mut(&key) {
-                        dialogs.retain(|request| {
-                            request.dialog_id().is_some_and(agents::is_child_input_id)
-                                || matches!(request, ExtensionUiRequest::Questions(_))
-                        });
-                        if !dialogs.iter().any(ExtensionUiRequest::is_blocking) {
-                            self.needs_input.remove(&key);
-                        }
-                        if dialogs.is_empty() {
-                            self.active_dialogs.remove(&key);
-                            self.needs_input.remove(&key);
-                        }
-                    } else {
-                        self.needs_input.remove(&key);
-                    }
+                    self.retain_dialogs(&key, |request| {
+                        request.dialog_id().is_some_and(agents::is_child_input_id)
+                            || matches!(request, ExtensionUiRequest::Questions(_))
+                    });
                 }
                 if let Some(running) = live_catalog_running(&snapshot)
                     && let Some(path) = snapshot.live_session.as_deref()
@@ -303,19 +292,22 @@ impl Supervisor {
                 system_notification_target,
                 ..
             } => {
+                if let Some(id) = request.dialog_id()
+                    && self.active_dialogs.get(&key).is_some_and(|dialogs| {
+                        dialogs.iter().any(|dialog| dialog.dialog_id() == Some(id))
+                    })
+                {
+                    // Replayed requests must not re-alert or queue the dialog twice.
+                    return;
+                }
                 let system_notification_target = system_notification_target.or_else(|| {
                     self.latest
                         .get(&key)
                         .and_then(|snapshot| notification_target(snapshot))
                 });
-                if let Some(notification) = interaction_notification(
-                    &request,
-                    self.active_dialogs
-                        .get(&key)
-                        .map(Vec::as_slice)
-                        .unwrap_or_default(),
-                    system_notification_target,
-                ) {
+                if let Some(notification) =
+                    interaction_notification(&key, &request, system_notification_target)
+                {
                     let _ = self.event_tx.send(notification);
                 }
                 if request.gpui_system_notification().is_some() {

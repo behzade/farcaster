@@ -1043,6 +1043,57 @@ async fn refresh_history(client: &Client) -> Result<RemoteResponse, Error> {
 }
 
 #[tokio::test]
+async fn waiting_for_alerts_leaves_chat_and_history_connections_free() {
+    let (client, endpoint, ordinary) = rpc_pair().await;
+    let watch = client.request(RemoteRequest::Alerts { revision: Some(5) });
+    let desktop = async {
+        let alerts = accept_connection(&endpoint).await;
+        let (request, reply) = next_request(&alerts).await;
+        assert!(matches!(request, Request::Alerts { revision: Some(5) }));
+
+        // Answer both other connections before releasing the alert request.
+        let respond = async {
+            let (request, send) = next_request(&ordinary).await;
+            assert!(matches!(request, Request::Identify { .. }));
+            send_response(send, Response::Identified).await;
+            let history = accept_connection(&endpoint).await;
+            send_response(next_history_read(&history).await, Response::Current).await;
+            history
+        };
+        let (chat, history, _connection) = tokio::join!(
+            client.request(RemoteRequest::Identify {
+                name: "Phone".into()
+            }),
+            refresh_history(&client),
+            respond
+        );
+        assert!(matches!(chat, Ok(RemoteResponse::Identified)));
+        assert!(matches!(history, Ok(RemoteResponse::Current)));
+        send_response(
+            reply,
+            Response::Alerts {
+                revision: 6,
+                items: vec![SessionAlert {
+                    id: 21,
+                    session: 9,
+                    title: "Build".into(),
+                    kind: AlertKind::Question,
+                }],
+            },
+        )
+        .await;
+        alerts
+    };
+    let (response, _) = timeout(HISTORY_STALL, async { tokio::join!(watch, desktop) })
+        .await
+        .expect("an alert watch blocked a chat request");
+    let Ok(RemoteResponse::Alerts { revision: 6, items }) = response else {
+        panic!("missing alert update")
+    };
+    assert_eq!(items[0].session, MachineSessionId::new(client.machine(), 9));
+}
+
+#[tokio::test]
 async fn latest_history_replaces_a_stalled_connection() {
     let (client, endpoint, _ordinary) = rpc_pair().await;
     let desktop = async {

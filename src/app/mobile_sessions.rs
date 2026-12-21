@@ -1,3 +1,4 @@
+mod alerts;
 mod checkout;
 mod machines;
 mod relay;
@@ -65,6 +66,7 @@ enum RequestOrigin {
 
 #[derive(Default)]
 pub(super) struct MobileSessions {
+    pub(super) alerts: alerts::SessionAlerts,
     window: Option<gpui::AnyWindowHandle>,
     listener: relay::DeviceListener,
     requests: Option<async_channel::Sender<Envelope>>,
@@ -178,6 +180,11 @@ impl FarcasterApp {
         cx: &mut Context<Self>,
     ) -> Work {
         match request {
+            Request::Alerts { revision } => {
+                self.mobile_sessions
+                    .alerts
+                    .watch(&self.sessions.all, revision, cx)
+            }
             Request::RelayOffer => Work::Ready(match relay::offered_relay(device) {
                 Ok(url) => Response::RelayOffer(url),
                 Err(error) => reject(&error.to_string()),
@@ -1287,6 +1294,7 @@ struct PromptDelivery {
 }
 
 enum Work {
+    Alerts(futures::future::BoxFuture<'static, Response>),
     Catalog(sidebar::Catalog),
     SaveOrder(futures::future::BoxFuture<'static, Result<(), String>>),
     Launch(async_channel::Receiver<Response>),
@@ -1328,6 +1336,7 @@ enum Work {
 impl Work {
     async fn finish(self) -> Response {
         match self {
+            Self::Alerts(alerts) => alerts.await,
             Self::Checkout {
                 project,
                 preference,

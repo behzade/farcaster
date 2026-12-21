@@ -442,6 +442,7 @@ impl Supervisor {
 
     fn report_configuration_error(&self, error: String) {
         let _ = self.event_tx.send(RuntimeEvent::SystemNotification {
+            kind: NotificationKind::General,
             title: "Farcaster: Harness configuration unavailable".into(),
             body: error,
             target: None,
@@ -628,6 +629,7 @@ impl Supervisor {
                 if let RuntimeCommand::SetAppProxy(proxy) = &command {
                     if let Err(error) = self.host.set_worker_app_proxy(proxy.clone()) {
                         let _ = self.event_tx.send(RuntimeEvent::SystemNotification {
+                            kind: NotificationKind::General,
                             title: "Farcaster: Worker proxy update failed".into(),
                             body: error,
                             target: None,

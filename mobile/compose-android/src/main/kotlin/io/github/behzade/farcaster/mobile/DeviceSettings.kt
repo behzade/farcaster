@@ -122,6 +122,8 @@ internal fun ColumnScope.DeviceSettings(
                     DeviceRow("Pair another device", color = colors.accent, onClick = { page = DevicePage.Pair }) {
                         Glyph(R.drawable.fc_plus, tint = colors.accent)
                     }
+                    HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                    SessionNotificationSetting()
                 }
                 machine != null && screen == DevicePage.Device -> {
                     DeviceRow("Rename", enabled = !busy, onClick = { rename = machine.label }) { Glyph(R.drawable.fc_pencil_simple) }

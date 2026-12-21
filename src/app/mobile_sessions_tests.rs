@@ -1,5 +1,26 @@
 use super::*;
 
+pub(super) fn chat(project: &Path, id: i64, archived: bool) -> SessionSummary {
+    let title = format!("Thread {id}");
+    let mut row = SessionSummary::from_cached(
+        title.clone(),
+        project.join(&title),
+        project.to_owned(),
+        title,
+        String::new(),
+        String::new(),
+        None,
+        std::time::UNIX_EPOCH + Duration::from_secs(id as u64),
+        1,
+        Default::default(),
+        archived,
+        false,
+        String::new(),
+    );
+    row.app_session_id = id;
+    row
+}
+
 #[gpui::test]
 fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(

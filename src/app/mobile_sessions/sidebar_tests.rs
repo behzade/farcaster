@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::mobile_sessions::tests::chat;
 use crate::runtime::{RunStatus, TestRuntime};
 use futures::executor::block_on;
 
@@ -19,27 +20,6 @@ fn with_sidebar(
             });
         },
     );
-}
-
-fn chat(project: &Path, id: i64, archived: bool) -> SessionSummary {
-    let title = format!("Thread {id}");
-    let mut row = SessionSummary::from_cached(
-        title.clone(),
-        project.join(&title),
-        project.to_owned(),
-        title,
-        String::new(),
-        String::new(),
-        None,
-        std::time::UNIX_EPOCH + Duration::from_secs(id as u64),
-        1,
-        Default::default(),
-        archived,
-        false,
-        String::new(),
-    );
-    row.app_session_id = id;
-    row
 }
 
 fn catalog(

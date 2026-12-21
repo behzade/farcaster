@@ -233,6 +233,24 @@ pub enum RuntimeCommand {
     Shutdown,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NotificationKind {
+    General,
+    Question(u64),
+    Input(u64),
+    Failed,
+    Completed,
+}
+
+impl NotificationKind {
+    pub fn input_id(self) -> Option<u64> {
+        match self {
+            Self::Question(id) | Self::Input(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum RuntimeEvent {
     SelectionRouted(u64),
@@ -240,14 +258,12 @@ pub enum RuntimeEvent {
     AccountsChanged(Arc<agents::accounts::AccountsSnapshot>),
     SessionTarget(crate::sessions::SessionTarget),
     SystemNotification {
+        kind: NotificationKind,
         title: String,
         body: String,
         target: Option<(PathBuf, PathBuf)>,
     },
-    TurnCompletedNotification {
-        body: String,
-        target: Option<(PathBuf, PathBuf)>,
-    },
+    SessionInputResolved(u64),
     Snapshot {
         generation: u64,
         snapshot: Arc<RuntimeSnapshot>,

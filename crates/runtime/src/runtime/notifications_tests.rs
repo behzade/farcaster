@@ -12,7 +12,7 @@ fn ordinary_extension_notifications_do_not_request_desktop_attention() {
             message: "MCP: 1 servers connected (5 tools)".into(),
             tone,
         };
-        assert!(interaction_notification(&request, &[], None).is_none());
+        assert!(interaction_notification("actor", &request, None).is_none());
     }
 }
 
@@ -25,8 +25,8 @@ fn explicit_desktop_notification_keeps_its_title_body_and_target() {
     };
     let target = Some((PathBuf::from("/session"), PathBuf::from("/project")));
     assert!(matches!(
-        interaction_notification(&request, &[], target.clone()),
-        Some(RuntimeEvent::SystemNotification { title, body, target: actual })
+        interaction_notification("actor", &request, target.clone()),
+        Some(RuntimeEvent::SystemNotification { title, body, target: actual, .. })
             if title == "Finished" && body == "Ready for review" && actual == target
     ));
     let (mut owner, events) = super::super::tests::owner_without_process(PathBuf::from("/project"));
@@ -79,7 +79,7 @@ fn completion_uses_full_reply_from_current_turn() {
 }
 
 #[test]
-fn pending_dialogs_notify_once_without_suppressing_other_requests() {
+fn input_notifications_keep_the_request_identity_and_omit_private_content() {
     let request = ExtensionUiRequest::Confirm {
         id: "permission".into(),
         title: "Allow command?".into(),
@@ -88,16 +88,30 @@ fn pending_dialogs_notify_once_without_suppressing_other_requests() {
     };
     let target = Some((PathBuf::from("/session"), PathBuf::from("/project")));
     assert!(
-        matches!(interaction_notification(&request, &[], target.clone()),
-            Some(RuntimeEvent::SystemNotification { target: actual, body, .. })
-                if actual == target && body == "Allow command?\nCommand")
+        matches!(interaction_notification("actor", &request, target.clone()),
+            Some(RuntimeEvent::SystemNotification { kind: NotificationKind::Input(id), target: actual, body, .. })
+                if id == input_id("actor", "permission") && actual == target && body == "Allow command?\nCommand")
     );
-    assert!(interaction_notification(&request, std::slice::from_ref(&request), None).is_none());
-    let other = ExtensionUiRequest::Input {
-        id: "question".into(),
-        title: "Which branch?".into(),
-        placeholder: None,
-        timeout: None,
-    };
-    assert!(interaction_notification(&other, &[request], None).is_some());
+    for request in [
+        ExtensionUiRequest::Editor {
+            id: "editor".into(),
+            title: "Edit".into(),
+            prefill: Some("private text".into()),
+        },
+        ExtensionUiRequest::Questions(agents::QuestionRequest {
+            id: "secret".into(),
+            blocking: true,
+            questions: vec![agents::Question {
+                id: "token".into(),
+                header: String::new(),
+                prompt: "private text".into(),
+                options: vec![],
+                allow_free_text: true,
+                secret: true,
+            }],
+        }),
+    ] {
+        assert!(matches!(interaction_notification("actor", &request, None),
+            Some(RuntimeEvent::SystemNotification { body, .. }) if !body.contains("private text")));
+    }
 }

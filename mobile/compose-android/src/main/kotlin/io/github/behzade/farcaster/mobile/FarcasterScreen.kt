@@ -306,6 +306,23 @@ internal fun Farcaster(model: ChatModel) {
             sheet = page
         }
 
+        if (settings != null) {
+            val target = activity?.alertChat
+            SessionNotifications(machines, chatKey?.takeIf {
+                target == null && sheet == null && !checkout && drawer.isClosed &&
+                    activeDraft == null && transcript?.verified == true
+            })
+            LaunchedEffect(target, draftBusy) {
+                if (target == null || draftBusy) return@LaunchedEffect
+                activity.alertChat = null
+                val machine = machines.firstOrNull { it.id == target.machine } ?: return@LaunchedEffect
+                sheet = null
+                checkout = false
+                closeDrawer()
+                select(machine, target.id)
+            }
+        }
+
         BackHandler(enabled = draftBusy && sheet == null) {}
         BackHandler(enabled = editingSetup && !draftBusy && sheet == null) { editingSetup = false }
         ModalNavigationDrawer(

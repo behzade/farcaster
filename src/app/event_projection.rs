@@ -1,4 +1,4 @@
-use crate::runtime::RunStatus;
+use crate::runtime::{NotificationKind, RunStatus};
 
 use super::*;
 
@@ -68,19 +68,6 @@ fn agent_focus_keys(
         .collect()
 }
 
-const TURN_COMPLETED_NOTIFICATION_TITLE: &str = "Farcaster: Turn completed";
-
-fn completion_notification_is_redundant(
-    window_active: bool,
-    target: Option<&(PathBuf, PathBuf)>,
-    displayed: &RuntimeSnapshot,
-) -> bool {
-    window_active
-        && target.is_some_and(|(session, project)| {
-            displayed.selected_session.as_ref() == Some(session) && &displayed.project == project
-        })
-}
-
 #[cfg(test)]
 #[path = "event_projection_tests.rs"]
 mod tests;
@@ -88,6 +75,7 @@ mod tests;
 #[derive(Default)]
 struct DirtyRegions {
     root: bool,
+    alerts: bool,
     rail: bool,
     rail_repaint: bool,
     active_rows: bool,
@@ -154,25 +142,26 @@ impl DirtyRegions {
                 self.root = true;
             }
             RuntimeEvent::Snapshot { .. }
-            | RuntimeEvent::Sessions { .. }
             | RuntimeEvent::DraftPromptCommitted { .. }
             | RuntimeEvent::DraftIdentitySaved { .. }
-            | RuntimeEvent::SessionArchiveResult { .. }
-            | RuntimeEvent::SessionUpdated(_)
             | RuntimeEvent::AgentActivityUpdated { .. }
             | RuntimeEvent::SelectionRouted(_)
             | RuntimeEvent::SelectionRejected(_)
             | RuntimeEvent::WorkerSnapshot(_)
             | RuntimeEvent::SessionMetadata(_)
             | RuntimeEvent::SessionTarget(_)
-            | RuntimeEvent::SystemNotification { .. }
-            | RuntimeEvent::TurnCompletedNotification { .. }
             | RuntimeEvent::SessionsFailed { .. }
             | RuntimeEvent::ImportPreview { .. }
             | RuntimeEvent::ImportPreviewFailed { .. }
             | RuntimeEvent::ExtensionUiDismissed { .. }
             | RuntimeEvent::ExtensionUi { .. } => {}
+            RuntimeEvent::Sessions { .. }
+            | RuntimeEvent::SessionArchiveResult { .. }
+            | RuntimeEvent::SessionUpdated(_)
+            | RuntimeEvent::SystemNotification { .. }
+            | RuntimeEvent::SessionInputResolved(_) => self.alerts = true,
             RuntimeEvent::SessionMoved { .. } | RuntimeEvent::SessionDeleted { .. } => {
+                self.alerts = true;
                 self.root = true;
                 self.active_rows_changed(true);
                 self.archive_keys = true;
@@ -264,6 +253,13 @@ impl DirtyRegions {
     }
 
     fn notify(mut self, app: &mut FarcasterApp, cx: &mut Context<FarcasterApp>) {
+        // Resolve ids against the final catalog for this batch. A prompt may
+        // also have been answered before the runtime finished draining.
+        if self.alerts {
+            app.mobile_sessions
+                .alerts
+                .publish_if_watched(&app.sessions.all);
+        }
         if self.rail && !self.working_synced {
             self.sync_working(app);
         }
@@ -1275,29 +1271,25 @@ impl FarcasterApp {
                 }
             }
             RuntimeEvent::SystemNotification {
+                kind,
                 title,
                 body,
                 target,
             } => {
-                self.show_attention_notification(&title, &body, target, cx);
-            }
-            RuntimeEvent::TurnCompletedNotification { body, target } => {
-                self.speak_voice_reply(&body, target.as_ref(), cx);
-                let active = cx.active_window().is_some();
-                if !completion_notification_is_redundant(active, target.as_ref(), &self.snapshot) {
-                    if active {
-                        self.show_completion_notice(&body, target);
-                        dirty.root = true;
-                        dirty.rail = true;
-                    } else {
-                        self.show_attention_notification(
-                            TURN_COMPLETED_NOTIFICATION_TITLE,
-                            &body,
-                            target,
-                            cx,
-                        );
-                    }
+                if kind == NotificationKind::Completed {
+                    self.speak_voice_reply(&body, target.as_ref(), cx);
                 }
+                if let Some(target) = &target {
+                    self.mobile_sessions.alerts.record(target, kind);
+                }
+                if self.show_attention_notification(kind, title, body, target, cx) {
+                    dirty.root = true;
+                    dirty.rail = true;
+                }
+            }
+            RuntimeEvent::SessionInputResolved(id) => {
+                self.mobile_sessions.alerts.resolve(id);
+                dirty.root |= self.dismiss_input_notification(id, cx);
             }
             RuntimeEvent::PromptResult {
                 submission_id,

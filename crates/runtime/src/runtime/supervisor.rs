@@ -345,10 +345,20 @@ fn resident_status_record(
 
 impl Supervisor {
     fn remove_dialog(&mut self, target: &str, id: &str) {
+        self.retain_dialogs(target, |request| request.dialog_id() != Some(id));
+    }
+
+    fn retain_dialogs(&mut self, target: &str, keep: impl Fn(&ExtensionUiRequest) -> bool) {
         let Some(dialogs) = self.active_dialogs.get_mut(target) else {
+            self.needs_input.remove(target);
             return;
         };
-        dialogs.retain(|request| request.dialog_id() != Some(id));
+        for request in dialogs.extract_if(.., |request| !keep(request)) {
+            if let Some(id) = request.dialog_id() {
+                let id = notifications::input_id(target, id);
+                let _ = self.event_tx.send(RuntimeEvent::SessionInputResolved(id));
+            }
+        }
         if !dialogs.iter().any(ExtensionUiRequest::is_blocking) {
             self.needs_input.remove(target);
         }
@@ -744,6 +754,7 @@ impl Supervisor {
                 ),
                 Err(error) => {
                     let _ = event_tx.send(RuntimeEvent::SystemNotification {
+                        kind: NotificationKind::General,
                         title: "Farcaster: Harness configuration unavailable".into(),
                         body: error,
                         target: None,

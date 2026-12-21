@@ -236,6 +236,9 @@ pub enum ChatSetup {
 #[derive(Serialize, Deserialize)]
 pub enum SessionRequest<I, P> {
     RelayOffer,
+    Alerts {
+        revision: Option<u64>,
+    },
     Identify {
         name: String,
     },
@@ -416,6 +419,7 @@ impl RemoteRequest {
         };
         Ok(match self {
             Self::RelayOffer => Request::RelayOffer,
+            Self::Alerts { revision } => Request::Alerts { revision },
             Self::Identify { name } => Request::Identify { name },
             Self::Catalog {
                 query,
@@ -815,9 +819,29 @@ impl Controls {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum AlertKind {
+    Question,
+    Input,
+    Completed,
+    Failed,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SessionAlert<I> {
+    pub id: u64,
+    pub session: I,
+    pub kind: AlertKind,
+    pub title: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub enum SessionResponse<I, P> {
     RelayOffer(Option<String>),
+    Alerts {
+        revision: u64,
+        items: Vec<SessionAlert<I>>,
+    },
     Harnesses {
         choices: Vec<HarnessChoice>,
         preferred: Option<usize>,
@@ -875,6 +899,18 @@ impl Response {
     fn on_machine(self, machine: DeviceId) -> RemoteResponse {
         match self {
             Self::RelayOffer(url) => RemoteResponse::RelayOffer(url),
+            Self::Alerts { revision, items } => RemoteResponse::Alerts {
+                revision,
+                items: items
+                    .into_iter()
+                    .map(|item| SessionAlert {
+                        session: MachineSessionId::new(machine, item.session),
+                        id: item.id,
+                        kind: item.kind,
+                        title: item.title,
+                    })
+                    .collect(),
+            },
             Self::Harnesses { choices, preferred } => {
                 RemoteResponse::Harnesses { choices, preferred }
             }
@@ -957,12 +993,15 @@ pub fn submission_key(id: [u8; 16]) -> String {
     )
 }
 
+type ConnectionSlot = tokio::sync::Mutex<Option<Connection>>;
+
 pub struct Client {
     endpoint: iroh::Endpoint,
     machine: DeviceId,
-    connection: tokio::sync::Mutex<Option<Connection>>,
+    connection: ConnectionSlot,
     ordinary_request: tokio::sync::Mutex<()>,
-    transcript_connection: tokio::sync::Mutex<Option<Connection>>,
+    transcript_connection: ConnectionSlot,
+    alert_connection: ConnectionSlot,
     target: EndpointAddr,
     retired: CancellationToken,
 }
@@ -1019,6 +1058,7 @@ impl Client {
             connection: tokio::sync::Mutex::new(Some(connection)),
             ordinary_request: tokio::sync::Mutex::new(()),
             transcript_connection: tokio::sync::Mutex::new(None),
+            alert_connection: tokio::sync::Mutex::new(None),
             target,
             retired: CancellationToken::new(),
         })
@@ -1110,23 +1150,15 @@ impl Client {
 
     async fn request_stream(
         &self,
-        request: &Request,
-        independent: bool,
+        lane: Option<&ConnectionSlot>,
     ) -> Result<(SendStream, RecvStream), Error> {
-        if independent {
+        let Some(lane) = lane else {
             return self
                 .reconnect()
                 .await?
                 .open_bi()
                 .await
                 .map_err(|_| Error::Connection);
-        }
-        // The desktop handles ordinary requests in order on each connection.
-        // Keep history independent of catalog, session details, and prompt replies.
-        let lane = if matches!(request, Request::Transcript { .. }) {
-            &self.transcript_connection
-        } else {
-            &self.connection
         };
         let previous = lane.lock().await.clone();
         if let Some(connection) = &previous
@@ -1234,17 +1266,17 @@ impl Client {
             return Err(Error::Connection);
         }
         let request = request.for_machine(self.machine())?;
-        // The desktop handles ordinary streams in order. Reuse the connection for
-        // one request at a time and let overlapping work reach the desktop separately.
-        // Stop also needs its own route when it interrupts a locally cancelled send.
-        let history = matches!(request, Request::Transcript { .. });
-        let stop = matches!(request, Request::Stop { .. });
-        let ordinary = if history || stop {
-            None
-        } else {
-            self.ordinary_request.try_lock().ok()
+        // The desktop handles streams in order. Long reads get their own connections.
+        // Stop and overlapping requests bypass a busy or locally cancelled send.
+        let (lane, _ordinary) = match request {
+            Request::Transcript { .. } => (Some(&self.transcript_connection), None),
+            Request::Alerts { .. } => (Some(&self.alert_connection), None),
+            Request::Stop { .. } => (None, None),
+            _ => match self.ordinary_request.try_lock() {
+                Ok(guard) => (Some(&self.connection), Some(guard)),
+                Err(_) => (None, None),
+            },
         };
-        let independent = !history && ordinary.is_none();
         let dictation = request.transcribes();
         let deadline = if dictation {
             DICTATION_TIMEOUT + IO_TIMEOUT
@@ -1257,18 +1289,19 @@ impl Client {
                 return Err(Error::Protocol);
             }
             let first = async {
-                let streams = self.request_stream(&request, independent).await?;
+                let streams = self.request_stream(lane).await?;
                 self.exchange(streams, &bytes, started).await
             };
-            if matches!(request, Request::Transcript { before: None, .. }) {
-                let refresh = self.latest_history(first, &bytes, started);
-                self.retired
-                    .run_until_cancelled(refresh)
-                    .await
-                    .unwrap_or(Err(Error::Connection))
-            } else {
-                first.await
+            match request {
+                Request::Transcript { before: None, .. } => {
+                    self.retired
+                        .run_until_cancelled(self.latest_history(first, &bytes, started))
+                        .await
+                }
+                Request::Alerts { .. } => self.retired.run_until_cancelled(first).await,
+                _ => return first.await,
             }
+            .unwrap_or(Err(Error::Connection))
         })
         .await
         .map_err(|_| Error::Timeout)?

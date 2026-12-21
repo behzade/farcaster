@@ -718,44 +718,58 @@ private fun Message(
     row: TranscriptRow,
     image: ByteArray? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
-    body: List<MessageBlock>? = null,
+    body: List<MessageSection>? = null,
 ) {
     val user = row.kind == RowKind.USER
-    var imageReady by remember(image) { mutableStateOf(false) }
     val tint = when (row.kind) {
         RowKind.ERROR -> colors.error
         RowKind.NOTICE, RowKind.THINKING -> colors.muted
         else -> colors.text
     }
-    Box(Modifier.fillMaxWidth(), contentAlignment = if (user) Alignment.TopEnd else Alignment.TopStart) {
-        Column(
-            if (user) Modifier.background(colors.highlight, MaterialTheme.shapes.large)
-                .padding(horizontal = 14.dp, vertical = 10.dp) else Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (row.label.isNotBlank() && row.label != row.text &&
-                (row.kind == RowKind.ERROR || row.kind == RowKind.NOTICE || row.kind == RowKind.ASSISTANT || user && row.text.isBlank())
-            ) Text(row.label, color = tint, style = MaterialTheme.typography.labelLarge)
-            if (row.text.isNotBlank()) SelectionContainer {
-                MarkdownMessage(row.text, body, tint, wrap = user)
-            }
-            if (image != null) {
-                AsyncImage(
-                    image, "Attached image",
-                    Modifier.widthIn(max = 220.dp).heightIn(max = 152.dp),
-                    onSuccess = { imageReady = true },
-                    onError = { imageReady = false },
-                )
-            }
-            for (file in row.attachments.takeUnless { imageReady }.orEmpty()) Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+    val sections = body ?: remember(row.text) { plainMessage(row.text) }
+    val showLabel = row.label.isNotBlank() && row.label != row.text && when (row.kind) {
+        RowKind.ERROR, RowKind.NOTICE, RowKind.ASSISTANT -> true
+        RowKind.USER -> row.text.isBlank()
+        else -> false
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((index, section) in sections.withIndex()) {
+            val bubble = user && !section.quoted
+            Column(
+                if (bubble) Modifier.align(Alignment.End).background(colors.highlight, MaterialTheme.shapes.large)
+                    .padding(horizontal = 14.dp, vertical = 10.dp) else Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Glyph(R.drawable.fc_paperclip, size = 14.dp, tint = colors.file)
-                Text(file, color = colors.file, style = MaterialTheme.typography.labelMedium)
+                if (index == 0 && showLabel) Text(row.label, color = tint, style = MaterialTheme.typography.labelLarge)
+                if (section.blocks.isNotEmpty() && row.text.isNotBlank()) SelectionContainer {
+                    MarkdownMessage(section, tint, wrap = bubble)
+                }
+                if (index == sections.lastIndex) {
+                    if (image != null || row.attachments.isNotEmpty()) MessageAttachments(row.attachments, image)
+                    if (actions != null) Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+                }
             }
-            if (actions != null) Row(verticalAlignment = Alignment.CenterVertically, content = actions)
         }
+    }
+}
+
+@Composable
+private fun MessageAttachments(files: List<String>, image: ByteArray?) {
+    var imageReady by remember(image) { mutableStateOf(false) }
+    if (image != null) {
+        AsyncImage(
+            image, "Attached image",
+            Modifier.widthIn(max = 220.dp).heightIn(max = 152.dp),
+            onSuccess = { imageReady = true },
+            onError = { imageReady = false },
+        )
+    }
+    for (file in files.takeUnless { imageReady }.orEmpty()) Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Glyph(R.drawable.fc_paperclip, size = 14.dp, tint = colors.file)
+        Text(file, color = colors.file, style = MaterialTheme.typography.labelMedium)
     }
 }
 

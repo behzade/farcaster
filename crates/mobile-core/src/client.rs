@@ -197,7 +197,34 @@ pub struct Project {
     pub updated_ms: Option<u64>,
 }
 
-pub use farcaster_pairing::sessions::{ActivityTool, ActivityToolStatus, Row, RowKind};
+pub use farcaster_pairing::sessions::{ActivityTool, ActivityToolStatus, AlertKind, Row, RowKind};
+
+#[cfg(feature = "bindings")]
+#[uniffi::remote(Enum)]
+enum AlertKind {
+    Question,
+    Input,
+    Completed,
+    Failed,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct ChatAlert {
+    pub id: u64,
+    pub session: i64,
+    pub kind: AlertKind,
+    pub title: String,
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum AlertUpdate {
+    Current,
+    Unsupported,
+    Changed {
+        revision: u64,
+        items: Vec<ChatAlert>,
+    },
+}
 
 #[cfg(feature = "bindings")]
 mod transcript_binding {
@@ -821,6 +848,34 @@ impl MobileClient {
                 .filter(|_| saved.machine.as_ref() == Some(&machine))
         };
         Ok(self.cache.catalog(owner, selected))
+    }
+
+    pub async fn session_alerts(
+        &self,
+        machine: String,
+        revision: Option<u64>,
+    ) -> Result<AlertUpdate, MobileError> {
+        let client = self.connected(&machine).await?;
+        match self.rpc(client, Request::Alerts { revision }).await? {
+            Response::Alerts { revision, items } => Ok(AlertUpdate::Changed {
+                revision,
+                items: items
+                    .into_iter()
+                    .map(|item| ChatAlert {
+                        id: item.id,
+                        session: item.session.local,
+                        kind: item.kind,
+                        title: item.title,
+                    })
+                    .collect(),
+            }),
+            Response::Current => Ok(AlertUpdate::Current),
+            // Older desktops reject unknown request variants.
+            Response::Rejected(reason) if reason == "Invalid request." => {
+                Ok(AlertUpdate::Unsupported)
+            }
+            other => Err(MobileError::from_response(other)),
+        }
     }
 
     pub async fn catalog(

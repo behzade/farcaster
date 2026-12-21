@@ -91,7 +91,7 @@ fn malformed_batches_are_rejected_without_echoing_content() {
 #[test]
 fn async_questions_keep_order_escape_answers_and_reject_malformed_batches() {
     let params = json!({"threadId":"thread", "turnId":"turn", "item":{
-        "id":"message", "questions":[{"title":"First?", "options":["A","B"]}, {"title":"Second?"}]
+        "id":"message", "questions":[{"title":"First?", "options":["A","B"]}, {"title":"Second?\r\n\r\n- Details"}]
     }});
     let pending = PendingQuestion::parse_async(&params).unwrap();
     let response = QuestionResponse {
@@ -105,7 +105,7 @@ fn async_questions_keep_order_escape_answers_and_reject_malformed_batches() {
     let text = pending.async_reply(&response).unwrap();
     assert_eq!(
         async_reply_display(&text).unwrap(),
-        "> First?\n\nCustom \"answer\"\n\n> Second?\n\nSecond\nline"
+        "> First?\n\nCustom \"answer\"\n\n> Second?\n> \n> - Details\n\nSecond\nline"
     );
     assert!(
         pending

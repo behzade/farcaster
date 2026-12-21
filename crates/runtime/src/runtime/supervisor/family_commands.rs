@@ -3,6 +3,15 @@ use farcaster_sessions::archived_root_family_for_path;
 use std::path::Path;
 
 impl Supervisor {
+    fn forget_actor_state(&mut self, key: &str) {
+        self.latest.remove(key);
+        self.last_touch.remove(key);
+        self.pending_extensions.remove(key);
+        self.retain_dialogs(key, |_| false);
+        self.interacted.remove(key);
+        self.published_statuses.remove(key);
+    }
+
     fn stop_session_family_work(
         &mut self,
         path: &Path,
@@ -191,13 +200,7 @@ impl Supervisor {
                 session.as_deref(),
             );
             stopped_sessions.push((key.clone(), session, record));
-            self.latest.remove(key);
-            self.last_touch.remove(key);
-            self.pending_extensions.remove(key);
-            self.active_dialogs.remove(key);
-            self.needs_input.remove(key);
-            self.interacted.remove(key);
-            self.published_statuses.remove(key);
+            self.forget_actor_state(key);
         }
         self.document_revisions
             .retain(|key, _| !family_actor_keys.contains(key));
@@ -507,13 +510,7 @@ impl Supervisor {
                         actor.send(RuntimeCommand::Shutdown);
                         let _ = actor.join();
                     }
-                    self.latest.remove(key);
-                    self.last_touch.remove(key);
-                    self.pending_extensions.remove(key);
-                    self.active_dialogs.remove(key);
-                    self.needs_input.remove(key);
-                    self.interacted.remove(key);
-                    self.published_statuses.remove(key);
+                    self.forget_actor_state(key);
                 }
                 self.document_revisions
                     .retain(|_, (path, _, _)| !family_paths.contains(path));
@@ -630,13 +627,7 @@ impl Supervisor {
                         actor.send(RuntimeCommand::Shutdown);
                         let _ = actor.join();
                     }
-                    self.latest.remove(key);
-                    self.last_touch.remove(key);
-                    self.pending_extensions.remove(key);
-                    self.active_dialogs.remove(key);
-                    self.needs_input.remove(key);
-                    self.interacted.remove(key);
-                    self.published_statuses.remove(key);
+                    self.forget_actor_state(key);
                 }
                 self.document_revisions
                     .retain(|_, (path, _, _)| !family_paths.contains(path));

@@ -2,7 +2,7 @@ use crate::agents::Backend;
 use std::{cell::RefCell, rc::Rc};
 
 use super::*;
-use crate::runtime::tests::owner_without_process;
+use crate::runtime::tests::{notification_kinds, owner_without_process};
 
 #[derive(Default)]
 struct Recorder(Rc<RefCell<Vec<SessionCommand>>>, Option<String>);
@@ -103,6 +103,30 @@ fn ready_owner(
     Ok((owner, sent))
 }
 
+pub(super) fn notification_owner() -> (RuntimeOwner, mpsc::Receiver<RuntimeEvent>) {
+    let (mut owner, events) = owner_without_process("/project".into());
+    owner.process = Some(Box::new(Recorder::default()));
+    (owner, events)
+}
+
+#[test]
+fn a_turn_that_fails_or_is_stopped_does_not_report_success() {
+    for (reason, expected) in [
+        ("error", vec![NotificationKind::Failed]),
+        ("aborted", vec![]),
+    ] {
+        let (mut owner, events) = notification_owner();
+        for event in [
+            json!({"type": "agent_start"}),
+            json!({"type": "message_end", "message": {"role":"assistant", "stopReason":reason}}),
+            json!({"type": "agent_settled"}),
+        ] {
+            owner.apply_process_item(SessionEvent::Activity(event.into()));
+        }
+        assert_eq!(notification_kinds(&events), expected);
+    }
+}
+
 #[test]
 fn background_wait_survives_state_refresh_and_completes_only_after_resuming() -> Result<(), String>
 {
@@ -131,24 +155,14 @@ fn background_wait_survives_state_refresh_and_completes_only_after_resuming() ->
     assert!(!owner.active_snapshot().conversation.running);
     assert_eq!(owner.active_snapshot().status, "Waiting");
     assert_eq!(semantic_status(owner.active_snapshot()), RunStatus::Waiting);
-    assert!(
-        !events
-            .try_iter()
-            .any(|event| matches!(event, RuntimeEvent::TurnCompletedNotification { .. }))
-    );
+    assert!(notification_kinds(&events).is_empty());
 
     owner.apply_process_item(activity("agent_start"));
     assert_eq!(semantic_status(owner.active_snapshot()), RunStatus::Working);
     owner.apply_process_item(activity("agent_settled"));
     assert_eq!(semantic_status(owner.active_snapshot()), RunStatus::Done);
     assert_eq!(owner.active_snapshot().conversation.completed_runs.len(), 1);
-    assert_eq!(
-        events
-            .try_iter()
-            .filter(|event| matches!(event, RuntimeEvent::TurnCompletedNotification { .. }))
-            .count(),
-        1
-    );
+    assert_eq!(notification_kinds(&events), [NotificationKind::Completed]);
     Ok(())
 }
 

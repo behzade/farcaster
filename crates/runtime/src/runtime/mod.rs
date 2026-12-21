@@ -93,8 +93,9 @@ use supervisor::{
     route_session_discovery, target_command_needs_actor_message,
 };
 pub use types::{
-    ArchiveRequest, ArchiveTarget, ConfigurationStatus, DraftArchiveIdentity, RunStatus,
-    RuntimeCommand, RuntimeEvent, RuntimeSignal, RuntimeSnapshot, SavedHistory, TaskSettings,
+    ArchiveRequest, ArchiveTarget, ConfigurationStatus, DraftArchiveIdentity, NotificationKind,
+    RunStatus, RuntimeCommand, RuntimeEvent, RuntimeSignal, RuntimeSnapshot, SavedHistory,
+    TaskSettings,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

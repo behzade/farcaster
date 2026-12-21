@@ -1143,6 +1143,57 @@ fn background_status_publishes_changes_to_identity_and_pending_prompt_only() {
 }
 
 #[test]
+fn background_questions_survive_replay_and_clear_independently_before_a_snapshot() {
+    let mut fixture = SupervisorFixture::new("foreground", "/project".into(), None);
+    for key in ["one", "two"] {
+        let event = RuntimeEvent::ExtensionUi {
+            generation: 1,
+            request: ExtensionUiRequest::Questions(agents::QuestionRequest {
+                id: "shared".into(),
+                blocking: false,
+                questions: vec![],
+            }),
+            system_notification_target: Some((key.into(), "/project".into())),
+        };
+        fixture
+            .supervisor
+            .handle_actor_event(key.into(), event.clone());
+        fixture.supervisor.handle_actor_event(key.into(), event);
+        assert_eq!(fixture.supervisor.active_dialogs[key].len(), 1);
+    }
+    let alerts = fixture
+        .drain()
+        .into_iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::SystemNotification {
+                kind: NotificationKind::Question(id),
+                ..
+            } => Some(id),
+            RuntimeEvent::ExtensionUi { .. } => panic!("a background question took focus"),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(alerts.len(), 2);
+    assert_ne!(alerts[0], alerts[1]);
+    fixture.supervisor.handle_actor_event(
+        "two".into(),
+        RuntimeEvent::ExtensionUiDismissed {
+            generation: 1,
+            id: "shared".into(),
+        },
+    );
+    let cleared = fixture
+        .drain()
+        .into_iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::SessionInputResolved(id) => Some(id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(cleared, [alerts[1]]);
+}
+
+#[test]
 fn concurrent_questions_do_not_block_and_resolving_approval_restores_working_status() {
     let mut fixture = SupervisorFixture::new("selected", PathBuf::from("/project"), None);
     let snapshot = Arc::make_mut(fixture.supervisor.latest.get_mut("selected").unwrap());
@@ -1305,8 +1356,11 @@ fn background_dismissal_removes_cached_dialog_before_selection() -> Result<(), S
         },
     );
     assert!(
-        fixture.drain().is_empty(),
-        "background dismissal must not reach the active UI"
+        matches!(
+            fixture.drain().as_slice(),
+            [RuntimeEvent::SessionInputResolved(id)] if *id == notifications::input_id(&key, "expired")
+        ),
+        "a background dismissal must only withdraw its notification"
     );
 
     fixture

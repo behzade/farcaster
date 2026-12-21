@@ -1,5 +1,10 @@
 use super::*;
 use crate::app::*;
+use crate::runtime::NotificationKind;
+
+fn input_tag(id: u64) -> String {
+    format!("{SYSTEM_NOTIFICATION_TAG}:input:{id:x}")
+}
 
 impl FarcasterApp {
     pub(in crate::app) fn notify_workspace_error(
@@ -145,6 +150,9 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workspace.surface != AppSurface::Chat {
+            self.show_chat_surface(window, cx);
+        }
         let record = (!self.sessions.all.has_shared_path(&path))
             .then(|| self.sessions.all.by_path(&path))
             .flatten()
@@ -160,41 +168,70 @@ impl FarcasterApp {
         }
     }
 
-    pub(in crate::app) fn show_attention_notification(
-        &mut self,
-        title: &str,
-        body: &str,
-        target: Option<(PathBuf, PathBuf)>,
-        cx: &mut Context<Self>,
-    ) {
-        let tag = self.attention_notification_tag(target);
-        crate::app::infrastructure::system_notifications::show(
-            SystemNotification {
-                tag: tag.into(),
-                title: title.to_owned().into(),
-                body: body.to_owned().into(),
-                actions: Vec::new(),
-            },
-            cx,
-        );
+    fn viewing_notification_target(
+        &self,
+        kind: NotificationKind,
+        target: &(PathBuf, PathBuf),
+    ) -> bool {
+        let (session, project) = target;
+        self.snapshot.selected_session.as_ref() == Some(session)
+            && &self.snapshot.project == project
+            && self.workspace.surface == AppSurface::Chat
+            && self.lifecycle.pending_session_switch.is_none()
+            && self.extensions.parked.is_none()
+            && (kind.input_id().is_none() || self.extensions.active.dialog.is_none())
+            && !self.native_workspace_modal_active()
     }
 
-    pub(in crate::app) fn show_completion_notice(
+    /// Returns true if an in-app notice needs repainting.
+    pub(in crate::app) fn show_attention_notification(
         &mut self,
-        body: &str,
+        kind: NotificationKind,
+        mut title: String,
+        body: String,
         target: Option<(PathBuf, PathBuf)>,
-    ) {
-        let title = target
-            .as_ref()
-            .and_then(|(path, project)| {
-                self.sessions
-                    .all
-                    .iter()
-                    .find(|session| &session.path == path && &session.project == project)
-            })
-            .map(|session| session.title.as_str())
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or("Session completed");
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let in_app = kind != NotificationKind::General && cx.active_window().is_some();
+        if in_app
+            && target
+                .as_ref()
+                .is_some_and(|target| self.viewing_notification_target(kind, target))
+        {
+            return false;
+        }
+        if in_app && let Some(label) = title.strip_prefix("Farcaster: ") {
+            title = label.to_owned();
+        }
+        if kind != NotificationKind::General
+            && let Some((path, project)) = &target
+            && let Some(row) = self
+                .sessions
+                .all
+                .at_path(path)
+                .find(|row| &row.project == project)
+            && !row.title.trim().is_empty()
+        {
+            let name = row.title.trim();
+            title = if in_app && kind == NotificationKind::Completed {
+                name.to_owned()
+            } else {
+                format!("{title} · {name}")
+            };
+        }
+        let tag = self.attention_notification_tag(kind, target);
+        if !in_app {
+            crate::app::infrastructure::system_notifications::show(
+                SystemNotification {
+                    tag: tag.into(),
+                    title: title.into(),
+                    body: body.into(),
+                    actions: Vec::new(),
+                },
+                cx,
+            );
+            return false;
+        }
         let mut preview = body
             .split_whitespace()
             .flat_map(|word| std::iter::once(' ').chain(word.chars()))
@@ -204,17 +241,44 @@ impl FarcasterApp {
             summary.push('…');
         }
         let message = format!("{}\n{summary}", title.chars().take(80).collect::<String>());
-        let tag = self.attention_notification_tag(target);
-        self.extensions
-            .active
-            .push_notification(tag, message, crate::protocol::NotifyTone::Info);
+        let tone = if kind == NotificationKind::Failed {
+            NotifyTone::Error
+        } else {
+            NotifyTone::Info
+        };
+        self.extensions.active.push_notification(tag, message, tone);
+        true
     }
 
-    fn attention_notification_tag(&mut self, target: Option<(PathBuf, PathBuf)>) -> String {
-        let tag = target.as_ref().map_or_else(
-            || SYSTEM_NOTIFICATION_TAG.to_owned(),
-            |(path, _)| format!("{SYSTEM_NOTIFICATION_TAG}:{}", path.display()),
-        );
+    pub(in crate::app) fn dismiss_input_notification(
+        &mut self,
+        id: u64,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let tag = input_tag(id);
+        self.activity.system_notification_targets.remove(&tag);
+        crate::app::infrastructure::system_notifications::dismiss(&tag, cx);
+        let mut removed = false;
+        for state in
+            std::iter::once(&mut self.extensions.active).chain(self.extensions.parked.iter_mut())
+        {
+            let before = state.notifications.len();
+            state.notifications.retain(|n| n.id != tag);
+            removed |= state.notifications.len() != before;
+        }
+        removed
+    }
+
+    fn attention_notification_tag(
+        &mut self,
+        kind: NotificationKind,
+        target: Option<(PathBuf, PathBuf)>,
+    ) -> String {
+        let tag = match (kind.input_id(), &target) {
+            (Some(id), _) => input_tag(id),
+            (_, Some((path, _))) => format!("{SYSTEM_NOTIFICATION_TAG}:{}", path.display()),
+            _ => SYSTEM_NOTIFICATION_TAG.to_owned(),
+        };
         if let Some(target) = target {
             self.activity
                 .system_notification_targets

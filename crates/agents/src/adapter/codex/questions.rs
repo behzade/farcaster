@@ -54,7 +54,13 @@ pub(super) fn async_reply_display(text: &str) -> Option<String> {
     Some(
         replies
             .into_iter()
-            .map(|r| format!("> {}\n\n{}", r.question, r.answer))
+            .map(|r| {
+                let question = r
+                    .question
+                    .replace("\r\n", "\n")
+                    .replace(['\r', '\n'], "\n> ");
+                format!("> {question}\n\n{}", r.answer)
+            })
             .collect::<Vec<_>>()
             .join("\n\n"),
     )
