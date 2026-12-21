@@ -15,6 +15,8 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.contentcapture.ContentCaptureManager
 import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -59,10 +61,13 @@ class FarcasterActivity : ComponentActivity() {
     private lateinit var model: ChatModel
     internal var alertChat by mutableStateOf<ChatKey?>(null)
 
+    @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) alertChat = intent.alertTarget(this)
         enableEdgeToEdge()
+        // Content capture checks chat text on the UI thread as the drawer moves.
+        ContentCaptureManager.isEnabled = false
         setContent {
             model = viewModel()
             Farcaster(model)

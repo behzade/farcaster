@@ -6,6 +6,10 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -13,6 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -297,9 +302,9 @@ internal fun Farcaster(model: ChatModel) {
             val bars = if (light) SystemBarStyle.light(transparent, transparent) else SystemBarStyle.dark(transparent)
             activity?.enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         }
-        fun showDrawer() { if (!draftBusy) scope.launch { drawer.open() } }
+        fun showDrawer() { if (!draftBusy) scope.launch { drawer.openWithoutOvershoot() } }
         fun closeDrawer() {
-            if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) scope.launch { drawer.close() }
+            if (drawer.isOpenOrOpening) scope.launch { drawer.close() }
         }
         fun openSheet(page: Sheet) {
             closeDrawer()
@@ -521,6 +526,20 @@ internal fun Farcaster(model: ChatModel) {
     }
 }
 
+@Composable
+private fun Modifier.openSessionsButton(onClick: () -> Unit): Modifier {
+    // The ripple keeps redrawing the header after the drawer covers it.
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
+    val focused by interactions.collectIsFocusedAsState()
+    val hovered by interactions.collectIsHoveredAsState()
+    val highlight = colors.highlight
+    return clickable(
+        interactionSource = interactions, indication = null,
+        role = Role.Button, onClickLabel = "Open sessions", onClick = onClick,
+    ).drawBehind { if (pressed || focused || hovered) drawRect(highlight) }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatHeader(chat: Chat?, machine: Machine?, draft: ProjectTab?, count: UInt?, open: () -> Unit, diff: () -> Unit) {
@@ -538,7 +557,7 @@ private fun ChatHeader(chat: Chat?, machine: Machine?, draft: ProjectTab?, count
     ) {
         Row(
             Modifier.weight(1f).heightIn(min = 48.dp)
-                .clickable(role = Role.Button, onClickLabel = "Open sessions", onClick = open)
+                .openSessionsButton(open)
                 .padding(start = screenInset, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),

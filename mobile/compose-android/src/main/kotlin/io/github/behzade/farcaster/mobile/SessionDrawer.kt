@@ -1,6 +1,7 @@
 package io.github.behzade.farcaster.mobile
 
 import android.text.TextDirectionHeuristics
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,9 +36,18 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal val DrawerState.isOpenOrOpening get() = isOpen || targetValue == DrawerValue.Open
+
+// open() overshoots and rescales the sheet. The drawer rounds its offset to whole pixels.
+@Suppress("DEPRECATION")
+internal suspend fun DrawerState.openWithoutOvershoot() {
+    animateTo(DrawerValue.Open, spring(visibilityThreshold = 0.5f))
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -72,13 +82,18 @@ internal fun SessionDrawer(
     var actionError by remember { mutableStateOf<String?>(null) }
     val catalogs = model.catalogs
     val machineIds = machines.map(Machine::id)
-    val visible = drawer.isOpen || drawer.targetValue == DrawerValue.Open
+    val now = remember { mutableStateOf(System.currentTimeMillis().toULong()) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(machineIds, catalogs, query, refresh, visible, lifecycle) {
-        if (visible) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                machineIds.forEach { catalogs.refresh(it, query) }
-                delay(5_000)
+    LaunchedEffect(drawer, machineIds, catalogs, query, refresh, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            snapshotFlow { drawer.isOpenOrOpening }.collectLatest { visible ->
+                if (visible) while (true) {
+                    machineIds.forEach { catalogs.refresh(it, query) }
+                    // Fetch immediately, but update timestamps after the drawer opens.
+                    if (!drawer.isOpen) snapshotFlow { drawer.isOpen }.first { it }
+                    now.value = System.currentTimeMillis().toULong()
+                    delay(5_000)
+                }
             }
         }
     }
@@ -103,7 +118,6 @@ internal fun SessionDrawer(
     }
 
     val list = rememberDrawerListState()
-    val now = remember(visible, refresh) { System.currentTimeMillis().toULong() }
     val catalogsForQuery = machineIds.map { catalogs[it].results(query) }
     var sections by remember(machineIds, grouped, query) { mutableStateOf(DrawerLists()) }
     LaunchedEffect(machineIds, catalogsForQuery, projectTabs, query, grouped) {
@@ -340,8 +354,7 @@ private fun SectionHeading(
     }
 }
 
-private fun DrawerSession.age(now: ULong): String? {
-    val updated = updatedMs ?: return null
+private fun sessionAge(updated: ULong, now: ULong): String {
     val minutes = (now - updated.coerceAtMost(now)) / 60_000u
     return when {
         minutes == 0uL -> "now"
@@ -353,7 +366,7 @@ private fun DrawerSession.age(now: ULong): String? {
 
 @Composable
 private fun SessionRow(
-    item: DrawerItem, machine: String?, now: ULong, grouped: Boolean, indented: Boolean, selected: Boolean,
+    item: DrawerItem, machine: String?, now: State<ULong>, grouped: Boolean, indented: Boolean, selected: Boolean,
     open: () -> Unit, action: () -> Unit, pin: (() -> Unit)? = null,
     reorder: DrawerReorder? = null, move: (Chat, Boolean) -> Unit = { _, _ -> },
 ) {
@@ -365,7 +378,10 @@ private fun SessionRow(
         is DrawerRow.Session -> row.chat.project
         is DrawerRow.Draft -> row.tab.project.name
     }
-    val context = listOfNotNull(project.takeIf { !grouped && it.isNotBlank() }, machine, row.order.age(now)).joinToString(" · ")
+    val age = row.order.updatedMs?.let { updated ->
+        remember(updated, now) { derivedStateOf { sessionAge(updated, now.value) } }.value
+    }
+    val context = listOfNotNull(project.takeIf { !grouped && it.isNotBlank() }, machine, age).joinToString(" · ")
     val actions = when {
         chat == null -> action
         chat.draft && pin == null && !chat.drawer.archived -> null
