@@ -311,12 +311,12 @@ internal fun Farcaster(model: ChatModel) {
             sheet = page
         }
 
+        val target = activity?.alertChat
+        SessionNotifications(machines.takeIf { settings != null }, chatKey?.takeIf {
+            target == null && sheet == null && !checkout && !drawer.isOpenOrOpening &&
+                activeDraft == null && transcript?.verified == true
+        })
         if (settings != null) {
-            val target = activity?.alertChat
-            SessionNotifications(machines, chatKey?.takeIf {
-                target == null && sheet == null && !checkout && drawer.isClosed &&
-                    activeDraft == null && transcript?.verified == true
-            })
             LaunchedEffect(target, draftBusy) {
                 if (target == null || draftBusy) return@LaunchedEffect
                 activity.alertChat = null

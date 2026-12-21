@@ -64,6 +64,7 @@ internal fun CheckoutScreen(model: ChatModel, chat: ChatKey, close: () -> Unit) 
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         BackHandler(onBack = ::back)
+        SessionBanner()
         Surface(Modifier.fillMaxSize(), color = colors.canvas, contentColor = colors.text) {
             Column(
                 Modifier.fillMaxSize().navigationBarsPadding()

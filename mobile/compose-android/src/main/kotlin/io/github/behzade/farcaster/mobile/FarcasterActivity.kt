@@ -255,6 +255,8 @@ private object AndroidConnection {
     }
 }
 
+internal val Application.onlineNetworks get() = AndroidConnection.open(this).second.onlineGeneration
+
 internal suspend fun <T> Application.callMobile(action: suspend MobileClient.() -> T): T = withContext(Dispatchers.IO) {
     val (client, network) = AndroidConnection.open(this@callMobile)
     network.apply()
@@ -284,7 +286,9 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
                     val previous = routes
                     routes = local { connectionRoutes(previous) }
                     for ((device, route) in routes) {
-                        if (route is ConnectionRoute.Direct && previous[device] is ConnectionRoute.Relay) {
+                        val old = previous[device]
+                        if (old == null) AlertRetries.wake(device)
+                        if (route is ConnectionRoute.Direct && old is ConnectionRoute.Relay) {
                             wakeOutbox()
                             if (catalogs[device].online != true) catalogs.refreshCurrent(device)
                         }

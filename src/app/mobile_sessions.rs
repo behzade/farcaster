@@ -165,7 +165,10 @@ impl FarcasterApp {
                 };
                 cx.background_executor()
                     .spawn(async move {
-                        let _ = reply.send(work.finish().await).await;
+                        tokio::select! {
+                            _ = reply.closed(), if matches!(work, Work::Alerts(_)) => {}
+                            response = work.finish() => { let _ = reply.try_send(response); }
+                        }
                     })
                     .detach();
             }
@@ -180,10 +183,10 @@ impl FarcasterApp {
         cx: &mut Context<Self>,
     ) -> Work {
         match request {
-            Request::Alerts { revision } => {
+            Request::Alerts(watch) => {
                 self.mobile_sessions
                     .alerts
-                    .watch(&self.sessions.all, revision, cx)
+                    .watch(&self.sessions.all, watch, cx)
             }
             Request::RelayOffer => Work::Ready(match relay::offered_relay(device) {
                 Ok(url) => Response::RelayOffer(url),

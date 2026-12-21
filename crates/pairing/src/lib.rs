@@ -138,8 +138,15 @@ async fn bind_session_endpoint(
         .max_concurrent_bidi_streams(u32::from(alpn.is_some()).into())
         .max_concurrent_uni_streams(0u32.into())
         .datagram_receive_buffer_size(None)
-        .keep_alive_interval(Duration::from_secs(10))
-        .build();
+        .keep_alive_interval(Duration::from_secs(10));
+    // Let the listener ping just before the phone's 5 s path timer. Each
+    // received packet resets that timer, avoiding simultaneous idle pings.
+    let transport = if alpn == Some(sessions::ALPN) {
+        transport.default_path_keep_alive_interval(Duration::from_millis(4_900))
+    } else {
+        transport
+    }
+    .build();
     let mut net_report = NetReportConfig::minimal();
     net_report.https_probes = relay.is_some();
     #[cfg(target_os = "android")]

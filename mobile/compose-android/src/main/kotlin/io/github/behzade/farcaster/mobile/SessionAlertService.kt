@@ -7,11 +7,17 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import io.github.behzade.farcaster.mobile.core.AlertKind
+import androidx.core.app.NotificationCompat
 import io.github.behzade.farcaster.mobile.core.AlertUpdate
 import io.github.behzade.farcaster.mobile.core.ChatAlert
 import io.github.behzade.farcaster.mobile.core.Machine
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 
 private const val LISTENER = "alert-connection"
 private const val ATTENTION = "attention"
@@ -19,13 +25,19 @@ private const val RESULTS = "turn-results"
 private const val SERVICE_ID = 1
 private const val ALERT_ID = 2
 private const val SEEN = "seen/"
-private const val MAX_RETRY_MS = 60_000L
+private const val MAX_RETRY_MS = 5 * 60_000L
 
 private fun Context.seen(machine: String) = alertPreferences.getStringSet(SEEN + machine, null)
 
+private fun Context.cancelAlert(tag: String) {
+    SessionBanners.dismiss(tag)
+    notifications.cancel(tag, ALERT_ID)
+}
+
 internal fun Context.dismissChatAlerts(chat: ChatKey) {
+    val prefix = chat.alertPrefix
     for (tag in seen(chat.machine).orEmpty()) {
-        if (tag.startsWith("${chat.machine}/${chat.id}/")) notifications.cancel(tag, ALERT_ID)
+        if (tag.startsWith(prefix)) cancelAlert(tag)
     }
 }
 
@@ -33,30 +45,52 @@ internal fun Context.clearSessionAlerts(keep: Set<String> = emptySet()) {
     for (key in alertPreferences.all.keys.filter { it.startsWith(SEEN) }) {
         val machine = key.removePrefix(SEEN)
         if (machine in keep) continue
-        for (tag in seen(machine).orEmpty()) notifications.cancel(tag, ALERT_ID)
+        for (tag in seen(machine).orEmpty()) cancelAlert(tag)
         alertPreferences.edit().remove(key).apply()
     }
 }
 
-class SessionAlertService : Service() {
-    internal companion object {
-        // Both lifecycle changes and delivery run on the main thread.
-        var visible: ChatKey? = null
+internal class AlertRetries(private val id: String, private val networks: Flow<ULong?>) {
+    companion object {
+        private val signals = MutableSharedFlow<String?>()
+        suspend fun wake(machine: String? = null) = signals.emit(machine)
     }
 
+    private var network: ULong? = null
+    private var pauseMs = 0L
+
+    suspend fun awaitNetwork() {
+        if (pauseMs > 0) withTimeoutOrNull(pauseMs) {
+            // Comparing generations also catches a change during the failed request.
+            merge(networks.filter { it != network }, signals.filter { it == null || it == id }).first()
+        }
+        val current = networks.filterNotNull().first()
+        // App resume gets one attempt. Only a new network or a reply resets backoff.
+        if (current != network) pauseMs = 0
+        network = current
+    }
+
+    fun failed() {
+        pauseMs = (pauseMs * 2).coerceIn(1_000L, MAX_RETRY_MS)
+    }
+
+    fun received(update: AlertUpdate) {
+        pauseMs = if (update is AlertUpdate.Unsupported) MAX_RETRY_MS else 0
+    }
+}
+
+class SessionAlertService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var reload: Job? = null
-    private enum class State { Waiting, Connected, Unsupported }
-
     private val watchers = mutableMapOf<String, Watcher>()
-    private var status = "Connecting to paired desktops…"
 
     override fun onBind(intent: Intent?) = null
 
     override fun onCreate() {
         super.onCreate()
         notifications.createNotificationChannels(listOf(
-            NotificationChannel(LISTENER, "Background connection", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(LISTENER, "Background connection", NotificationManager.IMPORTANCE_LOW)
+                .apply { setShowBadge(false) },
             NotificationChannel(ATTENTION, "Questions and approvals", NotificationManager.IMPORTANCE_HIGH),
             NotificationChannel(RESULTS, "Finished turns", NotificationManager.IMPORTANCE_DEFAULT),
         ))
@@ -79,10 +113,10 @@ class SessionAlertService : Service() {
                     stopSelf()
                     return@handling
                 }
+                AlertRetries.wake()
                 for (machine in machines) {
                     watchers.getOrPut(machine.id) { Watcher(machine) }.machine = machine
                 }
-                updateStatus()
             }
         }
         return START_STICKY
@@ -94,58 +128,39 @@ class SessionAlertService : Service() {
     }
 
     private inner class Watcher(var machine: Machine) {
-        var state = State.Waiting
         val job = scope.launch {
             val id = machine.id
+            val retries = AlertRetries(id, application.onlineNetworks)
             var revision: ULong? = null
-            var retry = 1_000L
-            while (isActive && alertsEnabled) {
-                var pause = 0L
-                handling({
-                    if (state != State.Unsupported) state = State.Waiting
-                    pause = retry
-                    retry = (retry * 2).coerceAtMost(MAX_RETRY_MS)
-                }) {
+            while (isActive) {
+                retries.awaitNetwork()
+                if (!alertsEnabled) break
+                handling({ retries.failed() }) {
                     val update = application.callMobile { sessionAlerts(id, revision) }
-                    retry = 1_000L
-                    state = if (update is AlertUpdate.Unsupported) State.Unsupported else State.Connected
-                    if (state == State.Unsupported) pause = MAX_RETRY_MS
                     if (update is AlertUpdate.Changed) {
                         deliver(machine, update.items)
                         revision = update.revision
                     }
+                    retries.received(update)
                 }
-                updateStatus()
-                delay(pause)
             }
             if (isActive) stopSelf()
         }
     }
 
-    private fun updateStatus() {
-        val connected = watchers.values.count { it.state == State.Connected }
-        val text = when {
-            watchers.values.any { it.state == State.Unsupported } -> "Update Farcaster on the desktop to receive alerts"
-            connected == 0 -> "Waiting for a paired desktop"
-            watchers.size == 1 -> "Connected to your desktop"
-            else -> "Connected to $connected of ${watchers.size} desktops"
-        }
-        if (status != text) {
-            status = text
-            notifications.notify(SERVICE_ID, listenerNotification())
-        }
-    }
-
+    // Post once per service lifetime. Reconnecting must never bring back a dismissed notice.
     private fun listenerNotification(): Notification {
         val intent = Intent(this, FarcasterActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        return Notification.Builder(this, LISTENER)
-            .setSmallIcon(R.drawable.fc_arrows_clockwise)
-            .setContentTitle("Session notifications")
-            .setContentText(status)
+        return NotificationCompat.Builder(this, LISTENER)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Session alerts are on")
             .setContentIntent(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE))
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_SECRET)
+            .setSilent(true)
+            .setLocalOnly(true)
+            .setShowWhen(false)
             .build()
     }
 
@@ -153,33 +168,26 @@ class SessionAlertService : Service() {
         val previous = seen(machine.id)
         val current = mutableSetOf<String>()
         for (item in items) {
-            // Desktop-only prompts never appear in the phone's conversation.
-            val desktop = item.kind == AlertKind.INPUT
-            val tag = if (desktop) "desktop/${machine.id}/${item.id}" else "${machine.id}/${item.session}/${item.id}"
-            val chat = ChatKey(machine.id, item.session)
-            if (!current.add(tag) || tag in previous.orEmpty() || (!desktop && visible == chat)) continue
-            val needsInput = item.kind == AlertKind.QUESTION || desktop
+            val notice = SessionNotice(machine, item)
+            if (!current.add(notice.tag) || notice.tag in previous.orEmpty()) continue
             // On first use show outstanding requests, but don't replay past results.
-            if (previous == null && !needsInput) continue
-            val label = when (item.kind) {
-                AlertKind.QUESTION -> "Question"
-                AlertKind.INPUT -> "Input needed on desktop"
-                AlertKind.COMPLETED -> "Turn finished"
-                AlertKind.FAILED -> "Turn failed"
-            }
-            val icon = if (item.kind == AlertKind.COMPLETED) R.drawable.fc_check_circle else R.drawable.fc_warning_circle
-            val notification = Notification.Builder(this, if (needsInput) ATTENTION else RESULTS)
-                .setSmallIcon(icon)
-                .setContentTitle(label)
-                .setContentText(item.title.ifBlank { "Untitled session" })
-                .setSubText(machine.label)
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setContentIntent(openChatIntent(chat))
-                .setAutoCancel(true)
-                .build()
-            notifications.notify(tag, ALERT_ID, notification)
+            if (previous == null && !notice.needsInput) continue
+            if (!SessionBanners.deliverInApp(notice)) post(notice)
         }
-        for (tag in previous.orEmpty() - current) notifications.cancel(tag, ALERT_ID)
-        alertPreferences.edit().putStringSet(SEEN + machine.id, current).apply()
+        for (tag in previous.orEmpty() - current) cancelAlert(tag)
+        if (previous != current) alertPreferences.edit().putStringSet(SEEN + machine.id, current).apply()
+    }
+
+    private fun post(notice: SessionNotice) {
+        val notification = Notification.Builder(this, if (notice.needsInput) ATTENTION else RESULTS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(notice.label)
+            .setContentText(notice.title)
+            .setSubText(notice.source)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentIntent(openChatIntent(notice.chat))
+            .setAutoCancel(true)
+            .build()
+        notifications.notify(notice.tag, ALERT_ID, notification)
     }
 }

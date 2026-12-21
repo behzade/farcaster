@@ -1000,11 +1000,11 @@ async fn rpc_pair() -> (Client, iroh::Endpoint, Connection) {
         unreachable!()
     };
     let peer = Peer::new(host, address).expect("paired desktop");
-    let (client, ordinary) = tokio::join!(
+    let (client, initial) = tokio::join!(
         Client::connect_direct(DeviceKey::generate(), &peer),
         accept_connection(&endpoint)
     );
-    (client.expect("connect"), endpoint, ordinary)
+    (client.expect("connect"), endpoint, initial)
 }
 
 async fn next_request(connection: &Connection) -> (Request, SendStream) {
@@ -1042,30 +1042,49 @@ async fn refresh_history(client: &Client) -> Result<RemoteResponse, Error> {
         .await
 }
 
+#[test]
+fn alert_wait_respects_legacy_and_bounded_request_deadlines() {
+    let legacy: Request = serde_json::from_str(r#"{"Alerts":{"revision":5}}"#).unwrap();
+    assert_eq!(legacy.handler_timeout(), HANDLER_TIMEOUT);
+    let oversized: Request =
+        serde_json::from_str(r#"{"Alerts":{"revision":5,"wait_secs":65535}}"#).unwrap();
+    assert_eq!(
+        oversized.handler_timeout(),
+        Request::alerts(None).handler_timeout()
+    );
+}
+
 #[tokio::test]
 async fn waiting_for_alerts_leaves_chat_and_history_connections_free() {
-    let (client, endpoint, ordinary) = rpc_pair().await;
-    let watch = client.request(RemoteRequest::Alerts { revision: Some(5) });
+    let (client, endpoint, alerts) = rpc_pair().await;
+    let watch = client.request(RemoteRequest::alerts(Some(5)));
     let desktop = async {
-        let alerts = accept_connection(&endpoint).await;
         let (request, reply) = next_request(&alerts).await;
-        assert!(matches!(request, Request::Alerts { revision: Some(5) }));
-
-        // Answer both other connections before releasing the alert request.
-        let respond = async {
-            let (request, send) = next_request(&ordinary).await;
-            assert!(matches!(request, Request::Identify { .. }));
-            send_response(send, Response::Identified).await;
-            let history = accept_connection(&endpoint).await;
-            send_response(next_history_read(&history).await, Response::Current).await;
-            history
+        let Request::Alerts(watch) = request else {
+            panic!("expected an alert watch")
         };
-        let (chat, history, _connection) = tokio::join!(
+        assert_eq!(watch.revision, Some(5));
+        assert_eq!(watch.wait(), Duration::from_secs(120));
+
+        // Either handshake may finish first. Both must finish before the alert.
+        let respond = async || {
+            let connection = accept_connection(&endpoint).await;
+            let (request, send) = next_request(&connection).await;
+            let response = match request {
+                Request::Identify { .. } => Response::Identified,
+                Request::Transcript { .. } => Response::Current,
+                _ => panic!("unexpected concurrent request"),
+            };
+            send_response(send, response).await;
+            connection
+        };
+        let (chat, history, _, _) = tokio::join!(
             client.request(RemoteRequest::Identify {
                 name: "Phone".into()
             }),
             refresh_history(&client),
-            respond
+            respond(),
+            respond()
         );
         assert!(matches!(chat, Ok(RemoteResponse::Identified)));
         assert!(matches!(history, Ok(RemoteResponse::Current)));
@@ -1094,10 +1113,43 @@ async fn waiting_for_alerts_leaves_chat_and_history_connections_free() {
 }
 
 #[tokio::test]
+async fn cancelled_alert_watch_does_not_block_the_next_watch() {
+    let (client, _endpoint, alerts) = rpc_pair().await;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let waiting = started.clone();
+    let desktop = serve_connection(
+        alerts,
+        |_| true,
+        move |_, request| {
+            let started = started.clone();
+            async move {
+                if matches!(request, Request::Alerts(watch) if watch.revision.is_some()) {
+                    started.notify_one();
+                    return std::future::pending().await;
+                }
+                Response::Current
+            }
+        },
+    );
+    let watch = |revision| client.request(RemoteRequest::alerts(revision));
+    let phone = async {
+        tokio::select! {
+            _ = watch(Some(1)) => panic!("watch ended before cancellation"),
+            _ = waiting.notified() => {}
+        }
+        assert!(matches!(watch(None).await, Ok(RemoteResponse::Current)));
+    };
+    tokio::select! {
+        _ = desktop => panic!("connection closed"),
+        _ = tokio::time::sleep(HISTORY_STALL) => panic!("watch blocked its replacement"),
+        _ = phone => {}
+    }
+}
+
+#[tokio::test]
 async fn latest_history_replaces_a_stalled_connection() {
-    let (client, endpoint, _ordinary) = rpc_pair().await;
+    let (client, endpoint, old) = rpc_pair().await;
     let desktop = async {
-        let old = accept_connection(&endpoint).await;
         let _held = next_history_read(&old).await;
         let fresh = accept_connection(&endpoint).await;
         // The next poll must reuse the connection that answered the retry.
@@ -1122,12 +1174,12 @@ async fn latest_history_replaces_a_stalled_connection() {
 // Keep the stream open until the phone returns, even if the desktop goes silent.
 async fn refresh_with_reply<T>(
     client: &Client,
-    endpoint: &iroh::Endpoint,
+    history: impl Future<Output = Connection>,
     limit: Duration,
     reply: impl AsyncFnOnce(&mut SendStream) -> T,
 ) -> Result<RemoteResponse, Error> {
     let desktop = async {
-        let history = accept_connection(endpoint).await;
+        let history = history.await;
         let mut send = next_history_read(&history).await;
         (reply(&mut send).await, history, send)
     };
@@ -1140,8 +1192,9 @@ async fn refresh_with_reply<T>(
 
 #[tokio::test]
 async fn latest_history_does_not_repeat_a_progressing_download() {
-    let (client, endpoint, _ordinary) = rpc_pair().await;
-    let response = refresh_with_reply(&client, &endpoint, HISTORY_STALL * 3, async |send| {
+    let (client, endpoint, history) = rpc_pair().await;
+    let history = std::future::ready(history);
+    let response = refresh_with_reply(&client, history, HISTORY_STALL * 3, async |send| {
         let frame = encode_response(&Response::Current);
         send.write_all(&frame[..1]).await.expect("first piece");
         let wait = HISTORY_STALL + Duration::from_millis(250);
@@ -1158,9 +1211,9 @@ async fn latest_history_does_not_repeat_a_progressing_download() {
 
 #[tokio::test]
 async fn silent_history_returns_after_the_fresh_handshake_times_out() {
-    let (client, endpoint, _ordinary) = rpc_pair().await;
+    let (client, endpoint, history) = rpc_pair().await;
     let limit = HISTORY_STALL + IO_TIMEOUT + Duration::from_secs(2);
-    let result = refresh_with_reply(&client, &endpoint, limit, async |_| {
+    let result = refresh_with_reply(&client, std::future::ready(history), limit, async |_| {
         endpoint.accept().await.expect("fresh connection")
     })
     .await;
@@ -1188,7 +1241,8 @@ async fn retiring_a_route_cancels_history_but_lets_a_single_submission_finish() 
             _ = ordinary.accept_bi() => panic!("a prompt was repeated"),
             _ = tokio::time::sleep(HISTORY_STALL + Duration::from_millis(250)) => {},
         }
-        let refresh = refresh_with_reply(&client, &endpoint, HISTORY_STALL, async |_| {
+        let history = accept_connection(&endpoint);
+        let refresh = refresh_with_reply(&client, history, HISTORY_STALL, async |_| {
             client.retire();
         })
         .await;
@@ -1335,7 +1389,7 @@ async fn configured_relay_keeps_device_authorization_in_both_directions() {
         .expect("connect from second to first via relay");
     for (client, expected) in [(a_to_b, "from second"), (b_to_a, "from first")] {
         let connection = client
-            .connection
+            .initial
             .lock()
             .await
             .clone()

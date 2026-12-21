@@ -41,6 +41,7 @@ internal fun FarcasterSheet(
         contentColor = colors.text,
     ) {
         BackHandler(enabled = !canDismiss) {}
+        if (canDismiss) SessionBanner()
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             Column(
                 Modifier.fillMaxWidth().heightIn(max = minOf(preferredHeight, maxHeight * 0.9f))

@@ -1,0 +1,14 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Monochrome Farcaster mark with a larger star for the status bar. -->
+    <path
+        android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M2.5,22V12C2.5,5.6 6.7,2 12,2S21.5,5.6 21.5,12V22Z M5.5,19.5H18.5V12C18.5,7.3 15.7,4.5 12,4.5S5.5,7.3 5.5,12Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M15,6.8Q15.3,9 17.5,9.3Q15.3,9.6 15,11.8Q14.7,9.6 12.5,9.3Q14.7,9 15,6.8Z" />
+    <path
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="1.25"
+        android:pathData="M5,16C10,13.4 13.5,18.3 19,16" />
+</vector>

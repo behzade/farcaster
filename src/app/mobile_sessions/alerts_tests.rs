@@ -20,7 +20,7 @@ fn paired_alerts_wake_for_questions_and_keep_them_until_resolved(cx: &mut gpui::
                         app.drain_runtime(cx);
                         app.prepare_mobile_request(
                             DeviceKey::generate().public(),
-                            Request::Alerts { revision },
+                            Request::alerts(revision),
                             cx,
                         )
                     })

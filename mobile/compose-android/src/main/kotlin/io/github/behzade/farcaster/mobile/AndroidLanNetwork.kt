@@ -13,6 +13,7 @@ import java.net.InetAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,12 +24,14 @@ internal class AndroidLanNetwork(
     scope: CoroutineScope,
     private val networkChanged: () -> Unit,
 ) : AutoCloseable {
-    private var active = manager.activeNetwork
-    private var announced = active
-    private var properties = active?.let(manager::getLinkProperties).networkProperties()
+    private data class Snapshot(val generation: ULong, val network: Network?, val properties: NetworkProperties)
+
+    private var announced = manager.activeNetwork
     private val snapshots = MutableStateFlow(
-        LanNetwork(1uL, properties.routes),
+        Snapshot(1uL, announced, announced?.let(manager::getLinkProperties).networkProperties()),
     )
+    // A mobile data connection can reach a relay even with no local IPv4 routes.
+    val onlineGeneration = snapshots.map { if (it.network != null) it.generation else null }
 
     @Volatile
     private var applied = 0uL
@@ -61,7 +64,7 @@ internal class AndroidLanNetwork(
         applyLock.withLock {
             val current = snapshots.value
             if (current.generation != applied) {
-                client.setLanNetwork(current)
+                client.setLanNetwork(LanNetwork(current.generation, current.properties.routes))
                 applied = current.generation
                 networkChanged()
             }
@@ -79,11 +82,10 @@ internal class AndroidLanNetwork(
         if (network == announced) update(network, links.networkProperties())
     }
 
-    private fun update(network: Network?, incoming: NetworkProperties) {
-        if (active == network && properties == incoming) return
-        active = network
-        properties = incoming
-        snapshots.value = LanNetwork(snapshots.value.generation + 1uL, incoming.routes)
+    private fun update(network: Network?, properties: NetworkProperties) {
+        val current = snapshots.value
+        if (current.network == network && current.properties == properties) return
+        snapshots.value = Snapshot(current.generation + 1uL, network, properties)
     }
 
     @Synchronized

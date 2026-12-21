@@ -248,6 +248,8 @@ class PairingScannerActivity : Activity(), SurfaceHolder.Callback {
         super.onResume()
         if (isFinishing) return
         resumed = true
+        // Queue in-app alerts until the scanner returns to the main window.
+        SessionBanners.resume(null)
         getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         openCamera()
     }
@@ -255,6 +257,7 @@ class PairingScannerActivity : Activity(), SurfaceHolder.Callback {
     override fun onPause() {
         if (resumed) {
             resumed = false
+            SessionBanners.pause()
             getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
             closeCamera()
         }

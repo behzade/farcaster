@@ -856,7 +856,7 @@ impl MobileClient {
         revision: Option<u64>,
     ) -> Result<AlertUpdate, MobileError> {
         let client = self.connected(&machine).await?;
-        match self.rpc(client, Request::Alerts { revision }).await? {
+        match self.rpc(client, Request::alerts(revision)).await? {
             Response::Alerts { revision, items } => Ok(AlertUpdate::Changed {
                 revision,
                 items: items

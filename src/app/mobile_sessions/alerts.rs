@@ -5,8 +5,6 @@ use std::time::Instant;
 
 const MAX_ALERTS: usize = 64;
 const RESULT_LIFETIME: Duration = Duration::from_secs(10 * 60);
-// Leave room for transmission before the paired request's 20 s handler timeout.
-const WAIT: Duration = Duration::from_secs(15);
 
 // Phones retain seen ids across reconnects and desktop restarts.
 fn new_id() -> u64 {
@@ -108,15 +106,20 @@ impl SessionAlerts {
     pub(super) fn watch(
         &mut self,
         catalog: &SessionCatalog,
-        revision: Option<u64>,
+        watch: link::AlertWatch,
         cx: &Context<FarcasterApp>,
     ) -> Work {
         // The catalog can learn the session id after the notification arrived.
         self.refresh(catalog);
         let mut updates = self.current.subscribe();
-        let wait = cx.background_executor().timer(WAIT);
+        // Refresh when the oldest result expires even during a long, quiet watch.
+        let mut duration = watch.wait();
+        if let Some(result) = self.entries.iter().find(|e| e.input_id.is_none()) {
+            duration = duration.min(RESULT_LIFETIME.saturating_sub(result.created.elapsed()));
+        }
+        let wait = cx.background_executor().timer(duration);
         Work::Alerts(Box::pin(async move {
-            if Some(updates.borrow().0) == revision {
+            if Some(updates.borrow().0) == watch.revision {
                 tokio::select! {
                     _ = wait => return Response::Current,
                     changed = updates.changed() => if changed.is_err() { return reject(UNAVAILABLE); }

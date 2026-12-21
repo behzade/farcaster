@@ -20,12 +20,32 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import io.github.behzade.farcaster.mobile.core.AlertKind
+import io.github.behzade.farcaster.mobile.core.ChatAlert
 import io.github.behzade.farcaster.mobile.core.Machine
 
 private const val ENABLED = "enabled"
 internal val Context.alertPreferences get() = getSharedPreferences("session-alerts", Context.MODE_PRIVATE)
 internal val Context.notifications get() = getSystemService(NotificationManager::class.java)
-internal val Context.alertsEnabled get() = alertPreferences.getBoolean(ENABLED, false) && notifications.areNotificationsEnabled()
+internal val Context.alertsEnabled get() = alertPreferences.getBoolean(ENABLED, true) && notifications.areNotificationsEnabled()
+
+internal val ChatKey.alertPrefix get() = "$machine/$id/"
+
+internal class SessionNotice(machine: Machine, item: ChatAlert) {
+    val chat = ChatKey(machine.id, item.session)
+    val source = machine.label
+    val title = item.title.ifBlank { "Untitled session" }
+    val kind = item.kind
+    val desktopOnly = kind == AlertKind.INPUT
+    val needsInput = desktopOnly || kind == AlertKind.QUESTION
+    val tag = if (desktopOnly) "desktop/${machine.id}/${item.id}" else chat.alertPrefix + item.id
+    val label = when (kind) {
+        AlertKind.QUESTION -> "Question"
+        AlertKind.INPUT -> "Input needed on desktop"
+        AlertKind.COMPLETED -> "Turn finished"
+        AlertKind.FAILED -> "Turn failed"
+    }
+}
 
 internal fun Context.openChatIntent(chat: ChatKey): PendingIntent {
     val intent = Intent().setClassName(this, "$packageName.SessionAlert")
@@ -44,16 +64,30 @@ internal fun Intent.alertTarget(context: Context): ChatKey? {
 }
 
 @Composable
-internal fun SessionNotifications(machines: List<Machine>, visible: ChatKey?) {
+internal fun SessionNotifications(machines: List<Machine>?, visible: ChatKey?) {
     val context = LocalContext.current
-    LifecycleResumeEffect(machines) {
-        context.syncAlertService(machines.isNotEmpty())
-        onPauseOrDispose {}
-    }
     LifecycleResumeEffect(visible) {
-        SessionAlertService.visible = visible
+        SessionBanners.resume(visible)
         if (visible != null) context.dismissChatAlerts(visible)
-        onPauseOrDispose { SessionAlertService.visible = null }
+        onPauseOrDispose { SessionBanners.pause() }
+    }
+    // Queue alerts during startup, but wait for the saved devices before syncing the service.
+    if (machines == null) return
+    SessionBanner()
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // Resume checks the system setting after both the prompt and a trip to Android settings.
+    }
+    LifecycleResumeEffect(machines) {
+        val paired = machines.isNotEmpty()
+        val prefs = context.alertPreferences
+        if (paired && Build.VERSION.SDK_INT >= 33 && !prefs.contains(ENABLED) && !prefs.getBoolean("asked", false)) {
+            prefs.edit().putBoolean("asked", true).apply()
+            if (!context.notifications.areNotificationsEnabled()) {
+                permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        context.syncAlertService(paired)
+        onPauseOrDispose {}
     }
 }
 
@@ -71,30 +105,18 @@ private fun Context.syncAlertService(paired: Boolean) {
 internal fun SessionNotificationSetting() {
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(context.alertsEnabled) }
-    fun setEnabled(value: Boolean) {
-        context.alertPreferences.edit().putBoolean(ENABLED, value).apply()
-        enabled = value
-        context.syncAlertService(paired = true)
-    }
     LifecycleResumeEffect(Unit) {
         enabled = context.alertsEnabled
         onPauseOrDispose {}
     }
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        setEnabled(granted)
-    }
     fun toggle(value: Boolean) {
-        when {
-            !value || context.notifications.areNotificationsEnabled() -> setEnabled(value)
-            Build.VERSION.SDK_INT >= 33 && !context.alertPreferences.getBoolean("asked", false) -> {
-                context.alertPreferences.edit().putBoolean("asked", true).apply()
-                request.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-            else -> {
-                context.alertPreferences.edit().putBoolean(ENABLED, true).apply()
-                context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-            }
+        context.alertPreferences.edit().putBoolean(ENABLED, value).apply()
+        if (value && !context.notifications.areNotificationsEnabled()) {
+            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+        } else {
+            enabled = value
+            context.syncAlertService(paired = true)
         }
     }
 

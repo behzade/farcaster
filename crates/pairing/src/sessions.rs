@@ -51,8 +51,7 @@ const MAX_AUDIO_DATA_BYTES: usize = MAX_AUDIO_BYTES.div_ceil(3) * 4;
 const MAX_WIRE_REQUEST_BYTES: usize = MAX_FILE_DATA_BYTES + MAX_REQUEST_BYTES;
 const MAX_ATTACHMENTS_REQUEST_BYTES: usize = MAX_FILE_DATA_BYTES * 2 + MAX_REQUEST_BYTES;
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-const ALPN: &[u8] = b"farcaster/sessions/2";
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
+pub(super) const ALPN: &[u8] = b"farcaster/sessions/2";
 const HISTORY_STALL: Duration = Duration::from_secs(2);
 pub const DESKTOP_REQUEST_TIMEOUT: &str = "The desktop did not finish the request in time.";
 const HANDLER_TIMEOUT: Duration = Duration::from_secs(20);
@@ -234,11 +233,26 @@ pub enum ChatSetup {
 }
 
 #[derive(Serialize, Deserialize)]
+pub struct AlertWatch {
+    pub revision: Option<u64>,
+    #[serde(default)]
+    wait_secs: u16,
+}
+
+impl AlertWatch {
+    const MAX_SECS: u16 = 120;
+
+    // Older phones omit the wait and expect a reply after 15 seconds.
+    // Older desktops ignore the field and still answer on that schedule.
+    pub fn wait(&self) -> Duration {
+        Duration::from_secs(self.wait_secs.clamp(15, Self::MAX_SECS).into())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 pub enum SessionRequest<I, P> {
     RelayOffer,
-    Alerts {
-        revision: Option<u64>,
-    },
+    Alerts(AlertWatch),
     Identify {
         name: String,
     },
@@ -366,6 +380,13 @@ pub struct DraftEdit {
 }
 
 impl<I, P> SessionRequest<I, P> {
+    pub fn alerts(revision: Option<u64>) -> Self {
+        Self::Alerts(AlertWatch {
+            revision,
+            wait_secs: AlertWatch::MAX_SECS,
+        })
+    }
+
     fn wire_limit(&self) -> usize {
         match self {
             Self::ImagePrompt { .. } => MAX_IMAGE_DATA_BYTES + MAX_REQUEST_BYTES,
@@ -391,6 +412,14 @@ impl<I, P> SessionRequest<I, P> {
     fn transcribes(&self) -> bool {
         matches!(self, Self::TranscribeVoicePart { .. })
             || matches!(self, Self::Dictate { pcm } if !pcm.is_empty())
+    }
+
+    fn handler_timeout(&self) -> Duration {
+        match self {
+            Self::Alerts(watch) => watch.wait() + IO_TIMEOUT,
+            _ if self.transcribes() => DICTATION_TIMEOUT,
+            _ => HANDLER_TIMEOUT,
+        }
     }
 
     /// Probe the paired host with the same request tag without sending any audio.
@@ -419,7 +448,7 @@ impl RemoteRequest {
         };
         Ok(match self {
             Self::RelayOffer => Request::RelayOffer,
-            Self::Alerts { revision } => Request::Alerts { revision },
+            Self::Alerts(watch) => Request::Alerts(watch),
             Self::Identify { name } => Request::Identify { name },
             Self::Catalog {
                 query,
@@ -998,6 +1027,7 @@ type ConnectionSlot = tokio::sync::Mutex<Option<Connection>>;
 pub struct Client {
     endpoint: iroh::Endpoint,
     machine: DeviceId,
+    initial: ConnectionSlot,
     connection: ConnectionSlot,
     ordinary_request: tokio::sync::Mutex<()>,
     transcript_connection: ConnectionSlot,
@@ -1055,10 +1085,11 @@ impl Client {
         Ok(Self {
             endpoint,
             machine: connection.remote_id(),
-            connection: tokio::sync::Mutex::new(Some(connection)),
+            initial: ConnectionSlot::new(Some(connection)),
+            connection: ConnectionSlot::default(),
             ordinary_request: tokio::sync::Mutex::new(()),
-            transcript_connection: tokio::sync::Mutex::new(None),
-            alert_connection: tokio::sync::Mutex::new(None),
+            transcript_connection: ConnectionSlot::default(),
+            alert_connection: ConnectionSlot::default(),
             target,
             retired: CancellationToken::new(),
         })
@@ -1160,7 +1191,14 @@ impl Client {
                 .await
                 .map_err(|_| Error::Connection);
         };
-        let previous = lane.lock().await.clone();
+        // The first request reuses the handshake, even if the phone only watches alerts.
+        let previous = {
+            let mut current = lane.lock().await;
+            if current.is_none() {
+                *current = self.initial.lock().await.take();
+            }
+            current.clone()
+        };
         if let Some(connection) = &previous
             && let Ok(stream) = connection.open_bi().await
         {
@@ -1270,19 +1308,14 @@ impl Client {
         // Stop and overlapping requests bypass a busy or locally cancelled send.
         let (lane, _ordinary) = match request {
             Request::Transcript { .. } => (Some(&self.transcript_connection), None),
-            Request::Alerts { .. } => (Some(&self.alert_connection), None),
+            Request::Alerts(_) => (Some(&self.alert_connection), None),
             Request::Stop { .. } => (None, None),
             _ => match self.ordinary_request.try_lock() {
                 Ok(guard) => (Some(&self.connection), Some(guard)),
                 Err(_) => (None, None),
             },
         };
-        let dictation = request.transcribes();
-        let deadline = if dictation {
-            DICTATION_TIMEOUT + IO_TIMEOUT
-        } else {
-            REQUEST_TIMEOUT
-        };
+        let deadline = request.handler_timeout() + IO_TIMEOUT;
         timeout(deadline, async {
             let bytes = serde_json::to_vec(&request).map_err(|_| Error::Protocol)?;
             if bytes.len() > request.wire_limit() {
@@ -1298,7 +1331,7 @@ impl Client {
                         .run_until_cancelled(self.latest_history(first, &bytes, started))
                         .await
                 }
-                Request::Alerts { .. } => self.retired.run_until_cancelled(first).await,
+                Request::Alerts(_) => self.retired.run_until_cancelled(first).await,
                 _ => return first.await,
             }
             .unwrap_or(Err(Error::Connection))
@@ -1666,9 +1699,14 @@ async fn serve_connection<F, Reply, Authorize>(
             }
             _ => DESKTOP_REQUEST_TIMEOUT,
         };
-        let response = timeout(HANDLER_TIMEOUT, handle(device, request))
-            .await
-            .unwrap_or_else(|_| Response::Rejected(timed_out.into()));
+        // A cancelled watch must not hold the next one behind its full timeout.
+        // Keep processing submissions even if the caller goes away.
+        let response = tokio::select! {
+            _ = send.stopped(), if matches!(request, Request::Alerts(_)) => continue,
+            result = timeout(request.handler_timeout(), handle(device, request)) => {
+                result.unwrap_or_else(|_| Response::Rejected(timed_out.into()))
+            }
+        };
         if !authorize(device) {
             break;
         }
