@@ -9,8 +9,9 @@ cd "$repo_dir"
 : "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to the Android NDK directory}"
 case "${APK_BUILD_TYPE:-debug}" in
     debug) assemble=assembleDebug ;;
+    dev) assemble=assembleDev ;;
     release) assemble=assembleRelease ;;
-    *) echo 'APK_BUILD_TYPE must be debug or release.' >&2; exit 1 ;;
+    *) echo 'APK_BUILD_TYPE must be debug, dev or release.' >&2; exit 1 ;;
 esac
 
 case "$(uname -s)-$(uname -m)" in

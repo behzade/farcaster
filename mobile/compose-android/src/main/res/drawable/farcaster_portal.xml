@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="768" android:viewportHeight="768">
+    <!-- The mark from assets/brand/farcaster.svg, with the background left to Android. -->
+    <group android:translateX="128" android:translateY="128">
+        <path android:strokeColor="#F5E8CE" android:strokeWidth="10" android:strokeLineCap="round"
+            android:pathData="M144,324C192,302 232,309 270,326c35,16 63,16 98,3" />
+        <path android:fillColor="#F47B40" android:fillType="evenOdd"
+            android:pathData="M92,416V256C92,146 165,72 256,72S420,146 420,256V416H92Z M144,372h224V256c0,-82 -49,-140 -112,-140s-112,58 -112,140Z" />
+        <path android:fillColor="#F5E8CE"
+            android:pathData="M307,180c0,18 -9,27 -27,27 18,0 27,9 27,27 0,-18 9,-27 27,-27 -18,0 -27,-9 -27,-27Z" />
+    </group>
+</vector>

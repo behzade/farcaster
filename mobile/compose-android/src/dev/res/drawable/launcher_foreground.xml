@@ -1,0 +1,18 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <inset android:drawable="@drawable/farcaster_portal"
+            android:insetLeft="12%" android:insetRight="12%"
+            android:insetTop="2%" android:insetBottom="22%" />
+    </item>
+    <item>
+        <vector android:width="108dp" android:height="108dp"
+            android:viewportWidth="108" android:viewportHeight="108">
+            <!-- Cut DEV out of the badge so it stays legible when the launcher tints it. -->
+            <path android:fillColor="#F5E8CE" android:fillType="evenOdd"
+                android:pathData="M36,63H72Q77,63 77,68V74Q77,79 72,79H36Q31,79 31,74V68Q31,63 36,63Z
+                    M37,66H41.5C49.2,66 49.2,76 41.5,76H37Z M40,68.4V73.6H41.4C45,73.6 45,68.4 41.4,68.4Z
+                    M49,66H57.5V68.4H52V69.9H57V72.1H52V73.6H57.5V76H49Z
+                    M59,66H62.4L65,72.8L67.6,66H71L66.8,76H63.2Z" />
+        </vector>
+    </item>
+</layer-list>

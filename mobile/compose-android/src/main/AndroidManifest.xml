@@ -13,7 +13,7 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
-        android:label="Farcaster"
+        android:label="${appLabel}"
         android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/FarcasterTheme"
         android:usesCleartextTraffic="false">
@@ -33,7 +33,7 @@
             </intent-filter>
         </activity>
         <activity-alias
-            android:name=".SessionAlert"
+            android:name="${applicationId}.SessionAlert"
             android:exported="false"
             android:targetActivity=".FarcasterActivity" />
     </application>
