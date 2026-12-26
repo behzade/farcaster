@@ -1636,9 +1636,10 @@ impl MobileClient {
         let mut changes = self.network.subscribe();
         let network = changes.borrow_and_update().clone();
         let generation = network.as_ref().map(|network| network.generation);
+        // Keep the large connection future out of every request that may need to dial.
         let client = tokio::select! {
             _ = changes.changed() => return Err(network_changed()),
-            result = self.connect_peer(id, network, &dial) => result?,
+            result = Box::pin(self.connect_peer(id, network, &dial)) => result?,
         };
         self.replace_client(client.clone(), generation, &dial)
             .await?;

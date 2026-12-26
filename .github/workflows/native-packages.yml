@@ -61,8 +61,8 @@ jobs:
           if grep -q 'not found' dependencies.log; then exit 1; fi
       - name: Install only desktop and diagnostic tools
         run: |
-          pacman -S --noconfirm --needed weston wayland-utils mesa vulkan-swrast \
-            ttf-dejavu dbus binutils file xorg-server-xvfb desktop-file-utils
+          pacman -S --noconfirm --needed labwc wayland-utils mesa vulkan-swrast \
+            ttf-dejavu dbus binutils file desktop-file-utils
           desktop-file-validate /usr/share/applications/io.github.behzade.farcaster.desktop
           useradd --create-home tester
           install -d -o tester -g tester /tmp/probe-logs

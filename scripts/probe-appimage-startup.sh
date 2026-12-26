@@ -11,15 +11,13 @@ fi
 probe_dir=$(mktemp -d)
 export XDG_RUNTIME_DIR="$probe_dir/runtime"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-export WAYLAND_DISPLAY=farcaster-probe
 export LIBGL_ALWAYS_SOFTWARE=1
-unset DISPLAY LD_PRELOAD LD_LIBRARY_PATH
+unset DISPLAY WAYLAND_DISPLAY LD_PRELOAD LD_LIBRARY_PATH
 ulimit -c 0
 
 {
     uname -a
     cat /etc/os-release
-    weston --version
     file "$appimage"
     if command -v pacman >/dev/null; then
         pacman -Q

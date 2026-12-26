@@ -10,15 +10,13 @@ export XDG_DATA_HOME="$probe_dir/data"
 export FARCASTER_DATA_DIR="$probe_dir/data/farcaster"
 mkdir -m700 "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$probe_dir/project"
-export WAYLAND_DISPLAY=farcaster-probe
 export LIBGL_ALWAYS_SOFTWARE=1
-unset DISPLAY LD_PRELOAD LD_LIBRARY_PATH
+unset DISPLAY WAYLAND_DISPLAY LD_PRELOAD LD_LIBRARY_PATH
 ulimit -c 0
 {
     uname -a
     cat /etc/os-release
     file "$binary"
-    weston --version
 } > "$logs/environment.txt"
 
 # shellcheck source=scripts/probe-wayland.sh

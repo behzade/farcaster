@@ -40,9 +40,8 @@ jobs:
         run: |
           if command -v pacman >/dev/null; then
             pacman -Syu --noconfirm --needed \
-              ca-certificates curl git weston wayland-utils mesa libglvnd \
-              vulkan-swrast libxkbcommon-x11 fontconfig ttf-dejavu dbus binutils file \
-              xorg-server-xvfb
+              ca-certificates curl git labwc wayland-utils mesa libglvnd \
+              vulkan-swrast libxkbcommon-x11 fontconfig ttf-dejavu dbus binutils file
           else
             apt-get update
             DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
