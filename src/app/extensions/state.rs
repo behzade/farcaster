@@ -193,12 +193,12 @@ impl FarcasterApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let in_app = kind != NotificationKind::General && cx.active_window().is_some();
-        if in_app
-            && target
-                .as_ref()
-                .is_some_and(|target| self.viewing_notification_target(kind, target))
-        {
-            return false;
+        if let Some(target) = &target {
+            let viewing = in_app && self.viewing_notification_target(kind, target);
+            self.mobile_sessions.alerts.record(target, kind, viewing);
+            if viewing {
+                return false;
+            }
         }
         if in_app && let Some(label) = title.strip_prefix("Farcaster: ") {
             title = label.to_owned();

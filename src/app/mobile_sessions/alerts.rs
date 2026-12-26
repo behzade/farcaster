@@ -26,7 +26,12 @@ pub(in crate::app) struct SessionAlerts {
 }
 
 impl SessionAlerts {
-    pub(in crate::app) fn record(&mut self, target: &(PathBuf, PathBuf), kind: NotificationKind) {
+    pub(in crate::app) fn record(
+        &mut self,
+        target: &(PathBuf, PathBuf),
+        kind: NotificationKind,
+        viewing_on_desktop: bool,
+    ) {
         let input_id = kind.input_id();
         let kind = match kind {
             NotificationKind::General => return,
@@ -35,10 +40,13 @@ impl SessionAlerts {
             NotificationKind::Completed => AlertKind::Completed,
             NotificationKind::Failed => AlertKind::Failed,
         };
-        // A result supersedes the last result, never an unanswered question.
+        // Clear stale results even when the user saw the new one on desktop.
         if input_id.is_none() {
             self.entries
                 .retain(|entry| &entry.target != target || entry.input_id.is_some());
+        }
+        if viewing_on_desktop {
+            return;
         }
         self.entries.push_back(Entry {
             id: new_id(),

@@ -1,17 +1,18 @@
 use super::*;
 use crate::app::mobile_sessions::tests::chat;
-use futures::executor::block_on;
+use futures::FutureExt;
 
 #[gpui::test]
-fn paired_alerts_wake_for_questions_and_keep_them_until_resolved(cx: &mut gpui::TestAppContext) {
+fn paired_alerts_follow_desktop_focus_and_keep_unresolved_questions(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(
         concat!(
             module_path!(),
-            "::paired_alerts_wake_for_questions_and_keep_them_until_resolved"
+            "::paired_alerts_follow_desktop_focus_and_keep_unresolved_questions"
         ),
         cx,
         |cx, app, runtime, project| {
             let project = project.canonicalize().unwrap();
+            let other = chat(&project, 41, false);
             let chat = chat(&project, 42, false);
             let target = (chat.path.clone(), project.clone());
             let watch = |cx: &mut gpui::VisualTestContext, revision| {
@@ -26,18 +27,21 @@ fn paired_alerts_wake_for_questions_and_keep_them_until_resolved(cx: &mut gpui::
                     })
                 })
             };
+            let alerts = |work: Work| match work.finish().now_or_never() {
+                Some(Response::Alerts { revision, items }) => (revision, items),
+                _ => panic!("expected immediate alert snapshot"),
+            };
             cx.update(|window, cx| {
                 window.activate_window();
                 app.update(cx, |app, _| {
-                    app.sessions.all = vec![chat].into();
+                    app.sessions.selected_draft = None;
                     let snapshot = Arc::make_mut(&mut app.snapshot);
                     snapshot.project = project;
-                    snapshot.selected_session = Some(target.0.clone());
+                    snapshot.selected_session = Some(other.path.clone());
+                    app.sessions.all = vec![other, chat].into();
                 });
             });
-            let Response::Alerts { revision, items } = block_on(watch(cx, None).finish()) else {
-                panic!("expected initial snapshot")
-            };
+            let (revision, items) = alerts(watch(cx, None));
             assert!(items.is_empty());
             let waiting = watch(cx, Some(revision));
             let emit = |kind| {
@@ -50,28 +54,31 @@ fn paired_alerts_wake_for_questions_and_keep_them_until_resolved(cx: &mut gpui::
             };
             emit(NotificationKind::Question(1));
             cx.update(|_, cx| app.update(cx, |app, cx| app.drain_runtime(cx)));
-            let Response::Alerts { items, .. } = block_on(waiting.finish()) else {
-                panic!("question did not wake the paired device")
-            };
-            assert_eq!(items.len(), 1);
-            let question = &items[0];
+            let (_, pending) = alerts(waiting);
+            assert_eq!(pending.len(), 1);
+            let question = &pending[0];
             assert_eq!(question.kind, AlertKind::Question);
             assert_eq!(question.session, 42);
             assert_eq!(question.title, "Thread 42");
+
+            cx.update(|_, cx| {
+                app.update(cx, |app, _| {
+                    Arc::make_mut(&mut app.snapshot).selected_session = Some(target.0.clone());
+                });
+            });
+            cx.deactivate_window();
             emit(NotificationKind::Completed);
-            let Response::Alerts { items, .. } = block_on(watch(cx, None).finish()) else {
-                panic!()
-            };
+            let (_, items) = alerts(watch(cx, None));
             assert_eq!(items[0], *question);
             assert_eq!(items[1].kind, AlertKind::Completed);
+
+            cx.update(|window, _| window.activate_window());
+            emit(NotificationKind::Input(2));
+            emit(NotificationKind::Failed);
+            assert_eq!(alerts(watch(cx, None)).1, pending);
+
             runtime.send_event(crate::runtime::RuntimeEvent::SessionInputResolved(1));
-            let Response::Alerts {
-                items: remaining, ..
-            } = block_on(watch(cx, None).finish())
-            else {
-                panic!()
-            };
-            assert_eq!(remaining, items[1..]);
+            assert!(alerts(watch(cx, None)).1.is_empty());
         },
     );
 }
@@ -82,7 +89,7 @@ fn alerts_wait_for_a_unique_live_root_and_expire_old_results() {
     let chat = chat(project, 2, false);
     let target = (chat.path.clone(), project.to_owned());
     let mut state = SessionAlerts::default();
-    state.record(&target, NotificationKind::Failed);
+    state.record(&target, NotificationKind::Failed, false);
     state.refresh(&SessionCatalog::default());
     assert!(state.current.borrow().1.is_empty());
     let mut archive = chat.clone();

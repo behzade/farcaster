@@ -1279,9 +1279,6 @@ impl FarcasterApp {
                 if kind == NotificationKind::Completed {
                     self.speak_voice_reply(&body, target.as_ref(), cx);
                 }
-                if let Some(target) = &target {
-                    self.mobile_sessions.alerts.record(target, kind);
-                }
                 if self.show_attention_notification(kind, title, body, target, cx) {
                     dirty.root = true;
                     dirty.rail = true;
