@@ -293,9 +293,10 @@ impl Supervisor {
                 ..
             } => {
                 if let Some(id) = request.dialog_id()
-                    && self.active_dialogs.get(&key).is_some_and(|dialogs| {
-                        dialogs.iter().any(|dialog| dialog.dialog_id() == Some(id))
-                    })
+                    && self
+                        .dialogs(&key)
+                        .iter()
+                        .any(|dialog| dialog.request.dialog_id() == Some(id))
                 {
                     // Replayed requests must not re-alert or queue the dialog twice.
                     return;
@@ -317,10 +318,7 @@ impl Supervisor {
                     self.active_dialogs
                         .entry(key.clone())
                         .or_default()
-                        .push(request.clone());
-                    if request.is_blocking() {
-                        self.needs_input.insert(key.clone());
-                    }
+                        .push(request.clone().into());
                     self.publish_current_status(&key);
                 }
                 if key == self.selected {

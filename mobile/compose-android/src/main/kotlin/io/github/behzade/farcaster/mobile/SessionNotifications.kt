@@ -17,12 +17,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.behzade.farcaster.mobile.core.AlertKind
 import io.github.behzade.farcaster.mobile.core.ChatAlert
 import io.github.behzade.farcaster.mobile.core.Machine
+import kotlinx.coroutines.flow.first
 
 private const val ENABLED = "enabled"
 internal val Context.alertPreferences get() = getSharedPreferences("session-alerts", Context.MODE_PRIVATE)
@@ -77,24 +82,29 @@ internal fun SessionNotifications(machines: List<Machine>?, visible: ChatKey?) {
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Resume checks the system setting after both the prompt and a trip to Android settings.
     }
-    LifecycleResumeEffect(machines) {
-        val paired = machines.isNotEmpty()
-        val prefs = context.alertPreferences
-        if (paired && Build.VERSION.SDK_INT >= 33 && !prefs.contains(ENABLED) && !prefs.getBoolean("asked", false)) {
-            prefs.edit().putBoolean("asked", true).apply()
-            if (!context.notifications.areNotificationsEnabled()) {
-                permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val window = LocalWindowInfo.current
+    LaunchedEffect(lifecycle, window, machines) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val paired = machines.isNotEmpty()
+            // Android can resume a newly updated app behind the lock screen.
+            if (paired) snapshotFlow { window.isWindowFocused }.first { it }
+            val prefs = context.alertPreferences
+            if (paired && Build.VERSION.SDK_INT >= 33 && !prefs.contains(ENABLED) && !prefs.getBoolean("asked", false)) {
+                prefs.edit().putBoolean("asked", true).apply()
+                if (!context.notifications.areNotificationsEnabled()) {
+                    permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
+            context.syncAlertService(paired)
         }
-        context.syncAlertService(paired)
-        onPauseOrDispose {}
     }
 }
 
 private fun Context.syncAlertService(paired: Boolean) {
     val service = Intent(this, SessionAlertService::class.java)
     if (paired && alertsEnabled) {
-        startForegroundService(service)
+        tryStartAlertService { startForegroundService(service) }
     } else {
         stopService(service)
         clearSessionAlerts()

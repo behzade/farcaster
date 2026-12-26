@@ -48,7 +48,6 @@ impl SupervisorFixture {
                 document_revisions: HashMap::new(),
                 pending_extensions: HashMap::new(),
                 active_dialogs: HashMap::new(),
-                needs_input: HashSet::new(),
                 clock: 0,
                 last_touch: HashMap::new(),
                 configurations: HarnessConfigurationStore::default(),
@@ -109,6 +108,60 @@ impl SupervisorFixture {
         };
         self.supervisor.actors.insert(key.into(), actor);
         observed
+    }
+
+    fn paired() -> (Self, SessionSummary, mpsc::Receiver<RuntimeCommand>) {
+        let project = PathBuf::from("/project");
+        let path = project.join("paired");
+        let session = catalog_session(&path, &project, true);
+        let key = sessions::session_target(&path);
+        let mut fixture = Self::new(&key, project, None);
+        let actor = fixture.add_recording_actor(&key);
+        let latest = &mut fixture.supervisor.latest;
+        let snapshot = Arc::make_mut(latest.get_mut(&key).expect("live session"));
+        snapshot.harness = Some(session.harness);
+        snapshot.live_session = Some(path);
+        Arc::make_mut(&mut snapshot.conversation).running = true;
+        (fixture, session, actor)
+    }
+
+    fn open_dialog(&mut self, request: ExtensionUiRequest) {
+        self.supervisor.handle_actor_event(
+            self.supervisor.selected.clone(),
+            RuntimeEvent::ExtensionUi {
+                generation: 0,
+                request,
+                system_notification_target: None,
+            },
+        );
+    }
+
+    fn command(&mut self, command: RuntimeCommand) {
+        self.commands.send(command).expect("send command");
+        assert!(self.supervisor.process_next_command());
+    }
+
+    fn inspect_question(&mut self, session: &SessionSummary) -> Option<agents::QuestionRequest> {
+        let (reply, result) = async_channel::bounded(1);
+        self.command(RuntimeCommand::InspectSession {
+            session: Box::new(session.clone()),
+            reply,
+        });
+        result.try_recv().expect("session reply").1
+    }
+
+    fn answer(
+        &mut self,
+        session: &SessionSummary,
+        response: agents::QuestionResponse,
+    ) -> Result<(), String> {
+        let (reply, result) = async_channel::bounded(1);
+        self.command(RuntimeCommand::AnswerSessionQuestions {
+            session: Box::new(session.clone()),
+            response,
+            reply,
+        });
+        result.try_recv().expect("session reply")
     }
 
     fn drain(&self) -> Vec<RuntimeEvent> {
@@ -1079,6 +1132,47 @@ fn dialog(id: &str) -> ExtensionUiRequest {
     }
 }
 
+fn optional_question() -> agents::QuestionRequest {
+    agents::QuestionRequest {
+        id: "async".into(),
+        blocking: false,
+        questions: vec![agents::Question {
+            id: "branch".into(),
+            header: String::new(),
+            prompt: "Which branch?".into(),
+            options: vec![],
+            allow_free_text: true,
+            secret: false,
+        }],
+    }
+}
+
+fn choice(form: &agents::QuestionRequest, value: &str) -> agents::QuestionResponse {
+    agents::QuestionResponse {
+        id: form.id.clone(),
+        answers: [(form.questions[0].id.clone(), vec![value.into()])].into(),
+        cancelled: false,
+    }
+}
+
+fn cancel(id: String) -> agents::QuestionResponse {
+    agents::QuestionResponse {
+        id,
+        answers: Default::default(),
+        cancelled: true,
+    }
+}
+
+fn actor_response(actor: &mpsc::Receiver<RuntimeCommand>) -> ExtensionUiResponse {
+    let RuntimeCommand::ExtensionResponse(response) = actor
+        .recv_timeout(Duration::from_secs(1))
+        .expect("actor command")
+    else {
+        panic!("expected an extension response");
+    };
+    response
+}
+
 #[test]
 fn background_status_publishes_changes_to_identity_and_pending_prompt_only() {
     let mut fixture = SupervisorFixture::new("selected", "/project".into(), None);
@@ -1194,68 +1288,44 @@ fn background_questions_survive_replay_and_clear_independently_before_a_snapshot
 }
 
 #[test]
-fn concurrent_questions_do_not_block_and_resolving_approval_restores_working_status() {
-    let mut fixture = SupervisorFixture::new("selected", PathBuf::from("/project"), None);
-    let snapshot = Arc::make_mut(fixture.supervisor.latest.get_mut("selected").unwrap());
-    Arc::make_mut(&mut snapshot.conversation).running = true;
-    let request = ExtensionUiRequest::Questions(agents::QuestionRequest {
-        id: "async".into(),
-        blocking: false,
-        questions: vec![],
-    });
-    fixture.supervisor.handle_actor_event(
-        "selected".into(),
-        RuntimeEvent::ExtensionUi {
-            generation: 0,
-            request,
-            system_notification_target: None,
-        },
-    );
-    assert!(!fixture.supervisor.needs_input.contains("selected"));
+fn desktop_only_approval_temporarily_hides_a_concurrent_question() {
+    let (mut fixture, session, _actor) = SupervisorFixture::paired();
+    let key = fixture.supervisor.selected.clone();
+    let optional = optional_question();
+    fixture.open_dialog(ExtensionUiRequest::Questions(optional.clone()));
     assert_eq!(
-        fixture.supervisor.published_statuses["selected"].status,
+        fixture.supervisor.published_statuses[&key].status,
         RunStatus::Working
     );
-    fixture.supervisor.handle_actor_event(
-        "selected".into(),
-        RuntimeEvent::ExtensionUi {
-            generation: 0,
-            request: dialog("blocking"),
-            system_notification_target: None,
-        },
+    assert_eq!(fixture.inspect_question(&session).as_ref(), Some(&optional));
+
+    fixture.open_dialog(dialog("blocking"));
+    assert_eq!(
+        fixture.supervisor.published_statuses[&key].status,
+        RunStatus::NeedsInput
     );
-    assert!(fixture.supervisor.needs_input.contains("selected"));
+    assert_eq!(fixture.inspect_question(&session), None);
+    assert!(fixture.answer(&session, choice(&optional, "main")).is_err());
     fixture.supervisor.handle_actor_event(
-        "selected".into(),
+        key.clone(),
         RuntimeEvent::ExtensionUiDismissed {
             generation: 0,
             id: "blocking".into(),
         },
     );
-    assert!(!fixture.supervisor.needs_input.contains("selected"));
     assert_eq!(
-        fixture.supervisor.published_statuses["selected"].status,
+        fixture.supervisor.published_statuses[&key].status,
         RunStatus::Working
     );
-    assert_eq!(fixture.supervisor.active_dialogs["selected"].len(), 1);
-    assert_eq!(
-        fixture.supervisor.active_dialogs["selected"][0].dialog_id(),
-        Some("async")
-    );
+    assert_eq!(fixture.inspect_question(&session), Some(optional));
 }
 
 #[test]
 fn answering_a_concurrent_question_does_not_restart_a_finished_session() {
     let mut fixture = SupervisorFixture::new("selected", PathBuf::from("/project"), None);
     let actor = fixture.add_recording_actor("selected");
-    fixture.supervisor.active_dialogs.insert(
-        "selected".into(),
-        vec![ExtensionUiRequest::Questions(agents::QuestionRequest {
-            id: "async".into(),
-            blocking: false,
-            questions: vec![],
-        })],
-    );
+    let request = optional_question();
+    fixture.open_dialog(ExtensionUiRequest::Questions(request.clone()));
     let mut snapshot = (**fixture.supervisor.latest.get("selected").unwrap()).clone();
     Arc::make_mut(&mut snapshot.conversation).settled = true;
     fixture.supervisor.handle_actor_event(
@@ -1266,17 +1336,9 @@ fn answering_a_concurrent_question_does_not_restart_a_finished_session() {
         },
     );
     assert_eq!(fixture.supervisor.active_dialogs["selected"].len(), 1);
-    fixture
-        .commands
-        .send(RuntimeCommand::ExtensionResponse(
-            ExtensionUiResponse::Questions(agents::QuestionResponse {
-                id: "async".into(),
-                answers: Default::default(),
-                cancelled: true,
-            }),
-        ))
-        .unwrap();
-    assert!(fixture.supervisor.process_next_command());
+    fixture.command(RuntimeCommand::ExtensionResponse(
+        ExtensionUiResponse::Questions(cancel(request.id)),
+    ));
     assert_eq!(
         fixture.supervisor.published_statuses["selected"].status,
         RunStatus::Done
@@ -1292,11 +1354,10 @@ fn answering_a_concurrent_question_does_not_restart_a_finished_session() {
 fn selected_dismissal_uses_supervisor_generation_and_clears_needs_input_last() {
     let mut fixture = SupervisorFixture::new("selected", PathBuf::from("/project"), None);
     fixture.supervisor.generation = 8;
-    fixture
-        .supervisor
-        .active_dialogs
-        .insert("selected".into(), vec![dialog("first"), dialog("last")]);
-    fixture.supervisor.needs_input.insert("selected".into());
+    fixture.supervisor.active_dialogs.insert(
+        "selected".into(),
+        vec![dialog("first").into(), dialog("last").into()],
+    );
 
     fixture.supervisor.handle_actor_event(
         "selected".into(),
@@ -1305,7 +1366,6 @@ fn selected_dismissal_uses_supervisor_generation_and_clears_needs_input_last() {
             id: "first".into(),
         },
     );
-    assert!(fixture.supervisor.needs_input.contains("selected"));
     assert_eq!(fixture.supervisor.active_dialogs["selected"].len(), 1);
     assert_eq!(
         fixture.supervisor.published_statuses["selected"].status,
@@ -1324,7 +1384,6 @@ fn selected_dismissal_uses_supervisor_generation_and_clears_needs_input_last() {
             id: "last".into(),
         },
     );
-    assert!(!fixture.supervisor.needs_input.contains("selected"));
     assert!(!fixture.supervisor.active_dialogs.contains_key("selected"));
     assert_ne!(
         fixture.supervisor.published_statuses["selected"].status,
@@ -1346,8 +1405,7 @@ fn background_dismissal_removes_cached_dialog_before_selection() -> Result<(), S
     fixture
         .supervisor
         .active_dialogs
-        .insert(key.clone(), vec![dialog("expired")]);
-    fixture.supervisor.needs_input.insert(key.clone());
+        .insert(key.clone(), vec![dialog("expired").into()]);
     fixture.supervisor.handle_actor_event(
         key.clone(),
         RuntimeEvent::ExtensionUiDismissed {
@@ -1826,138 +1884,121 @@ fn paired_question_round_trip_targets_its_session_and_rejects_stale_answers() {
         );
         fixture.supervisor.active_dialogs.insert(
             key.into(),
-            vec![ExtensionUiRequest::Questions(batch.clone())],
+            vec![ExtensionUiRequest::Questions(batch.clone()).into()],
         );
     }
-    let inspect = |fixture: &mut SupervisorFixture, row: &SessionSummary| {
-        let (reply, result) = async_channel::bounded(1);
-        fixture
-            .commands
-            .send(RuntimeCommand::InspectSession {
-                session: Box::new(row.clone()),
-                reply,
-            })
-            .unwrap();
-        assert!(fixture.supervisor.process_next_command());
-        result.try_recv().unwrap().1
+    let answer = choice(&batch, "One");
+    assert_eq!(fixture.inspect_question(&first).as_ref(), Some(&batch));
+    assert!(fixture.answer(&first, choice(&batch, "invalid")).is_err());
+    assert!(fixture.answer(&first, answer.clone()).is_ok());
+    assert_eq!(
+        actor_response(&first_actor),
+        ExtensionUiResponse::Questions(answer.clone())
+    );
+    assert!(fixture.answer(&first, answer).is_err());
+    assert_eq!(fixture.inspect_question(&first), None);
+
+    // A distinct reply also catches an answer sent to both actors.
+    assert_eq!(fixture.inspect_question(&second).as_ref(), Some(&batch));
+    let cancelled = cancel(batch.id.clone());
+    let empty = agents::QuestionResponse {
+        cancelled: false,
+        ..cancelled.clone()
     };
-    let answer = |fixture: &mut SupervisorFixture, row: &SessionSummary, value: &str| {
-        let (reply, result) = async_channel::bounded(1);
-        fixture
-            .commands
-            .send(RuntimeCommand::AnswerSessionQuestions {
-                session: Box::new(row.clone()),
-                response: agents::QuestionResponse {
-                    id: batch.id.clone(),
-                    cancelled: false,
-                    answers: [("approval".into(), vec![value.into()])].into(),
-                },
-                reply,
-            })
-            .unwrap();
-        assert!(fixture.supervisor.process_next_command());
-        result.try_recv().unwrap()
-    };
-    assert_eq!(inspect(&mut fixture, &first).as_ref(), Some(&batch));
-    assert!(answer(&mut fixture, &first, "invalid").is_err());
-    assert!(answer(&mut fixture, &first, "One").is_ok());
-    assert!(matches!(
-        first_actor.recv_timeout(Duration::from_secs(1)),
-        Ok(RuntimeCommand::ExtensionResponse(
-            ExtensionUiResponse::Questions(_)
-        ))
-    ));
-    assert!(answer(&mut fixture, &first, "One").is_err());
-    assert_eq!(inspect(&mut fixture, &first), None);
-    assert_eq!(inspect(&mut fixture, &second).as_ref(), Some(&batch));
-    assert!(second_actor.try_recv().is_err());
-    assert!(answer(&mut fixture, &second, "One").is_ok());
-    assert!(fixture.drain().iter().any(
-        |event| matches!(event,RuntimeEvent::ExtensionUiDismissed {id,..} if id == &batch.id)
-    ));
-    assert!(matches!(
-        second_actor.recv_timeout(Duration::from_secs(1)),
-        Ok(RuntimeCommand::ExtensionResponse(_))
-    ));
-    // A desktop click already in flight cannot deliver a second answer.
-    fixture
-        .commands
-        .send(RuntimeCommand::ExtensionResponse(
-            ExtensionUiResponse::Questions(agents::QuestionResponse {
-                id: batch.id,
-                answers: Default::default(),
-                cancelled: true,
-            }),
-        ))
-        .unwrap();
-    assert!(fixture.supervisor.process_next_command());
-    assert!(second_actor.try_recv().is_err());
+    assert!(fixture.answer(&second, empty).is_err());
+    assert_eq!(fixture.answer(&second, cancelled.clone()), Ok(()));
+    assert_eq!(
+        actor_response(&second_actor),
+        ExtensionUiResponse::Questions(cancelled)
+    );
+    assert_eq!(fixture.inspect_question(&second), None);
+    assert!(fixture.drain().iter().any(|event| matches!(
+        event, RuntimeEvent::ExtensionUiDismissed { id, .. } if id == &batch.id
+    )));
 }
 
 #[test]
-fn paired_question_cancel_forwards_response_and_dismisses_pending_question() {
-    let project = PathBuf::from("/project");
-    let path = project.join("cancel");
-    let session = catalog_session(&path, &project, true);
-    let key = sessions::session_target(&path);
-    let mut fixture = SupervisorFixture::new(&key, project, None);
-    let actor = fixture.add_recording_actor(&key);
-    let snapshot = Arc::make_mut(fixture.supervisor.latest.get_mut(&key).unwrap());
-    snapshot.harness = Some(session.harness);
-    snapshot.live_session = Some(path);
-    let request = agents::QuestionRequest {
-        id: "question-to-cancel".into(),
-        blocking: true,
-        questions: vec![agents::Question {
-            id: "reason".into(),
-            header: String::new(),
-            prompt: "What is the reason?".into(),
-            options: vec![],
-            allow_free_text: true,
-            secret: false,
-        }],
+fn paired_permission_choices_expire_even_when_the_backend_reuses_the_id() -> Result<(), String> {
+    let (mut fixture, session, actor) = SupervisorFixture::paired();
+    let select = ExtensionUiRequest::Select {
+        id: "1".into(),
+        title: "Allow command?\ngit status".into(),
+        options: vec!["Allow once".into(), "Always allow".into(), "Decline".into()],
+        timeout: None,
     };
-    fixture.supervisor.handle_actor_event(
-        key.clone(),
-        RuntimeEvent::ExtensionUi {
-            generation: 0,
-            request: ExtensionUiRequest::Questions(request.clone()),
-            system_notification_target: None,
-        },
+    fixture.open_dialog(select.clone());
+    let form = fixture.inspect_question(&session).expect("permission");
+    assert_eq!(fixture.inspect_question(&session).as_ref(), Some(&form));
+    let item = &form.questions[0];
+    assert!(form.blocking && !item.allow_free_text);
+    assert_eq!(item.prompt, "Allow command?\ngit status");
+    assert_eq!(
+        item.options
+            .iter()
+            .map(|o| o.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Allow once", "Always allow", "Decline"]
     );
-    assert!(fixture.supervisor.needs_input.contains(&key));
+    assert!(fixture.answer(&session, choice(&form, "Allow")).is_err());
+    fixture.answer(&session, choice(&form, "Allow once"))?;
+    assert_eq!(
+        actor_response(&actor),
+        ExtensionUiResponse::Value {
+            id: "1".into(),
+            value: "Allow once".into()
+        }
+    );
+    assert_eq!(fixture.inspect_question(&session), None);
 
-    let respond = |fixture: &mut SupervisorFixture, response| {
-        let (reply, result) = async_channel::bounded(1);
-        fixture
-            .commands
-            .send(RuntimeCommand::AnswerSessionQuestions {
-                session: Box::new(session.clone()),
-                response,
-                reply,
-            })
-            .unwrap();
-        assert!(fixture.supervisor.process_next_command());
-        result.try_recv().unwrap()
-    };
-    let mut response = agents::QuestionResponse {
-        id: request.id,
-        answers: Default::default(),
-        cancelled: false,
-    };
-    assert!(respond(&mut fixture, response.clone()).is_err());
-    response.cancelled = true;
-    assert_eq!(respond(&mut fixture, response.clone()), Ok(()));
-    assert!(matches!(
-        actor.recv_timeout(Duration::from_secs(1)),
-        Ok(RuntimeCommand::ExtensionResponse(ExtensionUiResponse::Questions(actual)))
-            if actual == response
+    // A late desktop click and an old phone response must both be ignored.
+    fixture.command(RuntimeCommand::ExtensionResponse(
+        ExtensionUiResponse::Value {
+            id: "1".into(),
+            value: "Always allow".into(),
+        },
     ));
-    assert!(!fixture.supervisor.active_dialogs.contains_key(&key));
-    assert!(!fixture.supervisor.needs_input.contains(&key));
-    assert!(fixture.drain().iter().any(|event| matches!(
-        event,
-        RuntimeEvent::ExtensionUiDismissed { id, .. } if id == &response.id
-    )));
-    assert!(respond(&mut fixture, response).is_err());
+    fixture.open_dialog(select);
+    let next = fixture.inspect_question(&session).expect("next permission");
+    assert!(
+        fixture
+            .answer(&session, choice(&form, "Always allow"))
+            .is_err()
+    );
+    fixture.answer(&session, cancel(next.id))?;
+    assert_eq!(
+        actor_response(&actor),
+        ExtensionUiResponse::Cancelled {
+            id: "1".into(),
+            cancelled: true
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn paired_confirmation_takes_priority_over_optional_questions() -> Result<(), String> {
+    let (mut fixture, session, actor) = SupervisorFixture::paired();
+    let optional = optional_question();
+    fixture.open_dialog(ExtensionUiRequest::Questions(optional.clone()));
+    for (label, confirmed) in [("No", false), ("Yes", true)] {
+        fixture.open_dialog(ExtensionUiRequest::Confirm {
+            id: "confirm".into(),
+            title: "Run command?".into(),
+            message: "git status".into(),
+            timeout: None,
+        });
+        let form = fixture.inspect_question(&session).expect("pending choice");
+        assert_eq!(form.questions[0].header, "Run command?");
+        assert_eq!(form.questions[0].prompt, "git status");
+        fixture.answer(&session, choice(&form, label))?;
+        assert_eq!(
+            actor_response(&actor),
+            ExtensionUiResponse::Confirmed {
+                id: "confirm".into(),
+                confirmed
+            }
+        );
+        assert_eq!(fixture.inspect_question(&session).as_ref(), Some(&optional));
+    }
+    Ok(())
 }

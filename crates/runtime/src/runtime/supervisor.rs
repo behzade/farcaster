@@ -3,11 +3,14 @@ use crate::agent_activity::SessionStatusRecord;
 use crate::agents::Backend;
 
 mod commands;
+mod dialog;
 mod events;
 mod family_commands;
 #[cfg(test)]
 #[path = "supervisor_proxy_tests.rs"]
 mod proxy_tests;
+
+use dialog::{ActiveDialog, STALE_QUESTION};
 
 pub struct RuntimeHandle {
     pub session_targets: HashMap<PathBuf, crate::sessions::SessionTarget>,
@@ -344,23 +347,29 @@ fn resident_status_record(
 }
 
 impl Supervisor {
+    fn dialogs(&self, key: &str) -> &[ActiveDialog] {
+        self.active_dialogs.get(key).map_or(&[], Vec::as_slice)
+    }
+
+    fn blocking_dialog(&self, key: &str) -> Option<&ActiveDialog> {
+        self.dialogs(key)
+            .iter()
+            .find(|dialog| dialog.request.is_blocking())
+    }
+
     fn remove_dialog(&mut self, target: &str, id: &str) {
         self.retain_dialogs(target, |request| request.dialog_id() != Some(id));
     }
 
     fn retain_dialogs(&mut self, target: &str, keep: impl Fn(&ExtensionUiRequest) -> bool) {
         let Some(dialogs) = self.active_dialogs.get_mut(target) else {
-            self.needs_input.remove(target);
             return;
         };
-        for request in dialogs.extract_if(.., |request| !keep(request)) {
-            if let Some(id) = request.dialog_id() {
+        for dialog in dialogs.extract_if(.., |dialog| !keep(&dialog.request)) {
+            if let Some(id) = dialog.request.dialog_id() {
                 let id = notifications::input_id(target, id);
                 let _ = self.event_tx.send(RuntimeEvent::SessionInputResolved(id));
             }
-        }
-        if !dialogs.iter().any(ExtensionUiRequest::is_blocking) {
-            self.needs_input.remove(target);
         }
         if dialogs.is_empty() {
             self.active_dialogs.remove(target);
@@ -368,7 +377,7 @@ impl Supervisor {
     }
 
     fn publish_current_status(&mut self, target: &str) {
-        let status = if self.needs_input.contains(target) {
+        let status = if self.blocking_dialog(target).is_some() {
             RunStatus::NeedsInput
         } else if let Some(snapshot) = self.latest.get(target) {
             if snapshot.history_preview && snapshot.live_status != RunStatus::Invalid {
@@ -410,7 +419,7 @@ impl Supervisor {
         }
         let detail = status::status_detail(
             status,
-            self.active_dialogs.get(target).map_or(&[], Vec::as_slice),
+            self.blocking_dialog(target).map(|dialog| &dialog.request),
             snapshot,
         );
         let next = PublishedStatus {
@@ -600,8 +609,7 @@ struct Supervisor {
     interacted: HashSet<String>,
     document_revisions: HashMap<String, (PathBuf, SystemTime, usize)>,
     pending_extensions: HashMap<String, Vec<crate::protocol::ExtensionUiRequest>>,
-    active_dialogs: HashMap<String, Vec<crate::protocol::ExtensionUiRequest>>,
-    needs_input: HashSet<String>,
+    active_dialogs: HashMap<String, Vec<ActiveDialog>>,
     clock: u64,
     last_touch: HashMap<String, u64>,
     configurations: HarnessConfigurationStore,
@@ -705,8 +713,7 @@ impl Supervisor {
         let interacted = HashSet::from([initial_key.clone()]);
         let document_revisions = HashMap::new();
         let pending_extensions = HashMap::<String, Vec<crate::protocol::ExtensionUiRequest>>::new();
-        let active_dialogs = HashMap::<String, Vec<crate::protocol::ExtensionUiRequest>>::new();
-        let needs_input = HashSet::<String>::new();
+        let active_dialogs = HashMap::new();
         let clock = 0_u64;
         let last_touch = HashMap::from([(initial_key.clone(), clock)]);
         let mut configurations = HarnessConfigurationStore::default();
@@ -817,7 +824,6 @@ impl Supervisor {
             document_revisions,
             pending_extensions,
             active_dialogs,
-            needs_input,
             clock,
             last_touch,
             configurations,

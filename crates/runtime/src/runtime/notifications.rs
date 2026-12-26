@@ -90,16 +90,12 @@ pub(super) fn interaction_notification(
     request: &ExtensionUiRequest,
     target: Option<(PathBuf, PathBuf)>,
 ) -> Option<RuntimeEvent> {
-    let input = |id: &str, body| {
-        (
-            NotificationKind::Input(input_id(actor, id)),
-            "Farcaster: Input needed",
-            body,
-        )
-    };
+    let input = |kind, body| (kind, "Farcaster: Input needed", body);
+    let desktop = |id: &str| NotificationKind::Input(input_id(actor, id));
+    let question = |id: &str| NotificationKind::Question(input_id(actor, id));
     let (kind, title, body) = match request {
         ExtensionUiRequest::Questions(request) => (
-            NotificationKind::Question(input_id(actor, &request.id)),
+            question(&request.id),
             if request.blocking {
                 "Farcaster: Input needed"
             } else {
@@ -117,17 +113,18 @@ pub(super) fn interaction_notification(
                 })
                 .unwrap_or_default(),
         ),
-        ExtensionUiRequest::WorkerModel { id, profile, .. } => {
-            input(id, format!("{profile} needs a model to start a worker"))
-        }
+        ExtensionUiRequest::WorkerModel { id, profile, .. } => input(
+            desktop(id),
+            format!("{profile} needs a model to start a worker"),
+        ),
         ExtensionUiRequest::Select {
             id, title, options, ..
-        } => input(id, request_text(title, &options.join("\n"))),
+        } => input(question(id), request_text(title, &options.join("\n"))),
         ExtensionUiRequest::Confirm {
             id, title, message, ..
-        } => input(id, request_text(title, message)),
+        } => input(question(id), request_text(title, message)),
         ExtensionUiRequest::Input { id, title, .. }
-        | ExtensionUiRequest::Editor { id, title, .. } => input(id, title.clone()),
+        | ExtensionUiRequest::Editor { id, title, .. } => input(desktop(id), title.clone()),
         ExtensionUiRequest::Notify { .. } => {
             let (title, body) = request.gpui_system_notification()?;
             (NotificationKind::General, title, body.to_owned())

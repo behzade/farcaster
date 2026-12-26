@@ -17,15 +17,11 @@ impl Supervisor {
         .then_some(key)
     }
 
-    fn pending_session_question(&self, key: &str) -> Option<&agents::QuestionRequest> {
-        self.active_dialogs
-            .get(key)?
-            .iter()
-            .filter_map(|dialog| match dialog {
-                ExtensionUiRequest::Questions(request) => Some(request),
-                _ => None,
-            })
-            .min_by_key(|request| !request.blocking)
+    fn pending_session_dialog(&self, key: &str) -> Option<&ActiveDialog> {
+        // Keep desktop order. A desktop-only blocker hides optional questions
+        // until it clears, so the phone can direct the user to the desktop.
+        self.blocking_dialog(key)
+            .or_else(|| self.dialogs(key).first())
     }
 
     fn answer_session_questions(
@@ -33,33 +29,21 @@ impl Supervisor {
         session: &SessionSummary,
         response: &agents::QuestionResponse,
     ) -> Result<(), String> {
-        let stale = "This question is no longer pending.";
-        let key = self.live_session_key(session).ok_or(stale)?;
-        let request = self
-            .pending_session_question(&key)
-            .filter(|request| request.id == response.id)
-            .ok_or(stale)?;
-        if !response.cancelled
-            && (request.questions.is_empty()
-                || response.answers.len() != request.questions.len()
-                || !request.questions.iter().all(|q| {
-                    matches!(response.answers.get(&q.id).map(Vec::as_slice), Some([value])
-                        if q.accepts_answer(value))
-                }))
-        {
-            return Err("Choose or enter an answer for each question.".into());
-        }
+        let key = self.live_session_key(session).ok_or(STALE_QUESTION)?;
+        let answer = self
+            .pending_session_dialog(&key)
+            .ok_or(STALE_QUESTION)?
+            .paired_response(response)?;
+        let id = answer.id().to_owned();
         self.actors
             .get(&key)
-            .ok_or(stale)?
-            .try_send(RuntimeCommand::ExtensionResponse(
-                ExtensionUiResponse::Questions(response.clone()),
-            ))?;
+            .ok_or(STALE_QUESTION)?
+            .try_send(RuntimeCommand::ExtensionResponse(answer))?;
         self.handle_actor_event(
             key,
             RuntimeEvent::ExtensionUiDismissed {
                 generation: self.generation,
-                id: response.id.clone(),
+                id,
             },
         );
         Ok(())
@@ -538,8 +522,8 @@ impl Supervisor {
                     let question = snapshot
                         .as_ref()
                         .filter(|s| s.live_session.as_ref() == Some(&session.path))
-                        .and_then(|_| self.pending_session_question(&key))
-                        .cloned();
+                        .and_then(|_| self.pending_session_dialog(&key))
+                        .and_then(ActiveDialog::paired_question);
                     let _ = reply.try_send((snapshot, question));
                     return true;
                 }
@@ -597,27 +581,22 @@ impl Supervisor {
                 }
                 if let RuntimeCommand::ExtensionResponse(response) = &command {
                     let id = response.id();
-                    if matches!(response, ExtensionUiResponse::Questions(_))
-                        && !self
-                            .active_dialogs
-                            .get(&self.selected)
-                            .is_some_and(|dialogs| {
-                                dialogs.iter().any(
-                                    |d| matches!(d, ExtensionUiRequest::Questions(q) if q.id == id),
-                                )
-                            })
-                    {
+                    let is_question = matches!(response, ExtensionUiResponse::Questions(_));
+                    // The paired device may have answered while the desktop click was in flight.
+                    if !self.dialogs(&self.selected).iter().any(|dialog| {
+                        dialog.request.dialog_id() == Some(id)
+                            && matches!(dialog.request, ExtensionUiRequest::Questions(_))
+                                == is_question
+                    }) {
                         return true;
                     }
                     let target = self.selected.clone();
                     self.remove_dialog(&target, id);
                     self.publish_resident_status(
                         &target,
-                        if self.needs_input.contains(&target) {
+                        if self.blocking_dialog(&target).is_some() {
                             RunStatus::NeedsInput
-                        } else if agents::is_child_input_id(id)
-                            || matches!(response, ExtensionUiResponse::Questions(_))
-                        {
+                        } else if agents::is_child_input_id(id) || is_question {
                             self.latest
                                 .get(&target)
                                 .map_or(RunStatus::Done, |snapshot| semantic_status(snapshot))
@@ -817,11 +796,11 @@ impl Supervisor {
                             });
                         }
                     }
-                    if selection_changed && let Some(dialogs) = self.active_dialogs.get(&key) {
-                        for request in dialogs {
+                    if selection_changed {
+                        for dialog in self.dialogs(&key) {
                             let _ = self.event_tx.send(RuntimeEvent::ExtensionUi {
                                 generation: self.generation,
-                                request: request.clone(),
+                                request: dialog.request.clone(),
                                 system_notification_target: None,
                             });
                         }

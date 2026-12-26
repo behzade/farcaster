@@ -89,6 +89,8 @@ private class Timeline(val entries: List<HistoryEntry> = emptyList()) {
         Timeline(join(entries, group(page.rows.reversed(), palette)))
 }
 
+internal val HistoryPage.needsDesktopInput get() = status == "Needs input" && questions == null
+
 internal class ResidentHistory {
     val list = LazyListState()
     var details by mutableStateOf<ChatDetails?>(null)
@@ -99,8 +101,7 @@ internal class ResidentHistory {
     var missing by mutableStateOf(false)
         private set
     var verified by mutableStateOf(false)
-    var answered by mutableStateOf<Questions?>(null)
-    var questionForm: QuestionForm? = null
+    val questionForms = QuestionForms()
     val expandedActivity = mutableStateMapOf<ULong, Boolean>()
     val expandedActivityItems = mutableStateMapOf<ULong, Boolean>()
     private var timeline by mutableStateOf(Timeline())
@@ -156,6 +157,7 @@ internal class ResidentHistory {
         revision = update.revision
         // Only metadata is observed by the chat screen.
         page = update.copy(revision = null, rows = emptyList())
+        if (!saved) questionForms.update(update.questions, update.needsDesktopInput)
         missing = false
         verified = !saved
     }
@@ -192,7 +194,6 @@ internal class ResidentHistory {
     private fun clearExpansion() {
         expandedActivity.clear()
         expandedActivityItems.clear()
-        answered = null
-        questionForm = null
+        questionForms.clear()
     }
 }

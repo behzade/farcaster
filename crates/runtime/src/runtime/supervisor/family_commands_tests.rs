@@ -210,7 +210,6 @@ fn supervisor_for_family(
             document_revisions: HashMap::new(),
             pending_extensions: HashMap::new(),
             active_dialogs: HashMap::new(),
-            needs_input: HashSet::new(),
             clock: 0,
             last_touch: HashMap::new(),
             configurations: HarnessConfigurationStore::default(),

@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{MAX_RESPONSE_BYTES, QuestionRequest, Response};
 
+// Leave space for the response envelope and the final pagination index.
+const PAGE_BUDGET: usize = MAX_RESPONSE_BYTES - 128;
+// Includes the escaped label and submission id of a Row::oversized placeholder.
+const MIN_ROW_BUDGET: usize = 4 * 1024;
+
 #[derive(Serialize, Deserialize)]
 pub struct Transcript<R = Arc<Row>> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,8 +97,22 @@ impl Tail {
         };
         // Budget the full page even for a delta, so its revision and the next
         // pagination boundary don't depend on which rows the client already has.
-        let mut remaining =
-            MAX_RESPONSE_BYTES.saturating_sub(serde_json::to_vec(&page)?.len() + 128);
+        let mut metadata = serde_json::to_vec(&page)?;
+        // Never ask the phone to approve a truncated command or set of choices.
+        let reserve = if source.rows.is_empty() {
+            0
+        } else {
+            MIN_ROW_BUDGET
+        };
+        if metadata.len() + reserve > PAGE_BUDGET
+            && let Some(request) = page.question.take()
+        {
+            if request.blocking {
+                page.status = Some(RunStatus::NeedsInput);
+            }
+            metadata = serde_json::to_vec(&page)?;
+        }
+        let mut remaining = PAGE_BUDGET.saturating_sub(metadata.len());
         let mut prepared = Vec::with_capacity(source.rows.len());
         for (offset, item) in source.rows.iter().enumerate().rev() {
             let index = page.first + offset;
@@ -112,10 +131,13 @@ impl Tail {
             prepared.push(row);
         }
         prepared.reverse();
-        page.first += source.rows.len() - prepared.len();
+        if prepared.len() < source.rows.len() {
+            page.first += source.rows.len() - prepared.len();
+            metadata = serde_json::to_vec(&page)?;
+        }
         let mut hash = DefaultHasher::new();
         session.hash(&mut hash);
-        serde_json::to_vec(&page)?.hash(&mut hash);
+        metadata.hash(&mut hash);
         for row in &prepared {
             row.fingerprint.hash(&mut hash);
         }

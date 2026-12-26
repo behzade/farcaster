@@ -170,13 +170,6 @@ internal fun ColumnScope.Conversation(
         }
     }
 
-    val questions = live?.questions?.takeUnless { it == transcript.answered }
-    val form = remember(transcript, questions) {
-        questions?.let { request ->
-            transcript.questionForm?.takeIf { it.request == request }
-                ?: QuestionForm(request).also { transcript.questionForm = it }
-        }
-    }
     val entries = transcript.entries
     LaunchedEffect(first, earlier, earlierProblem, transcript.verified) {
         if (!transcript.verified || first == 0uL || earlier || earlierProblem != null) return@LaunchedEffect
@@ -281,7 +274,12 @@ internal fun ColumnScope.Conversation(
                                 Modifier.fillMaxWidth().padding(top = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                            ) { SessionStatus(status) }
+                            ) {
+                                SessionStatus(status)
+                                if (live.needsDesktopInput) {
+                                    Text("· Open on desktop", color = colors.muted, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
                         }
                     }
                     if (staging != null) item(key = "staging") {
@@ -379,10 +377,11 @@ internal fun ColumnScope.Conversation(
         return
     }
     if (awaitingSession) return
-    if (questions != null && form != null) {
-        QuestionsCard(questions, form, !connecting && connectionProblem == null && problem == null) { answers, cancelled ->
-            model.call { answerQuestions(key.machine, key.id, questions.id, answers, cancelled) }
-            transcript.answered = questions
+    val form = transcript.questionForms.current
+    if (live != null && form != null) {
+        QuestionsCard(form, !connecting && connectionProblem == null && problem == null) { answers, cancelled ->
+            model.call { answerQuestions(key.machine, key.id, form.request.id, answers, cancelled) }
+            transcript.questionForms.markAnswered(form)
         }
     }
     val queued = live?.queued?.toInt() ?: 0
@@ -773,21 +772,14 @@ private fun MessageAttachments(files: List<String>, image: ByteArray?) {
     }
 }
 
-internal class QuestionForm(val request: Questions) {
-    val values = mutableStateMapOf<String, String>()
-    var index by mutableIntStateOf(0)
-    var sending by mutableStateOf(false)
-    var failure by mutableStateOf<String?>(null)
-}
-
 @Composable
 private fun QuestionsCard(
-    questions: Questions,
     form: QuestionForm,
     connected: Boolean,
     answer: suspend (Map<String, List<String>>, Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val questions = form.request
     val values = form.values
     val question = questions.items.getOrNull(form.index) ?: return
     val enabled = connected && !form.sending

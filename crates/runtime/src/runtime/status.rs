@@ -24,21 +24,18 @@ pub(super) fn semantic_status(snapshot: &RuntimeSnapshot) -> RunStatus {
 // editor contents and tool output stay in the session.
 pub(super) fn status_detail(
     status: RunStatus,
-    dialogs: &[ExtensionUiRequest],
+    blocking: Option<&ExtensionUiRequest>,
     snapshot: Option<&RuntimeSnapshot>,
 ) -> Option<Arc<str>> {
     use crate::conversation::TranscriptKind;
     let text = match status {
         RunStatus::NeedsInput => {
-            let dialog = dialogs
-                .iter()
-                .find(|dialog| dialog.is_blocking())
-                .or_else(|| {
-                    snapshot?
-                        .pending_question
-                        .as_ref()
-                        .filter(|q| q.is_blocking())
-                })?;
+            let dialog = blocking.or_else(|| {
+                snapshot?
+                    .pending_question
+                    .as_ref()
+                    .filter(|q| q.is_blocking())
+            })?;
             match dialog {
                 ExtensionUiRequest::Questions(request) => &request.questions.first()?.prompt,
                 ExtensionUiRequest::WorkerModel { profile, .. } => {

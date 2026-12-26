@@ -1,5 +1,6 @@
 package io.github.behzade.farcaster.mobile
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.core.app.NotificationCompat
 import io.github.behzade.farcaster.mobile.core.AlertUpdate
 import io.github.behzade.farcaster.mobile.core.ChatAlert
@@ -79,9 +81,20 @@ internal class AlertRetries(private val id: String, private val networks: Flow<U
     }
 }
 
+// The app can lose foreground access between requesting and starting the service.
+// Keep alerts enabled and let the next resume try again.
+internal inline fun tryStartAlertService(start: () -> Unit) = try {
+    start()
+    true
+} catch (error: IllegalStateException) {
+    if (Build.VERSION.SDK_INT < 31 || error !is ForegroundServiceStartNotAllowedException) throw error
+    false
+}
+
 class SessionAlertService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var reload: Job? = null
+    private var foreground = false
     private val watchers = mutableMapOf<String, Watcher>()
 
     override fun onBind(intent: Intent?) = null
@@ -94,11 +107,11 @@ class SessionAlertService : Service() {
             NotificationChannel(ATTENTION, "Questions and approvals", NotificationManager.IMPORTANCE_HIGH),
             NotificationChannel(RESULTS, "Finished turns", NotificationManager.IMPORTANCE_DEFAULT),
         ))
-        startForeground(SERVICE_ID, listenerNotification())
+        foreground = tryStartAlertService { startForeground(SERVICE_ID, listenerNotification()) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!alertsEnabled) {
+        if (!foreground || !alertsEnabled) {
             stopSelf()
             return START_NOT_STICKY
         }

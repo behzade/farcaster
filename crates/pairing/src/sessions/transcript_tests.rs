@@ -70,6 +70,29 @@ fn an_individually_oversized_row_preserves_the_history_index() {
 }
 
 #[test]
+fn oversized_permission_keeps_history_and_defers_to_desktop() {
+    let mut source = history_page(0, &["history"]);
+    source.status = Some(RunStatus::Working);
+    source.question = Some(QuestionRequest {
+        id: "permission".into(),
+        blocking: true,
+        questions: vec![farcaster_agent_protocol::Question {
+            id: "choice".into(),
+            header: "Allow write?".into(),
+            // JSON escaping takes the prompt over the limit.
+            prompt: "\n".repeat(MAX_RESPONSE_BYTES / 2),
+            options: vec![],
+            allow_free_text: false,
+            secret: false,
+        }],
+    });
+    let page = bounded_page(source);
+    assert!(page.question.is_none());
+    assert_eq!(page.status, Some(RunStatus::NeedsInput));
+    assert_eq!(page.rows[0].text, "history");
+}
+
+#[test]
 fn compressed_transcripts_round_trip_with_bounded_expansion() {
     let output = "test output".repeat(4_000);
     let response = TranscriptCache::default()

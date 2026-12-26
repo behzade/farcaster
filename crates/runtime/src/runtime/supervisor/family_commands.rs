@@ -608,7 +608,7 @@ impl Supervisor {
                     .collect::<HashSet<_>>();
                 if family_actor_keys.iter().any(|key| {
                     self.latest.get(key).is_some_and(|snapshot| {
-                        session_actor_has_active_work(snapshot, self.needs_input.contains(key))
+                        session_actor_has_active_work(snapshot, self.blocking_dialog(key).is_some())
                     })
                 }) {
                     return Err(

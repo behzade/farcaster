@@ -89,7 +89,7 @@ fn input_notifications_keep_the_request_identity_and_omit_private_content() {
     let target = Some((PathBuf::from("/session"), PathBuf::from("/project")));
     assert!(
         matches!(interaction_notification("actor", &request, target.clone()),
-            Some(RuntimeEvent::SystemNotification { kind: NotificationKind::Input(id), target: actual, body, .. })
+            Some(RuntimeEvent::SystemNotification { kind: NotificationKind::Question(id), target: actual, body, .. })
                 if id == input_id("actor", "permission") && actual == target && body == "Allow command?\nCommand")
     );
     for request in [

@@ -167,4 +167,5 @@ dependencies {
     implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.9.4'
     implementation 'io.coil-kt.coil3:coil-compose:3.3.0'
     implementation 'net.java.dev.jna:jna:5.17.0@aar'
+    testImplementation 'junit:junit:4.13.2'
 }
