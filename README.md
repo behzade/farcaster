@@ -70,10 +70,28 @@ Send spoken prompts (including code context from the editor) using Hex by enabli
 
 ### Experimental Features
 
-Device pairing and an experimental Android app are available on `main` and planned for v0.6.
+<img align="right" src="https://github.com/user-attachments/assets/fce95367-519a-49da-85df-3ac2eacffed6" alt="Farcaster on Android showing a chat, file edits, test results, and the message composer" width="31%">
 
-- Pair an Android phone or another desktop with Farcaster on your local network to read session transcripts and send prompts.
-- An optional self-hosted relay lets paired devices connect across networks. Session traffic stays end-to-end encrypted.
+Use your Android phone or a second desktop to read chats, send prompts, and review diffs. Pair the devices on the same local network and keep Farcaster open on the desktop running your agents.
+
+#### Pair an Android phone
+
+1. Open the [latest release](https://github.com/behzade/farcaster/releases/latest) on your phone and install the file ending in `android-arm64.apk`.
+2. On the desktop, open **Settings → Connections** and click **Pair device…** under **Device pairing**.
+3. On your phone, tap **Open pairing → Scan QR code** and point the camera at the code on the desktop.
+4. Click **Approve** on the desktop only if both devices show the same six-digit code.
+5. Close Settings on your phone and tap **Open sessions** to pick a chat.
+
+#### Pair with a URL
+
+Click **Copy URL** beside the QR code from step 2. If the invite expires after two minutes, click **New QR**.
+
+- On **Android**, tap **Open pairing**, paste the URL, and tap **Pair device**. Continue from step 4.
+- On **another desktop**, copy the URL to the clipboard and choose **Settings → Connections → Join from clipboard**. Check the codes and approve on the first desktop.
+
+<br clear="right">
+
+To connect **across networks** after pairing, open **Settings → Connections → Set up relay…** on the desktop. Use the same self-hosted relay URL on both devices. Session traffic stays end-to-end encrypted.
 
 ## Development
 
