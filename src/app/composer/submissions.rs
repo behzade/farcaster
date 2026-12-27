@@ -74,6 +74,10 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A shortcut must not submit the attachments separately from their audio.
+        if self.workspace.voice.composer_voice().is_some() {
+            return;
+        }
         let value = self.composer.input.read(cx).value().trim().to_owned();
         if value.is_empty() && !self.has_composer_attachments() {
             return;

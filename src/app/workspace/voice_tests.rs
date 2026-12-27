@@ -1,9 +1,26 @@
 use super::*;
 use gpui::KeyUpEvent;
 
+fn recording_for(duration: Duration, cx: &mut gpui::App) -> VoiceCapture {
+    VoiceCapture::Recording(Recording::new(
+        Instant::now() - duration,
+        async_channel::bounded(1).1,
+        cx,
+    ))
+}
+
+fn active_input(app: &mut FarcasterApp) -> &mut Input {
+    app.workspace
+        .voice
+        .input
+        .as_mut()
+        .expect("active voice input")
+}
+
 fn input(project: &Path, target: &str) -> Input {
     Input {
         id: "recording".into(),
+        attachments: AttachmentSelection::default(),
         destination: CodeDestination {
             target: target.into(),
             session: None,
@@ -15,72 +32,9 @@ fn input(project: &Path, target: &str) -> Input {
         capturing_context: false,
         transcript: None,
         recorder: hex::Dictation::stub(),
-        recording: None,
+        capture: VoiceCapture::Starting,
+        in_composer: false,
     }
-}
-
-#[gpui::test]
-fn voice_availability_checks_hex_capture_support(cx: &mut gpui::TestAppContext) {
-    crate::app::test_support::with_offline_app(
-        concat!(
-            module_path!(),
-            "::voice_availability_checks_hex_capture_support"
-        ),
-        cx,
-        |cx, _, _, _| {
-            use std::io::{BufRead, Read, Write};
-            cx.run_until_parked();
-            assert!(!hex::available(), "Hex is absent in the isolated test home");
-            let directory = dirs::data_dir().unwrap().join("hex");
-            std::fs::create_dir_all(&directory).unwrap();
-            let discovery = directory.join("local-api.json");
-            for capture in [false, true] {
-                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-                let port = listener.local_addr().unwrap().port();
-                std::fs::write(
-                    &discovery,
-                    serde_json::json!({"port": port, "token": "test", "apiVersion": "2"})
-                        .to_string(),
-                )
-                .unwrap();
-                let server = std::thread::spawn(move || {
-                    let (stream, _) = listener.accept().unwrap();
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(5)))
-                        .unwrap();
-                    let mut reader = std::io::BufReader::new(stream);
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    assert_eq!(line, "GET /capabilities HTTP/1.1\r\n");
-                    let mut length = 0;
-                    loop {
-                        line.clear();
-                        assert!(reader.read_line(&mut line).unwrap() > 0);
-                        if line == "\r\n" {
-                            break;
-                        }
-                        if let Some(value) = line.strip_prefix("Content-Length: ") {
-                            length = value.trim().parse::<usize>().unwrap();
-                        }
-                    }
-                    reader.read_exact(&mut vec![0; length]).unwrap();
-                    let body = serde_json::json!({"serviceCapture": capture}).to_string();
-                    write!(
-                        reader.get_mut(),
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .unwrap();
-                });
-                assert_eq!(hex::available(), capture);
-                server.join().unwrap();
-                assert!(
-                    !hex::available(),
-                    "a stale discovery file is not availability"
-                );
-            }
-        },
-    );
 }
 
 #[gpui::test]
@@ -162,6 +116,206 @@ fn chat_voice_arms_and_sends_without_editor_context(cx: &mut gpui::TestAppContex
                     assert!(app.workspace.voice.speech.is_none());
                     assert!(!app.workspace.voice.replies.contains(&session));
                 })
+            });
+        },
+    );
+}
+
+#[gpui::test]
+fn chat_voice_sends_only_original_attachments_and_recovers_a_rejected_send(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::{
+        app::composer::{ComposerImage, ComposerPaste},
+        protocol::PromptImage,
+        runtime::RuntimeCommand,
+    };
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::chat_voice_sends_only_original_attachments_and_recovers_a_rejected_send"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            while runtime.try_recv_command().is_some() {}
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.workspace.surface = AppSurface::Chat;
+                    app.workspace.voice.available = true;
+                    let buffer = app.composer.sessions.current_buffer().to_owned();
+                    let image = || {
+                        ComposerImage::from_prompt(PromptImage::new(
+                            "AQID".into(),
+                            "image/png".into(),
+                        ))
+                        .expect("test image")
+                    };
+                    let file = ComposerPaste {
+                        path: project.join("voice.txt"),
+                        content: "attached content".into(),
+                        line_count: 1,
+                    };
+                    app.composer
+                        .images
+                        .insert(buffer.clone(), vec![image(), image()]);
+                    app.composer
+                        .pastes
+                        .insert(buffer.clone(), vec![file.clone()]);
+                    app.save_composer_attachments(&buffer);
+                    app.composer.input.update(cx, |input, cx| {
+                        input.set_value("unfinished draft", window, cx)
+                    });
+                    app.start_voice(window, cx);
+                    // Replace a removed image with an identical new paste during transcription.
+                    app.remove_composer_image(1, cx);
+                    let later = image();
+                    app.composer
+                        .images
+                        .get_mut(&buffer)
+                        .expect("images kept in the original draft")
+                        .push(later.clone());
+                    active_input(app).transcript = Some("Describe this".into());
+                    app.submit_voice_if_ready(window, cx);
+                    let RuntimeCommand::SendToSession {
+                        images,
+                        message,
+                        submission_id,
+                        ..
+                    } = runtime.try_recv_command().expect("voice submission")
+                    else {
+                        panic!("expected SendToSession")
+                    };
+                    assert_eq!(images, std::slice::from_ref(&later.prompt));
+                    assert!(message.starts_with("Describe this\n\n"));
+                    assert_eq!(message.matches("attached content").count(), 1);
+                    assert_eq!(
+                        app.composer.input.read(cx).value().as_ref(),
+                        "unfinished draft"
+                    );
+                    assert_eq!(app.current_composer_images().len(), 1);
+                    assert!(std::sync::Arc::ptr_eq(
+                        &app.current_composer_images()[0].preview,
+                        &later.preview
+                    ));
+                    assert!(app.current_composer_pastes().is_empty());
+                    let pending = app
+                        .composer
+                        .pending_submissions
+                        .get_mut(&submission_id)
+                        .expect("pending voice submission");
+                    assert_eq!(pending.text, "Describe this");
+                    pending.result =
+                        Some((crate::agents::PromptOutcome::RejectedBeforeAcceptance, None));
+                    app.resolve_pending_submission(window, cx);
+                    let text = app.composer.input.read(cx).value().to_string();
+                    assert!(
+                        text.starts_with("unfinished draft") && text.ends_with("Describe this")
+                    );
+                    assert!(!text.contains("attached content"));
+                    assert_eq!(app.current_composer_images().len(), 2);
+                    assert_eq!(app.current_composer_pastes(), &[file]);
+                });
+            });
+        },
+    );
+}
+
+#[gpui::test]
+fn delayed_voice_uses_the_starting_chat_and_leaves_the_next_chat_alone(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::{
+        app::composer::ComposerImage,
+        protocol::PromptImage,
+        runtime::{RuntimeCommand, RuntimeEvent},
+    };
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::delayed_voice_uses_the_starting_chat_and_leaves_the_next_chat_alone"
+        ),
+        cx,
+        |cx, app, runtime, _| {
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            while runtime.try_recv_command().is_some() {}
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.workspace.surface = AppSurface::Chat;
+                    app.workspace.voice.available = true;
+                    let original = app.composer.sessions.current_buffer().to_owned();
+                    let image = ComposerImage::from_prompt(PromptImage::new(
+                        "AQID".into(),
+                        "image/png".into(),
+                    ))
+                    .expect("test image");
+                    app.composer
+                        .images
+                        .insert(original.clone(), vec![image.clone()]);
+                    app.save_composer_attachments(&original);
+                    app.start_voice(window, cx);
+                    active_input(app).transcript = Some("  ".into());
+                    app.submit_voice_if_ready(window, cx);
+                    assert!(app.has_composer_images());
+                    assert!(runtime.try_recv_command().is_none());
+                    let other = crate::sessions::draft_target("other");
+                    app.start_composer_voice(window, cx);
+                    assert!(matches!(
+                        app.workspace.voice.composer_voice(),
+                        Some(VoiceCapture::Starting)
+                    ));
+                    app.switch_composer_target(other.clone(), window, cx);
+                    assert!(app.workspace.voice.input.is_none());
+                    app.switch_composer_target(original.clone(), window, cx);
+                    app.start_composer_voice(window, cx);
+                    active_input(app).capture = recording_for(MIN_RECORDING, cx);
+                    app.submit_composer(
+                        crate::app::composer::submissions::ComposerSubmit::FollowUp,
+                        window,
+                        cx,
+                    );
+                    assert!(runtime.try_recv_command().is_none());
+                    assert!(app.has_composer_images());
+                    app.send_composer_voice(cx);
+                    assert!(matches!(
+                        app.workspace.voice.composer_voice(),
+                        Some(VoiceCapture::Transcribing)
+                    ));
+                    app.switch_composer_target(other.clone(), window, cx);
+                    assert!(app.workspace.voice.composer_voice().is_none());
+                    app.composer
+                        .images
+                        .insert(other.clone(), vec![image.clone()]);
+                    app.save_composer_attachments(&other);
+                    active_input(app).transcript = Some("What is here?".into());
+                    app.submit_voice_if_ready(window, cx);
+                    let RuntimeCommand::SendToSession {
+                        target,
+                        images,
+                        submission_id,
+                        ..
+                    } = runtime.try_recv_command().expect("voice submission")
+                    else {
+                        panic!("expected SendToSession")
+                    };
+                    assert_eq!(target, original);
+                    assert_eq!(images, [image.prompt]);
+                    assert!(!app.composer.images.contains_key(&original));
+                    assert_eq!(app.composer.sessions.attachments_for(&original).len(), 1);
+                    runtime.send_event(RuntimeEvent::PromptResult {
+                        submission_id: Some(submission_id),
+                        target,
+                        outcome: crate::agents::PromptOutcome::Accepted,
+                        session: None,
+                    });
+                    app.drain_runtime(cx);
+                    app.resolve_pending_submission(window, cx);
+                    assert!(app.composer.sessions.attachments_for(&original).is_empty());
+                    assert_eq!(app.composer.sessions.attachments_for(&other).len(), 1);
+                    assert_eq!(app.current_composer_images().len(), 1);
+                });
             });
         },
     );
@@ -366,8 +520,7 @@ fn holding_shortcut_shows_confirmed_recording_in_every_navbar(cx: &mut gpui::Tes
             for surface in [AppSurface::Chat, AppSurface::Editor, AppSurface::Terminal] {
                 cx.update(|window, cx| {
                     app.update(cx, |app, cx| {
-                        app.workspace.voice.input.as_mut().unwrap().recording =
-                            Some(Instant::now() - MIN_RECORDING);
+                        active_input(app).capture = recording_for(MIN_RECORDING, cx);
                         app.workspace.surface = surface;
                         cx.notify();
                     });
@@ -393,10 +546,82 @@ fn holding_shortcut_shows_confirmed_recording_in_every_navbar(cx: &mut gpui::Tes
             default_shortcut(cx, app, false);
             assert!(finished(), "release finishes the recording");
             cx.update(|window, cx| {
-                assert!(!app.read(cx).workspace.voice.recording());
+                assert!(app.read(cx).workspace.voice.recording().is_none());
                 window.draw(cx).clear(cx);
             });
             assert!(cx.debug_bounds("voice-recording").is_none());
+        },
+    );
+}
+
+#[gpui::test]
+fn recording_scrolls_live_peaks_and_keeps_the_clock_and_tabs_visible(
+    cx: &mut gpui::TestAppContext,
+) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::recording_scrolls_live_peaks_and_keeps_the_clock_and_tabs_visible"
+        ),
+        cx,
+        |cx, app, _, project| {
+            let (send, levels) = async_channel::bounded(8);
+            let recording = cx.update(|window, cx| {
+                let recording =
+                    Recording::new(Instant::now() - Duration::from_secs(65), levels, cx);
+                app.update(cx, |app, cx| {
+                    app.workspace.voice.gesture = Gesture::Locked;
+                    app.workspace.voice.input = Some(Input {
+                        capture: VoiceCapture::Recording(recording.clone()),
+                        ..input(project, "current")
+                    });
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+                recording
+            });
+            cx.run_until_parked();
+            for peak in [0.7, 0.3] {
+                send.try_send(0.1).expect("quiet sample");
+                send.try_send(peak).expect("peak sample");
+                cx.executor().advance_clock(Duration::from_millis(65));
+                cx.run_until_parked();
+            }
+            cx.update(|_, cx| {
+                let meter = recording.read(cx);
+                assert!(meter.seconds >= 65);
+                assert!(meter.levels.ends_with(&[0.7, 0.3]));
+            });
+            for width in [390., 540., 620., 960., 1180., 1600.] {
+                cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(820.)));
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let mut bounds = |id: &'static str| cx.debug_bounds(id).expect(id);
+                let clock = bounds("voice-duration");
+                let wave = bounds("voice-waveform");
+                let latest = bounds("voice-latest-level");
+                assert!(
+                    latest.left() >= wave.left() && latest.right() <= wave.right(),
+                    "the newest peak must remain visible at {width}: {latest:?}, {wave:?}"
+                );
+                let meter = bounds("voice-recording");
+                assert!(
+                    clock.right() < wave.left() && wave.size.width > gpui::px(0.),
+                    "width {width}, clock {clock:?}, waveform {wave:?}"
+                );
+                assert!(meter.left() >= bounds("workspace-navigation").right());
+                assert!(meter.right() <= bounds("show-chat-surface").left());
+                assert!(
+                    bounds("show-terminal-surface").right()
+                        <= bounds("workspace-project-tools").left()
+                );
+            }
+            drop(recording);
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| app.cancel_voice(cx));
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+            assert!(send.is_closed(), "cancel closes the meter subscription");
         },
     );
 }
@@ -412,15 +637,15 @@ fn finishing_voice_discards_unstarted_and_short_captures(cx: &mut gpui::TestAppC
         |cx, app, _, project| {
             cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
-                    for (recording, keep) in [
-                        (None, false),
-                        (Some(Instant::now()), false),
-                        (Some(Instant::now() - MIN_RECORDING), true),
+                    for (capture, keep) in [
+                        (VoiceCapture::Starting, false),
+                        (recording_for(Duration::ZERO, cx), false),
+                        (recording_for(MIN_RECORDING, cx), true),
                     ] {
                         let (recorder, finished) = hex::Dictation::stub_with_finish();
                         app.workspace.voice.input = Some(Input {
                             recorder,
-                            recording,
+                            capture,
                             ..input(&project, "current")
                         });
                         app.finish_voice(cx);
@@ -466,14 +691,14 @@ fn double_tap_locks_until_the_next_shortcut_press(cx: &mut gpui::TestAppContext)
                 default_shortcut(cx, app, false);
             }
             cx.update(|_, cx| {
-                app.update(cx, |app, _| {
+                app.update(cx, |app, cx| {
                     assert!(matches!(app.workspace.voice.gesture, Gesture::Locked));
                     assert!(app.workspace.voice.key_down.is_none());
                     app.workspace.voice.input = Some(Input {
-                        recording: Some(Instant::now() - MIN_RECORDING),
+                        capture: recording_for(MIN_RECORDING, cx),
                         ..input(&project, "current")
                     });
-                    assert!(app.workspace.voice.recording());
+                    assert!(app.workspace.voice.recording().is_some());
                 })
             });
             let (recorder, finished) = hex::Dictation::stub_with_finish();
@@ -487,7 +712,7 @@ fn double_tap_locks_until_the_next_shortcut_press(cx: &mut gpui::TestAppContext)
             default_shortcut(cx, app, true);
             assert!(finished(), "the next press finishes locked recording");
             cx.update(|_, cx| {
-                assert!(!app.read(cx).workspace.voice.recording());
+                assert!(app.read(cx).workspace.voice.recording().is_none());
                 assert!(
                     app.read(cx).workspace.voice.input.is_some(),
                     "keep input while Hex transcribes"
@@ -545,7 +770,7 @@ fn unrelated_keys_cancel_without_consuming_typing(cx: &mut gpui::TestAppContext)
                     app.update(cx, |app, cx| {
                         app.workspace.voice.gesture = gesture;
                         app.workspace.voice.input = Some(Input {
-                            recording: Some(Instant::now() - MIN_RECORDING),
+                            capture: recording_for(MIN_RECORDING, cx),
                             ..input(&project, "current")
                         });
                         assert!(!app.voice_key_down(
@@ -554,7 +779,7 @@ fn unrelated_keys_cancel_without_consuming_typing(cx: &mut gpui::TestAppContext)
                             cx
                         ));
                         assert!(app.workspace.voice.input.is_none());
-                        assert!(!app.workspace.voice.recording());
+                        assert!(app.workspace.voice.recording().is_none());
                         assert!(matches!(app.workspace.voice.gesture, Gesture::Used));
                     });
                     window.draw(cx).clear(cx);
@@ -595,7 +820,7 @@ fn escape_still_steers_and_aborts_during_recording(cx: &mut gpui::TestAppContext
                     app.workspace.voice.available = true;
                     app.workspace.voice.gesture = Gesture::Locked;
                     app.workspace.voice.input = Some(Input {
-                        recording: Some(Instant::now() - MIN_RECORDING),
+                        capture: recording_for(MIN_RECORDING, cx),
                         ..input(&project, "current")
                     });
                     app.chat_composer_focus(cx).focus(window, cx);
@@ -726,11 +951,11 @@ fn modifier_shortcuts_finish_and_rearm_on_either_key(cx: &mut gpui::TestAppConte
                         cx.run_until_parked();
                         let (recorder, finished) = hex::Dictation::stub_with_finish();
                         cx.update(|_, cx| {
-                            app.update(cx, |app, _| {
+                            app.update(cx, |app, cx| {
                                 assert!(matches!(app.workspace.voice.gesture, Gesture::Holding));
                                 app.workspace.voice.input = Some(Input {
                                     recorder,
-                                    recording: Some(Instant::now() - MIN_RECORDING),
+                                    capture: recording_for(MIN_RECORDING, cx),
                                     ..input(&project, "current")
                                 });
                             })

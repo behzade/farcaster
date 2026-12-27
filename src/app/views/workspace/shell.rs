@@ -287,24 +287,3 @@ fn notice_dot(inline: bool) -> Div {
             t.colors.canvas
         })
 }
-
-pub(super) fn recording_indicator() -> impl IntoElement {
-    let t = theme();
-    div()
-        .id("voice-recording")
-        .debug_selector(|| "voice-recording".into())
-        .role(gpui::Role::Status)
-        .aria_label("Recording")
-        .flex_none()
-        .h(t.size(20.))
-        .flex()
-        .items_center()
-        .gap(t.size(2.))
-        .children([6., 12., 18., 10., 6.].map(|height| {
-            div()
-                .w(t.size(2.))
-                .h(t.size(height))
-                .rounded(t.size(1.))
-                .bg(t.colors.error)
-        }))
-}

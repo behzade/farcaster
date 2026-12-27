@@ -146,8 +146,15 @@ fn sending_code_to_archived_history_restores_the_selected_record(cx: &mut gpui::
                     snapshot.selected_session = None;
                     snapshot.harness = Some(Backend::Cursor);
                     let current = app.current_code_destination().expect("promoted composer");
-                    app.submit_to_chat(current, project.into(), "Explain".into(), window, cx)
-                        .expect("code submission");
+                    app.submit_to_chat(
+                        current,
+                        project.into(),
+                        "Explain".into(),
+                        Default::default(),
+                        window,
+                        cx,
+                    )
+                    .expect("code submission");
                     let mut commands = std::iter::from_fn(|| runtime.try_recv_command());
                     let sent = commands.find_map(|command| match command {
                         RuntimeCommand::SendToSession { session, .. } => session,

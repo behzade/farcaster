@@ -21,6 +21,7 @@ pub(in crate::app) enum PendingTrustAction {
         destination: CodeDestination,
         project: PathBuf,
         message: String,
+        selection: crate::app::composer::attachments::AttachmentSelection,
     },
     StartAgentTask {
         settings: TaskSettings,
@@ -116,8 +117,9 @@ impl FarcasterApp {
                 destination,
                 project,
                 message,
+                selection,
             } => {
-                let _ = self.submit_to_chat(destination, project, message, window, cx);
+                let _ = self.submit_to_chat(destination, project, message, selection, window, cx);
             }
             PendingTrustAction::StartAgentTask { settings, message } => {
                 self.submit_agent_task(settings, message, window, cx);

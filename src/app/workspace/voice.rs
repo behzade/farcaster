@@ -4,14 +4,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{Context, Window};
+use gpui::{Context, Entity, Window};
 
 use super::{neovim::CodeContext, send_to_chat::CodeDestination};
-use crate::app::{AppSurface, FarcasterApp};
+use crate::app::{AppSurface, FarcasterApp, composer::attachments::AttachmentSelection};
 
 #[path = "voice_hex.rs"]
 mod hex;
 pub(in crate::app) use hex::{check_hex_streams, transcribe_pcm};
+#[path = "voice_meter.rs"]
+mod meter;
+use meter::Recording;
 #[path = "voice_shortcut.rs"]
 mod shortcut;
 #[path = "voice_speech.rs"]
@@ -31,6 +34,12 @@ enum Gesture {
     Holding,
     Locked,
     Used,
+}
+
+pub(in crate::app) enum VoiceCapture {
+    Starting,
+    Recording(Entity<Recording>),
+    Transcribing,
 }
 
 #[derive(Default)]
@@ -53,12 +62,14 @@ pub(in crate::app) struct VoiceState {
 struct Input {
     id: String,
     destination: CodeDestination,
+    attachments: AttachmentSelection,
     project: PathBuf,
     context: Option<CodeContext>,
     capturing_context: bool,
     transcript: Option<String>,
     recorder: hex::Dictation,
-    recording: Option<Instant>,
+    capture: VoiceCapture,
+    in_composer: bool,
 }
 
 impl VoiceState {
@@ -68,14 +79,28 @@ impl VoiceState {
         self.modifier_shortcut.reset(modifiers);
     }
 
-    pub(in crate::app) fn recording(&self) -> bool {
-        matches!(
-            self.gesture,
-            Gesture::Pressed { .. } | Gesture::Holding | Gesture::Locked
-        ) && self
-            .input
-            .as_ref()
-            .is_some_and(|input| input.recording.is_some())
+    pub(in crate::app) fn recording(&self) -> Option<&Entity<Recording>> {
+        match &self.input.as_ref()?.capture {
+            VoiceCapture::Recording(meter) => Some(meter),
+            _ => None,
+        }
+    }
+
+    pub(in crate::app) fn composer_voice(&self) -> Option<&VoiceCapture> {
+        let input = self.input.as_ref()?;
+        input.in_composer.then_some(&input.capture)
+    }
+
+    pub(in crate::app) fn leave_composer(&mut self) {
+        let Some(input) = self.input.as_mut().filter(|input| input.in_composer) else {
+            return;
+        };
+        // A sent recording can finish in its original chat. Stop an open mic.
+        if matches!(input.capture, VoiceCapture::Transcribing) {
+            input.in_composer = false;
+        } else {
+            self.input.take();
+        }
     }
 
     pub(in crate::app) fn submission_result(
@@ -109,6 +134,7 @@ impl FarcasterApp {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.workspace.voice.available = available;
+                this.notify_composer(cx);
                 cx.notify();
             });
         }));
@@ -135,7 +161,42 @@ impl FarcasterApp {
             }
             Err(error) => self.workspace.voice.settings_error = Some(error),
         }
+        self.notify_composer(cx);
         cx.notify();
+    }
+
+    pub(in crate::app) fn start_composer_voice(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.surface != AppSurface::Chat
+            || !self.can_submit()
+            || self.workspace.voice.input.is_some()
+            || !self.composer.input.read(cx).value().trim().is_empty()
+        {
+            return;
+        }
+        if !self.voice_enabled() {
+            self.settings.tab = super::SettingsTab::General;
+            self.open_settings(window, cx);
+            return;
+        }
+        self.start_voice(window, cx);
+        if let Some(input) = &mut self.workspace.voice.input {
+            input.in_composer = true;
+            self.workspace.voice.gesture = Gesture::Idle;
+            self.notify_composer(cx);
+        }
+    }
+
+    pub(in crate::app) fn send_composer_voice(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.workspace.voice.composer_voice(),
+            Some(VoiceCapture::Recording(_))
+        ) {
+            self.finish_voice(cx);
+        }
     }
 
     pub(in crate::app) fn voice_key_down(
@@ -161,6 +222,10 @@ impl FarcasterApp {
         }
         self.workspace.voice.modifier_shortcut.key_down(&stroke.key);
         if stroke.key == "escape" {
+            if self.workspace.voice.composer_voice().is_some() {
+                self.cancel_voice(cx);
+                return true;
+            }
             if self.workspace.voice.capturing_shortcut {
                 self.workspace.voice.capturing_shortcut = false;
                 self.workspace.voice.settings_error = None;
@@ -193,7 +258,7 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.can_start_voice(window, cx) {
+        if !self.can_start_voice(window, cx) || self.workspace.voice.composer_voice().is_some() {
             return false;
         }
         self.workspace.voice.key_down = Some(key.into());
@@ -272,15 +337,16 @@ impl FarcasterApp {
     }
 
     fn finish_voice(&mut self, cx: &mut Context<Self>) {
-        if let Some(input) = &self.workspace.voice.input
-            && input
-                .recording
-                .is_some_and(|at| at.elapsed() >= MIN_RECORDING)
+        if let Some(input) = &mut self.workspace.voice.input
+            && let VoiceCapture::Recording(meter) = &input.capture
+            && meter.read(cx).started.elapsed() >= MIN_RECORDING
         {
+            input.capture = VoiceCapture::Transcribing;
             input.recorder.finish();
         } else {
             self.workspace.voice.input.take();
         }
+        self.notify_composer(cx);
         cx.notify();
     }
 
@@ -288,6 +354,7 @@ impl FarcasterApp {
         self.workspace.voice.gesture = Gesture::Used;
         self.workspace.voice.input.take();
         self.workspace.voice.speech.take();
+        self.notify_composer(cx);
         cx.notify();
     }
 
@@ -327,8 +394,12 @@ impl FarcasterApp {
             None
         };
         let project = self.workspace_project();
-        let harness = self.active_harness().to_owned();
-        if harness.is_some_and(|harness| !self.ensure_backend_trust(harness, &project, window, cx))
+        let Some(destination) = self.current_code_destination() else {
+            return;
+        };
+        if destination
+            .harness
+            .is_some_and(|harness| !self.ensure_backend_trust(harness, &project, window, cx))
         {
             return;
         }
@@ -343,18 +414,19 @@ impl FarcasterApp {
         let capture = editor.map(|editor| editor.update(cx, |editor, cx| editor.capture_code(cx)));
         self.workspace.voice.input = Some(Input {
             id: id.clone(),
-            destination: CodeDestination {
-                target: self.composer.sessions.current_target().to_owned(),
-                session: self.snapshot.session_target(),
-                label: "Current chat".into(),
-                harness,
+            destination,
+            attachments: if capture.is_none() {
+                AttachmentSelection::current(self)
+            } else {
+                AttachmentSelection::default()
             },
             project,
             context: None,
             capturing_context: capture.is_some(),
             transcript: None,
             recorder,
-            recording: None,
+            capture: VoiceCapture::Starting,
+            in_composer: false,
         });
         if let Some(capture) = capture {
             let capture_id = id.clone();
@@ -399,7 +471,14 @@ impl FarcasterApp {
                             return false;
                         };
                         match event {
-                            hex::Event::Recording => input.recording = Some(Instant::now()),
+                            hex::Event::Recording(levels) => {
+                                input.capture = VoiceCapture::Recording(Recording::new(
+                                    Instant::now(),
+                                    levels.subscribe(),
+                                    cx,
+                                ));
+                                this.notify_composer(cx);
+                            }
                             hex::Event::Transcript(text) => input.transcript = Some(text),
                             hex::Event::Failed(error) => {
                                 this.voice_failed(error, cx);
@@ -423,36 +502,37 @@ impl FarcasterApp {
     fn voice_failed(&mut self, error: String, cx: &mut Context<Self>) {
         self.workspace.voice.gesture = Gesture::Used;
         self.workspace.voice.input.take();
+        self.notify_composer(cx);
         self.notify_workspace_error("Voice", error, cx);
     }
 
     fn submit_voice_if_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self
+        let Some(input) = self
             .workspace
             .voice
             .input
-            .as_ref()
-            .is_some_and(|input| !input.capturing_context && input.transcript.is_some())
-        {
-            return;
-        }
-        let Some(input) = self.workspace.voice.input.take() else {
+            .take_if(|input| !input.capturing_context && input.transcript.is_some())
+        else {
             return;
         };
-        let Some(transcript) = input.transcript else {
-            return;
-        };
-        if transcript.trim().is_empty() {
+        self.notify_composer(cx);
+        let Some(transcript) = input.transcript.filter(|text| !text.trim().is_empty()) else {
             cx.notify();
             return;
-        }
+        };
         let target = input.destination.target.clone();
         let message = match input.context {
             Some(context) => context.prompt(&transcript),
             None => transcript.trim().to_owned(),
         };
-        if let Some(id) = self.submit_to_chat(input.destination, input.project, message, window, cx)
-        {
+        if let Some(id) = self.submit_to_chat(
+            input.destination,
+            input.project,
+            message,
+            input.attachments,
+            window,
+            cx,
+        ) {
             self.dismiss_code_task_notice(cx);
             self.workspace.voice.pending.insert(id, target);
         }

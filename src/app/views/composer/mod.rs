@@ -19,6 +19,7 @@ use super::super::FarcasterApp;
 use crate::{
     app::composer::{file_mentions, slash_commands, user_invocations},
     app::ui::theme::theme,
+    app::workspace::voice::VoiceCapture,
 };
 
 #[cfg(test)]
@@ -156,20 +157,26 @@ impl FarcasterApp {
                 app: entity.clone(),
             }
         });
-        let actions = self.render_composer_actions(entity.clone(), primary_action);
-        let input = editor::ComposerInput::new(
-            self.composer.input.clone(),
-            entity.clone(),
-            suggestion_count,
-            popup,
-        );
+        let actions =
+            self.render_composer_actions(entity.clone(), primary_action, composer_value.is_empty());
+        let voice = self.workspace.voice.composer_voice();
+        let input = match voice {
+            Some(capture) => editor::voice_strip(capture, &self.composer.focus, entity.clone())
+                .into_any_element(),
+            None => editor::ComposerInput::new(
+                self.composer.input.clone(),
+                entity.clone(),
+                suggestion_count,
+                popup,
+            )
+            .into_any_element(),
+        };
 
         let composer_focus = self.composer.focus.clone();
         let composer = div()
             .debug_selector(|| "composer-frame".into())
             .relative()
             .w_full()
-            .min_h(theme().layout.composer_min)
             .flex_none()
             .flex()
             .flex_col()
@@ -179,6 +186,18 @@ impl FarcasterApp {
             .border_color(composer_border_color(focused))
             .bg(theme().colors.composer)
             .shadow(crate::app::ui::primitives::control_shadow())
+            .when(
+                matches!(
+                    voice,
+                    Some(VoiceCapture::Starting | VoiceCapture::Recording(_))
+                ),
+                |composer| {
+                    let entity = entity.clone();
+                    composer.on_mouse_down_out(move |_, _, cx| {
+                        let _ = entity.update(cx, |app, cx| app.cancel_voice(cx));
+                    })
+                },
+            )
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 if !window.default_prevented() {
                     composer_focus.focus(window, cx);
@@ -188,11 +207,10 @@ impl FarcasterApp {
             .child(
                 div()
                     .relative()
-                    .flex_1()
-                    .min_h_0()
+                    .flex_none()
                     .flex()
                     .flex_col()
-                    .pb(theme().space.sm)
+                    .pb(theme().space.xs)
                     .when_some(widgets_above, |composer, widgets| composer.child(widgets))
                     .when_some(
                         attachments::render(self, entity.clone()),

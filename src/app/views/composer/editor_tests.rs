@@ -186,9 +186,9 @@ fn typing_through_wrapping_keeps_composer_position_and_text_scroll_stable(
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let frame = cx.debug_bounds("composer-frame").expect("composer frame");
             let input = cx.update(|_, cx| app.read(cx).composer.input.clone());
-            // The compact draft grows past its minimum before the editor needs to scroll.
-            let mut last_height = frame.size.height;
-            let mut last_input = cx.update(|_, cx| input.read(cx).input_bounds().size.height);
+            // The editor's internal bounds have a two-row minimum. Measure the
+            // rendered text so the first wrap counts as a line of growth too.
+            let line = composer_line_height();
             let chars = 300;
             for i in 0..chars {
                 cx.simulate_input("w");
@@ -202,14 +202,12 @@ fn typing_through_wrapping_keeps_composer_position_and_text_scroll_stable(
                         "typing character {i} moved composer"
                     );
                     assert_eq!(current.size.width, frame.size.width);
-                    let height = input.input_bounds().size.height;
-                    let growth = current.size.height - last_height;
-                    assert!(
-                        growth >= px(0.) && growth <= height - last_input,
-                        "composer jumped at character {i}"
+                    let text = input.range_to_bounds(&(0..i + 1)).expect("rendered text");
+                    assert_eq!(
+                        current.size.height - frame.size.height,
+                        text.size.height - line,
+                        "composer did not grow with the text at character {i}"
                     );
-                    last_height = current.size.height;
-                    last_input = height;
                     assert_eq!(
                         input.scroll_offset(),
                         point(px(0.), px(0.)),
@@ -217,11 +215,14 @@ fn typing_through_wrapping_keeps_composer_position_and_text_scroll_stable(
                     );
                 });
             }
-            assert!(last_height > frame.size.height);
             cx.update(|_, cx| {
                 let input = input.read(cx);
                 assert_eq!(input.value().len(), chars);
-                assert!(input.input_bounds().size.height > input.line_height().unwrap());
+                assert!(
+                    input
+                        .range_to_bounds(&(0..chars))
+                        .is_some_and(|text| text.size.height > line)
+                );
             });
         },
     );
@@ -236,19 +237,21 @@ fn composer_text_attachments_and_controls_share_an_inset(cx: &mut gpui::TestAppC
         ),
         cx,
         |cx, app, _, project| {
-            cx.simulate_resize(gpui::size(px(1_400.), px(900.)));
-            let mut settings_position = None;
+            cx.simulate_resize(gpui::size(px(1_240.), px(820.)));
             for (text, attachment, running, context) in [
                 ("", false, false, false),
                 ("one", false, false, false),
                 ("", false, true, false),
                 ("one", false, true, false),
                 ("one", false, false, true),
+                ("", true, false, true),
+                ("", true, true, true),
                 ("one", true, false, true),
             ] {
                 cx.update(|window, cx| {
                     app.update(cx, |app, cx| {
                         app.sessions.selected_draft = None;
+                        app.workspace.voice.available = true;
                         std::sync::Arc::make_mut(
                             &mut std::sync::Arc::make_mut(&mut app.snapshot).conversation,
                         )
@@ -278,11 +281,13 @@ fn composer_text_attachments_and_controls_share_an_inset(cx: &mut gpui::TestAppC
                 });
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 let frame = cx.debug_bounds("composer-frame").expect("composer frame");
-                assert_eq!(
-                    cx.debug_bounds("composer-primary-action").is_some(),
-                    !text.is_empty() || attachment || running,
-                    "one action appears only when there is content or an active run"
-                );
+                let mic = cx.debug_bounds("composer-mic");
+                let arrow = cx.debug_bounds("composer-primary-action");
+                let stop = cx.debug_bounds("composer-stop");
+                assert_eq!(mic.is_some(), text.is_empty());
+                assert_eq!(arrow.is_some(), !text.is_empty() || attachment);
+                assert_eq!(stop.is_some(), running);
+                let primary = arrow.or(mic).expect("send or record");
                 let runtime = cx
                     .debug_bounds("composer-runtime-content")
                     .expect("runtime controls");
@@ -336,15 +341,11 @@ fn composer_text_attachments_and_controls_share_an_inset(cx: &mut gpui::TestAppC
                     frame.left() + theme().border + theme().space.sm,
                     "toolbar shares the frame inset"
                 );
-                if let Some(action) = cx.debug_bounds("composer-primary-action") {
-                    assert_eq!(action.top(), add.top(), "toolbar controls share a row");
-                    assert_eq!(action.size, add.size, "action uses the shared control size");
-                    assert_eq!(
-                        frame.right() - action.right(),
-                        frame.bottom() - action.bottom(),
-                        "action control has equal side and bottom insets"
-                    );
-                }
+                assert_eq!(
+                    frame.right() - primary.right(),
+                    frame.bottom() - primary.bottom(),
+                    "action control has equal side and bottom insets"
+                );
                 assert!(
                     runtime.left() >= add.right(),
                     "runtime follows the add control"
@@ -352,12 +353,18 @@ fn composer_text_attachments_and_controls_share_an_inset(cx: &mut gpui::TestAppC
                 let settings = cx
                     .debug_bounds("composer-runtime-controls")
                     .expect("runtime settings group");
-                let position = (settings.left(), settings.right());
-                assert_eq!(
-                    *settings_position.get_or_insert(position),
-                    position,
-                    "settings stay fixed when send/abort appear"
-                );
+                let mut right = settings.right();
+                let extra_mic = mic.filter(|_| attachment);
+                for action in [extra_mic, stop, Some(primary)].into_iter().flatten() {
+                    assert_eq!(action.top(), add.top(), "toolbar controls share a row");
+                    assert_eq!(action.size, add.size, "action uses the shared control size");
+                    assert_eq!(
+                        action.left() - right,
+                        theme().space.sm,
+                        "no reserved button gaps"
+                    );
+                    right = action.right();
+                }
                 assert!(
                     settings.left() - add.right() >= theme().space.md,
                     "attachments stay separate from settings"
@@ -371,6 +378,11 @@ fn composer_text_attachments_and_controls_share_an_inset(cx: &mut gpui::TestAppC
                     assert_eq!(input.top() - card.bottom(), theme().space.md);
                 } else {
                     assert_eq!(input.top(), frame.top() + theme().border + theme().space.md);
+                    let gap = add.top() - input.top() - composer_line_height();
+                    assert!(
+                        (px(0.)..=theme().space.md).contains(&gap),
+                        "gap between first line and toolbar: {gap:?}"
+                    );
                 }
             }
             let context = cx

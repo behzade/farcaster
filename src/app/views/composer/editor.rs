@@ -10,6 +10,7 @@ use gpui_component::input::{
 
 use super::super::FarcasterApp;
 use crate::app::ui::theme::{UI_FONT_FAMILY, theme, ui_font};
+use crate::app::workspace::voice::VoiceCapture;
 use crate::app::{
     COMPOSER_KEY_CONTEXT, ComposerCompletionAccept, ComposerCompletionDismiss,
     ComposerCompletionNext, ComposerCompletionPrevious, ComposerHistoryNext,
@@ -97,8 +98,7 @@ impl RenderOnce for ComposerInput {
             .relative()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h(theme().size(48.0))
+            .flex_none()
             .font_family(UI_FONT_FAMILY)
             .text_size(composer_font_size())
             .line_height(composer_line_height())
@@ -107,7 +107,7 @@ impl RenderOnce for ComposerInput {
                 (theme().space.sm - gpui_component::Size::default().input_px().min(px(6.)))
                     .max(px(0.)),
             )
-            .pr(theme().size(48.0))
+            .pr(theme().space.sm)
             .capture_action(move |_: &Paste, _, cx| {
                 if paste_entity
                     .update(cx, |this, cx| {
@@ -289,9 +289,45 @@ fn composer_line_height() -> gpui::Pixels {
     theme().type_scale.line_composer
 }
 
+fn editor_height(content: gpui::Pixels) -> gpui::Pixels {
+    content + gpui_component::Size::default().input_py() * 2.
+}
+
+pub(super) fn voice_strip(
+    capture: &VoiceCapture,
+    focus: &gpui::FocusHandle,
+    app: WeakEntity<FarcasterApp>,
+) -> impl IntoElement {
+    let t = theme();
+    let strip = div()
+        .id("composer-voice")
+        .track_focus(focus)
+        .w_full()
+        .h(editor_height(composer_line_height()))
+        .px(t.space.sm)
+        .flex()
+        .items_center()
+        .text_size(t.type_scale.body)
+        .text_color(t.colors.muted)
+        .on_key_down(move |event, window, cx| {
+            if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+                window.prevent_default();
+                cx.stop_propagation();
+                let _ = app.update(cx, |app, cx| app.send_composer_voice(cx));
+            }
+        });
+    match capture {
+        VoiceCapture::Starting => strip.child("Starting microphone…"),
+        VoiceCapture::Recording(meter) => {
+            strip.child(div().w(t.size(152.)).max_w_full().child(meter.clone()))
+        }
+        VoiceCapture::Transcribing => strip.child("Transcribing…"),
+    }
+}
+
 fn composer_editor(input: &Entity<EditorState>, height: gpui::Pixels) -> gpui::Stateful<gpui::Div> {
     let newline = input.clone();
-    let height = height + gpui_component::Size::default().input_py() * 2.;
+    let height = editor_height(height);
     div()
         .id("composer-editor")
         .w_full()
@@ -313,6 +349,9 @@ fn composer_editor(input: &Entity<EditorState>, height: gpui::Pixels) -> gpui::S
             Editor::new(input)
                 .w_full()
                 .h(height)
+                // GPUI's code editor lays out at least two rows. Keep its extra
+                // row out of the toolbar when the composer shows just one.
+                .overflow_hidden()
                 .font_family(UI_FONT_FAMILY)
                 .text_size(composer_font_size())
                 .line_height(composer_line_height())

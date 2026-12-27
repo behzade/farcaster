@@ -69,6 +69,25 @@ struct MockHex {
 }
 
 impl MockHex {
+    #[track_caller]
+    fn expect(&self, path: &str) {
+        assert_eq!(
+            self.requests.recv_timeout(Duration::from_secs(10)),
+            Ok(path)
+        );
+    }
+
+    fn publish(&self) {
+        let directory = dirs::data_dir().expect("test data directory").join("hex");
+        std::fs::create_dir_all(&directory).expect("create Hex directory");
+        std::fs::write(
+            directory.join("local-api.json"),
+            json!({"port": self.endpoint.port, "token": "test-token", "apiVersion": "2"})
+                .to_string(),
+        )
+        .expect("publish mock Hex endpoint");
+    }
+
     fn start(replies: Vec<(&'static str, u16, Value)>) -> Self {
         use std::io::{BufRead, BufReader};
         use std::net::TcpListener;
@@ -154,6 +173,11 @@ impl MockHex {
                     let _ = send.send(path);
                     continue;
                 }
+                if path == "GET /dictations/7/levels" && status == 200 {
+                    write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {reply}\n\n").expect("write level stream");
+                    let _ = send.send(path);
+                    continue;
+                }
                 let body = if status == 204 {
                     String::new()
                 } else {
@@ -217,6 +241,131 @@ fn capture_start() -> Vec<(&'static str, u16, Value)> {
 }
 
 #[gpui::test]
+fn voice_availability_checks_hex_capture_support(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::voice_availability_checks_hex_capture_support"
+        ),
+        cx,
+        |cx, _, _, _| {
+            cx.run_until_parked();
+            assert!(!available(), "Hex is absent in the isolated test home");
+            for capture in [false, true] {
+                let mock = MockHex::start(vec![(
+                    "GET /capabilities",
+                    200,
+                    json!({"serviceCapture": capture}),
+                )]);
+                mock.publish();
+                assert_eq!(available(), capture);
+                mock.server.join().expect("capability request");
+                assert!(!available(), "a stale discovery file is not availability");
+            }
+        },
+    );
+}
+
+#[gpui::test]
+fn composer_mic_can_cancel_then_send_a_recording(cx: &mut gpui::TestAppContext) {
+    use crate::runtime::RuntimeCommand;
+
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::composer_mic_can_cancel_then_send_a_recording"
+        ),
+        cx,
+        |cx, app, runtime, _| {
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            let levels = "GET /dictations/7/levels";
+            let mut replies = capture_start();
+            replies.extend([
+                (levels, 200, json!({"peakDb": -10.0})),
+                ("POST /dictations/7/cancel", 204, Value::Null),
+            ]);
+            replies.extend(capture_start());
+            replies.extend([
+                // Older Hex versions can still finish without a level stream.
+                (levels, 404, Value::Null),
+                (
+                    "POST /dictations/7/finish",
+                    200,
+                    json!({"transcript": "Sent by button"}),
+                ),
+            ]);
+            let mock = MockHex::start(replies);
+            mock.publish();
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.workspace.voice.available = true;
+                    app.notify_composer(cx);
+                    cx.notify();
+                });
+            });
+            let wait_for = |cx: &mut gpui::VisualTestContext, id: &'static str| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(3);
+                loop {
+                    cx.run_until_parked();
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                    if let Some(bounds) = cx.debug_bounds(id) {
+                        break bounds.center();
+                    }
+                    assert!(std::time::Instant::now() < deadline, "missing {id}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            for (action, request) in [
+                ("composer-cancel-voice", "POST /dictations/7/cancel"),
+                ("composer-send-voice", "POST /dictations/7/finish"),
+            ] {
+                let mic = wait_for(cx, "composer-mic");
+                let frame = cx.debug_bounds("composer-frame").expect("composer frame");
+                cx.simulate_click(mic, Default::default());
+                // Cancel is also available while Hex is still starting.
+                wait_for(cx, "composer-send-voice");
+                let control = cx.debug_bounds(action).expect(action).center();
+                assert_eq!(cx.debug_bounds("composer-frame"), Some(frame));
+                for id in ["voice-duration", "voice-waveform"] {
+                    let strip = cx.debug_bounds(id).expect("inline recording");
+                    assert!(strip.top() >= frame.top() && strip.bottom() < control.y);
+                }
+                assert!(cx.debug_bounds("composer-mic").is_none());
+                mock.expect("GET /capabilities");
+                mock.expect("POST /dictations");
+                mock.expect(levels);
+                cx.update(|_, cx| {
+                    let meter = app
+                        .read(cx)
+                        .workspace
+                        .voice
+                        .recording()
+                        .expect("recording meter")
+                        .clone();
+                    meter.update(cx, |meter, _| meter.started -= Duration::from_secs(1));
+                });
+                cx.simulate_click(control, Default::default());
+                wait_for(cx, "composer-mic");
+                mock.expect(request);
+                let messages = std::iter::from_fn(|| runtime.try_recv_command())
+                    .filter_map(|command| match command {
+                        RuntimeCommand::SendToSession { message, .. } => Some(message),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                if action == "composer-cancel-voice" {
+                    assert!(messages.is_empty());
+                } else {
+                    assert_eq!(messages, ["Sent by button"]);
+                }
+            }
+            mock.server.join().expect("recording requests");
+        },
+    );
+}
+
+#[gpui::test]
 fn rapid_restart_waits_for_the_previous_recording_to_cancel(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(
         concat!(
@@ -231,25 +380,10 @@ fn rapid_restart_waits_for_the_previous_recording_to_cancel(cx: &mut gpui::TestA
             replies.extend(capture_start());
             replies.push(("POST /dictations/7/cancel", 204, Value::Null));
             let mock = MockHex::start(replies);
-            let directory = dirs::data_dir().unwrap().join("hex");
-            std::fs::create_dir_all(&directory).unwrap();
-            std::fs::write(
-                directory.join("local-api.json"),
-                json!({
-                    "port": mock.endpoint.port, "token": "test-token", "apiVersion": "2"
-                })
-                .to_string(),
-            )
-            .unwrap();
-            let expect = |path| {
-                assert_eq!(
-                    mock.requests.recv_timeout(Duration::from_secs(10)).unwrap(),
-                    path
-                )
-            };
+            mock.publish();
             let (first, _) = Dictation::start().unwrap();
-            expect("GET /capabilities");
-            expect("POST /dictations");
+            mock.expect("GET /capabilities");
+            mock.expect("POST /dictations");
             let (second, _) = Dictation::start().unwrap();
             assert!(
                 mock.requests
@@ -257,14 +391,32 @@ fn rapid_restart_waits_for_the_previous_recording_to_cancel(cx: &mut gpui::TestA
                     .is_err()
             );
             drop(first);
-            expect("POST /dictations/7/cancel");
-            expect("GET /capabilities");
-            expect("POST /dictations");
+            mock.expect("POST /dictations/7/cancel");
+            mock.expect("GET /capabilities");
+            mock.expect("POST /dictations");
             drop(second);
-            expect("POST /dictations/7/cancel");
+            mock.expect("POST /dictations/7/cancel");
             mock.server.join().unwrap();
         },
     );
+}
+
+#[test]
+fn meter_bounds_queued_samples_and_ignores_invalid_events() {
+    let response = concat!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n",
+        "data: {\"peakDb\": -40}\n\n",
+        "data: {\"peakDb\": -20}\n\n",
+        ": keepalive\r\ndata: broken\n\ndata: {}\n\n",
+        "data: {\"peakDb\": 3}\r\n\r\n",
+        "data: {\"peakDb\": 1e100}\n\n",
+        "data: {\"peakDb\": 0}"
+    );
+    let (send, levels) = async_channel::bounded(2);
+    read_levels(response.as_bytes(), &send).expect("read level stream");
+    assert!((levels.try_recv().expect("quiet peak") - 0.1_f32.sqrt()).abs() < 0.001);
+    assert_eq!(levels.try_recv(), Ok(1.));
+    assert!(levels.is_empty());
 }
 
 #[test]
@@ -283,7 +435,7 @@ fn release_before_hex_starts_still_finishes_and_returns_raw_text() {
     let (updates, receiver) = async_channel::unbounded();
     send.send(Control::Finish).unwrap();
     record_with_endpoint(&mock.endpoint, commands, &updates).unwrap();
-    assert!(matches!(receiver.try_recv().unwrap(), Event::Recording));
+    assert!(matches!(receiver.try_recv(), Ok(Event::Recording(_))));
     assert!(
         matches!(receiver.try_recv().unwrap(), Event::Transcript(text) if text == "  Explain this\n")
     );
@@ -304,7 +456,7 @@ fn capabilities_reset_retries_before_starting_a_recording() {
     send.send(Control::Cancel).unwrap();
     record_with_endpoint(&mock.endpoint, commands, &updates).unwrap();
     mock.server.join().unwrap();
-    assert!(matches!(receiver.try_recv().unwrap(), Event::Recording));
+    assert!(matches!(receiver.try_recv(), Ok(Event::Recording(_))));
     assert!(receiver.try_recv().is_err());
     assert_eq!(
         mock.requests.try_iter().collect::<Vec<_>>(),
@@ -349,7 +501,7 @@ fn finished_recording_without_a_transcript_is_not_cancelled() {
     send.send(Control::Finish).unwrap();
     let error = record_with_endpoint(&mock.endpoint, commands, &updates).unwrap_err();
     assert!(error.contains("did not return a transcript"), "{error}");
-    assert!(matches!(receiver.try_recv().unwrap(), Event::Recording));
+    assert!(matches!(receiver.try_recv(), Ok(Event::Recording(_))));
     assert!(receiver.try_recv().is_err());
     mock.endpoint
         .request("GET", "/capabilities", None, Value::Null)
@@ -383,7 +535,7 @@ fn dropping_dictation_after_heartbeat_cancels_only_its_owned_recording() {
     drop(dictation);
     worker.join().unwrap().unwrap();
     mock.server.join().unwrap();
-    assert!(matches!(receiver.try_recv().unwrap(), Event::Recording));
+    assert!(matches!(receiver.try_recv(), Ok(Event::Recording(_))));
     assert!(
         receiver.try_recv().is_err(),
         "cancellation must not return a transcript"
@@ -411,7 +563,7 @@ fn linux_microphone_loss_is_an_error_and_releases_ownership() {
             .contains("microphone-lost")
     );
     mock.server.join().unwrap();
-    assert!(matches!(receiver.try_recv().unwrap(), Event::Recording));
+    assert!(matches!(receiver.try_recv(), Ok(Event::Recording(_))));
     assert!(
         receiver.try_recv().is_err(),
         "do not submit an empty or partial transcript"
@@ -472,7 +624,7 @@ fn heartbeat_reset_retries_and_keeps_the_recording_until_finish() {
     send.send(Control::Finish).unwrap();
     worker.join().unwrap().unwrap();
     mock.server.join().unwrap();
-    assert!(matches!(receiver.try_recv().unwrap(), Event::Recording));
+    assert!(matches!(receiver.try_recv(), Ok(Event::Recording(_))));
     assert!(
         matches!(receiver.try_recv().unwrap(), Event::Transcript(text) if text == "kept recording")
     );
@@ -503,7 +655,7 @@ fn second_heartbeat_reset_fails_with_context_and_releases_recording() {
     assert!(!error.contains("recording-token"));
     assert!(!error.contains("test-token"));
     mock.server.join().unwrap();
-    assert!(matches!(receiver.try_recv().unwrap(), Event::Recording));
+    assert!(matches!(receiver.try_recv(), Ok(Event::Recording(_))));
     assert!(receiver.try_recv().is_err());
 }
 

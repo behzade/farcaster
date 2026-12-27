@@ -65,6 +65,7 @@ internal fun ColumnScope.Conversation(
     var discardSavedVoice by remember(key) { mutableStateOf(false) }
     val jump by remember { derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 80 } }
     val live = transcript.livePage
+    val pinRun = live?.running == true && !readOnly
 
     LaunchedEffect(model, key, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -268,18 +269,9 @@ internal fun ColumnScope.Conversation(
                     contentPadding = PaddingValues(horizontal = screenInset, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.Top),
                 ) {
-                    live?.status?.let { status ->
+                    if (!pinRun) live?.status?.let { status ->
                         item(key = "run-status") {
-                            Row(
-                                Modifier.fillMaxWidth().padding(top = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                SessionStatus(status)
-                                if (live.needsDesktopInput) {
-                                    Text("· Open on desktop", color = colors.muted, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
+                            RunStatus(status, live.needsDesktopInput, Modifier.fillMaxWidth().padding(top = 8.dp))
                         }
                     }
                     if (staging != null) item(key = "staging") {
@@ -386,11 +378,13 @@ internal fun ColumnScope.Conversation(
     }
     val queued = live?.queued?.toInt() ?: 0
     val steering = live?.steering?.toInt() ?: 0
-    if (queued > 0 || steering > 0) {
-        Text(
-            listOfNotNull(steering.takeIf { it > 0 }?.let { "$it steering" }, queued.takeIf { it > 0 }?.let { "$it queued" }).joinToString(" · "),
-            Modifier.padding(start = screenInset, bottom = 4.dp), color = colors.muted, style = MaterialTheme.typography.bodySmall,
-        )
+    val counts = listOfNotNull(
+        steering.takeIf { it > 0 }?.let { "$it steering" },
+        queued.takeIf { it > 0 }?.let { "$it queued" },
+    ).joinToString(" · ")
+    if (!pinRun && counts.isNotEmpty()) {
+        Text(counts, Modifier.padding(start = screenInset, bottom = 4.dp),
+            color = colors.muted, style = MaterialTheme.typography.bodySmall)
     }
     editor.conflictingDraft?.let { desktop ->
         Column(Modifier.fillMaxWidth().padding(horizontal = screenInset)) {
@@ -405,6 +399,26 @@ internal fun ColumnScope.Conversation(
     Problem(editor.savingError, Modifier.padding(horizontal = screenInset, vertical = 2.dp))
     val offline = connectionProblem != null || problem != null
     val checking = key.id > 0 && !transcript.verified && !offline
+    if (pinRun) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = screenInset), verticalAlignment = Alignment.CenterVertically) {
+            RunStatus(live.status ?: WORKING_STATUS, live.needsDesktopInput, Modifier.weight(1f), counts)
+            if (!offline && !connecting && details?.controls?.canStop != false) {
+                var stopping by remember { mutableStateOf(false) }
+                TextButton(enabled = !stopping, onClick = {
+                    stopping = true
+                    scope.launch {
+                        try {
+                            handling({ editor.savingError = it }) { model.call { stop(key.machine, key.id) } }
+                        } finally { stopping = false }
+                    }
+                }, colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) {
+                    Glyph(R.drawable.fc_stop, size = 16.dp, tint = LocalContentColor.current)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Stop")
+                }
+            }
+        }
+    }
     Composer(model, key, editor, details?.controls, page?.contextPercent, live?.running == true, transcript.missing,
         connecting || checking, offline, reconnect, { transcript.details = it })
 
@@ -457,7 +471,15 @@ internal fun ColumnScope.Conversation(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RunStatus(status: String, needsDesktopInput: Boolean, modifier: Modifier, counts: String = "") {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        SessionStatus(status)
+        if (needsDesktopInput) Text("· Open on desktop", color = colors.muted, style = MaterialTheme.typography.bodySmall)
+        if (counts.isNotEmpty()) Text("· $counts", color = colors.muted, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
 @Composable
 private fun Composer(
     model: ChatModel,
@@ -474,11 +496,11 @@ private fun Composer(
 ) {
     val scope = rememberCoroutineScope()
     var updating by remember { mutableStateOf(false) }
-    val voiceBusy = editor.voiceBusy
     val enabled = editor.loaded && !editor.staging && !editor.dismissing && !missing
+    val canAttach = enabled && !editor.voiceBusy && !editor.attachmentBusy
     val onError = { error: String -> editor.savingError = error }
     val attachments = rememberAttachmentInput(
-        { editor.loaded && !editor.staging && !missing && !voiceBusy && !editor.removingAttachment },
+        { editor.loaded && !editor.staging && !missing && !editor.voiceBusy && !editor.removingAttachment },
         onError, editor.loadingAttachment,
     ) { media ->
         model.updateAttachment(key, editor, media)
@@ -495,16 +517,18 @@ private fun Composer(
             } finally { updating = false }
         }
     }
+    val voice = rememberChatRecorder(model, key, enabled && !editor.attachmentBusy, running, onError)
     ComposerBox(
         text = editor.text,
+        voice = voice,
         editable = editor.loaded && !missing,
         readOnly = editor.staging,
         receiver = attachments.receiver,
         attachment = editor.attachment,
         attachmentImage = editor.attachmentImage,
-        canRemoveAttachment = enabled && !editor.attachmentBusy,
+        canRemoveAttachment = canAttach,
         removeAttachment = {
-            if (!editor.attachmentBusy && !editor.staging) {
+            if (!editor.attachmentBusy && !editor.staging && !editor.voiceBusy) {
                 editor.removingAttachment = true
                 scope.launch {
                     try {
@@ -516,9 +540,9 @@ private fun Composer(
             }
         },
         modifier = Modifier.padding(horizontal = screenInset).padding(bottom = 8.dp),
-    ) {
+    ) { focused ->
         ComposerToolbar(
-            attachment = { ComposerAttachButton(enabled && !editor.attachmentBusy, attachments.pick) },
+            attachment = { ComposerAttachButton(canAttach, attachments.pick) },
             choices = {
                 if (disconnected && !connecting) {
                     TextButton(onClick = reconnect) { Text("Reconnect", maxLines = 1) }
@@ -531,42 +555,16 @@ private fun Composer(
                 )
             },
         ) {
-            val populated = editor.text.text.isNotBlank() || editor.attachment != null
-            val canSend = enabled && !updating &&
-                !voiceBusy && !editor.attachmentBusy
             val connected = !connecting && !disconnected
-            val action = if (editor.loaded) primaryAction(populated, populated || connected, connected && running)
-                else MobileAction.NONE
-            if (action == MobileAction.STOP && controls?.canStop != false && !voiceBusy) {
-                IconButton(onClick = {
-                    scope.launch { handling(onError) { model.call { stop(key.machine, key.id) } } }
-                }, modifier = Modifier.size(44.dp)) {
-                    Box(Modifier.size(30.dp).background(colors.highlight, MaterialTheme.shapes.medium), contentAlignment = Alignment.Center) {
-                        Glyph(R.drawable.fc_stop, "Stop", 17.dp, colors.error)
-                    }
-                }
-            } else {
-                if (action == MobileAction.STEER) {
-                    val tooltipPosition = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above)
-                    TextButton(
-                        onClick = { model.submit(key, false) },
-                        enabled = canSend,
-                    ) { Text("Queue") }
-                    TooltipBox(
-                        positionProvider = tooltipPosition,
-                        tooltip = { PlainTooltip { Text("Steer") } },
-                        state = rememberTooltipState(),
-                    ) {
-                        ComposerSendButton(canSend, label = "Steer message") { model.submit(key, true) }
-                    }
-                } else if (action == MobileAction.SEND) {
-                    ComposerSendButton(canSend) { model.submit(key, false) }
-                }
-            }
-            VoiceButton(
-                model, key, enabled && !editor.attachmentBusy,
-                running, onError,
-            ) { editor.voiceBusy = it }
+            val content = composerContent(editor.text.text, editor.attachment != null)
+            val steer = primaryAction(content != ComposerContent.EMPTY, connected, running) == MobileAction.STEER
+            ComposerActions(
+                voice, content, canSend = canAttach && !updating,
+                submitting = editor.staging,
+                queue = if (steer) ({ model.submit(key, false) }) else null,
+                focused = focused,
+                send = { model.submit(key, steer) },
+            )
         }
     }
 }

@@ -115,49 +115,100 @@ impl FarcasterApp {
         status.into_any_element()
     }
 
-    pub(in crate::app::views) fn render_composer_actions(
+    pub(super) fn render_composer_actions(
         &self,
         entity: WeakEntity<Self>,
         primary_action: Option<ComposerAction>,
+        text_empty: bool,
     ) -> AnyElement {
+        use crate::app::workspace::voice::VoiceCapture;
+        let t = theme();
+        let voice = self.workspace.voice.composer_voice();
+        let running = matches!(
+            primary_action,
+            Some(ComposerAction::Stop | ComposerAction::Steer)
+        );
+        let send = primary_action.filter(|action| *action != ComposerAction::Stop);
+        let button =
+            |id: &'static str,
+             icon,
+             label: &'static str,
+             press: fn(&mut Self, &mut gpui::Window, &mut gpui::Context<Self>)| {
+                let entity = entity.clone();
+                icon_button_with_size(
+                    id,
+                    icon,
+                    label,
+                    AppIconSize::Control,
+                    ButtonTone::Quiet,
+                    move |window, cx| {
+                        let _ = entity.update(cx, |this, cx| press(this, window, cx));
+                    },
+                )
+                .debug_selector(move || id.into())
+                .rounded_full()
+                .bg(t.colors.highlight)
+                .text_color(t.colors.text)
+            };
+        let mic = || {
+            let label = if self.voice_enabled() {
+                "Record voice message"
+            } else {
+                "Set up voice in Settings"
+            };
+            button(
+                "composer-mic",
+                AppIcon::Microphone,
+                label,
+                Self::start_composer_voice,
+            )
+        };
+        let cancel = |label| {
+            button("composer-cancel-voice", AppIcon::X, label, |app, _, cx| {
+                app.cancel_voice(cx)
+            })
+        };
+        let (secondary, primary) = match (voice, send) {
+            (Some(VoiceCapture::Starting), _) => (None, cancel("Cancel recording")),
+            (Some(VoiceCapture::Transcribing), _) => (None, cancel("Cancel transcription")),
+            (Some(VoiceCapture::Recording(_)), _) => (
+                Some(cancel("Cancel recording")),
+                button(
+                    "composer-send-voice",
+                    AppIcon::ArrowUp,
+                    "Send voice message",
+                    |app, _, cx| app.send_composer_voice(cx),
+                ),
+            ),
+            (None, Some(action)) => (
+                (text_empty && self.voice_enabled()).then(|| mic().bg(gpui::transparent_black())),
+                button(
+                    "composer-primary-action",
+                    AppIcon::ArrowUp,
+                    action.label(),
+                    |app, window, cx| app.submit_composer(ComposerSubmit::Send, window, cx),
+                ),
+            ),
+            (None, None) if text_empty && self.can_submit() => (None, mic()),
+            _ => return div().into_any_element(),
+        };
+        let stop = running.then(|| {
+            button(
+                "composer-stop",
+                AppIcon::Stop,
+                ComposerAction::Stop.label(),
+                |app, _, _| app.signal_composer(RuntimeSignal::Abort),
+            )
+            .text_color(t.colors.error)
+        });
         div()
             .flex_none()
-            .w(theme().controls.icon_button)
             .flex()
             .items_center()
-            .justify_end()
-            .when_some(primary_action, |slot, action| {
-                let icon = match action {
-                    ComposerAction::Stop => AppIcon::Stop,
-                    _ => AppIcon::ArrowUp,
-                };
-                slot.child(
-                    icon_button_with_size(
-                        "composer-primary-action",
-                        icon,
-                        action.label(),
-                        AppIconSize::Control,
-                        ButtonTone::Quiet,
-                        move |window, cx| {
-                            let _ = entity.update(cx, |this, cx| {
-                                if action == ComposerAction::Stop {
-                                    this.signal_composer(RuntimeSignal::Abort);
-                                } else {
-                                    this.submit_composer(ComposerSubmit::Send, window, cx);
-                                }
-                            });
-                        },
-                    )
-                    .debug_selector(|| "composer-primary-action".into())
-                    .rounded_full()
-                    .bg(theme().colors.highlight)
-                    .text_color(if action == ComposerAction::Stop {
-                        theme().colors.error
-                    } else {
-                        theme().colors.text
-                    }),
-                )
-            })
+            .gap(t.space.sm)
+            .children(secondary)
+            .children(stop)
+            .child(primary)
             .into_any_element()
     }
 }

@@ -5,7 +5,7 @@ use gpui::{App, AssetSource, Result, SharedString};
 use gpui_component::IconNamed;
 
 const ICON_ROOT: &str = "icons/phosphor";
-const ICON_PATHS: [&str; 81] = [
+const ICON_PATHS: [&str; 82] = [
     "icons/phosphor/archive.svg",
     "icons/phosphor/arrows-clockwise.svg",
     "icons/phosphor/arrows-out.svg",
@@ -48,6 +48,7 @@ const ICON_PATHS: [&str; 81] = [
     "icons/phosphor/list.svg",
     "icons/phosphor/list-checks.svg",
     "icons/phosphor/magnifying-glass.svg",
+    "icons/microphone.svg",
     "icons/phosphor/microscope.svg",
     "icons/phosphor/minus.svg",
     "icons/phosphor/paint-roller.svg",
@@ -233,6 +234,7 @@ impl AssetSource for AppAssets {
             "icons/phosphor/plus.svg" => {
                 Some(include_bytes!("../../../assets/phosphor-icons/plus.svg"))
             }
+            "icons/microphone.svg" => Some(include_bytes!("../../../assets/icons/microphone.svg")),
             "icons/push-pin.svg" => Some(include_bytes!("../../../assets/icons/push-pin.svg")),
             "icons/phosphor/question.svg" => Some(include_bytes!(
                 "../../../assets/phosphor-icons/question.svg"
@@ -451,6 +453,7 @@ pub(crate) enum AppIcon {
     List,
     ListChecks,
     MagnifyingGlass,
+    Microphone,
     Minus,
     Neovim,
     OpenCode,
@@ -567,6 +570,7 @@ impl IconNamed for AppIcon {
             Self::List => "list",
             Self::ListChecks => "list-checks",
             Self::MagnifyingGlass => "magnifying-glass",
+            Self::Microphone => return "icons/microphone.svg".into(),
             Self::Minus => "minus",
             Self::Neovim => return "icons/workbench/neovim.svg".into(),
             Self::OpenCode => return "icons/workbench/opencode.svg".into(),

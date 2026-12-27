@@ -670,7 +670,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
 
     fun submit(key: ChatKey, steer: Boolean) {
         val editor = editor(key)
-        if (editor.staging || editor.dismissing || editor.attachmentBusy) return
+        if (editor.staging || editor.dismissing || editor.attachmentBusy || editor.voiceBusy) return
         val draft = editor.text.toNativeDraft()
         val staging = StagingMessage(draft.text, editor.attachment, editor.attachmentImage)
         editor.sharedSubmission++

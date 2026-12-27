@@ -1,9 +1,13 @@
 package io.github.behzade.farcaster.mobile
 
+import android.content.Context
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
@@ -14,8 +18,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -23,6 +31,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.edit
 import coil3.compose.AsyncImage
 import io.github.behzade.farcaster.mobile.core.ModelOption
 
@@ -31,16 +40,17 @@ internal fun ComposerBox(
     text: TextFieldState,
     editable: Boolean,
     readOnly: Boolean,
-    receiver: Modifier,
+    voice: VoiceRecorder,
     attachment: String?,
     attachmentImage: ByteArray?,
     canRemoveAttachment: Boolean,
     removeAttachment: () -> Unit,
     modifier: Modifier = Modifier,
+    receiver: Modifier = Modifier,
     scrollableParent: Boolean = false,
-    toolbar: @Composable ColumnScope.() -> Unit,
+    toolbar: @Composable ColumnScope.(focused: Boolean) -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    var focused by remember(voice.meter) { mutableStateOf(false) }
     val rtl by remember(text) { derivedStateOf { containsRtlText(text.text) } }
     val body = MaterialTheme.typography.bodyLarge
     val shape = MaterialTheme.shapes.large
@@ -70,7 +80,15 @@ internal fun ComposerBox(
             .then(if (focused) Modifier.border(1.dp, colors.focusBorder.copy(alpha = 0.6f), shape) else Modifier)
             .padding(4.dp),
     ) {
-        BasicTextField(
+        // In a chat, reserve space for actions first, even with a landscape keyboard.
+        val fieldModifier = Modifier.fillMaxWidth()
+            .then(if (scrollableParent) Modifier else Modifier.weight(1f, fill = false))
+        if (voice.meter != null) {
+            Row(fieldModifier, verticalAlignment = Alignment.CenterVertically) {
+                RecordingStrip(voice.meter, voice.dictation, Modifier.weight(1f))
+                if (inlineAttachment) AttachmentPreview(Modifier.widthIn(max = 224.dp))
+            }
+        } else BasicTextField(
             state = text,
             enabled = editable,
             readOnly = readOnly,
@@ -81,10 +99,7 @@ internal fun ComposerBox(
                 textDirection = TextDirection.ContentOrLtr,
                 fontFamily = if (rtl) vazirmatn else body.fontFamily,
             ),
-            // In a chat, reserve space for actions first and let long drafts scroll within the field.
-            modifier = Modifier.fillMaxWidth()
-                .then(if (scrollableParent) Modifier else Modifier.weight(1f, fill = false))
-                .onFocusChanged { focused = it.hasFocus }.then(receiver)
+            modifier = fieldModifier.onFocusChanged { focused = it.hasFocus }.then(receiver)
                 .semantics { contentDescription = "Message" },
             decorator = { field ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -101,7 +116,7 @@ internal fun ComposerBox(
             },
         )
         if (!inlineAttachment) AttachmentPreview(Modifier)
-        toolbar()
+        toolbar(focused)
     }
 }
 
@@ -145,19 +160,150 @@ internal fun ComposerAttachButton(enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun ComposerSendButton(enabled: Boolean, opening: Boolean = false, label: String = "Send", onClick: () -> Unit) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(44.dp)) {
-        if (opening) {
+private fun RecordingStrip(meter: RecordingMeter, dictation: Boolean, modifier: Modifier) {
+    val tint = colors.muted
+    Row(
+        modifier.heightIn(min = 44.dp).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(8.dp).background(colors.error, CircleShape))
+        Text(if (dictation) "Dictating" else "Recording", style = MaterialTheme.typography.bodyMedium)
+        Text(meter.duration, color = tint, style = MaterialTheme.typography.bodyMedium)
+        Canvas(Modifier.weight(1f).height(24.dp)) {
+            val levels = meter.levels
+            val step = maxOf(5.dp.toPx(), size.width / levels.size)
+            val stroke = 2.dp.toPx()
+            val bars = minOf(levels.size, (size.width / step).toInt())
+            for (i in 0 until bars) {
+                val x = size.width - (i + 0.5f) * step
+                val half = 0.5.dp.toPx() + levels[levels.lastIndex - i] * 10.dp.toPx()
+                drawLine(tint, Offset(x, center.y - half), Offset(x, center.y + half), stroke, StrokeCap.Round)
+            }
+        }
+    }
+}
+
+internal enum class ComposerContent { EMPTY, ATTACHMENT_ONLY, TEXT }
+
+internal fun composerContent(text: CharSequence, hasAttachment: Boolean) = when {
+    text.isNotBlank() -> ComposerContent.TEXT
+    hasAttachment -> ComposerContent.ATTACHMENT_ONLY
+    else -> ComposerContent.EMPTY
+}
+
+@Composable
+internal fun ComposerActions(
+    voice: VoiceRecorder,
+    content: ComposerContent,
+    canSend: Boolean,
+    submitting: Boolean,
+    queue: (() -> Unit)? = null,
+    focused: Boolean = false,
+    send: () -> Unit,
+) {
+    val micLabel = if (voice.dictation) "Dictate message" else "Record voice message"
+    when {
+        voice.working || submitting -> Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(
-                Modifier.size(18.dp).semantics { contentDescription = "Opening chat" },
+                Modifier.size(18.dp).semantics {
+                    contentDescription = when {
+                        voice.working -> "Processing recording"
+                        voice.dictation -> "Opening chat"
+                        else -> "Saving message"
+                    }
+                },
                 strokeWidth = 2.dp,
             )
-        } else {
-            Box(
-                Modifier.size(30.dp).background(if (enabled) colors.accent else colors.surface, MaterialTheme.shapes.medium),
-                contentAlignment = Alignment.Center,
-            ) { Glyph(R.drawable.fc_arrow_up, label, 18.dp, if (enabled) colors.canvas else colors.subtle) }
         }
+        voice.meter != null -> PrimaryButton(true, voice.finish) { tint ->
+            if (voice.dictation) Glyph(R.drawable.fc_check, "Finish dictation", tint = tint)
+            else Glyph(R.drawable.fc_arrow_up, "Send voice message", tint = tint)
+        }
+        content == ComposerContent.EMPTY -> PrimaryButton(voice.canRecord, voice.record) {
+            Glyph(R.drawable.fc_microphone, micLabel, 19.dp, it)
+        }
+        else -> {
+            if (content == ComposerContent.ATTACHMENT_ONLY && voice.canRecord) {
+                IconButton(onClick = voice.record, modifier = Modifier.size(44.dp)) {
+                    Glyph(R.drawable.fc_microphone, micLabel, 19.dp, colors.text)
+                }
+            }
+            if (queue == null) {
+                PrimaryButton(canSend, send) { Glyph(R.drawable.fc_arrow_up, "Send", tint = it) }
+            } else {
+                SteerButton(canSend, focused && content == ComposerContent.TEXT, send, queue)
+            }
+        }
+    }
+}
+
+private const val QUEUE_HINT_SEEN = "queue_hint_seen"
+private const val QUEUE_ACTION = "Queue for next turn"
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SteerButton(enabled: Boolean, typing: Boolean, steer: () -> Unit, queue: () -> Unit) {
+    var menu by remember(enabled) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val hints = remember(context) { context.getSharedPreferences("composer-hints", Context.MODE_PRIVATE) }
+    val hint = rememberTooltipState()
+    LaunchedEffect(enabled, typing, menu) {
+        if (enabled && typing && !menu && !hints.getBoolean(QUEUE_HINT_SEEN, false)) {
+            hints.edit { putBoolean(QUEUE_HINT_SEEN, true) }
+            hint.show()
+        }
+    }
+    Box {
+        TooltipBox(
+            positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+            tooltip = { PlainTooltip { Text("Tap to steer. Hold to queue.") } },
+            state = hint,
+            enableUserInput = false,
+            focusable = false,
+        ) {
+            PrimaryButton(enabled, steer, onLongClick = {
+                hint.dismiss()
+                menu = true
+            }) { Glyph(R.drawable.fc_arrow_up, "Steer message", tint = it) }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(
+                text = { Text(QUEUE_ACTION) },
+                enabled = enabled && menu,
+                onClick = {
+                    if (menu) {
+                        menu = false
+                        queue()
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PrimaryButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    icon: @Composable (Color) -> Unit,
+) {
+    Box(
+        Modifier.size(44.dp).clip(CircleShape).combinedClickable(
+            enabled = enabled,
+            role = Role.Button,
+            onLongClickLabel = QUEUE_ACTION.takeIf { onLongClick != null },
+            onLongClick = onLongClick,
+            hapticFeedbackEnabled = true,
+            onClick = onClick,
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(30.dp).background(if (enabled) colors.accent else colors.surface, MaterialTheme.shapes.medium),
+            contentAlignment = Alignment.Center,
+        ) { icon(if (enabled) colors.canvas else colors.subtle) }
     }
 }
 

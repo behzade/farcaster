@@ -33,6 +33,9 @@ impl FarcasterApp {
         {
             self.bind_legacy_composer(path, harness);
         }
+        if self.composer.sessions.current_buffer() != target {
+            self.workspace.voice.leave_composer();
+        }
         self.navigation.chat.activation.clear();
         let current = input_snapshot(self.composer.input.read(cx));
         let current_target = self.composer.sessions.current_target().to_owned();

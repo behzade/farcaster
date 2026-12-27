@@ -1,5 +1,5 @@
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::PathBuf,
     sync::{
@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(super) enum Event {
-    Recording,
+    Recording(LevelStream),
     Transcript(String),
     Failed(String),
 }
@@ -71,7 +71,7 @@ impl Drop for Dictation {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Endpoint {
     port: u16,
@@ -172,6 +172,23 @@ impl Endpoint {
         content_type: &str,
         body: &[u8],
     ) -> Result<Value, RequestError> {
+        let stream = self.open_request(method, path, owner, content_type, body)?;
+        let mut response = Vec::new();
+        stream
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut response)
+            .map_err(|error| RequestError::Io("Read response", error))?;
+        parse_response(&response).map_err(RequestError::Response)
+    }
+
+    fn open_request(
+        &self,
+        method: &str,
+        path: &str,
+        owner: Option<&str>,
+        content_type: &str,
+        body: &[u8],
+    ) -> Result<TcpStream, RequestError> {
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
         let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
             .map_err(|error| RequestError::Io("Connect", error))?;
@@ -211,13 +228,78 @@ impl Endpoint {
             .write_all(b"\r\n")
             .and_then(|_| stream.write_all(body))
             .map_err(|error| RequestError::Io("Write body", error))?;
-        let mut response = Vec::new();
-        stream
-            .take(1024 * 1024 + 1)
-            .read_to_end(&mut response)
-            .map_err(|error| RequestError::Io("Read response", error))?;
-        parse_response(&response).map_err(RequestError::Response)
+        Ok(stream)
     }
+}
+
+pub(super) struct LevelStream {
+    endpoint: Endpoint,
+    id: u64,
+    owner: String,
+}
+
+impl LevelStream {
+    // The meter is optional. A slow or unsupported stream must never hold up
+    // the recording's heartbeat, finish or cancel requests.
+    pub(super) fn subscribe(self) -> async_channel::Receiver<f32> {
+        let (send, receive) = async_channel::bounded(8);
+        let _ = std::thread::Builder::new()
+            .name("hex-levels".into())
+            .spawn(move || {
+                let path = format!("/dictations/{}/levels", self.id);
+                if let Ok(stream) = self.endpoint.open_request(
+                    "GET",
+                    &path,
+                    Some(&self.owner),
+                    "application/json",
+                    &[],
+                ) {
+                    let _ = read_levels(BufReader::new(stream), &send);
+                }
+            });
+        receive
+    }
+}
+
+fn read_levels(
+    mut reader: impl BufRead,
+    levels: &async_channel::Sender<f32>,
+) -> std::io::Result<()> {
+    let mut headers = Vec::new();
+    let mut head = reader.by_ref().take(8192);
+    while !headers.ends_with(b"\r\n\r\n") {
+        if head.read_until(b'\n', &mut headers)? == 0 {
+            return Ok(());
+        }
+    }
+    if parse_response(&headers).is_err() {
+        return Ok(());
+    }
+    // Hex emits one JSON object per SSE data line, with levels in dBFS.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Level {
+        peak_db: f32,
+    }
+    let mut line = String::new();
+    while !levels.is_closed() {
+        line.clear();
+        reader.by_ref().take(4096).read_line(&mut line)?;
+        if !line.ends_with('\n') {
+            break;
+        }
+        if let Some(data) = line.strip_prefix("data:")
+            && let Ok(level) = serde_json::from_str::<Level>(data)
+            && level.peak_db.is_finite()
+        {
+            // Match mobile's square-root compression of linear peak amplitude.
+            let peak = 10_f32.powf(level.peak_db.min(0.) / 40.);
+            if levels.force_send(peak).is_err() {
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(in crate::app) fn check_hex_streams() -> Result<(), String> {
@@ -367,7 +449,11 @@ fn record_with_endpoint(
         .as_str()
         .ok_or("Hex did not return a recording token")?;
     let path = format!("/dictations/{id}");
-    let _ = updates.send_blocking(Event::Recording);
+    let _ = updates.send_blocking(Event::Recording(LevelStream {
+        endpoint: endpoint.clone(),
+        id,
+        owner: owner.to_owned(),
+    }));
     let result = loop {
         match commands.recv_timeout(Duration::from_secs(3)) {
             Ok(Control::Finish) => {

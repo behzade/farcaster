@@ -380,7 +380,8 @@ internal fun ColumnScope.ProjectDraftSession(
         val selectedModel = chosen
         val missingCheckout = directoryId != null && directory == null
         val configure = draftReady && !changing && !submitting && !recording && !attachmentBusy()
-        val canSend = configure && !missingCheckout && (text.text.isNotBlank() || attachment != null)
+        val content = composerContent(text.text, attachment != null)
+        val canSend = configure && !missingCheckout && content != ComposerContent.EMPTY
         val newDirectory = repairDirectoryMode ?: (location?.newDirectory == true)
         fun launchOptions() = LaunchOptions(
             location?.uid ?: byteArrayOf(), location?.revision ?: 0L,
@@ -391,6 +392,33 @@ internal fun ColumnScope.ProjectDraftSession(
             selectedModel?.id ?: modelId.orEmpty(),
             if (selectedModel != null) effort else pickedEffort,
         )
+        val voice = if (repairing) null else {
+            rememberVoiceRecorder(
+                key = draftProjectKey,
+                dictation = true,
+                enabled = draftReady && !changing && !submitting && !attachmentBusy(),
+                problem = { problem = it },
+                start = { model.local { beginProjectVoice(draftMachine, draftProject) }.path },
+                uploadPart = { index -> model.call { uploadProjectVoicePart(machine.id, draftMachine, draftProject, index) } },
+                load = { model.local { projectVoiceSaved(draftMachine, draftProject) } },
+                discard = { model.local { discardProjectVoice(draftMachine, draftProject) } },
+                finish = {
+                    applyingDictation = true
+                    try {
+                        model.transcribeProjectRecording(
+                            machine.id, draftMachine, draftProject, text.toNativeDraft(),
+                        )?.let { text.restore(it) }
+                        attachment = model.local { projectAttachment(draftMachine, draftProject) }
+                        attachmentImage = model.loadProjectAttachmentImage(draftMachine, draftProject)
+                    } catch (_: MobileException.DesktopUnavailable) {
+                        // The saved recording is still available for retry.
+                    } finally {
+                        applyingDictation = false
+                    }
+                },
+                onBusy = { recording = it },
+            )
+        }
         val controlsContent: @Composable () -> Unit = {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 8.dp),
@@ -462,7 +490,7 @@ internal fun ColumnScope.ProjectDraftSession(
                 }
             }
             ComposerToolbar(
-                attachment = { if (!repairing) ComposerAttachButton(draftReady && configure, attachments.pick) },
+                attachment = { if (!repairing) ComposerAttachButton(configure, attachments.pick) },
                 choices = {
                     if (!legacy) ModelMenus(
                         controls?.models.orEmpty(), selectedModel, effort, configure && !loading,
@@ -475,7 +503,7 @@ internal fun ColumnScope.ProjectDraftSession(
                     }
                 },
             ) {
-                if (repairing) {
+                if (voice == null) {
                     TextButton(onClick = closeRepair, enabled = !submitting) { Text("Cancel") }
                     FilledTonalButton(
                         shape = MaterialTheme.shapes.small,
@@ -483,69 +511,55 @@ internal fun ColumnScope.ProjectDraftSession(
                             !legacy && selectedHarness != null && selectedModel != null,
                         onClick = { launch(launchOptions()) },
                     ) { Text("Retry") }
-                } else ComposerSendButton(canSend, opening = submitting) {
+                } else ComposerActions(
+                    voice, content, canSend, submitting = submitting,
+                ) {
                     if (canSend) launch(if (legacy) null else launchOptions())
                 }
-                if (!repairing) RecordingButton(
-                    key = draftProjectKey,
-                    enabled = draftReady && !changing && !submitting && !attachmentBusy(),
-                    problem = { problem = it },
-                    start = { model.local { beginProjectVoice(draftMachine, draftProject) }.path },
-                    uploadPart = { index -> model.call { uploadProjectVoicePart(machine.id, draftMachine, draftProject, index) } },
-                    load = { model.local { projectVoiceSaved(draftMachine, draftProject) } },
-                    discard = { model.local { discardProjectVoice(draftMachine, draftProject) } },
-                    finish = {
-                        applyingDictation = true
-                        try {
-                            model.transcribeProjectRecording(
-                                machine.id, draftMachine, draftProject, text.toNativeDraft(),
-                            )?.let { text.restore(it) }
-                            attachment = model.local { projectAttachment(draftMachine, draftProject) }
-                            attachmentImage = model.loadProjectAttachmentImage(draftMachine, draftProject)
-                        } catch (_: MobileException.DesktopUnavailable) {
-                            // The saved recording is still available from the mic menu.
-                        } finally {
-                            applyingDictation = false
-                        }
-                    },
-                    finishingLabel = "Finish recording",
-                    retryLabel = "Transcribe recording",
-                    onBusy = { recording = it },
-                )
             }
         }
-        if (repairing) {
+        if (voice == null) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 controlsContent()
             }
-        } else ComposerBox(
-            text = text,
-            editable = draftReady,
-            readOnly = submitting || changing || applyingDictation,
-            receiver = attachments.receiver,
-            attachment = attachment,
-            attachmentImage = attachmentImage,
-            canRemoveAttachment = draftReady && configure,
-            removeAttachment = {
-                if (!submitting && !changing && !recording && !attachmentBusy()) {
-                    removingAttachment = true
-                    scope.launch {
-                        try {
-                            handling({ problem = it }) {
-                                model.updateProjectAttachment(draftMachine, draftProject, null) { label, image ->
-                                    attachment = label
-                                    attachmentImage = image
+        } else {
+            if (voice.saved && !recording) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Recording saved", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = voice.retry, enabled = configure) { Text("Transcribe") }
+                    TextButton(onClick = voice.discard, enabled = configure) { Text("Discard") }
+                }
+            }
+            ComposerBox(
+                voice = voice,
+                text = text,
+                editable = draftReady,
+                readOnly = submitting || changing || applyingDictation,
+                receiver = attachments.receiver,
+                attachment = attachment,
+                attachmentImage = attachmentImage,
+                canRemoveAttachment = configure,
+                removeAttachment = {
+                    if (!submitting && !changing && !recording && !attachmentBusy()) {
+                        removingAttachment = true
+                        scope.launch {
+                            try {
+                                handling({ problem = it }) {
+                                    model.updateProjectAttachment(draftMachine, draftProject, null) { label, image ->
+                                        attachment = label
+                                        attachmentImage = image
+                                    }
                                 }
+                            } finally {
+                                removingAttachment = false
                             }
-                        } finally {
-                            removingAttachment = false
                         }
                     }
-                }
-            },
-            scrollableParent = true,
-            toolbar = { controlsContent() },
-        )
+                },
+                scrollableParent = true,
+                toolbar = { controlsContent() },
+            )
+        }
         Problem(problem ?: if (missingCheckout) "Choose a checkout. The previous checkout is no longer available." else null)
         if (harnesses == null && problem == null || loading || changing || submitting) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (problem != null && !submitting) TextButton(onClick = { reload++; reloadProjects() }) {

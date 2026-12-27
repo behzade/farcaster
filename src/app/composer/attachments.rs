@@ -1,8 +1,91 @@
 use gpui::AppContext as _;
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
-use super::{ComposerImage, ComposerPaste, FarcasterApp, sessions::ComposerSessions};
+use super::{
+    ComposerImage, ComposerPaste, ComposerState, FarcasterApp, sessions::ComposerSessions,
+};
 use crate::app::infrastructure::persistence::ComposerAttachment;
+
+/// Remember which attachments were present before an asynchronous capture.
+/// A new paste of the same image gets a new preview, even if its bytes match.
+#[derive(Default)]
+pub(in crate::app) struct AttachmentSelection {
+    images: Vec<Arc<gpui::Image>>,
+    pastes: Vec<PathBuf>,
+}
+
+#[derive(Default)]
+pub(in crate::app) struct SubmittedAttachments {
+    pub images: Vec<ComposerImage>,
+    pub pastes: Vec<ComposerPaste>,
+}
+
+impl AttachmentSelection {
+    pub(in crate::app) fn current(app: &FarcasterApp) -> Self {
+        Self {
+            images: app
+                .current_composer_images()
+                .iter()
+                .map(|image| image.preview.clone())
+                .collect(),
+            pastes: app
+                .current_composer_pastes()
+                .iter()
+                .map(|paste| paste.path.clone())
+                .collect(),
+        }
+    }
+
+    pub(in crate::app) fn take(
+        self,
+        composer: &mut ComposerState,
+        buffer: &str,
+    ) -> SubmittedAttachments {
+        fn take_matching<T>(
+            map: &mut HashMap<String, Vec<T>>,
+            buffer: &str,
+            matches: impl Fn(&T) -> bool,
+        ) -> Vec<T> {
+            let Some(items) = map.get_mut(buffer) else {
+                return Vec::new();
+            };
+            let selected = items.extract_if(.., |item| matches(item)).collect();
+            if items.is_empty() {
+                map.remove(buffer);
+            }
+            selected
+        }
+        SubmittedAttachments {
+            images: take_matching(&mut composer.images, buffer, |image| {
+                self.images
+                    .iter()
+                    .any(|preview| Arc::ptr_eq(preview, &image.preview))
+            }),
+            pastes: take_matching(&mut composer.pastes, buffer, |paste| {
+                self.pastes.contains(&paste.path)
+            }),
+        }
+    }
+}
+
+impl SubmittedAttachments {
+    pub(in crate::app) fn put_back(self, composer: &mut ComposerState, buffer: &str) {
+        if !self.images.is_empty() {
+            composer
+                .images
+                .entry(buffer.to_owned())
+                .or_default()
+                .splice(..0, self.images);
+        }
+        if !self.pastes.is_empty() {
+            composer
+                .pastes
+                .entry(buffer.to_owned())
+                .or_default()
+                .splice(..0, self.pastes);
+        }
+    }
+}
 
 impl FarcasterApp {
     pub(in crate::app) fn save_composer_attachments(&mut self, target: &str) {

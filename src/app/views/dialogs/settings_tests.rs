@@ -427,7 +427,9 @@ fn voice_setting_requires_hex_and_remembers_the_toggle(cx: &mut gpui::TestAppCon
         ),
         cx,
         |cx, app, _, _| {
-            cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(window, cx)));
+            // The empty composer keeps a working mic even before Hex is available.
+            draw(cx);
+            click(cx, "composer-mic");
             cx.run_until_parked();
             draw(cx);
             let content = cx.debug_bounds("settings-content").unwrap();

@@ -81,6 +81,7 @@ fn asset_source_serves_themeable_and_editor_brand_icons() {
         AppIcon::List,
         AppIcon::ListChecks,
         AppIcon::MagnifyingGlass,
+        AppIcon::Microphone,
         AppIcon::Neovim,
         AppIcon::Micro,
         AppIcon::Emacs,

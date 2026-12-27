@@ -4,7 +4,7 @@ use gpui::{
 };
 use gpui_component::{Icon, Sizable as _};
 
-use super::shell::{SurfaceAction, header, recording_indicator};
+use super::shell::{SurfaceAction, header};
 use crate::{
     agents::Backend,
     app::{
@@ -82,7 +82,19 @@ impl FarcasterApp {
         };
         let start = margin(layout.sessions, navigation);
         let end = margin(layout.details, tools);
-        let style = TabStyle::for_width(layout.width - navigation - tools - start - end);
+        let available = layout.width - navigation - tools - start - end;
+        let recording = self.workspace.voice.recording().filter(|_| {
+            self.workspace.surface != AppSurface::Chat
+                || self.workspace.voice.composer_voice().is_none()
+        });
+        let show_title = recording.is_none() || available >= t.size(245.);
+        let meter_width = (available - t.size(if show_title { 175. } else { 108. }))
+            .clamp(t.size(56.), t.size(144.));
+        let style = TabStyle::for_width(if recording.is_some() {
+            available - meter_width - t.size(12.)
+        } else {
+            available
+        });
         let compact = style == TabStyle::IconsOnly;
         let project = self.workspace_project();
         let editor = effective_editor_choice(self.settings.editor_choice, &project);
@@ -98,15 +110,17 @@ impl FarcasterApp {
             .pl(start)
             .pr(end)
             .gap(if compact { t.space.xs } else { t.size(12.) })
-            .child(session_identity(
-                entity.clone(),
-                project_label(&project),
-                title,
-                title_size,
-                compact,
-            ))
-            .when(self.workspace.voice.recording(), |row| {
-                row.child(recording_indicator())
+            .when(show_title, |row| {
+                row.child(session_identity(
+                    entity.clone(),
+                    project_label(&project),
+                    title,
+                    title_size,
+                    compact,
+                ))
+            })
+            .when_some(recording, |row, meter| {
+                row.child(div().flex_none().w(meter_width).child(meter.clone()))
             })
             .child(self.render_surface_switcher(entity.clone(), editor, harness, style));
 

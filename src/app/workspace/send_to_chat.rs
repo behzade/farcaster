@@ -65,7 +65,7 @@ impl SendToChat {
 }
 
 impl FarcasterApp {
-    fn current_code_destination(&self) -> Option<CodeDestination> {
+    pub(super) fn current_code_destination(&self) -> Option<CodeDestination> {
         if self.awaiting_selection_snapshot() {
             return None;
         }
@@ -270,7 +270,8 @@ impl FarcasterApp {
         let prompt = dialog.context.prompt(&instruction);
         if let Some(destination) = dialog.destination().cloned() {
             let project = dialog.settings.project.clone();
-            let _ = self.submit_to_chat(destination, project, prompt, window, cx);
+            let _ =
+                self.submit_to_chat(destination, project, prompt, Default::default(), window, cx);
         } else {
             let settings = dialog.settings.clone();
             self.submit_agent_task(settings, prompt, window, cx);
