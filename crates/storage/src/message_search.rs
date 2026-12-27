@@ -42,12 +42,24 @@ fn search(
     query: &str,
     cancelled: impl Fn() -> bool,
 ) -> rusqlite::Result<Vec<MessageHit>> {
-    if !db.table_exists(None, "message_search_pending")? {
+    let current = "SELECT 1 FROM meta WHERE key='message_search_projection' AND value='2'";
+    if !db.prepare_cached(current)?.exists([])? {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Another search may have installed the index while we waited for the writer.
         if !tx.table_exists(None, "message_search_pending")? {
             tx.execute_batch(include_str!("message_search.sql"))?;
+        } else if !tx.prepare_cached(current)?.exists([])? {
+            // Existing excerpts and jump offsets were based on raw assistant
+            // text. Refresh just the indexed replies via the normal queue.
+            tx.execute_batch(
+                "INSERT OR IGNORE INTO message_search_pending(session_id,item_key)
+                 SELECT p.session_id,p.item_key FROM message_search_parts p
+                 JOIN transcript_messages m USING(session_id,item_key) WHERE m.user_message=0",
+            )?;
         }
+        tx.execute_batch(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES('message_search_projection','2')",
+        )?;
         tx.commit()?;
     }
     // Finish the backlog present at the start. A streaming session cannot keep a
@@ -99,17 +111,19 @@ fn index_batch(db: &mut Connection, through: i64) -> rusqlite::Result<bool> {
     // Parse outside the write transaction. Keep only the visible text of each message.
     let batch = db
         .prepare_cached(
-            "SELECT q.ticket, q.session_id, q.item_key, m.body FROM message_search_pending q
+            "SELECT q.ticket, q.session_id, q.item_key, m.body, s.harness FROM message_search_pending q
+             JOIN sessions s ON s.id=q.session_id
              LEFT JOIN transcript_messages m USING (session_id, item_key)
              WHERE q.ticket<=?1 ORDER BY q.ticket LIMIT 128",
         )?
         .query_map([through], |r| {
+            let backend = r.get::<_, String>(4)?.parse().ok();
             let parts = r
                 .get_ref(3)?
                 .as_str()
                 .ok()
                 .and_then(|body| serde_json::from_str::<Value>(body).ok())
-                .map(|message| farcaster_conversation::searchable_text(&message))
+                .map(|message| farcaster_conversation::searchable_text(&message, backend))
                 .unwrap_or_default();
             Ok((
                 r.get::<_, i64>(0)?,

@@ -50,6 +50,22 @@ impl FarcasterApp {
             ),
             CommandDetailKind::Output => ("Output", item.tool_output.clone()),
         };
+        let cwd = details
+            .arguments
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .map(|cwd| cwd.to_owned().into());
+        self.open_text_detail(title, text, cwd, window, cx);
+    }
+
+    pub(in crate::app) fn open_text_detail(
+        &mut self,
+        title: &'static str,
+        text: String,
+        cwd: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let fence = "`".repeat(
             text.split(|ch| ch != '`')
                 .map(str::len)
@@ -62,11 +78,7 @@ impl FarcasterApp {
             title,
             markdown: format!("{fence}\n{text}\n{fence}").into(),
             text: text.into(),
-            cwd: details
-                .arguments
-                .get("cwd")
-                .and_then(serde_json::Value::as_str)
-                .map(|cwd| cwd.to_owned().into()),
+            cwd,
             focus: cx.focus_handle(),
             return_focus: window.focused(cx),
         };

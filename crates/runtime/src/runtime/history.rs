@@ -337,8 +337,7 @@ impl RuntimeOwner {
                 {
                     return;
                 }
-                let mut tail = ConversationState::default();
-                tail.replace_history(&page.content);
+                let tail = ConversationState::from_history(self.harness, &page.content);
                 self.snapshot.history_tail = Some(Arc::new(agents::HistoryPage {
                     content: tail,
                     coverage: page.coverage,
@@ -466,8 +465,7 @@ impl RuntimeOwner {
                 session.thinking_level = Some(effort.clone());
             }
         }
-        let mut conversation = ConversationState::default();
-        conversation.replace_history(&history.messages);
+        let conversation = ConversationState::from_history(self.harness, &history.messages);
         drop(projection);
         self.snapshot = RuntimeSnapshot {
             profile_id,

@@ -10,6 +10,68 @@ use super::super::{
 
 pub(super) struct GitOperations;
 
+#[derive(Clone, Debug)]
+pub enum GitPreview {
+    Staged,
+    Commit(String),
+}
+
+impl RepositoryBackend {
+    pub fn git_preview(&self, preview: &GitPreview) -> Result<String, RepositoryError> {
+        if self.location.kind != RepositoryKind::Git {
+            return Err(RepositoryError::TargetMismatch(
+                "Expected a Git repository".into(),
+            ));
+        }
+        let _operation = crate::core::repository_operation()?;
+        let read = |mut args: Vec<OsString>| {
+            args.insert(0, "--no-replace-objects".into());
+            let output = self.run_success(&args)?;
+            require_complete_stdout(self.executable(), &output)?;
+            Ok::<_, RepositoryError>(String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let mut args = match preview {
+            GitPreview::Staged => query_arguments(&["diff", "--cached"]),
+            GitPreview::Commit(id) => {
+                // A branch named like a short hash must never redirect a historical link.
+                let invalid = || {
+                    RepositoryError::TargetMismatch(
+                        "The commit ID is missing, ambiguous, or not a commit in this repository."
+                            .into(),
+                    )
+                };
+                if !matches!(id.len(), 7..=40 | 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(invalid());
+                }
+                let objects = read(query_arguments(&[
+                    "rev-parse",
+                    &format!("--disambiguate={id}"),
+                ]))?;
+                let oid = objects.trim();
+                if !matches!(oid.len(), 40 | 64)
+                    || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+                    || !oid.starts_with(&id.to_ascii_lowercase())
+                    || read(query_arguments(&["cat-file", "-t", oid]))?.trim() != "commit"
+                {
+                    return Err(invalid());
+                }
+                query_arguments(&[
+                    "show",
+                    "--format=medium",
+                    "--no-notes",
+                    "--no-show-signature",
+                    "--patch",
+                    oid,
+                ])
+            }
+        };
+        args.extend(PATCH_OPTIONS.map(OsString::from));
+        args.push("--".into());
+        args.push(self.project_pathspec().into_os_string());
+        read(args)
+    }
+}
+
 impl RepositoryOperations for GitOperations {
     fn working_copy_totals(
         &self,
@@ -24,26 +86,7 @@ impl RepositoryOperations for GitOperations {
         let mut file_counts = std::collections::BTreeMap::new();
         let mut patches = [Vec::new(), Vec::new()];
         for (patch, staged) in patches.iter_mut().zip([true, false]) {
-            let mut arguments = [
-                "--no-pager",
-                "--no-optional-locks",
-                "--literal-pathspecs",
-                "-c",
-                "core.fsmonitor=false",
-                "diff",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--find-renames",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-            ]
-            .map(OsString::from)
-            .to_vec();
-            if staged {
-                arguments.push(OsString::from("--cached"));
-            }
-            arguments.push(OsString::from("--"));
+            let mut arguments = diff_arguments(staged, &["--src-prefix=a/", "--dst-prefix=b/"]);
             arguments.push(backend.project_pathspec().into_os_string());
             let output = backend.run_success(&arguments)?;
             require_complete_stdout(backend.executable(), &output)?;
@@ -252,8 +295,8 @@ pub fn load_diff(
     }
 
     let mut arguments = match target.layer {
-        ChangeLayer::GitIndex => diff_arguments(true),
-        ChangeLayer::GitWorkingTree | ChangeLayer::GitConflict => diff_arguments(false),
+        ChangeLayer::GitIndex => diff_arguments(true, &[]),
+        ChangeLayer::GitWorkingTree | ChangeLayer::GitConflict => diff_arguments(false, &[]),
         ChangeLayer::GitUntracked => untracked_diff_arguments(),
         ChangeLayer::JujutsuWorkingCopy => {
             return Err(RepositoryError::TargetMismatch(
@@ -282,12 +325,7 @@ pub fn load_diff(
 }
 
 fn status_output(backend: &RepositoryBackend) -> Result<CommandOutput, RepositoryError> {
-    let mut arguments = [
-        "--no-pager",
-        "--no-optional-locks",
-        "--literal-pathspecs",
-        "-c",
-        "core.fsmonitor=false",
+    let mut arguments = query_arguments(&[
         "status",
         "--porcelain=v2",
         "-z",
@@ -295,48 +333,46 @@ fn status_output(backend: &RepositoryBackend) -> Result<CommandOutput, Repositor
         "--ahead-behind",
         "--untracked-files=all",
         "--",
-    ]
-    .map(OsString::from)
-    .to_vec();
+    ]);
     arguments.push(backend.project_pathspec().into_os_string());
     let output = backend.run_success(&arguments)?;
     require_complete_stdout(backend.executable(), &output)?;
     Ok(output)
 }
 
-fn diff_arguments(staged: bool) -> Vec<OsString> {
-    let mut arguments = [
+fn query_arguments(command: &[&str]) -> Vec<OsString> {
+    [
         "--no-pager",
         "--no-optional-locks",
         "--literal-pathspecs",
         "-c",
         "core.fsmonitor=false",
-        "diff",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--find-renames",
     ]
+    .into_iter()
+    .chain(command.iter().copied())
     .map(OsString::from)
-    .to_vec();
+    .collect()
+}
+
+const PATCH_OPTIONS: [&str; 3] = ["--no-color", "--no-ext-diff", "--no-textconv"];
+
+fn diff_arguments(staged: bool, options: &[&str]) -> Vec<OsString> {
+    let mut arguments = query_arguments(&["diff"]);
+    arguments.extend(PATCH_OPTIONS.map(OsString::from));
+    arguments.push("--find-renames".into());
+    arguments.extend(options.iter().map(OsString::from));
     if staged {
-        arguments.push(OsString::from("--cached"));
+        arguments.push("--cached".into());
     }
-    arguments.push(OsString::from("--"));
+    arguments.push("--".into());
     arguments
 }
 
 fn untracked_diff_arguments() -> Vec<OsString> {
-    vec![
-        OsString::from("--no-pager"),
-        OsString::from("diff"),
-        OsString::from("--no-index"),
-        OsString::from("--no-color"),
-        OsString::from("--no-ext-diff"),
-        OsString::from("--no-textconv"),
-        OsString::from("--"),
-        OsString::from(null_device()),
-    ]
+    let mut arguments = vec!["--no-pager".into(), "diff".into(), "--no-index".into()];
+    arguments.extend(PATCH_OPTIONS.map(OsString::from));
+    arguments.extend(["--", null_device()].map(OsString::from));
+    arguments
 }
 
 #[cfg(unix)]

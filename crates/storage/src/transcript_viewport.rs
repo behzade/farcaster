@@ -7,7 +7,7 @@ use farcaster_conversation::markdown_structure::{MarkdownIndex, MarkdownStructur
 
 type Error = Box<dyn std::error::Error>;
 // Bump when projection or handoff identity changes independently of the schema.
-const VIEWPORT_VERSION: u8 = 1;
+const VIEWPORT_VERSION: u8 = 2;
 const TAIL_MESSAGES: usize = 64;
 const REPAIR_QUIET_PERIOD: Duration = Duration::from_millis(150);
 const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
@@ -108,7 +108,7 @@ impl StateStore {
             return Ok(None);
         };
         let (stamp, complete, messages) = match display {
-            TranscriptDisplay::Preview => return self.read_viewport(&tx, id, session.project),
+            TranscriptDisplay::Preview => return self.read_viewport(&tx, id, session),
             TranscriptDisplay::Restore => {
                 // Saved positions and disclosures require exact row indices and details.
                 let Some(head) = self.transcript_head(id)? else {
@@ -136,7 +136,7 @@ impl StateStore {
                 (doc.stamp, doc.complete, messages)
             }
         };
-        let content = project_history(&messages);
+        let content = ConversationState::from_history(Some(session.harness), &messages);
         if display == TranscriptDisplay::Restore && content.items.len() > MAX_VIEWPORT_ITEMS {
             return Ok(None);
         }
@@ -154,7 +154,7 @@ impl StateStore {
         &self,
         tx: &Transaction<'_>,
         id: i64,
-        project: &Path,
+        session: TranscriptSession<'_>,
     ) -> Result<Option<StoredViewport>, Error> {
         let sql_started = TRACE.then(Instant::now);
         let Some(head) = self.transcript_head(id)? else {
@@ -194,7 +194,14 @@ impl StateStore {
         let (from_beginning, body) = if let Some(page) = decoded {
             page
         } else {
-            let page = self.prepare_page(tx, id, head.total, ViewportInput::Selection, project)?;
+            let page = self.prepare_page(
+                tx,
+                id,
+                head.total,
+                ViewportInput::Selection,
+                session.project,
+                Some(session.harness),
+            )?;
             // Even when a late result has no matching call in the selection
             // budget, the writer may still be able to recover the whole turn.
             if head.total > 0 && !self.connection.is_readonly("main")? {
@@ -213,7 +220,8 @@ impl StateStore {
             // Cold rows already have images. Don't parse the new bytes again.
             (page.from_beginning, page.body)
         };
-        let (content, markdown) = body.into_content();
+        let (mut content, markdown) = body.into_content();
+        content.set_backend(Some(session.harness));
         if let Some(start) = decode_started {
             log::info!(
                 "PERF operation=transcript.viewport.decode elapsed_ms={:.3} items={} session={id} hit={hit}",
@@ -271,10 +279,10 @@ impl StateStore {
         {
             return Ok(());
         }
-        let project: String = tx.query_row(
-            "SELECT p.path FROM sessions s JOIN projects p ON p.id=s.project_id WHERE s.id=?1",
+        let (project, harness): (String, String) = tx.query_row(
+            "SELECT p.path, s.harness FROM sessions s JOIN projects p ON p.id=s.project_id WHERE s.id=?1",
             [id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let page = self.prepare_page(
             &tx,
@@ -282,6 +290,7 @@ impl StateStore {
             head.total,
             ViewportInput::Cache,
             Path::new(&project),
+            harness.parse().ok(),
         )?;
         if repair && page.is_none() {
             return Ok(());
@@ -310,6 +319,7 @@ impl StateStore {
         total: usize,
         input: ViewportInput,
         project: &Path,
+        harness: Option<Backend>,
     ) -> Result<Option<EncodedPage>, Error> {
         // A pending prompt may duplicate a message outside the preview.
         if total == 0 || self.has_unresolved_delivery(Some(id))? {
@@ -326,7 +336,7 @@ impl StateStore {
             if messages.is_empty() {
                 return Ok(None);
             }
-            let source = project_history(&messages);
+            let source = ConversationState::from_history(harness, &messages);
             let first = total - messages.len();
             let split = split_tool_calls(tx, id, first, &messages)?;
             let rows = viewport_rows(&source, project, first == 0, &split);
@@ -580,12 +590,6 @@ fn drain_preparation(path: &Path, images: PathBuf) -> Result<(), Error> {
             )?;
         }
     }
-}
-
-fn project_history(messages: &[serde_json::Value]) -> ConversationState {
-    let mut content = ConversationState::default();
-    content.replace_history(messages);
-    content
 }
 
 fn coverage(complete: bool) -> agents::HistoryCoverage {

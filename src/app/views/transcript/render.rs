@@ -37,6 +37,8 @@ mod chunking;
 mod copy_code;
 #[path = "render/detail_rows.rs"]
 mod detail_rows;
+#[path = "render/git.rs"]
+mod git;
 #[path = "render/links.rs"]
 mod links;
 #[path = "render/message_rows.rs"]

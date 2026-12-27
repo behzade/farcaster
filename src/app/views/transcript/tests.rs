@@ -17,6 +17,7 @@ fn item(kind: TranscriptKind, label: &str, text: &str) -> Arc<TranscriptItem> {
         images: Arc::default(),
         files: Arc::default(),
         stream_chunks: Arc::default(),
+        git: None,
         streaming: false,
         is_error: false,
         tool_call_id: None,
@@ -1114,5 +1115,32 @@ fn tool_images_share_activity_groups_and_refresh_on_arrival() {
     assert_ne!(
         updated[0], rows[0],
         "an arriving image invalidates the group layout"
+    );
+}
+
+#[test]
+fn browser_completion_keeps_surrounding_activity_together() {
+    use serde_json::json;
+    let state = conversation::ConversationState::from_history(
+        Some(crate::agents::Backend::Codex),
+        &[
+            json!({"role":"assistant","content":[{"type":"toolCall","id":"a","name":"js"}]}),
+            json!({"role":"assistant","content":[{"type":"text","text":r#"::browser-complete{title="Inspected the window"}"#}]}),
+            json!({"role":"assistant","content":[{"type":"toolCall","id":"b","name":"bash"}]}),
+        ],
+    );
+    let rows = render::project_rows(&state.items);
+    assert_eq!(rows.len(), 1);
+    assert!(matches!(
+        rows[0],
+        TranscriptRow::ActivityGroup {
+            start: 0,
+            len: 3,
+            ..
+        }
+    ));
+    assert_eq!(
+        copy_transcript_items(&state.items, 1..=1),
+        "Inspected the window"
     );
 }

@@ -360,6 +360,12 @@ fn git_snapshot_and_lazy_diff_use_separate_layers() {
     assert_eq!(diff.deletions, Some(1));
     assert!(diff.exists);
 
+    // A branch can look like a short hash. A transcript link must name a real object.
+    run_git(&repository, &home, &config, &["branch", "deadbeefdeadbeef"]);
+    for id in ["HEAD", "--help", "deadbeefdeadbeef"] {
+        assert!(backend.git_preview(&GitPreview::Commit(id.into())).is_err());
+    }
+
     run_git(&repository, &home, &config, &["reset", "--hard", "HEAD"]);
     fs::remove_file(repository.join("file.txt")).expect("delete tracked file");
     let deleted = backend.snapshot().expect("capture deleted file");

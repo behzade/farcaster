@@ -459,7 +459,9 @@ impl RuntimeOwner {
                         );
                     }
                     self.reconcile_saved_prompts();
+                    let harness = self.harness;
                     let conversation = conversation_mut(self.active_snapshot_mut());
+                    conversation.set_backend(harness);
                     conversation.replace_history(&messages);
                     if let Some(prompt) = &mut self.pending_prompt {
                         if prompt.waiting().is_some() {

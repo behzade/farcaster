@@ -30,6 +30,7 @@ fn item(text: &str) -> TranscriptItem {
         images: Arc::default(),
         files: Arc::default(),
         stream_chunks: Arc::default(),
+        git: None,
         streaming: false,
         is_error: false,
         tool_call_id: None,

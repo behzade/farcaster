@@ -506,6 +506,7 @@ impl RuntimeOwner {
                 let previous_live_status =
                     previewing.then(|| semantic_status(self.active_snapshot()));
                 let (snapshot_changed, live_status_changed) = {
+                    let harness = self.harness;
                     let snapshot = self.active_snapshot_mut();
                     let (changed_from, conversation_state_changed) =
                         if let Some(delivery) = event.prompt_delivery() {
@@ -518,7 +519,9 @@ impl RuntimeOwner {
                                 false,
                             )
                         } else {
-                            conversation_mut(snapshot).reduce_deferred_with_change(event.value())
+                            let conversation = conversation_mut(snapshot);
+                            conversation.set_backend(harness);
+                            conversation.reduce_deferred_with_change(event.value())
                         };
                     let context_changed =
                         update_context_from_event(&mut snapshot.stats, event.value());

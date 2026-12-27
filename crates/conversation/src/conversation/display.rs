@@ -229,6 +229,7 @@ impl From<Row> for TranscriptItem {
                     .collect(),
             ),
             stream_chunks: Arc::default(),
+            git: None,
             streaming: row.streaming,
             is_error: false,
             tool_call_id: None,

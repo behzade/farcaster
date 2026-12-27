@@ -228,6 +228,11 @@ pub(super) fn render_message(
     };
     let attachments =
         (first && item.has_attachments()).then(|| render_attachments(key, item, entity.clone()));
+    let actions = item
+        .git
+        .as_ref()
+        .filter(|_| last && !item.streaming)
+        .map(|git| super::git::controls(key, git, entity.clone()));
     let text = align_message_text(with_transcript_images(text, entity, cx), item)
         .text_color(item_color(item));
     let outer = outer
@@ -282,6 +287,7 @@ pub(super) fn render_message(
         .children(label)
         .children(attachments)
         .child(text)
+        .children(actions)
         .into_any_element()
 }
 

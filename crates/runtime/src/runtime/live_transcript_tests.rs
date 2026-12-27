@@ -227,3 +227,30 @@ fn live_transcript_reopen_omits_unconfirmed_sends_and_honors_an_empty_native_his
     assert_eq!(messages[0]["nativeMessageId"], "one");
     assert!(messages[1].get("submissionId").is_none());
 }
+
+#[test]
+fn only_codex_turns_browser_completions_into_activity() {
+    let source = r#"::browser-complete{title="Inspected the \"New\" window"}"#;
+    let temp = tempfile::tempdir().unwrap();
+    for (backend, label, text) in [
+        (Backend::Codex, "Inspected the \"New\" window", ""),
+        (Backend::Pi, "", source),
+    ] {
+        let (mut owner, _) = owner_without_process(temp.path().to_owned());
+        owner.harness = Some(backend);
+        let message = json!({"role":"assistant","content":[{"type":"text","text":source}]});
+        for event in [
+            json!({"type":"message_start","message":message}),
+            json!({"type":"message_update","assistantMessageEvent":{
+                "type":"text_delta","contentIndex":0,"delta":source
+            }}),
+            json!({"type":"message_end","message":message}),
+        ] {
+            emit(&mut owner, event);
+            conversation_mut(&mut owner.snapshot).flush_live_projection();
+            let item = &owner.snapshot.conversation.items[0];
+            assert_eq!(item.label, label);
+            assert_eq!(item.text, text);
+        }
+    }
+}

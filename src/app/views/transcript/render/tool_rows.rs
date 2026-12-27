@@ -146,6 +146,21 @@ fn render_tool_details(
     entity: WeakEntity<FarcasterApp>,
     cx: &gpui::App,
 ) -> AnyElement {
+    if item.tool_details.is_none()
+        && item.tool_call_id.is_none()
+        && item.text.is_empty()
+        && item.tool_output.is_empty()
+        && !item.streaming
+        && !item.has_attachments()
+    {
+        return div()
+            .px(crate::app::ui::grid::transcript_inset())
+            .py(theme().size(2.0))
+            .text_size(theme().type_scale.body_small * font_scale)
+            .text_color(theme().colors.muted)
+            .child(item.label.clone())
+            .into_any_element();
+    }
     let status = item_status(item);
     let project = entity
         .upgrade()

@@ -220,7 +220,9 @@ impl ConversationState {
             });
             return;
         }
-        let mut projected = message.map(project_message_items).unwrap_or_default();
+        let projected = message
+            .map(|message| self.project_message(message, true))
+            .unwrap_or_default();
         if projected.len() == 1
             && projected[0].kind == TranscriptKind::User
             && self.optimistic_user.is_some()
@@ -230,9 +232,6 @@ impl ConversationState {
                 len: 0,
             });
             return;
-        }
-        for item in &mut projected {
-            item.streaming = true;
         }
         let start = self.items.len();
         let len = projected.len();
@@ -256,13 +255,13 @@ impl ConversationState {
         let partial = self.content.entry(content_index).or_default();
         let changed = match delta_type {
             "text_start" => reset_partial(partial, PartialKind::Text),
-            "text_delta" => append_delta(partial, delta),
+            "text_delta" => append_delta(partial, delta, self.backend),
             "text_end" => finish_content(partial, delta),
             "thinking_start" => reset_partial(partial, PartialKind::Thinking),
             "thinking_delta" => {
                 let kind_changed = partial.kind != PartialKind::Thinking;
                 partial.kind = PartialKind::Thinking;
-                append_delta(partial, delta) || kind_changed
+                append_delta(partial, delta, self.backend) || kind_changed
             }
             "thinking_end" => finish_content(partial, delta),
             "toolcall_start" => {
@@ -277,7 +276,7 @@ impl ConversationState {
                 partial.label = label;
                 changed
             }
-            "toolcall_delta" => append_delta(partial, delta),
+            "toolcall_delta" => append_delta(partial, delta, self.backend),
             "toolcall_end" => delta.get("toolCall").is_some_and(|tool_call| {
                 let label = tool_name(tool_call)
                     .map(display_tool_name)
@@ -333,7 +332,7 @@ impl ConversationState {
             return;
         };
         let position = self.content.range(..content_index).count();
-        let projected = Arc::new(TranscriptItem {
+        let mut projected = TranscriptItem {
             kind: match partial.kind {
                 PartialKind::Text => TranscriptKind::Assistant,
                 PartialKind::Thinking => TranscriptKind::Thinking,
@@ -349,6 +348,7 @@ impl ConversationState {
             images: Arc::default(),
             files: Arc::default(),
             stream_chunks: partial.chunks.clone(),
+            git: None,
             streaming: true,
             is_error: false,
             tool_call_id: None,
@@ -358,7 +358,9 @@ impl ConversationState {
             tool_review: None,
             invocation: None,
             submission_id: None,
-        });
+        };
+        projected.project_assistant(self.backend);
+        let projected = Arc::new(projected);
         if content_existed {
             self.items.set(live.start + position, projected);
         } else {
@@ -390,7 +392,8 @@ impl ConversationState {
                 return;
             }
         }
-        let mut final_items = project_message_items(message)
+        let mut final_items = self
+            .project_message(message, false)
             .into_iter()
             .map(Arc::new)
             .collect::<Vec<_>>();
@@ -483,6 +486,7 @@ impl ConversationState {
             images: Arc::default(),
             files: Arc::default(),
             stream_chunks: Arc::default(),
+            git: None,
             streaming: false,
             tool_call_id: None,
             tool_output: String::new(),
@@ -515,7 +519,11 @@ fn reset_partial(partial: &mut PartialContent, kind: PartialKind) -> bool {
     changed
 }
 
-fn append_delta(partial: &mut PartialContent, delta: &Value) -> bool {
+fn append_delta(
+    partial: &mut PartialContent,
+    delta: &Value,
+    backend: Option<agents::Backend>,
+) -> bool {
     let text = delta
         .get("delta")
         .and_then(Value::as_str)
@@ -525,15 +533,16 @@ fn append_delta(partial: &mut PartialContent, delta: &Value) -> bool {
     let changed = !text.is_empty() || freezes_tail;
     partial.value.push_str(text);
     if matches!(partial.kind, PartialKind::Text | PartialKind::Thinking) {
-        freeze_stream_chunks(partial);
+        freeze_stream_chunks(partial, backend);
     }
     changed
 }
 
-fn freeze_stream_chunks(partial: &mut PartialContent) {
+fn freeze_stream_chunks(partial: &mut PartialContent, backend: Option<agents::Backend>) {
     while partial.value.len() > STREAM_TAIL_MAX_BYTES {
         if partial.kind == PartialKind::Text
-            && (partial.value.contains("![")
+            && (adapter::candidate(backend, &partial.value)
+                || partial.value.contains("![")
                 || partial.value.contains("](")
                 || partial.value.contains("][")
                 || partial

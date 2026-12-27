@@ -321,7 +321,7 @@ fn saved_image_rows_share_attachment_files_and_restore_their_original_items()
 }
 
 #[test]
-fn command_presentation_in_saved_tail_matches_full_history_after_upgrade() -> Result<(), Error> {
+fn saved_presentations_match_full_history_after_upgrade() -> Result<(), Error> {
     let tmp = tempfile::tempdir()?;
     let db = tmp.path().join("state.sqlite");
     let path = tmp.path().join("thread");
@@ -333,6 +333,8 @@ fn command_presentation_in_saved_tail_matches_full_history_after_upgrade() -> Re
     for (ordinal, id) in [(0, "older"), (34, "boundary"), (95, "recent")] {
         messages[ordinal] = json!({"role":"user","submissionId":id,"content":"expanded"});
     }
+    messages[96] = json!({"role":"assistant","content":[{"type":"text","text":r#"::browser-complete{title="Checked the window"}"#}]});
+    messages[97] = json!({"role":"assistant","content":[{"type":"text","text":"Done at abc1234\n::git-commit{cwd=\"/example\"}"}]});
     messages[98] = json!({"role":"user","content":"expanded"});
     messages[99] = json!({"role":"user","content":"message 99"});
     let id = store.save_messages(session, 0, &messages)?.session_id;
@@ -352,6 +354,11 @@ fn command_presentation_in_saved_tail_matches_full_history_after_upgrade() -> Re
         let offset = assert_matches_history(&page.content, &full.content);
         assert!(offset > 0 && offset < 95);
         assert_eq!(page.content.items[95 - offset].text, "$new");
+        assert_eq!(page.content.items[96 - offset].label, "Checked the window");
+        let reply = &page.content.items[97 - offset];
+        assert_eq!(reply.text, "Done at abc1234");
+        let git = reply.git.as_ref().ok_or("Git controls")?;
+        assert_eq!(git.commits.as_ref().ok_or("commit link")?, &["abc1234"]);
         assert_eq!(page.content.items[98 - offset].text, "expanded");
         Ok(())
     };
@@ -364,6 +371,14 @@ fn command_presentation_in_saved_tail_matches_full_history_after_upgrade() -> Re
     check(&store)?;
     store.prepare_viewport(id, false)?;
     check(&store)?;
+    let saved = store
+        .read_conversation(session, None, false)?
+        .ok_or("missing transcript")?;
+    assert_eq!(saved.messages[97], messages[97]);
+    assert_eq!(
+        store.page(session, Restore)?.content.items[97].text,
+        "Done at abc1234"
+    );
     assert!(!store.can_display_history_tail(&path)?);
     let legacy = json!({"type":"prompt_presentation","resolved":"expanded","display":"legacy","invocation":"command"});
     store.connection.execute(
@@ -825,7 +840,14 @@ fn measure_stored_viewport_decode_on_isolated_transcripts() -> Result<(), Box<dy
         let tx = store.connection.unchecked_transaction()?;
         let total = store.transcript_head(id)?.ok_or("missing document")?.total;
         let before = Instant::now();
-        let page = store.prepare_page(&tx, id, total, ViewportInput::Cache, &row.project)?;
+        let page = store.prepare_page(
+            &tx,
+            id,
+            total,
+            ViewportInput::Cache,
+            &row.project,
+            Some(row.harness),
+        )?;
         let build = before.elapsed();
         tx.commit()?;
         let mut elapsed = Vec::new();

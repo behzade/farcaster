@@ -1,3 +1,5 @@
+mod adapter;
+pub use adapter::GitActions;
 #[path = "conversation/activity.rs"]
 pub mod activity;
 #[path = "conversation/display.rs"]
@@ -233,6 +235,8 @@ pub struct TranscriptItem {
     pub images: Arc<Vec<Arc<EncodedImage>>>,
     pub files: Arc<Vec<FileAttachment>>,
     pub stream_chunks: Arc<Vec<Arc<str>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<Arc<GitActions>>,
     pub streaming: bool,
     pub is_error: bool,
     pub tool_call_id: Option<String>,
@@ -312,6 +316,7 @@ impl QueueState {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConversationState {
+    backend: Option<agents::Backend>,
     pub items: PersistentVec<Arc<TranscriptItem>>,
     pub queue: QueueState,
     pub running: bool,
@@ -358,6 +363,10 @@ enum PartialKind {
 }
 
 impl ConversationState {
+    pub fn set_backend(&mut self, backend: Option<agents::Backend>) {
+        self.backend = backend;
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn push_local_user(
         &mut self,
@@ -422,6 +431,7 @@ impl ConversationState {
             images,
             files: Arc::new(files),
             stream_chunks: Arc::default(),
+            git: None,
             streaming: false,
             is_error: false,
             tool_call_id: None,
@@ -542,6 +552,7 @@ impl ConversationState {
             images: Arc::default(),
             files: Arc::default(),
             stream_chunks: Arc::default(),
+            git: None,
             streaming: false,
             is_error: true,
             tool_call_id: None,
@@ -576,6 +587,7 @@ impl ConversationState {
             images: Arc::default(),
             files: Arc::default(),
             stream_chunks: Arc::default(),
+            git: None,
             streaming: false,
             is_error: false,
             tool_call_id: None,
@@ -597,6 +609,7 @@ impl ConversationState {
             images: Arc::default(),
             files: Arc::default(),
             stream_chunks: Arc::default(),
+            git: None,
             streaming: false,
             is_error: true,
             tool_call_id: None,
@@ -621,6 +634,7 @@ impl ConversationState {
             images: Arc::default(),
             files: Arc::default(),
             stream_chunks: Arc::default(),
+            git: None,
             streaming: false,
             is_error: true,
             tool_call_id: None,

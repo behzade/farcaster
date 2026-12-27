@@ -19,6 +19,15 @@ impl ConversationState {
         }
     }
 
+    pub fn from_history(backend: Option<agents::Backend>, messages: &[Value]) -> Self {
+        let mut state = Self {
+            backend,
+            ..Self::default()
+        };
+        state.replace_history(messages);
+        state
+    }
+
     pub fn replace_history(&mut self, messages: &[Value]) {
         let previous_usage = self.cache_usage();
         let history_is_empty = messages.is_empty();
@@ -100,6 +109,15 @@ impl ConversationState {
         self.optimistic_user = None;
     }
 
+    pub(super) fn project_message(&self, message: &Value, streaming: bool) -> Vec<TranscriptItem> {
+        let mut items = project_message_items(message);
+        for item in &mut items {
+            item.streaming = streaming;
+            item.project_assistant(self.backend);
+        }
+        items
+    }
+
     fn project_history_message(&mut self, message: &Value) {
         if message.get("role").and_then(Value::as_str) == Some("toolResult") {
             let id = message
@@ -147,7 +165,7 @@ impl ConversationState {
                 return;
             }
         }
-        let mut projected = project_message_items(message);
+        let mut projected = self.project_message(message, false);
         if message.get("role").and_then(Value::as_str) == Some("toolResult") {
             for item in &mut projected {
                 item.tool_output = std::mem::take(&mut item.text);
@@ -165,6 +183,7 @@ pub(super) fn peer_transcript_item(peer: PeerMessage) -> TranscriptItem {
         images: Arc::default(),
         files: Arc::default(),
         stream_chunks: Arc::default(),
+        git: None,
         streaming: false,
         is_error: false,
         tool_call_id: None,
@@ -178,7 +197,8 @@ pub(super) fn peer_transcript_item(peer: PeerMessage) -> TranscriptItem {
 }
 
 /// Visible prompt and reply text, excluding tool calls, output and reasoning.
-pub fn searchable_text(message: &Value) -> Vec<String> {
+pub fn searchable_text(message: &Value, backend: Option<agents::Backend>) -> Vec<String> {
+    let visible = |text: &str| adapter::searchable_reply(backend, text);
     match message.get("role").and_then(Value::as_str) {
         Some("user") => project_message_items(message)
             .into_iter()
@@ -186,13 +206,13 @@ pub fn searchable_text(message: &Value) -> Vec<String> {
             .map(|item| item.text)
             .collect(),
         Some("assistant") => match &message["content"] {
-            Value::String(text) => vec![text.clone()],
+            Value::String(text) => visible(text).into_iter().collect(),
             Value::Array(parts) => parts
                 .iter()
                 .filter(|part| part["type"] == "text")
                 .filter_map(|part| part["text"].as_str())
                 .filter(|text| !text.is_empty())
-                .map(str::to_owned)
+                .filter_map(visible)
                 .collect(),
             _ => Vec::new(),
         },
@@ -253,6 +273,7 @@ pub(super) fn project_message_items(message: &Value) -> Vec<TranscriptItem> {
                             },
                             files: Arc::default(),
                             stream_chunks: Arc::default(),
+                            git: None,
                             streaming: false,
                             is_error: false,
                             tool_call_id: block
@@ -369,6 +390,7 @@ pub(super) fn project_message_items(message: &Value) -> Vec<TranscriptItem> {
         }),
         images: content_images(message),
         stream_chunks: Arc::default(),
+        git: None,
         streaming: false,
         is_error,
         tool_call_id: message
@@ -636,6 +658,7 @@ fn model_error_item(text: String) -> TranscriptItem {
         images: Arc::default(),
         files: Arc::default(),
         stream_chunks: Arc::default(),
+        git: None,
         streaming: false,
         is_error: true,
         tool_call_id: None,
