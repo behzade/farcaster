@@ -36,14 +36,19 @@ internal val Context.alertsEnabled get() = alertPreferences.getBoolean(ENABLED, 
 
 internal val ChatKey.alertPrefix get() = "$machine/$id/"
 
+internal class AlertTarget(val chat: ChatKey, val alertId: String) {
+    val key = chat.alertPrefix + alertId
+}
+
 internal class SessionNotice(machine: Machine, item: ChatAlert) {
-    val chat = ChatKey(machine.id, item.session)
+    val target = AlertTarget(ChatKey(machine.id, item.session), item.id.toString())
+    val chat get() = target.chat
     val source = machine.label
     val title = item.title.ifBlank { "Untitled session" }
     val kind = item.kind
     val desktopOnly = kind == AlertKind.INPUT
     val needsInput = desktopOnly || kind == AlertKind.QUESTION
-    val tag = if (desktopOnly) "desktop/${machine.id}/${item.id}" else chat.alertPrefix + item.id
+    val tag = if (desktopOnly) "desktop/${machine.id}/${item.id}" else target.key
     val label = when (kind) {
         AlertKind.QUESTION -> "Question"
         AlertKind.INPUT -> "Input needed on desktop"
@@ -52,20 +57,24 @@ internal class SessionNotice(machine: Machine, item: ChatAlert) {
     }
 }
 
-internal fun Context.openChatIntent(chat: ChatKey): PendingIntent {
+internal fun Context.openChatIntent(target: AlertTarget): PendingIntent {
     val intent = Intent().setClassName(this, "$packageName.SessionAlert")
         .setData(Uri.Builder().scheme("farcaster").authority("session")
-            .appendPath(chat.machine).appendPath(chat.id.toString()).build())
+            .appendPath(target.chat.machine).appendPath(target.chat.id.toString())
+            .appendQueryParameter("alert", target.alertId).build())
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     return PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
 }
 
-internal fun Intent.alertTarget(context: Context): ChatKey? {
+internal fun Intent.alertTarget(context: Context): AlertTarget? {
     if (component?.className != "${context.packageName}.SessionAlert" ||
         flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return null
-    val path = data?.pathSegments ?: return null
-    val id = path.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0 } ?: return null
-    return ChatKey(path.first(), id)
+    val uri = data ?: return null
+    if (uri.scheme != "farcaster" || uri.authority != "session") return null
+    val path = uri.pathSegments
+    if (path.size != 2 || path.first().isBlank()) return null
+    val id = path[1].toLongOrNull()?.takeIf { it > 0 } ?: return null
+    return AlertTarget(ChatKey(path.first(), id), uri.getQueryParameter("alert").orEmpty())
 }
 
 @Composable

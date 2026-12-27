@@ -31,6 +31,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.behzade.farcaster.mobile.core.*
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.onSubscription
@@ -44,6 +45,7 @@ internal enum class Sheet { Connection, Appearance, NewChat }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Farcaster(model: ChatModel) {
+    val activity = LocalActivity.current as? FarcasterActivity
     val scope = rememberCoroutineScope()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val focus = LocalFocusManager.current
@@ -108,6 +110,8 @@ internal fun Farcaster(model: ChatModel) {
         machines = model.local { machines() }
     }
 
+    fun emptySelection() = machines.firstOrNull()?.let { Selection(it, null) }
+
     fun refreshDevice(machine: Machine) {
         model.wakeOutbox()
         model.catalogs.refreshCurrent(machine.id)
@@ -128,7 +132,7 @@ internal fun Farcaster(model: ChatModel) {
         }
     }
 
-    fun select(machine: Machine, session: Long?, summary: Chat? = null) {
+    fun select(machine: Machine, session: Long?, summary: Chat? = null): Job {
         navigationIntent.intValue++
         activeDraft = null
         if (summary != null) {
@@ -139,7 +143,8 @@ internal fun Farcaster(model: ChatModel) {
             }
         }
         selected = Selection(machine, session, summary)
-        scope.launch { handling({ problem = it }) {
+        problem = null
+        return scope.launch { handling({ problem = it }) {
             selectionWrites.withLock { model.local { selectChat(machine.id, session) } }
         } }
     }
@@ -182,6 +187,8 @@ internal fun Farcaster(model: ChatModel) {
                 val saved = model.local { appearance() }
                 settings = saved
                 projectTabs = saved.projectTabs
+                // A notification can arrive while these reads are in flight.
+                if (activity?.alertChat != null) return@handling
                 val active = machines.firstOrNull { it.id == saved.machine }
                 val projectId = saved.activeProjectTab
                 if (active != null && projectId != null) {
@@ -189,7 +196,7 @@ internal fun Farcaster(model: ChatModel) {
                         it.machine == active.id && it.id.contentEquals(projectId)
                     }
                 }
-                selected = active?.let { Selection(it, saved.session) } ?: machines.firstOrNull()?.let { Selection(it, null) }
+                selected = active?.let { Selection(it, saved.session) } ?: emptySelection()
             }
         }.collect { update ->
             val current = selected
@@ -294,7 +301,6 @@ internal fun Farcaster(model: ChatModel) {
         }
     }
 
-    val activity = LocalActivity.current as? FarcasterActivity
     FarcasterTheme(settings?.theme.orEmpty()) {
         val light = colors.light
         LaunchedEffect(activity, light) {
@@ -318,13 +324,26 @@ internal fun Farcaster(model: ChatModel) {
         })
         if (settings != null) {
             LaunchedEffect(target, draftBusy) {
-                if (target == null || draftBusy) return@LaunchedEffect
-                activity.alertChat = null
-                val machine = machines.firstOrNull { it.id == target.machine } ?: return@LaunchedEffect
+                if (target == null || draftBusy || activity.alertChat != target) return@LaunchedEffect
                 sheet = null
                 checkout = false
                 closeDrawer()
-                select(machine, target.id)
+                handling({ problem = it }) {
+                    fun findDesktop() = machines.firstOrNull { it.id == target.machine }
+                    val machine = findDesktop() ?: run {
+                        reloadMachines()
+                        if (activity.alertChat != target) return@handling
+                        findDesktop()
+                    }
+                    if (machine == null) {
+                        problem = "The desktop for this notification is no longer paired."
+                        if (selected == null) selected = emptySelection()
+                        return@handling
+                    }
+                    // Keep the tap pending until the selection survives recreation.
+                    select(machine, target.id).join()
+                }
+                if (activity.alertChat == target) activity.alertChat = null
             }
         }
 
@@ -488,7 +507,7 @@ internal fun Farcaster(model: ChatModel) {
                         }
                         if (selected?.machine?.id !in machineIds) {
                             activeDraft = null
-                            selected = machines.firstOrNull()?.let { Selection(it, null) }
+                            selected = emptySelection()
                         }
                         refresh++
                     } }

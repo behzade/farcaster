@@ -198,7 +198,7 @@ class SessionAlertService : Service() {
             .setContentText(notice.title)
             .setSubText(notice.source)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setContentIntent(openChatIntent(notice.chat))
+            .setContentIntent(openChatIntent(notice.target))
             .setAutoCancel(true)
             .build()
         notifications.notify(notice.tag, ALERT_ID, notification)

@@ -57,14 +57,26 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+private const val LAUNCH_ALERT = "launchAlert"
+private const val PENDING_MACHINE = "pendingAlertMachine"
+private const val PENDING_SESSION = "pendingAlertSession"
+
+// Recreation repeats the launch intent, but a newer tap may still be waiting for its desktop.
+internal fun restoredAlertChat(launch: AlertTarget?, previousLaunch: String?, pending: ChatKey?): ChatKey? =
+    if (launch != null && launch.key != previousLaunch) launch.chat else pending
+
 class FarcasterActivity : ComponentActivity() {
     private lateinit var model: ChatModel
+    private val launchAlert by lazy { intent.alertTarget(this) }
     internal var alertChat by mutableStateOf<ChatKey?>(null)
 
     @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) alertChat = intent.alertTarget(this)
+        val pending = savedInstanceState?.getString(PENDING_MACHINE)?.let {
+            ChatKey(it, savedInstanceState.getLong(PENDING_SESSION))
+        }
+        alertChat = restoredAlertChat(launchAlert, savedInstanceState?.getString(LAUNCH_ALERT), pending)
         enableEdgeToEdge()
         // Content capture checks chat text on the UI thread as the drawer moves.
         ContentCaptureManager.isEnabled = false
@@ -76,7 +88,16 @@ class FarcasterActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.alertTarget(this)?.let { alertChat = it }
+        intent.alertTarget(this)?.let { alertChat = it.chat }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(LAUNCH_ALERT, launchAlert?.key)
+        alertChat?.let {
+            outState.putString(PENDING_MACHINE, it.machine)
+            outState.putLong(PENDING_SESSION, it.id)
+        }
     }
 
     override fun onStop() {
