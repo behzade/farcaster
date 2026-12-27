@@ -223,6 +223,27 @@ fn pasted_history_keeps_summary_and_peer_body_across_text_blocks() {
 }
 
 #[test]
+fn attachment_only_reference_survives_finalization_and_history_without_an_image_payload() {
+    let prompt = "Attached files:\n- [image.png](</tmp/image.png>) (image/png, 1234 bytes)";
+    let message = json!({"role":"user", "content":[{"type":"text", "text":prompt}]});
+    let mut state = ConversationState::default();
+    let local = state.push_local_user_with_images(prompt.into(), Arc::default(), None);
+    assert!(local.text.is_empty() && local.images.is_empty());
+    assert_eq!(
+        local.files[0].metadata.as_ref().map(|m| m.byte_len),
+        Some(1234)
+    );
+    state.start_message(Some(&message));
+    state.end_message(Some(&message));
+    assert_eq!(state.items.len(), 1);
+    assert_eq!(state.items[0].files, local.files);
+    state.replace_history(&[message]);
+    assert_eq!(state.items.len(), 1);
+    assert_eq!(state.items[0].files, local.files);
+    assert!(state.items[0].images.is_empty());
+}
+
+#[test]
 fn pasted_files_and_images_survive_finalization_and_history() {
     let prompt = "check this\n\nPasted text files:\n- [pasted.txt](</tmp/pasted.txt>)\n\n--- BEGIN PASTED FILE pasted.txt ---\nsecret\n--- END PASTED FILE pasted.txt ---";
     let image = Arc::new(EncodedImage::new(vec![1, 2, 3], "image/png").expect("fixture image"));

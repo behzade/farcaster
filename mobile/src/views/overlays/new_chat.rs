@@ -14,6 +14,8 @@ use gpui::{
 
 use crate::app::{MachineGroup, NewChatPicker, SessionScreen};
 use crate::views::assets::{MobileIcon, icon};
+#[cfg(target_os = "android")]
+use crate::views::composer::delivery_button;
 use crate::views::theme::MobileTheme;
 
 pub(crate) fn render_new_chat(
@@ -227,6 +229,18 @@ pub(crate) fn render_new_chat(
                                             .on_click(cx.listener(|screen, _, _, cx| {
                                                 screen.project_attachment(cx)
                                             })),
+                                    )
+                                    .when_some(
+                                        picker.attachment.as_ref().and_then(|file| file.inline()),
+                                        |row, inline| {
+                                            row.child(
+                                                delivery_button("new-chat-file-delivery", inline)
+                                                    .disabled(creating)
+                                                    .on_click(cx.listener(|screen, _, _, cx| {
+                                                        screen.toggle_project_attachment_inline(cx);
+                                                    })),
+                                            )
+                                        },
                                     )
                                     .when(picker.has_recording && !picker.media_busy(), |row| {
                                         row.child(

@@ -19,12 +19,12 @@ impl SessionScreen {
         )
     }
 
+    fn project_attachment_path(&self, key: &str) -> Option<PathBuf> {
+        self.media_path(self.project_preferences.get(key)?.upload?)
+    }
+
     pub(super) fn load_project_attachment(&mut self, key: &str) {
-        let file = self
-            .project_preferences
-            .get(key)
-            .and_then(|p| p.upload)
-            .and_then(|id| self.media_path(id));
+        let file = self.project_attachment_path(key);
         if let Some(p) = &mut self.new_chat {
             p.has_recording = self
                 .project_preferences
@@ -56,6 +56,32 @@ impl SessionScreen {
             p.attachment = None;
         }
         self.save();
+    }
+
+    pub(crate) fn toggle_project_attachment_inline(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .composing_project()
+            .and_then(|key| self.project_attachment_path(&key))
+        else {
+            return;
+        };
+        let Some(picker) = self.new_chat.as_mut() else {
+            return;
+        };
+        if picker.media_busy() || picker.creating {
+            return;
+        }
+        let Some(file) = picker.attachment.as_mut() else {
+            return;
+        };
+        let mut upload = file.upload.clone();
+        if upload.toggle_inline() {
+            match farcaster_mobile_core::drafts::write(&path, &upload) {
+                Ok(()) => file.upload = upload,
+                Err(error) => picker.error = Some(error.to_string()),
+            }
+            cx.notify();
+        }
     }
 
     pub(crate) fn project_attachment(&mut self, cx: &mut Context<Self>) {

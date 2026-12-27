@@ -5,9 +5,7 @@ use gpui::{Context, Task, Window};
 use crate::app::{
     FarcasterApp,
     composer::{
-        attachments::{AttachmentSelection, SubmittedAttachments},
-        pastes::append_pasted_files,
-        sessions::draft_target,
+        ComposerFile, attachments::AttachmentSelection, files, sessions::draft_target,
         submissions::PendingSubmission,
     },
 };
@@ -121,21 +119,23 @@ impl FarcasterApp {
             new_task: false,
         };
         let attachments = selection.take(&mut self.composer, &buffer);
-        if let Err(error) = self.runtime.send(RuntimeCommand::SendToSession {
-            mode: None,
-            session_key: None,
-            submission_id: chat.submission_id.clone(),
-            target: target.clone(),
-            session: destination.session,
-            project,
-            images: attachments
-                .images
-                .iter()
-                .map(|image| image.prompt.clone())
-                .collect(),
-            message: append_pasted_files(&message, &attachments.pastes),
+        if let Err(error) = files::prepare(&message, None, &attachments).and_then(|prompt| {
+            self.runtime.send(RuntimeCommand::SendToSession {
+                mode: None,
+                session_key: None,
+                submission_id: chat.submission_id.clone(),
+                target: target.clone(),
+                session: destination.session,
+                project,
+                images: prompt.images,
+                message: prompt.message,
+            })
         }) {
-            attachments.put_back(&mut self.composer, &buffer);
+            self.composer
+                .files
+                .entry(buffer)
+                .or_default()
+                .splice(..0, attachments);
             self.send_to_chat_error(error, cx);
             return None;
         }
@@ -197,13 +197,7 @@ impl FarcasterApp {
             images: Vec::new(),
             message: message.clone(),
         }) {
-            Ok(()) => self.track_code_submission(
-                chat,
-                target,
-                message,
-                SubmittedAttachments::default(),
-                cx,
-            ),
+            Ok(()) => self.track_code_submission(chat, target, message, Vec::new(), cx),
             Err(_) => {
                 self.save_session_draft(&draft.id);
                 self.composer
@@ -221,12 +215,12 @@ impl FarcasterApp {
         chat: TaskChat,
         buffer: String,
         message: String,
-        attachments: SubmittedAttachments,
+        attachments: Vec<ComposerFile>,
         cx: &mut Context<Self>,
     ) {
         self.begin_draft_submission(&chat.target);
         self.composer.sessions.record_submission(&buffer, &message);
-        if !attachments.images.is_empty() || !attachments.pastes.is_empty() {
+        if !attachments.is_empty() {
             self.notify_composer(cx);
         }
         let submission_id = chat.submission_id.clone();
@@ -238,8 +232,7 @@ impl FarcasterApp {
                 submitted_target: buffer,
                 mode: crate::protocol::PromptMode::Normal,
                 text: message,
-                images: attachments.images,
-                pastes: attachments.pastes,
+                files: attachments,
                 append_on_failure: !chat.new_task,
                 result: None,
             },

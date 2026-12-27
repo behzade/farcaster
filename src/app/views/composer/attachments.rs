@@ -5,8 +5,8 @@ use crate::app::ui::{
     },
 };
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Styled as _, WeakEntity, div,
+    AnyElement, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _,
+    WeakEntity, div, prelude::FluentBuilder as _,
 };
 use gpui_component::{
     Sizable as _, Size,
@@ -15,15 +15,15 @@ use gpui_component::{
 
 use super::super::{
     FarcasterApp,
-    attachments::{format_bytes, image_card, open_card},
+    attachments::{format_bytes, open_card},
 };
-use crate::app::ui::theme::theme;
+use crate::app::{composer::files::Preview, ui::theme::theme};
 
 pub(super) fn attach_button(entity: WeakEntity<FarcasterApp>) -> AnyElement {
     icon_button_with_size(
         "composer-attach",
         AppIcon::Paperclip,
-        "Attach image or text",
+        "Attach files",
         AppIconSize::Control,
         ButtonTone::Quiet,
         move |window, cx| {
@@ -38,9 +38,8 @@ pub(in crate::app::views) fn render(
     app: &FarcasterApp,
     entity: WeakEntity<FarcasterApp>,
 ) -> Option<AnyElement> {
-    let images = app.current_composer_images();
-    let pastes = app.current_composer_pastes();
-    if images.is_empty() && pastes.is_empty() {
+    let files = app.current_composer_files();
+    if files.is_empty() {
         return None;
     }
     Some(
@@ -52,72 +51,77 @@ pub(in crate::app::views) fn render(
             .flex_wrap()
             .items_start()
             .gap(theme().space.sm)
-            .children(images.iter().enumerate().map(|(index, image)| {
-                let remove = entity.clone();
-                image_card(
-                    ("composer-image", index),
-                    image.preview.clone(),
-                    index,
-                    images.len(),
-                    Some(images.iter().map(|image| image.preview.clone()).collect()),
-                    entity.clone(),
-                )
-                .pr(theme().size(24.0))
-                .group(format!("composer-image-{index}"))
-                .debug_selector(|| "composer-attachment-card".into())
-                .child(remove_button(
-                    ("remove-composer-image", index),
-                    "Remove image",
-                    format!("composer-image-{index}"),
-                    move |cx| {
-                        let _ = remove.update(cx, |this, cx| this.remove_composer_image(index, cx));
-                    },
-                ))
-            }))
-            .children(pastes.iter().enumerate().map(|(index, paste)| {
+            .children(files.iter().enumerate().map(|(index, file)| {
                 let open = entity.clone();
-                let remove = entity.clone();
-                open_card(
-                    ("composer-paste", index),
-                    if paste.file_name().starts_with("pasted-text-") {
-                        "Pasted text".into()
-                    } else {
-                        paste.file_name()
-                    },
-                    format!(
-                        "{} lines · {}",
-                        paste.line_count,
-                        format_bytes(paste.content.len())
+                let size = format_bytes(file.byte_len);
+                let name = file.name();
+                let name = if name == "pasted-text.txt" {
+                    "Pasted text".into()
+                } else {
+                    name
+                };
+                let detail = match &file.preview {
+                    Preview::Loading => "Copying…".into(),
+                    Preview::Image(image) => format!(
+                        "{} · {size}",
+                        image
+                            .format()
+                            .mime_type()
+                            .trim_start_matches("image/")
+                            .to_uppercase()
                     ),
-                    None,
+                    Preview::Text { lines: 1 } => format!("1 line · {size}"),
+                    Preview::Text { lines } => format!("{lines} lines · {size}"),
+                    Preview::Binary => size,
+                    Preview::Missing { .. } => "Missing file".into(),
+                };
+                let group = format!("composer-file-{index}");
+                open_card(
+                    ("composer-file", index),
+                    name,
+                    detail,
+                    file.image().cloned().map(Into::into),
                     move |window, cx| {
                         let _ =
-                            open.update(cx, |this, cx| this.open_composer_paste(index, window, cx));
+                            open.update(cx, |this, cx| this.open_composer_file(index, window, cx));
                     },
                 )
+                .flex()
+                .items_center()
                 .pr(theme().size(24.0))
-                .group(format!("composer-paste-{index}"))
+                .group(group.clone())
                 .debug_selector(|| "composer-attachment-card".into())
-                .child(remove_button(
-                    ("remove-composer-paste", index),
-                    "Remove pasted text",
-                    format!("composer-paste-{index}"),
-                    move |cx| {
-                        let _ = remove.update(cx, |this, cx| this.remove_composer_paste(index, cx));
-                    },
-                ))
+                .when(file.can_inline(), |card| {
+                    card.child(delivery_button(entity.clone(), index, file.inline))
+                })
+                .child(remove_button(entity.clone(), index, group))
             }))
             .into_any_element(),
     )
 }
 
-fn remove_button(
-    id: impl Into<ElementId>,
-    tooltip: &'static str,
-    group: String,
-    remove: impl Fn(&mut App) + 'static,
-) -> Button {
-    Button::new(id)
+fn delivery_button(entity: WeakEntity<FarcasterApp>, index: usize, inline: bool) -> Button {
+    let label = if inline {
+        "Send as a file reference"
+    } else {
+        "Send contents inline"
+    };
+    Button::new(("composer-file-delivery", index))
+        .label(if inline { "Inline" } else { "Link" })
+        .with_size(Size::XSmall)
+        .ghost()
+        .accessibility_label(label)
+        .app_tooltip(label)
+        .debug_selector(|| "composer-file-delivery".into())
+        .on_press(true, move |_, cx| {
+            cx.stop_propagation();
+            let _ = entity.update(cx, |this, cx| this.toggle_composer_inline(index, cx));
+        })
+}
+
+fn remove_button(entity: WeakEntity<FarcasterApp>, index: usize, group: String) -> Button {
+    let tooltip = "Remove attachment";
+    Button::new(("remove-composer-file", index))
         .label("×")
         .app_tooltip(tooltip)
         .with_size(Size::XSmall)
@@ -131,6 +135,6 @@ fn remove_button(
         .accessibility_label(tooltip)
         .on_press(true, move |_, cx| {
             cx.stop_propagation();
-            remove(cx);
+            let _ = entity.update(cx, |this, cx| this.remove_composer_file(index, cx));
         })
 }

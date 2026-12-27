@@ -583,8 +583,7 @@ fn prompt_result_follows_submission_through_draft_promotion() {
                     submitted_target: draft.into(),
                     mode: crate::protocol::PromptMode::Normal,
                     text: "keep this on rejection".into(),
-                    images: Vec::new(),
-                    pastes: Vec::new(),
+                    files: Vec::new(),
                     append_on_failure: false,
                     result: None,
                 },
@@ -625,7 +624,7 @@ fn prompt_result_follows_submission_through_draft_promotion() {
 
 #[gpui::test]
 fn promoted_draft_completion_clears_status_and_saved_attachments(cx: &mut gpui::TestAppContext) {
-    use crate::app::composer::{ComposerImage, attachments};
+    use crate::app::composer::attachments;
 
     crate::app::test_support::with_offline_app(
         concat!(
@@ -650,14 +649,7 @@ fn promoted_draft_completion_clears_status_and_saved_attachments(cx: &mut gpui::
                             submitted_target: target.into(),
                             mode: crate::protocol::PromptMode::Normal,
                             text: "hi".into(),
-                            images: vec![
-                                ComposerImage::from_prompt(crate::protocol::PromptImage::new(
-                                    "AQID".into(),
-                                    "image/png".into(),
-                                ))
-                                .expect("test attachment"),
-                            ],
-                            pastes: Vec::new(),
+                            files: vec![crate::app::test_support::image_attachment()],
                             append_on_failure: false,
                             result: None,
                         },
@@ -697,7 +689,7 @@ fn promoted_draft_completion_clears_status_and_saved_attachments(cx: &mut gpui::
                     );
                     assert!(!app.sessions.submitted_drafts.contains_key("completion"));
                     assert_eq!(
-                        attachments::restore(&app.composer.sessions).0[&session_key].len(),
+                        attachments::restore(&app.composer.sessions)[&session_key].len(),
                         1
                     );
                 });
@@ -735,8 +727,7 @@ fn promoted_draft_completion_clears_status_and_saved_attachments(cx: &mut gpui::
             cx.update(|_, cx| {
                 let app = app.read(cx);
                 assert!(app.composer.pending_submissions.is_empty());
-                let (images, pastes) = attachments::restore(&app.composer.sessions);
-                assert!(images.is_empty() && pastes.is_empty());
+                assert!(attachments::restore(&app.composer.sessions).is_empty());
             });
         },
     );
@@ -756,13 +747,7 @@ fn unknown_activity_then_real_rejection_resolves_the_original_payload_once(
             let submission_id = "submission-unknown";
             let session = PathBuf::from("/sessions/unknown");
             let target = session_target(&session);
-            let image = crate::app::composer::ComposerImage::from_prompt(
-            crate::protocol::PromptImage::new(
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".into(),
-                "image/png".into(),
-            ),
-        )
-        .expect("valid image");
+            let image = crate::app::test_support::image_attachment();
             cx.update(|_, cx| {
                 app.update(cx, |app, _| {
                     app.composer.pending_submissions.insert(
@@ -773,8 +758,7 @@ fn unknown_activity_then_real_rejection_resolves_the_original_payload_once(
                             submitted_target: target.clone(),
                             mode: crate::protocol::PromptMode::Steer,
                             text: "exact unresolved text".into(),
-                            images: vec![image.clone()],
-                            pastes: Vec::new(),
+                            files: vec![image.clone()],
                             append_on_failure: false,
                             result: None,
                         },
@@ -805,7 +789,7 @@ fn unknown_activity_then_real_rejection_resolves_the_original_payload_once(
                         let pending = &app.composer.pending_submissions[submission_id];
                         assert_eq!(pending.result, None);
                         assert_eq!(pending.text, "exact unresolved text");
-                        assert_eq!(pending.images, std::slice::from_ref(&image));
+                        assert_eq!(pending.files, std::slice::from_ref(&image));
                     });
                 });
             }
@@ -837,11 +821,11 @@ fn unknown_activity_then_real_rejection_resolves_the_original_payload_once(
                         state.composer.sessions.snapshot_for(&target).text,
                         "exact unresolved text"
                     );
-                    assert_eq!(state.composer.images[&target], std::slice::from_ref(&image));
+                    assert_eq!(state.composer.files[&target], std::slice::from_ref(&image));
                 }
                 window.draw(cx).clear(cx);
                 let state = app.read(cx);
-                assert_eq!(state.composer.images[&target], [image]);
+                assert_eq!(state.composer.files[&target], [image]);
             });
         },
     );
@@ -1025,8 +1009,7 @@ fn terminal_submission_cannot_be_overwritten_by_late_results() {
                 submitted_target: target.into(),
                 mode: crate::protocol::PromptMode::Steer,
                 text: "terminal".into(),
-                images: Vec::new(),
-                pastes: Vec::new(),
+                files: Vec::new(),
                 append_on_failure: false,
                 result: None,
             },
@@ -1064,8 +1047,7 @@ fn explicit_missing_submission_id_never_uses_legacy_target_fallback() {
         submitted_target: target.into(),
         mode: crate::protocol::PromptMode::Steer,
         text: id.into(),
-        images: Vec::new(),
-        pastes: Vec::new(),
+        files: Vec::new(),
         append_on_failure: false,
         result: None,
     };
@@ -1099,8 +1081,7 @@ fn a_submission_id_cannot_settle_a_different_chat() {
             submitted_target: "session:one".into(),
             mode: crate::protocol::PromptMode::Normal,
             text: "first chat".into(),
-            images: Vec::new(),
-            pastes: Vec::new(),
+            files: Vec::new(),
             append_on_failure: true,
             result: None,
         },
@@ -1135,8 +1116,7 @@ fn legacy_prompt_result_without_id_resolves_one_unambiguous_target() {
             submitted_target: target.into(),
             mode: crate::protocol::PromptMode::Steer,
             text: "legacy prompt".into(),
-            images: Vec::new(),
-            pastes: Vec::new(),
+            files: Vec::new(),
             append_on_failure: false,
             result: None,
         },

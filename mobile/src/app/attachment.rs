@@ -11,6 +11,7 @@ use farcaster_pairing::sessions::MachineSessionId;
 pub(crate) struct DraftAttachment {
     pub(super) upload: Upload,
     pub(crate) preview: Option<Arc<Image>>,
+    can_inline: bool,
 }
 
 impl DraftAttachment {
@@ -21,6 +22,10 @@ impl DraftAttachment {
         }
     }
 
+    pub(crate) fn inline(&self) -> Option<bool> {
+        self.can_inline.then(|| self.upload.inline())
+    }
+
     pub(super) fn load(upload: Upload) -> Option<Self> {
         let preview = match &upload {
             Upload::Image(image) => Some(Arc::new(Image::from_bytes(
@@ -29,7 +34,11 @@ impl DraftAttachment {
             ))),
             Upload::File(_) => None,
         };
-        Some(Self { upload, preview })
+        Some(Self {
+            can_inline: upload.can_inline(),
+            upload,
+            preview,
+        })
     }
 }
 
@@ -137,6 +146,20 @@ impl SessionScreen {
             Err(error) => self.remote.submission_error = Some((session, error)),
         }
         cx.notify();
+    }
+
+    pub(crate) fn toggle_attachment_inline(
+        &mut self,
+        session: MachineSessionId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote.selected.as_ref().map(|selected| selected.id) == Some(session)
+            && let Some(file) = &mut self.draft_attachment
+            && file.upload.toggle_inline()
+        {
+            self.save_draft_attachment();
+            cx.notify();
+        }
     }
 
     pub(crate) fn remove_attachment(&mut self, session: MachineSessionId, cx: &mut Context<Self>) {

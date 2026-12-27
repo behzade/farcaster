@@ -41,6 +41,7 @@ impl Render for AttachmentsHarness {
                             gpui::ImageFormat::Png,
                             include_bytes!("../../../assets/icons/app/icon_16x16.png").to_vec(),
                         ))
+                        .into()
                     }),
                     move |_, _| clicks.set(clicks.get() + 1),
                 )

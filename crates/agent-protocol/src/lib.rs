@@ -5,6 +5,7 @@ mod questions;
 pub use questions::{Question, QuestionOption, QuestionRequest, QuestionResponse};
 use serde::{Deserialize, Serialize};
 
+pub mod attachments;
 mod delivery;
 pub use delivery::{DeliveredMessage, DeliveredRole, DeliveryStatus, PromptDelivery};
 

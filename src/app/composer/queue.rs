@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     hash::{Hash as _, Hasher as _},
     path::Path,
     rc::Rc,
@@ -7,7 +8,7 @@ use std::{
 use crate::app::{FarcasterApp, runtime::RuntimeCommand};
 use crate::{
     agents::PeerMessage,
-    conversation::{PendingReceiptRef, QueueState},
+    conversation::{FileAttachment, PendingReceiptRef, QueueState},
     protocol::PromptMode,
 };
 
@@ -208,7 +209,7 @@ fn pending_row(
                 )
             })
         });
-    let (preview, body) = display_text(message.text);
+    let (preview, body) = display_text(message.text, message.files);
     QueueRow {
         id: format!("queue-row:{target}:{kind:?}:{identity}"),
         preview,
@@ -220,7 +221,7 @@ fn pending_row(
 }
 
 fn saved_row(saved: &crate::conversation::SavedPrompt, target: &str) -> QueueRow {
-    let (preview, body) = display_text(&saved.text);
+    let (preview, body) = display_text(&saved.text, &[]);
     QueueRow {
         id: format!("queue-recovered:{target}:{}", saved.id),
         preview,
@@ -255,11 +256,30 @@ fn saved_row(saved: &crate::conversation::SavedPrompt, target: &str) -> QueueRow
     }
 }
 
-fn display_text(message: &str) -> (String, String) {
+fn file_summary<'a>(message: &'a str, files: &[FileAttachment]) -> Cow<'a, str> {
+    if files.is_empty() {
+        return Cow::Borrowed(message);
+    }
+    let parts = files
+        .iter()
+        .map(|file| file.name.as_str())
+        .chain((!message.is_empty()).then_some(message));
+    Cow::Owned(parts.collect::<Vec<_>>().join(" · "))
+}
+
+fn display_text(message: &str, attached: &[FileAttachment]) -> (String, String) {
     let (from, message) = PeerMessage::prompt_parts(message)
         .map_or((None, message.trim()), |(from, message)| {
             (Some(from), message.trim_end())
         });
+    // History receipts have already separated the file cards from the text.
+    let summary = if attached.is_empty() {
+        let (body, files) = crate::conversation::split_prompt_files(message);
+        file_summary(body, &files)
+    } else {
+        file_summary(message, attached)
+    };
+    let message = summary.as_ref();
     let decorate = |text: &str| match from {
         Some(from) if text.is_empty() => format!("{from}:"),
         Some(from) => format!("{from}: {text}"),
@@ -276,6 +296,7 @@ fn display_text(message: &str) -> (String, String) {
 
 struct QueuedMessage<'a> {
     text: &'a String,
+    files: &'a [FileAttachment],
     id: Option<&'a String>,
     cancellable: bool,
     dismiss: bool,
@@ -331,6 +352,7 @@ fn pending_message_groups<'a>(
                 let id = ids.get(index);
                 QueuedMessage {
                     text,
+                    files: &[],
                     id,
                     cancellable: id.is_some_and(|id| queue.can_cancel(id)),
                     dismiss: false,
@@ -369,6 +391,7 @@ fn pending_message_groups<'a>(
         let messages = &mut groups[index].1;
         messages.push(QueuedMessage {
             text: receipt.text,
+            files: receipt.files,
             id: Some(receipt.id),
             cancellable: true,
             dismiss: true,

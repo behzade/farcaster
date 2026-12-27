@@ -108,11 +108,9 @@ impl RenderOnce for ComposerInput {
                     .max(px(0.)),
             )
             .pr(theme().space.sm)
-            .capture_action(move |_: &Paste, _, cx| {
+            .capture_action(move |_: &Paste, window, cx| {
                 if paste_entity
-                    .update(cx, |this, cx| {
-                        this.paste_composer_image(cx) || this.paste_composer_text(cx)
-                    })
+                    .update(cx, |this, cx| this.paste_composer_attachment(window, cx))
                     .unwrap_or(false)
                 {
                     cx.stop_propagation();

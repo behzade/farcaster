@@ -67,13 +67,9 @@ impl FarcasterApp {
         };
         let has_attachments = !composer.sessions.attachments_for(&target).is_empty()
             || composer
-                .images
+                .files
                 .get(&target)
-                .is_some_and(|images| !images.is_empty())
-            || composer
-                .pastes
-                .get(&target)
-                .is_some_and(|pastes| !pastes.is_empty());
+                .is_some_and(|files| !files.is_empty());
         if has_text || has_attachments {
             self.open_delete_confirmation(
                 Vec::new(),

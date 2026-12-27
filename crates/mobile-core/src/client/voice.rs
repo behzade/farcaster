@@ -400,12 +400,14 @@ impl MobileClient {
                             "Remove the current attachment before attaching the saved recording.",
                         ));
                     }
-                    self.set_project_attachment(
+                    self.change_project_attachment(
                         draft_machine,
                         buffer,
-                        "Voice message.wav".into(),
-                        wav,
-                        false,
+                        AttachmentChange::Replace {
+                            name: "Voice message.wav".into(),
+                            data: wav,
+                            image: false,
+                        },
                     )?;
                     clear(&path)?;
                     return Ok(None);

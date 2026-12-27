@@ -1,218 +1,322 @@
-use gpui::AppContext as _;
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
+
+use gpui::{AppContext as _, ClipboardEntry, Context, Window};
 
 use super::{
-    ComposerImage, ComposerPaste, ComposerState, FarcasterApp, sessions::ComposerSessions,
+    ComposerFile, ComposerState, FarcasterApp, files::Preview, sessions::ComposerSessions,
 };
-use crate::app::infrastructure::persistence::ComposerAttachment;
 
-/// Remember which attachments were present before an asynchronous capture.
-/// A new paste of the same image gets a new preview, even if its bytes match.
-#[derive(Default)]
-pub(in crate::app) struct AttachmentSelection {
-    images: Vec<Arc<gpui::Image>>,
-    pastes: Vec<PathBuf>,
+const MAX_INLINE_PASTE_CHARACTERS: usize = 1000;
+
+enum Import {
+    Paths(Vec<PathBuf>),
+    Images(Vec<gpui::Image>),
+    Paste(String),
+}
+
+impl Import {
+    fn from_clipboard(item: gpui::ClipboardItem) -> Option<Self> {
+        let mut paths = Vec::new();
+        let mut images = Vec::new();
+        let mut text = String::new();
+        for entry in item.into_entries() {
+            match entry {
+                ClipboardEntry::ExternalPaths(files) => paths.extend(files.0),
+                ClipboardEntry::Image(image) if !image.bytes().is_empty() => images.push(image),
+                ClipboardEntry::String(part) => text.push_str(part.text()),
+                _ => {}
+            }
+        }
+        // A single clipboard item can offer both the original file and a preview.
+        if !paths.is_empty() {
+            Some(Self::Paths(paths))
+        } else if !images.is_empty() {
+            Some(Self::Images(images))
+        } else {
+            long_paste(&text).map(Self::Paste)
+        }
+    }
+
+    fn label(&self) -> PathBuf {
+        match self {
+            Self::Paths(paths) if paths.len() == 1 => paths[0].clone(),
+            Self::Paths(paths) => format!("{} files", paths.len()).into(),
+            Self::Images(images) if images.len() == 1 => "Image".into(),
+            Self::Images(images) => format!("{} images", images.len()).into(),
+            Self::Paste(_) => "Pasted text".into(),
+        }
+    }
+
+    fn load(self) -> Vec<Result<ComposerFile, String>> {
+        match self {
+            Self::Paths(paths) => paths
+                .iter()
+                .map(|path| ComposerFile::import(path))
+                .collect(),
+            Self::Images(images) => images.into_iter().map(ComposerFile::from_image).collect(),
+            Self::Paste(text) => vec![ComposerFile::store("pasted-text.txt", text.as_bytes())],
+        }
+    }
 }
 
 #[derive(Default)]
-pub(in crate::app) struct SubmittedAttachments {
-    pub images: Vec<ComposerImage>,
-    pub pastes: Vec<ComposerPaste>,
-}
+pub(in crate::app) struct AttachmentSelection(HashSet<uuid::Uuid>);
 
 impl AttachmentSelection {
     pub(in crate::app) fn current(app: &FarcasterApp) -> Self {
-        Self {
-            images: app
-                .current_composer_images()
+        Self(
+            app.current_composer_files()
                 .iter()
-                .map(|image| image.preview.clone())
+                .map(|file| file.selection_id)
                 .collect(),
-            pastes: app
-                .current_composer_pastes()
-                .iter()
-                .map(|paste| paste.path.clone())
-                .collect(),
-        }
+        )
     }
 
     pub(in crate::app) fn take(
         self,
         composer: &mut ComposerState,
         buffer: &str,
-    ) -> SubmittedAttachments {
-        fn take_matching<T>(
-            map: &mut HashMap<String, Vec<T>>,
-            buffer: &str,
-            matches: impl Fn(&T) -> bool,
-        ) -> Vec<T> {
-            let Some(items) = map.get_mut(buffer) else {
-                return Vec::new();
-            };
-            let selected = items.extract_if(.., |item| matches(item)).collect();
-            if items.is_empty() {
-                map.remove(buffer);
-            }
-            selected
+    ) -> Vec<ComposerFile> {
+        let Some(items) = composer.files.get_mut(buffer) else {
+            return Vec::new();
+        };
+        let selected = items
+            .extract_if(.., |file| self.0.contains(&file.selection_id))
+            .collect();
+        if items.is_empty() {
+            composer.files.remove(buffer);
         }
-        SubmittedAttachments {
-            images: take_matching(&mut composer.images, buffer, |image| {
-                self.images
-                    .iter()
-                    .any(|preview| Arc::ptr_eq(preview, &image.preview))
-            }),
-            pastes: take_matching(&mut composer.pastes, buffer, |paste| {
-                self.pastes.contains(&paste.path)
-            }),
-        }
-    }
-}
-
-impl SubmittedAttachments {
-    pub(in crate::app) fn put_back(self, composer: &mut ComposerState, buffer: &str) {
-        if !self.images.is_empty() {
-            composer
-                .images
-                .entry(buffer.to_owned())
-                .or_default()
-                .splice(..0, self.images);
-        }
-        if !self.pastes.is_empty() {
-            composer
-                .pastes
-                .entry(buffer.to_owned())
-                .or_default()
-                .splice(..0, self.pastes);
-        }
+        selected
     }
 }
 
 impl FarcasterApp {
+    pub(in crate::app) fn current_composer_files(&self) -> &[ComposerFile] {
+        self.composer
+            .files
+            .get(self.composer.sessions.current_buffer())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn has_composer_attachments(&self) -> bool {
+        !self.current_composer_files().is_empty()
+    }
+
     pub(in crate::app) fn save_composer_attachments(&mut self, target: &str) {
         if self.composer.sessions.current_buffer() == target && self.has_composer_attachments() {
             self.engage_current_draft();
         }
-        let pending = self
+        let mut pending = self
             .composer
             .pending_submissions
             .values()
-            .filter(|pending| pending.submitted_target == target);
-        let images = pending
-            .clone()
-            .flat_map(|pending| pending.images.iter())
-            .chain(self.composer.images.get(target).into_iter().flatten())
-            .map(|image| ComposerAttachment::Image(image.prompt.clone()));
+            .filter(|pending| pending.submitted_target == target)
+            .collect::<Vec<_>>();
+        pending.sort_by_key(|pending| pending.submitted_at);
         let files = pending
-            .flat_map(|pending| pending.pastes.iter())
-            .chain(self.composer.pastes.get(target).into_iter().flatten())
-            .map(|paste| ComposerAttachment::TextFile {
-                path: paste.path.clone(),
-            });
-        self.composer
-            .sessions
-            .set_attachments(target, images.chain(files).collect());
+            .into_iter()
+            .flat_map(|pending| &pending.files)
+            .chain(self.composer.files.get(target).into_iter().flatten())
+            .filter_map(ComposerFile::saved)
+            .collect();
+        self.composer.sessions.set_attachments(target, files);
     }
-}
 
-pub(in crate::app) fn restore(
-    sessions: &ComposerSessions,
-) -> (
-    HashMap<String, Vec<ComposerImage>>,
-    HashMap<String, Vec<ComposerPaste>>,
-) {
-    let mut images = HashMap::<String, Vec<ComposerImage>>::new();
-    let mut pastes = HashMap::<String, Vec<ComposerPaste>>::new();
-    for (target, attachments) in sessions.saved_attachments() {
-        for attachment in attachments {
-            let result = match attachment {
-                ComposerAttachment::Image(image) => ComposerImage::from_prompt(image.clone())
-                    .map(|image| images.entry(target.clone()).or_default().push(image)),
-                ComposerAttachment::TextFile { path } => ComposerPaste::from_path(path.clone())
-                    .map(|paste| pastes.entry(target.clone()).or_default().push(paste)),
-            };
-            if let Err(error) = result {
-                zlog::error!("Cannot restore composer attachment for {target}: {error}");
+    fn attachments_changed(&mut self, target: &str, cx: &mut Context<Self>) {
+        if self.composer.files.get(target).is_some_and(Vec::is_empty) {
+            self.composer.files.remove(target);
+        }
+        self.save_composer_attachments(target);
+        self.notify_composer(cx);
+    }
+
+    pub(in crate::app) fn remove_composer_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        let target = self.composer.sessions.current_buffer().to_owned();
+        if let Some(files) = self.composer.files.get_mut(&target)
+            && index < files.len()
+        {
+            files.remove(index);
+            self.attachments_changed(&target, cx);
+        }
+    }
+
+    pub(in crate::app) fn toggle_composer_inline(&mut self, index: usize, cx: &mut Context<Self>) {
+        let target = self.composer.sessions.current_buffer().to_owned();
+        if let Some(file) = self
+            .composer
+            .files
+            .get_mut(&target)
+            .and_then(|files| files.get_mut(index))
+            && file.can_inline()
+        {
+            file.inline = !file.inline;
+            self.attachments_changed(&target, cx);
+        }
+    }
+
+    pub(in crate::app) fn open_composer_file(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = self.current_composer_files();
+        let Some(file) = files.get(index) else { return };
+        match &file.preview {
+            Preview::Loading => {}
+            Preview::Image(_) => {
+                let position = files[..index]
+                    .iter()
+                    .filter_map(ComposerFile::image)
+                    .count();
+                let gallery = files
+                    .iter()
+                    .filter_map(ComposerFile::image)
+                    .cloned()
+                    .collect();
+                self.open_image_gallery(gallery, position, window, cx);
+            }
+            Preview::Text { .. } => self.open_file_editor(file.path.clone(), window, cx),
+            Preview::Binary => self.open_transcript_file(file.path.clone(), None, window, cx),
+            Preview::Missing { error, .. } => {
+                self.notify_workspace_error("Attachment", error.clone(), cx)
             }
         }
     }
-    (images, pastes)
-}
 
-#[cfg(test)]
-#[path = "attachments_tests.rs"]
-mod tests;
+    pub(in crate::app) fn paste_composer_attachment(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(source) = cx.read_from_clipboard().and_then(Import::from_clipboard) else {
+            return false;
+        };
+        self.import_files(source, window, cx);
+        true
+    }
 
-impl FarcasterApp {
     pub(in crate::app) fn choose_composer_attachments(
         &mut self,
-        window: &mut gpui::Window,
-        cx: &mut gpui::Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
         let target = self.composer.sessions.current_buffer().to_owned();
         let selected = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach images or text files".into()),
+            prompt: Some("Attach files".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = selected.await else {
                 return;
             };
-            let attachments = cx
-                .background_spawn(async move {
-                    paths.into_iter().map(load_attachment).collect::<Vec<_>>()
-                })
-                .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let mut errors = Vec::new();
-                for attachment in attachments {
-                    match attachment {
-                        Ok(LoadedAttachment::Image(image)) => this
-                            .composer
-                            .images
-                            .entry(target.clone())
-                            .or_default()
-                            .push(image),
-                        Ok(LoadedAttachment::Text(text)) => this
-                            .composer
-                            .pastes
-                            .entry(target.clone())
-                            .or_default()
-                            .push(text),
-                        Err(error) => errors.push(error),
-                    }
-                }
-                this.save_composer_attachments(&target);
-                this.notify_composer(cx);
                 if this.composer.sessions.current_buffer() == target {
-                    this.composer.focus.focus(window, cx);
-                }
-                if !errors.is_empty() {
-                    this.notify_workspace_error("Attachments", errors.join("\n"), cx);
+                    this.attach_composer_paths(paths, window, cx);
                 }
             });
         })
         .detach();
     }
-}
 
-enum LoadedAttachment {
-    Image(ComposerImage),
-    Text(ComposerPaste),
-}
-
-fn load_attachment(path: std::path::PathBuf) -> Result<LoadedAttachment, String> {
-    use base64::Engine as _;
-    let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    if let Ok(format) = image::guess_format(&bytes) {
-        return ComposerImage::from_prompt(crate::protocol::PromptImage::new(
-            base64::engine::general_purpose::STANDARD.encode(bytes),
-            format.to_mime_type().into(),
-        ))
-        .map(LoadedAttachment::Image);
+    pub(in crate::app) fn attach_composer_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !paths.is_empty() {
+            self.import_files(Import::Paths(paths), window, cx);
+            self.composer.focus.focus(window, cx);
+        }
     }
-    let content = String::from_utf8(bytes)
-        .map_err(|_| format!("{}: choose an image or UTF-8 text file", path.display()))?;
-    super::pastes::store_attachment(&path, content).map(LoadedAttachment::Text)
+
+    fn import_files(&mut self, source: Import, window: &mut Window, cx: &mut Context<Self>) {
+        // The placeholder preserves order, follows a promoted draft, and
+        // lets removal or session deletion cancel a pending import.
+        let placeholder = ComposerFile::new(source.label(), 0, Preview::Loading);
+        let id = placeholder.selection_id;
+        self.composer
+            .files
+            .entry(self.composer.sessions.current_buffer().to_owned())
+            .or_default()
+            .push(placeholder);
+        self.engage_current_draft();
+        self.notify_composer(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let files = cx.background_spawn(async move { source.load() }).await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.finish_import(id, files, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_import(
+        &mut self,
+        selection_id: uuid::Uuid,
+        files: Vec<Result<ComposerFile, String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((target, items, index)) =
+            self.composer.files.iter_mut().find_map(|(target, items)| {
+                let index = items
+                    .iter()
+                    .position(|file| file.selection_id == selection_id)?;
+                Some((target.clone(), items, index))
+            })
+        else {
+            return;
+        };
+        let mut errors = Vec::new();
+        // Voice recording may have captured the selection while it was loading.
+        let loaded = files.into_iter().filter_map(|result| match result {
+            Ok(file) => Some(ComposerFile {
+                selection_id,
+                ..file
+            }),
+            Err(error) => {
+                errors.push(error);
+                None
+            }
+        });
+        items.splice(index..=index, loaded);
+        self.attachments_changed(&target, cx);
+        if !errors.is_empty() {
+            self.notify_workspace_error("Attachments", errors.join("\n"), cx);
+        }
+    }
 }
+
+fn long_paste(text: &str) -> Option<String> {
+    if text.len() <= MAX_INLINE_PASTE_CHARACTERS {
+        return None;
+    }
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    normalized
+        .chars()
+        .nth(MAX_INLINE_PASTE_CHARACTERS)
+        .map(|_| normalized)
+}
+
+pub(in crate::app) fn restore(sessions: &ComposerSessions) -> HashMap<String, Vec<ComposerFile>> {
+    sessions
+        .saved_attachments()
+        .map(|(target, attachments)| {
+            (
+                target.clone(),
+                attachments.iter().map(ComposerFile::restore).collect(),
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "attachments_tests.rs"]
+mod tests;

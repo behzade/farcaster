@@ -154,8 +154,7 @@ fn startup_idle_preserves_only_the_unresolved_normal_submission() {
             submitted_target: target.clone(),
             mode: PromptMode::Normal,
             text: "hello".into(),
-            images: Vec::new(),
-            pastes: Vec::new(),
+            files: Vec::new(),
             append_on_failure: false,
             result: None,
         },
@@ -788,17 +787,15 @@ fn user_actions_save_empty_drafts(cx: &mut gpui::TestAppContext) {
                             "attachment" => {
                                 let path = project.join("attachment.txt");
                                 std::fs::write(&path, "attachment").expect("paste file");
-                                app.composer.pastes.insert(
+                                app.composer.files.insert(
                                     draft_target(&id),
                                     vec![
-                                        crate::app::composer::pastes::ComposerPaste::from_path(
-                                            path,
-                                        )
-                                        .expect("paste"),
+                                        crate::app::composer::ComposerFile::from_path(path)
+                                            .expect("paste"),
                                     ],
                                 );
                                 app.save_composer_attachments(&draft_target(&id));
-                                app.remove_composer_paste(0, cx);
+                                app.remove_composer_file(0, cx);
                             }
                             _ => unreachable!(),
                         }
@@ -1418,16 +1415,13 @@ fn discard_draft_requires_confirmation_only_for_content(cx: &mut gpui::TestAppCo
                     let target = draft_target(&second);
                     let path = project.join("only-attachment.txt");
                     std::fs::write(&path, "attachment").expect("write paste");
-                    app.composer.pastes.insert(
+                    app.composer.files.insert(
                         target.clone(),
-                        vec![
-                            crate::app::composer::pastes::ComposerPaste::from_path(path)
-                                .expect("paste"),
-                        ],
+                        vec![crate::app::composer::ComposerFile::from_path(path).expect("paste")],
                     );
                     app.discard_draft(&second, window, cx);
                     assert!(app.close_delete_confirmation(window, cx).is_some());
-                    app.composer.pastes.remove(&target);
+                    app.composer.files.remove(&target);
                     app.discard_draft(&second, window, cx);
                     assert!(app.sessions.pending_delete.is_none());
                     assert!(!app.sessions.drafts.iter().any(|d| d.id == second));

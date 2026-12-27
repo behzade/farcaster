@@ -186,8 +186,7 @@ impl FarcasterApp {
             repository::RepositoryState::load(project.clone(), repository_execution_allowed);
         drop(repository_timing);
 
-        let (composer_images, composer_pastes) =
-            composer::attachments::restore(&persisted.composer_sessions);
+        let composer_files = composer::attachments::restore(&persisted.composer_sessions);
 
         let remembered_catalog = persisted.initial_catalog.unwrap_or_default();
         let _ = warm_recent_history(
@@ -303,8 +302,7 @@ impl FarcasterApp {
                 project_files_loading: None,
                 sessions: persisted.composer_sessions,
                 history: Default::default(),
-                images: composer_images,
-                pastes: composer_pastes,
+                files: composer_files,
                 focus: inputs.composer_focus,
                 pending_restore: None,
                 pending_submissions: HashMap::new(),

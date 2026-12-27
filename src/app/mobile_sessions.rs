@@ -44,7 +44,7 @@ use sha2::{Digest as _, Sha256};
 use crate::{
     app::{FarcasterApp, persistence, project::trust},
     projects::StartupTrust,
-    protocol::{PromptImage, PromptMode},
+    protocol::PromptMode,
     runtime::{HarnessAccessMode, RuntimeCommand, RuntimeSnapshot, TaskSettings},
     sessions::SessionSummary,
     storage::{TranscriptSession, TranscriptStamp},
@@ -704,10 +704,10 @@ impl FarcasterApp {
         {
             return Work::Ready(reject("This message has already been submitted."));
         }
-        let mut images = Vec::new();
         let mut files = Vec::new();
         for attachment in attachments {
-            match attachment {
+            let inline = attachment.inline();
+            let (name, bytes) = match attachment {
                 Upload::Image(image) => {
                     let Some(bytes) = image.bytes() else {
                         return Work::Ready(reject("The phone sent an invalid image."));
@@ -721,19 +721,26 @@ impl FarcasterApp {
                     }) {
                         return Work::Ready(reject("The phone sent an invalid image."));
                     }
-                    images.push(PromptImage::new(image.into_data(), "image/jpeg".into()));
+                    ("image.jpeg".to_owned(), bytes)
                 }
                 Upload::File(file) => {
                     let Some(bytes) = file.bytes() else {
                         return Work::Ready(reject("The phone sent an invalid file."));
                     };
-                    files.push((file.name().to_owned(), bytes));
+                    (format!("upload-{}", file.name()), bytes)
                 }
-            }
+            };
+            let Ok(mut file) = super::composer::ComposerFile::store(&name, bytes.as_slice()) else {
+                return Work::Ready(reject("Could not save the file on the paired device."));
+            };
+            file.inline = inline;
+            files.push(file);
         }
-        let Ok(text) = super::composer::pastes::append_uploaded_files(text, files) else {
-            return Work::Ready(reject("Could not save the files on the paired device."));
+        let Ok(prompt) = super::composer::files::prepare(&text, None, &files) else {
+            return Work::Ready(reject("Could not attach the files on the paired device."));
         };
+        let text = prompt.message;
+        let images = prompt.images;
         let (reply, receipt) = async_channel::bounded(1);
         let (command, started) = if new_chat {
             let draft = match draft {

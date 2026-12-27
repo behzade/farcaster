@@ -1,52 +1,20 @@
-use std::path::PathBuf;
+use farcaster_agent_protocol::attachments::{
+    ATTACHED_FILES, PASTED_FILE_START, PASTED_FILES, split_list,
+};
+pub use farcaster_agent_protocol::attachments::{FileAttachment, FileMetadata};
 
-const PASTED_FILE_START: &str = "\n\n--- BEGIN PASTED FILE ";
-
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Eq, PartialEq)]
-pub struct FileAttachment {
-    pub name: String,
-    pub path: PathBuf,
-}
-
-pub(super) fn split_pasted_files(message: &str) -> (&str, Vec<FileAttachment>) {
+pub fn split_prompt_files(message: &str) -> (&str, Vec<FileAttachment>) {
     let summary = pasted_file_summary(message);
-    let Some((body, links, is_paste)) = [
-        ("\n\nAttached files:\n", false),
-        ("\n\nPasted text files:\n", true),
-    ]
-    .into_iter()
-    .find_map(|(header, is_paste)| {
-        summary
-            .strip_prefix(&header[2..])
-            .map(|links| ("", links, is_paste))
-            .or_else(|| {
-                summary
-                    .rsplit_once(header)
-                    .map(|(body, links)| (body, links, is_paste))
-            })
-    }) else {
-        return (summary, Vec::new());
-    };
-    let files: Option<Vec<_>> = links
-        .lines()
-        .map(|line| {
-            let (name, path) = line
-                .strip_prefix("- [")?
-                .strip_suffix(">)")?
-                .split_once("](<")?;
-            if name.is_empty() || !std::path::Path::new(path).is_absolute() {
-                return None;
-            }
-            Some(FileAttachment {
-                name: if is_paste { "Pasted text" } else { name }.into(),
-                path: path.into(),
-            })
-        })
-        .collect();
-    match files {
-        Some(files) if !files.is_empty() => (body, files),
-        _ => (summary, Vec::new()),
+    let (body, inline) = split_list(summary, PASTED_FILES).unwrap_or((summary, Vec::new()));
+    let (body, mut files) = split_list(body, ATTACHED_FILES).unwrap_or((body, Vec::new()));
+    let inline_start = files.len();
+    files.extend(inline);
+    for (index, file) in files.iter_mut().enumerate() {
+        if file.name == "pasted-text.txt" || (index >= inline_start && file.metadata.is_none()) {
+            file.name = "Pasted text".into();
+        }
     }
+    (body, files)
 }
 
 pub(super) fn pasted_file_summary(message: &str) -> &str {
@@ -126,6 +94,7 @@ pub(super) fn result_files(content: &serde_json::Value) -> Vec<FileAttachment> {
                             .into_owned()
                     }),
                 path,
+                metadata: None,
             })
         })
         .collect()

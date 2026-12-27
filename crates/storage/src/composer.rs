@@ -3,8 +3,15 @@ use super::*;
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum StoredAttachment {
-    Image { image: super::images::StoredImage },
-    TextFile { path: PathBuf },
+    Image {
+        image: super::images::StoredImage,
+    },
+    #[serde(alias = "text_file")]
+    File {
+        path: PathBuf,
+        #[serde(default)]
+        inline: bool,
+    },
 }
 
 impl StateStore {
@@ -143,9 +150,10 @@ impl StateStore {
                     ComposerAttachment::Image(image) => StoredAttachment::Image {
                         image: self.encode_prompt_image(image)?,
                     },
-                    ComposerAttachment::TextFile { path } => {
-                        StoredAttachment::TextFile { path: path.clone() }
-                    }
+                    ComposerAttachment::File { path, inline } => StoredAttachment::File {
+                        path: path.clone(),
+                        inline: *inline,
+                    },
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -163,7 +171,9 @@ impl StateStore {
                     StoredAttachment::Image { image } => {
                         ComposerAttachment::Image(self.decode_prompt_image(image)?)
                     }
-                    StoredAttachment::TextFile { path } => ComposerAttachment::TextFile { path },
+                    StoredAttachment::File { path, inline } => {
+                        ComposerAttachment::File { path, inline }
+                    }
                 })
             })
             .collect()

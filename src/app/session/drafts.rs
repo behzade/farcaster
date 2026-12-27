@@ -448,8 +448,7 @@ impl FarcasterApp {
             self.sessions.draft_session_ids.remove(id);
             self.sessions.selected_draft = None;
             self.composer.sessions.remove(target);
-            self.composer.images.remove(target);
-            self.composer.pastes.remove(target);
+            self.composer.files.remove(target);
             self.workspace.session_surfaces.remove(target);
             self.workspace.editor.session_tabs.remove(target);
             return true;
@@ -835,8 +834,7 @@ impl FarcasterApp {
             &draft_key,
             crate::sessions::composer_command_target(&session_key),
         );
-        self.promote_composer_images(&draft_key, &session_key);
-        self.promote_composer_pastes(&draft_key, &session_key);
+        self.promote_composer_files(&draft_key, &session_key);
         for pending in self.composer.pending_submissions.values_mut() {
             if pending.submitted_target == draft_key {
                 pending.submitted_target.clone_from(&session_key);
@@ -876,13 +874,13 @@ impl FarcasterApp {
         self.remove_session_draft(id);
     }
 
-    pub(in crate::app) fn promote_composer_images(&mut self, from: &str, to: &str) {
-        if let Some(images) = self.composer.images.remove(from) {
+    pub(in crate::app) fn promote_composer_files(&mut self, from: &str, to: &str) {
+        if let Some(files) = self.composer.files.remove(from) {
             self.composer
-                .images
+                .files
                 .entry(to.to_owned())
                 .or_default()
-                .extend(images);
+                .extend(files);
         }
     }
 

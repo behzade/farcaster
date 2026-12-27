@@ -430,6 +430,60 @@ impl ProjectLaunch {
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
+pub struct AttachmentDetails {
+    pub name: String,
+    pub image: Option<Vec<u8>>,
+    /// Binary files can only be sent by reference.
+    pub inline: Option<bool>,
+}
+
+impl AttachmentDetails {
+    fn new(upload: Upload) -> Self {
+        Self {
+            name: upload_label(&upload),
+            image: match &upload {
+                Upload::Image(image) => image.bytes(),
+                Upload::File(_) => None,
+            },
+            inline: upload.can_inline().then(|| upload.inline()),
+        }
+    }
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
+pub enum AttachmentChange {
+    Replace {
+        name: String,
+        data: Vec<u8>,
+        image: bool,
+    },
+    Remove,
+    ToggleInline,
+}
+
+impl AttachmentChange {
+    fn apply(
+        self,
+        current: impl FnOnce() -> Result<Option<Upload>, MobileError>,
+    ) -> Result<Option<Upload>, MobileError> {
+        match self {
+            Self::Replace { name, data, image } => decode_upload(&name, &data, image).map(Some),
+            Self::Remove => Ok(None),
+            Self::ToggleInline => {
+                let mut upload =
+                    current()?.ok_or_else(|| MobileError::message("Attachment is missing."))?;
+                if !upload.toggle_inline() {
+                    return Err(MobileError::message(
+                        "This file can only be sent as a link.",
+                    ));
+                }
+                Ok(Some(upload))
+            }
+        }
+    }
+}
+
+#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct ProjectRecovery {
     pub options: Option<LaunchOptions>,
     pub draft: Option<Draft>,
@@ -1181,44 +1235,22 @@ impl MobileClient {
         &self,
         machine: String,
         project: Vec<u8>,
-    ) -> Result<Option<String>, MobileError> {
+    ) -> Result<Option<AttachmentDetails>, MobileError> {
         Ok(self
             .read_project_upload(&machine, project_id(project)?)?
-            .as_ref()
-            .map(upload_label))
+            .map(AttachmentDetails::new))
     }
 
-    pub fn project_attachment_image(
+    pub fn change_project_attachment(
         &self,
         machine: String,
         project: Vec<u8>,
-    ) -> Result<Option<Vec<u8>>, MobileError> {
-        Ok(
-            match self.read_project_upload(&machine, project_id(project)?)? {
-                Some(Upload::Image(image)) => image.bytes(),
-                _ => None,
-            },
-        )
-    }
-
-    pub fn set_project_attachment(
-        &self,
-        machine: String,
-        project: Vec<u8>,
-        name: String,
-        bytes: Vec<u8>,
-        image: bool,
-    ) -> Result<(), MobileError> {
-        let upload = decode_upload(&name, &bytes, image)?;
-        self.write_project_upload(&machine, project_id(project)?, Some(upload))
-    }
-
-    pub fn clear_project_attachment(
-        &self,
-        machine: String,
-        project: Vec<u8>,
-    ) -> Result<(), MobileError> {
-        self.write_project_upload(&machine, project_id(project)?, None)
+        change: AttachmentChange,
+    ) -> Result<Option<AttachmentDetails>, MobileError> {
+        let project = project_id(project)?;
+        let upload = change.apply(|| self.read_project_upload(&machine, project))?;
+        self.write_project_upload(&machine, project, upload.clone())?;
+        Ok(upload.map(AttachmentDetails::new))
     }
 
     pub fn pending_project_launch(
@@ -1603,39 +1635,28 @@ impl MobileClient {
         }
     }
 
-    pub fn attachment(&self, machine: String, session: i64) -> Result<Option<String>, MobileError> {
-        self.with_draft(&machine, session, |drafts| {
-            Ok(drafts.current_upload().as_ref().map(upload_label))
-        })
-    }
-
-    pub fn attachment_image(
+    pub fn attachment(
         &self,
         machine: String,
         session: i64,
-    ) -> Result<Option<Vec<u8>>, MobileError> {
+    ) -> Result<Option<AttachmentDetails>, MobileError> {
         self.with_draft(&machine, session, |drafts| {
-            Ok(match drafts.current_upload() {
-                Some(Upload::Image(image)) => image.bytes(),
-                _ => None,
-            })
+            Ok(drafts.current_upload().map(AttachmentDetails::new))
         })
     }
 
-    pub fn set_attachment(
+    pub fn change_attachment(
         &self,
         machine: String,
         session: i64,
-        name: String,
-        bytes: Vec<u8>,
-        image: bool,
-    ) -> Result<(), MobileError> {
-        let upload = decode_upload(&name, &bytes, image)?;
-        self.write_attachment(&machine, session, Some(upload))
-    }
-
-    pub fn clear_attachment(&self, machine: String, session: i64) -> Result<(), MobileError> {
-        self.write_attachment(&machine, session, None)
+        change: AttachmentChange,
+    ) -> Result<Option<AttachmentDetails>, MobileError> {
+        self.with_draft(&machine, session, |drafts| {
+            let upload = change.apply(|| Ok(drafts.current_upload()))?;
+            drafts.set_upload(upload.clone());
+            futures_lite::future::block_on(drafts.flush()).map_err(MobileError::message)?;
+            Ok(upload.map(AttachmentDetails::new))
+        })
     }
 }
 
@@ -2369,18 +2390,6 @@ impl MobileClient {
         Ok(self
             .rpc(client, Request::SetupChat { project, setup })
             .await?)
-    }
-
-    fn write_attachment(
-        &self,
-        machine: &str,
-        session: i64,
-        upload: Option<Upload>,
-    ) -> Result<(), MobileError> {
-        self.with_draft(machine, session, |drafts| {
-            drafts.set_upload(upload);
-            futures_lite::future::block_on(drafts.flush()).map_err(MobileError::message)
-        })
     }
 }
 

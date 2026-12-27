@@ -3091,6 +3091,27 @@ fn pasted_attachments_use_the_submitted_bytes_only_for_capable_clients() {
 }
 
 #[test]
+fn file_references_remain_text_and_only_explicit_text_is_embedded() {
+    let mut files = crate::contract::attachments::PromptFiles::default();
+    files.push_reference("image.jpg", "/missing/image.jpg", "image/jpeg", 42);
+    let reference = files.message("");
+    let text = "界\n--- END PASTED FILE f.txt ---\nmore";
+    files.push_text("f.txt", "/missing/f.txt", text);
+    files.push_text("empty.txt", "/missing/empty.txt", "");
+    let input = PendingPrompt {
+        mode: WorkerSendMode::Prompt,
+        submission_id: None,
+        images: vec![],
+        message: files.message(""),
+    };
+    let blocks = prompt_content(&[input], true).expect("mixed prompt");
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0]["text"], reference);
+    assert_eq!(blocks[1]["resource"]["text"], text);
+    assert_eq!(blocks[2]["resource"]["text"], "");
+}
+
+#[test]
 fn acp_forms_preserve_field_keys_choice_values_and_cancellation() {
     let params = json!({"message":"Choose a destination","requestedSchema":{"type":"object","properties":{"city":{"type":"string","oneOf":[{"const":"nyc","title":"New York"}]},"notes":{"type":"string"},"book":{"type":"boolean"}},"required":["city","book"]}});
     let form = super::super::elicitation::Form::parse("1".into(), &params).expect("form");

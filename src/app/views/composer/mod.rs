@@ -185,6 +185,18 @@ impl FarcasterApp {
             .border(theme().border)
             .border_color(composer_border_color(focused))
             .bg(theme().colors.composer)
+            .when(voice.is_none(), |composer| {
+                let entity = entity.clone();
+                composer
+                    .drag_over::<gpui::ExternalPaths>(|style, _, _, _| {
+                        style.border_color(theme().colors.accent)
+                    })
+                    .on_drop(move |files: &gpui::ExternalPaths, window, cx| {
+                        let _ = entity.update(cx, |app, cx| {
+                            app.attach_composer_paths(files.paths().to_vec(), window, cx);
+                        });
+                    })
+            })
             .shadow(crate::app::ui::primitives::control_shadow())
             .when(
                 matches!(

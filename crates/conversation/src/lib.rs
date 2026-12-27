@@ -57,10 +57,9 @@ mod tool_details;
 mod tools;
 pub use tool_details::{ToolDetails, ToolExecutionState};
 
-pub use attachments::FileAttachment;
 #[cfg(any(test, feature = "test-support"))]
 use attachments::pasted_file_summary;
-use attachments::split_pasted_files;
+pub use attachments::{FileAttachment, FileMetadata, split_prompt_files};
 #[cfg(any(test, feature = "test-support"))]
 use history::user_message_text;
 pub use history::{annotate_prompt_presentations, matches_unlinked_prompt, searchable_text};
@@ -423,7 +422,7 @@ impl ConversationState {
         images: Arc<Vec<Arc<EncodedImage>>>,
         invocation: Option<String>,
     ) -> Arc<TranscriptItem> {
-        let (message, files) = split_pasted_files(&message);
+        let (message, files) = split_prompt_files(&message);
         let item = Arc::new(TranscriptItem {
             kind: TranscriptKind::User,
             label: String::new(),

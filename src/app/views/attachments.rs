@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use crate::app::{
     FarcasterApp,
-    attachment::{self, AttachmentSource, AttachmentView},
     ui::theme::{UI_FONT_FAMILY, theme},
 };
 use gpui::{
@@ -20,11 +19,7 @@ fn card() -> Div {
         .text_color(theme().colors.text)
 }
 
-fn content(name: String, detail: String, image: Option<Arc<Image>>) -> AnyElement {
-    let rule = attachment::resolve(match &image {
-        Some(image) => AttachmentSource::Image(image.format()),
-        None => AttachmentSource::File(std::path::Path::new(&name)),
-    });
+fn content(name: String, detail: String, image: Option<gpui::ImageSource>) -> AnyElement {
     let preview = match image {
         Some(image) => img(image)
             .size(theme().size(24.0))
@@ -33,11 +28,6 @@ fn content(name: String, detail: String, image: Option<Arc<Image>>) -> AnyElemen
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
         None => crate::app::ui::file_icons::file_icon(std::path::Path::new(&name)),
-    };
-    let (label, detail) = if rule.view == AttachmentView::Image {
-        (detail, String::new())
-    } else {
-        (name, detail)
     };
     div()
         .h_full()
@@ -53,7 +43,7 @@ fn content(name: String, detail: String, image: Option<Arc<Image>>) -> AnyElemen
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(div().truncate().child(label))
+                .child(div().truncate().child(name))
                 .when(!detail.is_empty(), |text| {
                     text.child(
                         div()
@@ -80,7 +70,7 @@ pub(super) fn open_card(
     id: impl Into<gpui::ElementId>,
     name: String,
     detail: String,
-    image: Option<Arc<Image>>,
+    image: Option<gpui::ImageSource>,
     open: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<Div> {
     use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
@@ -139,9 +129,9 @@ pub(super) fn image_card(
         .to_ascii_uppercase();
     open_card(
         id,
-        "Image".into(),
         format!("{format} · {}", format_bytes(image.bytes().len())),
-        Some(image.clone()),
+        String::new(),
+        Some(image.clone().into()),
         move |window, cx| {
             let _ = entity.update(cx, |this, cx| {
                 if let Some(gallery) = &gallery {

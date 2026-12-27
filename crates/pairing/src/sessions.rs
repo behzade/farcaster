@@ -387,6 +387,58 @@ impl<I, P> SessionRequest<I, P> {
         })
     }
 
+    /// Drafts keep their previews. Convert to the wire representation only at send time.
+    pub fn prompt(
+        session: I,
+        id: [u8; 16],
+        mode: Delivery,
+        text: String,
+        new_chat: bool,
+        uploads: [Option<Upload>; 2],
+    ) -> Self {
+        match uploads.map(|upload| upload.map(Upload::into_prompt)) {
+            [Some(first), Some(second)] => Self::AttachmentsPrompt {
+                session,
+                id,
+                mode,
+                text,
+                new_chat,
+                attachments: [first, second],
+            },
+            [Some(Upload::Image(image)), None] | [None, Some(Upload::Image(image))] => {
+                Self::ImagePrompt {
+                    session,
+                    id,
+                    mode,
+                    text,
+                    new_chat,
+                    image,
+                }
+            }
+            [Some(Upload::File(file)), None] | [None, Some(Upload::File(file))] => {
+                Self::FilePrompt {
+                    session,
+                    id,
+                    mode,
+                    text,
+                    new_chat,
+                    file,
+                }
+            }
+            [None, None] if new_chat => Self::StartChat {
+                from: session,
+                id,
+                text,
+            },
+            [None, None] => Self::Prompt {
+                session,
+                id,
+                mode,
+                text,
+            },
+        }
+    }
+
     fn wire_limit(&self) -> usize {
         match self {
             Self::ImagePrompt { .. } => MAX_IMAGE_DATA_BYTES + MAX_REQUEST_BYTES,
@@ -616,6 +668,8 @@ pub enum Upload {
 pub struct FileUpload {
     name: Arc<str>,
     data: Arc<str>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    inline: bool,
 }
 
 impl FileUpload {
@@ -623,6 +677,7 @@ impl FileUpload {
         (bytes.len() <= MAX_FILE_BYTES).then(|| Self {
             name: name.chars().take(128).collect::<String>().into(),
             data: STANDARD.encode(bytes).into(),
+            inline: false,
         })
     }
 
@@ -641,28 +696,76 @@ impl FileUpload {
     }
 }
 
-/// A bounded inline JPEG. The peer cannot submit a path on the serving device.
+/// Keep the original string representation for saved JPEGs. An explicit
+/// inline choice travels with the upload through the draft and the outbox.
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ImageAttachment(Arc<str>);
+#[serde(untagged)]
+pub enum ImageAttachment {
+    Jpeg(Arc<str>),
+    Inline { jpeg: Arc<str> },
+}
 
 impl ImageAttachment {
     pub fn jpeg(bytes: &[u8]) -> Option<Self> {
-        valid_jpeg(bytes).then(|| Self(STANDARD.encode(bytes).into()))
+        valid_jpeg(bytes).then(|| Self::Jpeg(STANDARD.encode(bytes).into()))
     }
 
     pub fn bytes(&self) -> Option<Vec<u8>> {
-        if self.0.len() > MAX_IMAGE_DATA_BYTES {
+        let data = match self {
+            Self::Jpeg(data) | Self::Inline { jpeg: data } => data,
+        };
+        if data.len() > MAX_IMAGE_DATA_BYTES {
             return None;
         }
         STANDARD
-            .decode(self.0.as_bytes())
+            .decode(data.as_bytes())
             .ok()
             .filter(|bytes| valid_jpeg(bytes))
     }
+}
 
-    pub fn into_data(self) -> String {
-        self.0.to_string()
+impl Upload {
+    /// Keep a JPEG in the phone's draft for previews. Send references over the
+    /// file channel so an older desktop cannot silently inline the picture.
+    fn into_prompt(self) -> Self {
+        match self {
+            Self::Image(ImageAttachment::Jpeg(data)) => Self::File(FileUpload {
+                name: "image.jpeg".into(),
+                data,
+                inline: false,
+            }),
+            other => other,
+        }
+    }
+
+    pub fn inline(&self) -> bool {
+        match self {
+            Self::Image(image) => matches!(image, ImageAttachment::Inline { .. }),
+            Self::File(file) => file.inline,
+        }
+    }
+
+    pub fn can_inline(&self) -> bool {
+        match self {
+            Self::Image(_) => true,
+            Self::File(file) => file
+                .bytes()
+                .is_some_and(|bytes| !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok()),
+        }
+    }
+
+    pub fn toggle_inline(&mut self) -> bool {
+        match self {
+            Self::Image(image) => {
+                *image = match image {
+                    ImageAttachment::Jpeg(data) => ImageAttachment::Inline { jpeg: data.clone() },
+                    ImageAttachment::Inline { jpeg } => ImageAttachment::Jpeg(jpeg.clone()),
+                };
+            }
+            Self::File(_) if !self.can_inline() => return false,
+            Self::File(file) => file.inline = !file.inline,
+        }
+        true
     }
 }
 

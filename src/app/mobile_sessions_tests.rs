@@ -208,25 +208,28 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
             image::DynamicImage::new_rgb8(1, 1)
                 .write_to(&mut jpeg, image::ImageFormat::Jpeg)
                 .unwrap();
-            let image = Request::ImagePrompt {
+            let jpeg = jpeg.into_inner();
+            let photo = link::ImageAttachment::jpeg(&jpeg).expect("JPEG");
+            let legacy = Request::ImagePrompt {
                 session: 42,
                 id: [2; 16],
                 mode: Delivery::Queue,
                 text: "With an image".into(),
                 new_chat: false,
-                image: link::ImageAttachment::jpeg(jpeg.get_ref()).unwrap(),
+                image: photo.clone(),
             };
+            let mut image = Upload::Image(photo);
             let wav = link::pcm_wav(&[1, 2]);
-            let combined = Request::AttachmentsPrompt {
-                session: 42,
-                id: [7; 16],
-                mode: Delivery::Queue,
-                text: String::new(),
-                new_chat: false,
-                attachments: [
-                    Upload::File(link::FileUpload::new("recording.wav", &wav).unwrap()),
-                    Upload::Image(link::ImageAttachment::jpeg(jpeg.get_ref()).unwrap()),
-                ],
+            let audio = Upload::File(link::FileUpload::new("recording.wav", &wav).expect("audio"));
+            let combined = |id, file, image| {
+                Request::prompt(
+                    42,
+                    [id; 16],
+                    Delivery::Queue,
+                    String::new(),
+                    false,
+                    [Some(file), Some(image)],
+                )
             };
 
             let assert_submitted = |cx: &mut gpui::VisualTestContext,
@@ -266,25 +269,52 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
 
             let text_only = |text: &str| assert_eq!(text, "From the phone");
             assert_submitted(cx, device, relay.clone(), prompt(1), &text_only, 0);
+            let check_photo = |file: &crate::conversation::FileAttachment| {
+                let info = file.metadata.as_ref().expect("photo description");
+                assert_eq!(info.media_type, "image/jpeg");
+                assert_eq!(fs::read(&file.path).expect("paired image"), jpeg);
+            };
             assert_submitted(
                 cx,
                 device,
                 relay.clone(),
-                image,
-                &|text| assert_eq!(text, "With an image"),
-                1,
+                legacy,
+                &|text| {
+                    let (body, files) = crate::conversation::split_prompt_files(text);
+                    assert_eq!(body, "With an image");
+                    assert_eq!(files.len(), 1);
+                    check_photo(&files[0]);
+                },
+                0,
             );
             assert_submitted(
                 cx,
                 device,
                 relay.clone(),
-                combined,
+                combined(7, audio, image.clone()),
                 &|text| {
-                    let path = text
-                        .strip_prefix("Attached files:\n- [upload-recording.wav](<")
-                        .and_then(|text| text.strip_suffix(">)"))
-                        .unwrap();
-                    assert_eq!(fs::read(path).unwrap(), wav);
+                    let (body, files) = crate::conversation::split_prompt_files(text);
+                    assert!(body.is_empty());
+                    assert_eq!(files.len(), 2);
+                    assert_eq!(files[0].name, "upload-recording.wav");
+                    assert_eq!(fs::read(&files[0].path).expect("paired recording"), wav);
+                    check_photo(&files[1]);
+                },
+                0,
+            );
+            let mut log =
+                Upload::File(link::FileUpload::new("log.txt", b"sample text").expect("text file"));
+            assert!(log.toggle_inline() && image.toggle_inline());
+            assert_submitted(
+                cx,
+                device,
+                relay.clone(),
+                combined(8, log, image),
+                &|text| {
+                    let (body, files) = crate::conversation::split_prompt_files(text);
+                    assert!(body.is_empty());
+                    assert_eq!(files[0].name, "upload-log.txt");
+                    assert!(text.contains("sample text"));
                 },
                 1,
             );

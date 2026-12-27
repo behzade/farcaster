@@ -21,6 +21,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.behzade.farcaster.mobile.core.AttachmentChange
+import io.github.behzade.farcaster.mobile.core.AttachmentDetails
 import io.github.behzade.farcaster.mobile.core.Chat
 import io.github.behzade.farcaster.mobile.core.ConnectionRoute
 import io.github.behzade.farcaster.mobile.core.Draft
@@ -113,11 +115,9 @@ internal data class StagingMessage(val text: String, val attachment: String?, va
 internal class Editor {
     val text = TextFieldState()
     var loaded by mutableStateOf(false)
-    var attachment by mutableStateOf<String?>(null)
-    var attachmentImage by mutableStateOf<ByteArray?>(null)
+    var file by mutableStateOf<AttachmentDetails?>(null)
     val loadingAttachment = mutableStateOf(false)
-    var removingAttachment by mutableStateOf(false)
-    val attachmentBusy get() = loadingAttachment.value || removingAttachment
+    val attachmentBusy get() = loadingAttachment.value
     var pending by mutableStateOf(emptyList<PendingMessage>())
     val pendingImages = mutableStateMapOf<String, ByteArray>()
     var unqueuedVoice by mutableStateOf(false)
@@ -370,8 +370,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         if (editor.loaded) return@withLock
         val draft = local { draft(key.machine, key.id) }
         refreshPending(key, editor)
-        editor.attachment = local { attachment(key.machine, key.id) }
-        editor.attachmentImage = loadAttachmentImage(key)
+        editor.file = local { attachment(key.machine, key.id) }
         editor.text.restore(draft)
         editor.lastSaved = draft
         editor.loaded = true
@@ -383,9 +382,8 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
             withContext(NonCancellable) {
                 val staged = local { stageVoice(key.machine, key.id) }
                 if (staged.movedAttachment) {
-                    editor.attachmentImage?.let { editor.pendingImages[staged.key] = it }
-                    editor.attachment = null
-                    editor.attachmentImage = null
+                    editor.file?.image?.let { editor.pendingImages[staged.key] = it }
+                    editor.file = null
                 }
                 AndroidConnection.outboxChanged(key)
                 refreshPending(key, editor)
@@ -616,30 +614,21 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     suspend fun updateProjectAttachment(
         machine: String,
         project: ByteArray,
-        media: NativeAttachment?,
-        updated: (String?, ByteArray?) -> Unit,
+        change: AttachmentChange,
+        updated: (AttachmentDetails?) -> Unit,
     ) {
         projectWriter(machine, project).disk.withLock {
             withContext(NonCancellable) {
-                if (media == null) local { clearProjectAttachment(machine, project) }
-                else local { setProjectAttachment(machine, project, media.name, media.data, media.image) }
-                updated(local { projectAttachment(machine, project) }, loadProjectAttachmentImage(machine, project))
+                updated(local { changeProjectAttachment(machine, project, change) })
             }
         }
     }
 
-    suspend fun loadProjectAttachmentImage(machine: String, project: ByteArray) = local {
-        projectAttachmentImage(machine, project)
-    }
-
-    suspend fun updateAttachment(key: ChatKey, editor: Editor, media: NativeAttachment?) {
+    suspend fun updateAttachment(key: ChatKey, editor: Editor, change: AttachmentChange) {
         editor.disk.withLock {
             withContext(NonCancellable) {
                 if (!editor.loaded || editor.staging) return@withContext
-                if (media == null) local { clearAttachment(key.machine, key.id) }
-                else local { setAttachment(key.machine, key.id, media.name, media.data, media.image) }
-                editor.attachment = local { attachment(key.machine, key.id) }
-                editor.attachmentImage = loadAttachmentImage(key)
+                editor.file = local { changeAttachment(key.machine, key.id, change) }
             }
         }
     }
@@ -651,12 +640,11 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
                 val pendingIds = submissionIds.filter { id -> editor.pending.any { it.key == id } }
                 if (pendingIds.isEmpty()) return@withContext
                 val before = editor.text.toNativeDraft()
-                val name = editor.attachment
-                val attachment = editor.attachmentImage
+                val file = editor.file
                 val receipt = local { confirmPending(key.machine, key.id, pendingIds) } ?: return@withContext
                 receipt.clearedDraft?.let { delivered ->
                     if (!editor.staging && editor.text.toNativeDraft() == before && before.text == delivered &&
-                        editor.attachment == name && editor.attachmentImage === attachment
+                        editor.file === file
                     ) acknowledge(editor)
                     else editor.lastSaved = null
                 }
@@ -672,7 +660,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         val editor = editor(key)
         if (editor.staging || editor.dismissing || editor.attachmentBusy || editor.voiceBusy) return
         val draft = editor.text.toNativeDraft()
-        val staging = StagingMessage(draft.text, editor.attachment, editor.attachmentImage)
+        val staging = StagingMessage(draft.text, editor.file?.name, editor.file?.image)
         editor.sharedSubmission++
         editor.stagingMessage = staging
         editor.savingError = null
@@ -721,8 +709,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
 
     private fun acknowledge(editor: Editor) {
         editor.text.edit { replace(0, length, "") }
-        editor.attachment = null
-        editor.attachmentImage = null
+        editor.file = null
         editor.lastSaved = editor.text.toNativeDraft()
     }
 

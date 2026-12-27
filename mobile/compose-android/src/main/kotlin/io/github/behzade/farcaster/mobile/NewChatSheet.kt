@@ -175,9 +175,7 @@ internal fun ColumnScope.ProjectDraftSession(
     var modelId by rememberSaveable { mutableStateOf(savedOptions?.model) }
     var pickedEffort by rememberSaveable { mutableStateOf(savedOptions?.effort) }
     val text = remember { TextFieldState() }
-    var attachment by remember { mutableStateOf<String?>(null) }
-    var attachmentImage by remember { mutableStateOf<ByteArray?>(null) }
-    var removingAttachment by remember { mutableStateOf(false) }
+    var file by remember { mutableStateOf<AttachmentDetails?>(null) }
     var recording by remember { mutableStateOf(false) }
     var applyingDictation by remember { mutableStateOf(false) }
     var draftReady by remember { mutableStateOf(repairing) }
@@ -216,13 +214,11 @@ internal fun ColumnScope.ProjectDraftSession(
         if (repairing) return@LaunchedEffect
         handling({ problem = it }) {
             text.restore(model.loadProjectDraft(draftMachine, draftProject))
-            attachment = model.local { projectAttachment(draftMachine, draftProject) }
-            attachmentImage = model.loadProjectAttachmentImage(draftMachine, draftProject)
+            file = model.local { projectAttachment(draftMachine, draftProject) }
             val saved = savedMessage()
             recovery = saved
             saved?.draft?.let {
                 text.restore(it)
-                attachment = saved.attachment
             }
             draftReady = true
         }
@@ -272,21 +268,18 @@ internal fun ColumnScope.ProjectDraftSession(
     }
 
     val attachments = rememberAttachmentInput(
-        { draftReady && !changing && !submitting && !recording && !removingAttachment }, { problem = it },
-    ) { media ->
-        model.updateProjectAttachment(draftMachine, draftProject, media) { label, image ->
-            attachment = label
-            attachmentImage = image
-        }
+        { draftReady && !changing && !submitting && !recording }, { problem = it },
+        hasAttachment = { file != null },
+    ) { change ->
+        model.updateProjectAttachment(draftMachine, draftProject, change) { file = it }
     }
     val attachmentLoading by attachments.loading
-    fun attachmentBusy() = attachmentLoading || removingAttachment
-    val blockingNavigation = submitting || changing || recording && !applyingDictation || attachmentLoading || removingAttachment
+    val blockingNavigation = submitting || changing || recording && !applyingDictation || attachmentLoading
     SideEffect { busyChanged(blockingNavigation) }
     DisposableEffect(Unit) { onDispose { busyChanged(false) } }
 
     fun launch(options: LaunchOptions?) {
-        if (submitting || changing || recording || attachmentBusy()) return
+        if (submitting || changing || recording || attachmentLoading) return
         val first = text.toNativeDraft()
         submitting = true
         scope.launch {
@@ -298,7 +291,7 @@ internal fun ColumnScope.ProjectDraftSession(
                         closeRepair()
                     } else {
                         val result = model.queueProject(draftMachine, draftProject, tab.id, options, first)
-                        attachmentImage?.let { model.editor(ChatKey(machine.id, result.session)).pendingImages[result.message] = it }
+                        file?.image?.let { model.editor(ChatKey(machine.id, result.session)).pendingImages[result.message] = it }
                         queued(result)
                         model.projectQueued(machine.id, tab.id, result.session)
                     }
@@ -319,7 +312,7 @@ internal fun ColumnScope.ProjectDraftSession(
         if (saved != null) {
             val unconfirmed = !saved.queued && !saved.missingAttachment && saved.failureReason == null
             PendingMessageRow(
-                text.text.toString(), saved.attachment, attachmentImage,
+                text.text.toString(), saved.attachment, file?.image,
                 status = when {
                     saved.queued -> "Queued for delivery"
                     saved.missingAttachment -> "Attachment missing"
@@ -379,8 +372,8 @@ internal fun ColumnScope.ProjectDraftSession(
         val selectedHarness = harness
         val selectedModel = chosen
         val missingCheckout = directoryId != null && directory == null
-        val configure = draftReady && !changing && !submitting && !recording && !attachmentBusy()
-        val content = composerContent(text.text, attachment != null)
+        val configure = draftReady && !changing && !submitting && !recording && !attachmentLoading
+        val content = composerContent(text.text, file != null)
         val canSend = configure && !missingCheckout && content != ComposerContent.EMPTY
         val newDirectory = repairDirectoryMode ?: (location?.newDirectory == true)
         fun launchOptions() = LaunchOptions(
@@ -396,7 +389,7 @@ internal fun ColumnScope.ProjectDraftSession(
             rememberVoiceRecorder(
                 key = draftProjectKey,
                 dictation = true,
-                enabled = draftReady && !changing && !submitting && !attachmentBusy(),
+                enabled = draftReady && !changing && !submitting && !attachmentLoading,
                 problem = { problem = it },
                 start = { model.local { beginProjectVoice(draftMachine, draftProject) }.path },
                 uploadPart = { index -> model.call { uploadProjectVoicePart(machine.id, draftMachine, draftProject, index) } },
@@ -408,8 +401,7 @@ internal fun ColumnScope.ProjectDraftSession(
                         model.transcribeProjectRecording(
                             machine.id, draftMachine, draftProject, text.toNativeDraft(),
                         )?.let { text.restore(it) }
-                        attachment = model.local { projectAttachment(draftMachine, draftProject) }
-                        attachmentImage = model.loadProjectAttachmentImage(draftMachine, draftProject)
+                        file = model.local { projectAttachment(draftMachine, draftProject) }
                     } catch (_: MobileException.DesktopUnavailable) {
                         // The saved recording is still available for retry.
                     } finally {
@@ -430,7 +422,7 @@ internal fun ColumnScope.ProjectDraftSession(
                     machine.label, "Choose machine", destinations.takeIf { it.size > 1 }.orEmpty(),
                     { it.machine.label }, configure && destinations.size > 1, modifier = menuWidth,
                 ) { destination ->
-                    if (destination.machine.id != machine.id && !changing && !submitting && !recording && !attachmentBusy()) {
+                    if (destination.machine.id != machine.id && !changing && !submitting && !recording && !attachmentLoading) {
                         changing = true
                         scope.launch {
                             try { handling({ problem = it }) { selectMachine(destination) } }
@@ -536,26 +528,9 @@ internal fun ColumnScope.ProjectDraftSession(
                 editable = draftReady,
                 readOnly = submitting || changing || applyingDictation,
                 receiver = attachments.receiver,
-                attachment = attachment,
-                attachmentImage = attachmentImage,
-                canRemoveAttachment = configure,
-                removeAttachment = {
-                    if (!submitting && !changing && !recording && !attachmentBusy()) {
-                        removingAttachment = true
-                        scope.launch {
-                            try {
-                                handling({ problem = it }) {
-                                    model.updateProjectAttachment(draftMachine, draftProject, null) { label, image ->
-                                        attachment = label
-                                        attachmentImage = image
-                                    }
-                                }
-                            } finally {
-                                removingAttachment = false
-                            }
-                        }
-                    }
-                },
+                file = file,
+                canChangeAttachment = configure,
+                changeAttachment = attachments.change,
                 scrollableParent = true,
                 toolbar = { controlsContent() },
             )

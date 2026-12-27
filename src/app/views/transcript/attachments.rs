@@ -10,9 +10,37 @@ use crate::app::{
         primitives::{AppTooltip as _, ContextMenuExt as _, ContextMenuTrigger, DropdownMenu as _},
         theme::theme,
     },
-    views::attachments::{image_card, image_thumbnail, open_card},
+    views::attachments::{format_bytes, image_card, image_thumbnail, open_card},
 };
 use crate::conversation::{TranscriptItem, TranscriptKind};
+
+/// Validate links and load thumbnails once on the background executor.
+/// A scrolling transcript must not stat files on each frame.
+struct SnapshotPreview;
+
+impl gpui::Asset for SnapshotPreview {
+    type Source = (std::path::PathBuf, u64);
+    type Output = Result<std::sync::Arc<gpui::RenderImage>, gpui::ImageCacheError>;
+
+    fn load(
+        (path, size): Self::Source,
+        cx: &mut gpui::App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        let load = gpui::ImageAssetLoader::load(path.clone().into(), cx);
+        async move {
+            if size > attachment::IMAGE_PREVIEW_BYTES
+                || !crate::app::composer::files::directory().is_ok_and(|root| {
+                    crate::storage::attachments::snapshot_len(&root, &path) == Some(size)
+                })
+            {
+                return Err(gpui::ImageCacheError::Asset(
+                    "Attachment unavailable".into(),
+                ));
+            }
+            load.await
+        }
+    }
+}
 
 pub(crate) fn render_attachments(
     key: usize,
@@ -112,11 +140,30 @@ fn attachment_cards(
             let edit = entity.clone();
             let reveal_path = local.map(|target| target.0);
             let group = format!("file-attachment-{key}-{index}");
+            let detail = file
+                .metadata
+                .as_ref()
+                .map(|metadata| format_bytes(metadata.byte_len))
+                .unwrap_or_default();
+            let preview = file
+                .metadata
+                .as_ref()
+                .filter(|metadata| {
+                    item.kind == TranscriptKind::User
+                        && metadata.media_type.starts_with("image/")
+                        && metadata.byte_len as u64 <= attachment::IMAGE_PREVIEW_BYTES
+                })
+                .map(|metadata| {
+                    let source = (path.clone(), metadata.byte_len as u64);
+                    gpui::ImageSource::Custom(std::sync::Arc::new(move |window, cx| {
+                        window.use_asset::<SnapshotPreview>(&source, cx)
+                    }))
+                });
             let card = open_card(
                 format!("message-file-{key}-{index}"),
                 file.name.clone(),
-                String::new(),
-                None,
+                detail,
+                preview,
                 move |window, cx| {
                     let _ = open.update(cx, |this, cx| {
                         this.open_transcript_link(&path.to_string_lossy(), window, cx);

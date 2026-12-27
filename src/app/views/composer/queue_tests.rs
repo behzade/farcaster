@@ -78,6 +78,7 @@ fn queue_groups_keep_expansion_warnings_and_cancel_permissions(cx: &mut gpui::Te
             mode: Some(PromptMode::Steer),
             text: "uncertain message".into(),
             images: Default::default(),
+            files: Default::default(),
             unknown: true,
         });
         view

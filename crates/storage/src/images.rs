@@ -1,8 +1,6 @@
-use std::io::Read as _;
-
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 
+use super::attachments::{CopyError, copy_and_hash, valid_attachment_hash};
 use super::{PromptImage, StateStore};
 
 #[derive(Deserialize, Serialize)]
@@ -115,57 +113,29 @@ impl StateStore {
     }
 }
 
-fn valid_attachment_hash(name: &str) -> bool {
-    name.len() == 64
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 fn read_image(
     image: &PromptImage,
     output: &mut impl std::io::Write,
-) -> Result<(String, usize), String> {
-    let mut input: Box<dyn std::io::Read + '_> = match &image.path {
-        Some(path) => Box::new(
-            std::fs::File::open(path)
-                .map_err(|error| format!("read image {}: {error}", path.display()))?,
+) -> Result<(String, u64), String> {
+    let result = match &image.path {
+        Some(path) => std::fs::File::open(path)
+            .map_err(CopyError::Read)
+            .and_then(|input| copy_and_hash(input, output)),
+        None => copy_and_hash(
+            base64::read::DecoderReader::new(
+                image.data.as_bytes(),
+                &base64::engine::general_purpose::STANDARD,
+            ),
+            output,
         ),
-        None => Box::new(base64::read::DecoderReader::new(
-            image.data.as_bytes(),
-            &base64::engine::general_purpose::STANDARD,
-        )),
     };
-    let mut hash = Sha256::new();
-    let mut length = 0;
-    let mut buffer = [0; 8 * 1024];
-    loop {
-        let count = match input.read(&mut buffer) {
-            Ok(count) => count,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => {
-                return Err(match &image.path {
-                    Some(path) => format!("read image {}: {error}", path.display()),
-                    None => format!("decode image: {error}"),
-                });
-            }
-        };
-        if count == 0 {
-            break;
-        }
-        let bytes = &buffer[..count];
-        hash.update(bytes);
-        output
-            .write_all(bytes)
-            .map_err(|error| format!("write image: {error}"))?;
-        length += count;
-    }
-    let hash = hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok((hash, length))
+    result.map_err(|error| match error {
+        CopyError::Write(error) => format!("write image: {error}"),
+        CopyError::Read(error) => match &image.path {
+            Some(path) => format!("read image {}: {error}", path.display()),
+            None => format!("decode image: {error}"),
+        },
+    })
 }
 
 #[cfg(test)]

@@ -9,16 +9,14 @@ use std::{
 
 use gpui::{AppContext as _, Context, Window};
 
-use super::{
-    ComposerImage, ComposerPaste, FarcasterApp, pastes as composer_pastes, prompt_fragments,
-};
+use super::{ComposerFile, FarcasterApp, files, prompt_fragments};
 use crate::{
     app::composer::{
         sessions::{ComposerSessions, ComposerSnapshot, session_target},
         user_invocations,
     },
     app::views::SendAdvance,
-    protocol::{PromptImage, PromptMode},
+    protocol::PromptMode,
     runtime::{RunStatus, RuntimeCommand},
     sessions::{SessionCatalog, SessionKey, normalize_session_path},
 };
@@ -36,8 +34,7 @@ pub(in crate::app) struct PendingSubmission {
     pub(in crate::app) submitted_target: String,
     pub(in crate::app) mode: PromptMode,
     pub(in crate::app) text: String,
-    pub(in crate::app) images: Vec<ComposerImage>,
-    pub(in crate::app) pastes: Vec<ComposerPaste>,
+    pub(in crate::app) files: Vec<ComposerFile>,
     pub(in crate::app) append_on_failure: bool,
     pub(in crate::app) result: Option<(crate::agents::PromptOutcome, Option<std::path::PathBuf>)>,
 }
@@ -49,8 +46,7 @@ pub(in crate::app) struct FirstSend {
     mode: PromptMode,
     advance: Option<SendAdvance>,
     editor: String,
-    images: Vec<ComposerImage>,
-    pastes: Vec<ComposerPaste>,
+    files: Vec<ComposerFile>,
     backend: crate::agents::Backend,
     profile: Option<String>,
 }
@@ -62,8 +58,7 @@ impl FirstSend {
             && app.snapshot.harness == Some(self.backend)
             && app.active_profile_id() == self.profile
             && app.composer.input.read(cx).value().as_ref() == self.editor
-            && app.current_composer_images() == self.images
-            && app.current_composer_pastes() == self.pastes
+            && app.current_composer_files() == self.files
     }
 }
 
@@ -150,8 +145,7 @@ impl FarcasterApp {
                 mode,
                 advance,
                 editor: self.composer.input.read(cx).value().to_string(),
-                images: self.current_composer_images().to_vec(),
-                pastes: self.current_composer_pastes().to_vec(),
+                files: self.current_composer_files().to_vec(),
                 backend,
                 profile: self.active_profile_id(),
             };
@@ -258,31 +252,19 @@ impl FarcasterApp {
             mode
         };
         let show_in_transcript = !self.snapshot.conversation.running;
-        let images = self
-            .composer
-            .images
-            .get(&target)
-            .into_iter()
-            .flatten()
-            .map(|image| image.prompt.clone())
-            .collect::<Vec<PromptImage>>();
-        let pastes = self
-            .composer
-            .pastes
-            .get(&target)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
         let expansion = prompt_fragments::expand(&value);
-        let resolved = expansion
-            .as_ref()
-            .map_or(value.as_str(), |expansion| expansion.message.as_str());
-        let message = composer_pastes::append_pasted_files(resolved, pastes);
-        let display_message = expansion
-            .as_ref()
-            .map(|expansion| composer_pastes::append_pasted_file_links(&expansion.display, pastes));
-        let invocation = expansion
-            .as_ref()
-            .map(|expansion| expansion.resolution.clone());
+        let (resolved, display) = match &expansion {
+            Some(expansion) => (expansion.message.as_str(), Some(expansion.display.as_str())),
+            None => (value.as_str(), None),
+        };
+        let prompt = match files::prepare(resolved, display, self.current_composer_files()) {
+            Ok(prompt) => prompt,
+            Err(error) => {
+                self.notify_workspace_error("Attachments", error, cx);
+                return;
+            }
+        };
+        let invocation = expansion.map(|expansion| expansion.resolution);
         let inactive_session = inactive_session_for_target(
             &target,
             self.snapshot.selected_session.as_deref(),
@@ -293,12 +275,12 @@ impl FarcasterApp {
             submission_id: submission_id.clone(),
             target: command_target.to_owned(),
             mode,
-            message: message.clone(),
+            message: prompt.message.clone(),
             provisional_title: crate::sessions::draft_id(command_target)
                 .and_then(|_| crate::sessions::provisional_session_title(&value)),
-            display_message: display_message.clone(),
+            display_message: prompt.display.clone(),
             invocation: invocation.clone(),
-            images,
+            images: prompt.images,
             allow_while_running,
         }) {
             Ok(()) => {
@@ -318,15 +300,14 @@ impl FarcasterApp {
                 }
                 self.notify_session_rail(cx);
                 self.composer.sessions.record_submission(&target, &value);
-                let pending_images = self.composer.images.remove(&target).unwrap_or_default();
-                let pending_pastes = self.composer.pastes.remove(&target).unwrap_or_default();
+                let files = self.composer.files.remove(&target).unwrap_or_default();
                 let transcript_images = show_in_transcript.then(|| {
                     Arc::new(
-                        pending_images
+                        files
                             .iter()
-                            .filter_map(|image| {
-                                crate::app::ui::images::from_preview(image.preview.clone())
-                            })
+                            .filter(|file| file.inline)
+                            .filter_map(ComposerFile::image)
+                            .filter_map(|image| crate::app::ui::images::from_preview(image.clone()))
                             .collect(),
                     )
                 });
@@ -338,8 +319,7 @@ impl FarcasterApp {
                         submitted_target: target.clone(),
                         mode,
                         text: editor_text.clone(),
-                        images: pending_images,
-                        pastes: pending_pastes,
+                        files,
                         append_on_failure: false,
                         result: None,
                     },
@@ -356,7 +336,7 @@ impl FarcasterApp {
                 let index = snapshot.conversation.items.len();
                 let conversation = Arc::make_mut(&mut snapshot.conversation);
                 if let Some(transcript_images) = transcript_images {
-                    match (display_message, invocation) {
+                    match (prompt.display, invocation) {
                         (Some(display), Some(invocation)) => {
                             conversation.push_local_user_with_images(
                                 display,
@@ -368,7 +348,7 @@ impl FarcasterApp {
                             let invocation =
                                 user_invocations::contains_invocation(&value, &snapshot.commands);
                             conversation.push_local_user_with_images(
-                                message,
+                                prompt.message,
                                 transcript_images,
                                 invocation.then(String::new),
                             );
@@ -395,6 +375,10 @@ impl FarcasterApp {
 
     pub(crate) fn can_submit(&self) -> bool {
         self.project.preparing.is_none()
+            && !self
+                .current_composer_files()
+                .iter()
+                .any(|file| matches!(file.preview, files::Preview::Loading))
             && !self.project.saving_location
             && self.project.navigation_trust.is_none()
             && !self.awaiting_selection_snapshot()
@@ -439,16 +423,14 @@ impl FarcasterApp {
 
             self.capture_composer_session(cx);
             let restored = restore_rejected_text(&mut self.composer.sessions, &target, &pending);
-            self.composer
-                .images
-                .entry(target.clone())
-                .or_default()
-                .extend(pending.images.iter().cloned());
-            self.composer
-                .pastes
-                .entry(target.clone())
-                .or_default()
-                .extend(pending.pastes.iter().cloned());
+            let has_files = !pending.files.is_empty();
+            if has_files {
+                self.composer
+                    .files
+                    .entry(target.clone())
+                    .or_default()
+                    .extend(pending.files);
+            }
             self.save_composer_attachments(&target);
             if let Some(snapshot) = restored
                 && self.composer.sessions.current_buffer() == target
@@ -467,7 +449,7 @@ impl FarcasterApp {
             }
             if let Some(address) = rejected_attachment_target(
                 &pending.text,
-                !pending.images.is_empty() || !pending.pastes.is_empty(),
+                has_files,
                 &target,
                 self.composer.sessions.current_buffer(),
                 session.as_deref(),
@@ -476,8 +458,7 @@ impl FarcasterApp {
             }) {
                 self.composer.sessions.promote(&target, session_key.clone());
                 self.promote_center_surface(&target, &address);
-                self.promote_composer_images(&target, &session_key);
-                self.promote_composer_pastes(&target, &session_key);
+                self.promote_composer_files(&target, &session_key);
             }
         }
     }
@@ -562,13 +543,17 @@ pub(in crate::app) fn has_pending_submission(
 }
 
 fn pending_queue_preview(submission: &PendingSubmission) -> String {
-    let mut parts = Vec::new();
-    match submission.images.len() {
+    let mut parts = submission
+        .files
+        .iter()
+        .filter(|file| file.image().is_none())
+        .map(ComposerFile::name)
+        .collect::<Vec<_>>();
+    match submission.files.len() - parts.len() {
         0 => {}
-        1 => parts.push("1 image".to_owned()),
-        count => parts.push(format!("{count} images")),
+        1 => parts.insert(0, "1 image".into()),
+        count => parts.insert(0, format!("{count} images")),
     }
-    parts.extend(submission.pastes.iter().map(ComposerPaste::file_name));
     if parts.is_empty() {
         return submission.text.clone();
     }
@@ -576,6 +561,26 @@ fn pending_queue_preview(submission: &PendingSubmission) -> String {
         parts.push(submission.text.clone());
     }
     parts.join(" · ")
+}
+
+fn matches_queued_files(submission: &PendingSubmission, message: &str) -> bool {
+    if submission.files.is_empty() {
+        return false;
+    }
+    let (body, files) = crate::conversation::split_prompt_files(message);
+    if files.is_empty() || body != submission.text.trim() {
+        return false;
+    }
+    // The prompt lists references first, then any explicitly inlined text.
+    let links = submission.files.iter().filter(|file| !file.inline);
+    let inline = submission
+        .files
+        .iter()
+        .filter(|file| file.inline && file.image().is_none());
+    links
+        .chain(inline)
+        .map(|file| &file.path)
+        .eq(files.iter().map(|file| &file.path))
 }
 
 pub(in crate::app) fn visible_prompt_queue(
@@ -612,10 +617,24 @@ pub(in crate::app) fn visible_prompt_queue(
             PromptMode::Normal => continue,
         };
         let preview = pending_queue_preview(submission);
-        if let Some(index) = messages.iter().enumerate().find_map(|(index, message)| {
-            (!matched[index] && (message == &submission.text || message == submission.text.trim()))
-                .then_some(index)
-        }) {
+        // A backend may assign its own queue IDs. Prefer an exact ID and
+        // reserve other local IDs for their own submissions before falling back.
+        let mut available = (0..messages.len())
+            .filter(|&index| !matched[index] && !pending.contains_key(&ids[index]));
+        let index = ids
+            .iter()
+            .position(|id| id == &submission.id)
+            .or_else(|| {
+                available
+                    .clone()
+                    .find(|&index| matches_queued_files(submission, &messages[index]))
+            })
+            .or_else(|| {
+                available.find(|&index| {
+                    messages[index] == submission.text || messages[index] == submission.text.trim()
+                })
+            });
+        if let Some(index) = index {
             matched[index] = true;
             messages[index] = preview;
             if ids[index].is_empty() {
@@ -647,14 +666,14 @@ pub(in crate::app) fn inactive_session_for_target(
 
 fn rejected_attachment_target(
     text: &str,
-    has_images: bool,
+    has_files: bool,
     pending_target: &str,
     current_target: &str,
     session: Option<&Path>,
 ) -> Option<String> {
     (crate::sessions::draft_id(pending_target).is_some()
         && text.trim().is_empty()
-        && has_images
+        && has_files
         && current_target != pending_target)
         .then(|| session.map(normalize_session_path))
         .flatten()

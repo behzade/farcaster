@@ -28,8 +28,7 @@ fn pending() -> PendingSubmission {
         submitted_target: "session:compacting".into(),
         mode: PromptMode::Steer,
         text: "submitted".into(),
-        images: Vec::new(),
-        pastes: Vec::new(),
+        files: Vec::new(),
         append_on_failure: false,
         result: None,
     }
@@ -115,12 +114,13 @@ fn submission_queue_matches_backend_steering_support(cx: &mut gpui::TestAppConte
     );
 }
 
-fn image(data: &str) -> ComposerImage {
-    ComposerImage {
-        prompt: PromptImage::new(data.into(), "image/png".into()),
-        preview: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, Vec::new())),
-        byte_len: 0,
-    }
+fn image() -> ComposerFile {
+    let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, Vec::new());
+    ComposerFile::new(
+        "/test/image.png".into(),
+        0,
+        files::Preview::Image(Arc::new(image)),
+    )
 }
 
 #[gpui::test]
@@ -660,16 +660,12 @@ fn unresolved_submission_overlay_does_not_invent_cancellation_rights() {
 
 #[test]
 fn attachment_only_submissions_are_visible_in_both_queue_modes() {
-    let image = ComposerImage {
-        prompt: PromptImage::new(String::new(), "image/png".into()),
-        preview: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, Vec::new())),
-        byte_len: 0,
-    };
+    let image = image();
     for mode in [PromptMode::Steer, PromptMode::FollowUp] {
         let submission = PendingSubmission {
             mode,
             text: String::new(),
-            images: vec![image.clone()],
+            files: vec![image.clone()],
             ..pending()
         };
         let pending = std::collections::HashMap::from([(submission.id.clone(), submission)]);
@@ -755,7 +751,7 @@ fn visible_queue_preserves_the_count_of_repeated_submissions() {
 fn visible_queue_uses_local_attachment_preview_for_a_matching_native_item() {
     let mut local = pending();
     local.text.clear();
-    local.images.push(image("queued-image"));
+    local.files.push(image());
     let pending = std::collections::HashMap::from([(local.id.clone(), local)]);
     let native = crate::conversation::QueueState {
         steering: vec![String::new()],
@@ -766,6 +762,38 @@ fn visible_queue_uses_local_attachment_preview_for_a_matching_native_item() {
     let visible = visible_prompt_queue(&native, &pending, "session:compacting");
 
     assert_eq!(visible.steering, ["1 image"]);
+}
+
+#[test]
+fn queue_reserves_exact_ids_then_matches_file_paths_before_captions() {
+    let mut attached = pending();
+    attached.files.push(image());
+    let mut plain = pending();
+    plain.id = "plain".into();
+    plain.submitted_at = attached.submitted_at + Duration::from_millis(1);
+    let pending = std::collections::HashMap::from([
+        (attached.id.clone(), attached),
+        (plain.id.clone(), plain),
+    ]);
+    let link = |dir| {
+        format!(
+            "submitted\n\nAttached files:\n- [image.png](</{dir}/image.png>) (image/png, 13 bytes)"
+        )
+    };
+    let native = crate::conversation::QueueState {
+        steering: vec![
+            "submitted".into(),
+            link("other"),
+            link("test"),
+            link("test"),
+        ],
+        steering_ids: vec!["".into(), "other".into(), "plain".into(), "backend".into()],
+        ..Default::default()
+    };
+    let visible = visible_prompt_queue(&native, &pending, "session:compacting");
+    assert_eq!(visible.steering_ids, native.steering_ids);
+    assert_eq!(visible.steering[..2], native.steering[..2]);
+    assert_eq!(visible.steering[2..], ["submitted", "1 image · submitted"]);
 }
 
 #[test]
@@ -1036,14 +1064,11 @@ fn first_send_waits_for_the_managed_worktree_route(cx: &mut gpui::TestAppContext
                         .update(cx, |input, cx| input.set_value("hello", window, cx));
                     while runtime.try_recv_command().is_some() {}
                     let target = app.composer.sessions.current_buffer().to_owned();
-                    let paste = ComposerPaste {
-                        path: project.join("a.txt"),
-                        content: "attached".into(),
-                        line_count: 1,
-                    };
-                    app.composer.pastes.insert(target.clone(), vec![paste]);
+                    let paste = ComposerFile::store("a.txt", b"attached".as_slice())
+                        .expect("test attachment");
+                    app.composer.files.insert(target.clone(), vec![paste]);
                     app.submit("hello".into(), PromptMode::Normal, window, cx);
-                    app.composer.pastes.remove(&target);
+                    app.composer.files.remove(&target);
                     id
                 })
             });

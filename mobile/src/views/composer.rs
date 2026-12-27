@@ -109,6 +109,15 @@ pub(crate) fn render_composer(
                                         .child(filename.to_owned()),
                                 )
                             })
+                            .when_some(attachment.inline(), |row, inline| {
+                                row.child(
+                                    delivery_button("composer-file-delivery", inline)
+                                        .disabled(voice_active || starting_chat)
+                                        .on_click(cx.listener(move |screen, _, _, cx| {
+                                            screen.toggle_attachment_inline(session, cx);
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new("remove-composer-attachment")
                                     .ghost()
@@ -435,6 +444,17 @@ fn control_bar(
         })
         .child(model_btn)
         .when(show_effort, |bar| bar.child(effort))
+}
+
+pub(super) fn delivery_button(id: &'static str, inline: bool) -> Button {
+    Button::new(id)
+        .ghost()
+        .label(if inline { "Inline" } else { "Link" })
+        .accessibility_label(if inline {
+            "Send as a file reference"
+        } else {
+            "Send contents inline"
+        })
 }
 
 fn attach_button(

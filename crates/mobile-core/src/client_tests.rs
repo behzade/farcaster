@@ -9,6 +9,14 @@ use farcaster_pairing::{DeviceKey, Peer, RelayUrl, sessions::Request as HostRequ
 
 use super::*;
 
+fn photo(data: Vec<u8>) -> AttachmentChange {
+    AttachmentChange::Replace {
+        name: "photo.jpg".into(),
+        data,
+        image: true,
+    }
+}
+
 #[test]
 fn draft_offsets_round_trip_persian_and_supplementary_characters() {
     let draft = Draft {
@@ -256,12 +264,14 @@ async fn project_tabs_park_and_restore_without_contacting_the_host() {
         .save_project_draft(machine.clone(), first.draft_buffer.clone(), saved)
         .unwrap();
     client
-        .set_project_attachment(
+        .change_project_attachment(
             machine.clone(),
             first.draft_buffer.clone(),
-            "note.txt".into(),
-            b"draft attachment".to_vec(),
-            false,
+            AttachmentChange::Replace {
+                name: "note.txt".into(),
+                data: b"draft attachment".to_vec(),
+                image: false,
+            },
         )
         .unwrap();
     client.select_chat(Some(machine.clone()), Some(9)).unwrap();
@@ -309,7 +319,8 @@ async fn project_tabs_park_and_restore_without_contacting_the_host() {
         client
             .project_attachment(active.draft_machine.clone(), active.draft_buffer.clone())
             .unwrap()
-            .as_deref(),
+            .as_ref()
+            .map(|file| file.name.as_str()),
         Some("note.txt"),
     );
     let state = client
@@ -1535,7 +1546,7 @@ fn voice_attachment_move_recovers_after_interruption_or_a_failed_draft_write() {
             let jpeg = vec![0xff, 0xd8, 0xff, 0xd9];
             let attach = || {
                 client
-                    .set_attachment(machine.clone(), 9, "photo.jpg".into(), jpeg.clone(), true)
+                    .change_attachment(machine.clone(), 9, photo(jpeg.clone()))
                     .unwrap()
             };
             attach();
@@ -1634,13 +1645,14 @@ fn unavailable_hex_sends_wav_and_keeps_a_selected_image_in_the_same_message() {
                         HostRequest::AttachmentsPrompt {
                             session: 9,
                             text,
-                            attachments: [Upload::File(wav), Upload::Image(image)],
+                            attachments: [Upload::File(wav), Upload::File(image)],
                             id,
                             ..
                         } => {
                             assert!(updated.load(Ordering::Acquire));
                             assert!(text.is_empty());
                             assert_eq!(wav.name(), "Voice message.wav");
+                            assert_eq!(image.name(), "image.jpeg");
                             delivered
                                 .send((
                                     wav.bytes().unwrap(),
@@ -1694,7 +1706,7 @@ fn unavailable_hex_sends_wav_and_keeps_a_selected_image_in_the_same_message() {
             .save_draft(machine.clone(), 9, typed.clone())
             .unwrap();
         client
-            .set_attachment(machine.clone(), 9, "photo.jpg".into(), jpeg.clone(), true)
+            .change_attachment(machine.clone(), 9, photo(jpeg.clone()))
             .unwrap();
         let capture = client.begin_voice(machine.clone(), 9, false).await.unwrap();
         fs::write(&capture.path, vec![1; 3200]).unwrap();
@@ -1769,7 +1781,8 @@ fn unavailable_hex_sends_wav_and_keeps_a_selected_image_in_the_same_message() {
             client
                 .project_attachment(machine, project)
                 .unwrap()
-                .as_deref(),
+                .as_ref()
+                .map(|file| file.name.as_str()),
             Some("Voice message.wav")
         );
         assert!(!Path::new(&capture.path).is_file());
@@ -1814,17 +1827,18 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
                                 text: "Test transcript".into(),
                             }
                         }
-                        HostRequest::ImagePrompt {
+                        HostRequest::FilePrompt {
                             session: -9,
                             new_chat: true,
                             id,
                             text,
-                            image,
+                            file,
                             ..
                         } => {
                             assert_eq!(Some(id), *requests.lock().unwrap());
                             assert_eq!(text, "Test transcript");
-                            assert_eq!(image.bytes().unwrap(), [0xff, 0xd8, 0xff, 0xd9]);
+                            assert_eq!(file.name(), "image.jpeg");
+                            assert_eq!(file.bytes().expect("JPEG bytes"), [0xff, 0xd8, 0xff, 0xd9]);
                             sessions::Response::Rejected(sessions::DESKTOP_REQUEST_TIMEOUT.into())
                         }
                         HostRequest::SessionInfo { session: -9 } => sessions::Response::Rejected(
@@ -1905,13 +1919,7 @@ fn voice_uploads_full_parts_and_keeps_audio_until_delivery_is_confirmed() {
             })
             .await;
         client
-            .set_attachment(
-                machine.clone(),
-                -9,
-                "photo.jpg".into(),
-                vec![0xff, 0xd8, 0xff, 0xd9],
-                true,
-            )
+            .change_attachment(machine.clone(), -9, photo(vec![0xff, 0xd8, 0xff, 0xd9]))
             .unwrap();
         client.stage_voice(machine.clone(), -9).await.unwrap();
         let preview = client
@@ -2283,7 +2291,7 @@ async fn broken_outbox_file_can_be_dismissed_without_blocking_healthy_messages()
     fs::write(&path, b"{").unwrap();
     let jpeg = vec![0xff, 0xd8, 0xff, 0xd9];
     client
-        .set_attachment(machine.clone(), 9, "photo.jpg".into(), jpeg.clone(), true)
+        .change_attachment(machine.clone(), 9, photo(jpeg.clone()))
         .unwrap();
     let move_path = client.voice_attachment_move_path(owner, 9);
     drafts::write(&move_path, path.file_name().unwrap().to_str().unwrap()).unwrap();
@@ -2293,7 +2301,11 @@ async fn broken_outbox_file_can_be_dismissed_without_blocking_healthy_messages()
     assert_eq!(client.waiting_messages().unwrap()[0].key, healthy);
     assert!(client.draft(machine.clone(), 9).is_ok());
     assert_eq!(
-        client.attachment_image(machine.clone(), 9).unwrap(),
+        client
+            .attachment(machine.clone(), 9)
+            .expect("read attachment")
+            .expect("image draft")
+            .image,
         Some(jpeg)
     );
     assert!(!move_path.exists());
@@ -2409,4 +2421,56 @@ async fn retry_requested_offline_stays_in_the_outbox_across_restart() {
     ));
     drop(client);
     assert_eq!(open().waiting_messages().unwrap()[0].key, key);
+}
+
+#[test]
+fn attachment_delivery_survives_reopen_and_resets_on_replacement()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let machine = DeviceKey::generate().public().to_string();
+    drafts::write(
+        &directory.path().join("compose-machines.json"),
+        &[serde_json::json!({"peer_id": machine, "addresses": ["192.168.10.2"]})],
+    )?;
+    let open = || MobileClient::open(directory.path().display().to_string());
+    let project = vec![3; 16];
+    let jpeg = vec![0xff, 0xd8, 0xff, 0xd9];
+    let client = open()?;
+    let change = |change| client.change_attachment(machine.clone(), 9, change);
+    let change_project =
+        |change| client.change_project_attachment(machine.clone(), project.clone(), change);
+    let text = AttachmentChange::Replace {
+        name: "a.txt".into(),
+        data: b"text".to_vec(),
+        image: false,
+    };
+    assert_eq!(
+        change(photo(jpeg.clone()))?.expect("image").inline,
+        Some(false)
+    );
+    assert_eq!(change_project(text)?.expect("text").inline, Some(false));
+    change(AttachmentChange::ToggleInline)?;
+    change_project(AttachmentChange::ToggleInline)?;
+    drop(client);
+
+    let client = open()?;
+    let image = client
+        .attachment(machine.clone(), 9)?
+        .expect("restored image");
+    assert_eq!(image.inline, Some(true));
+    assert_eq!(image.image, Some(jpeg));
+    let text = client
+        .project_attachment(machine.clone(), project)?
+        .expect("restored text");
+    assert_eq!(text.inline, Some(true));
+    let binary = AttachmentChange::Replace {
+        name: "data.bin".into(),
+        data: vec![0, 255],
+        image: false,
+    };
+    let change = |change| client.change_attachment(machine.clone(), 9, change);
+    assert_eq!(change(binary)?.expect("binary").inline, None);
+    assert!(change(AttachmentChange::ToggleInline).is_err());
+    assert!(change(AttachmentChange::Remove)?.is_none());
+    Ok(())
 }

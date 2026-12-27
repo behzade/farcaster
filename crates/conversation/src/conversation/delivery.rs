@@ -7,6 +7,7 @@ pub struct PendingReceipt {
     pub mode: Option<PromptMode>,
     pub text: String,
     pub images: Arc<Vec<Arc<EncodedImage>>>,
+    pub files: Arc<Vec<FileAttachment>>,
     pub unknown: bool,
 }
 
@@ -16,6 +17,7 @@ pub struct PendingReceiptRef<'a> {
     pub mode: Option<PromptMode>,
     pub text: &'a String,
     pub images: &'a Arc<Vec<Arc<EncodedImage>>>,
+    pub files: &'a Arc<Vec<FileAttachment>>,
     pub unknown: bool,
 }
 
@@ -26,6 +28,7 @@ impl PendingReceipt {
             mode: self.mode,
             text: &self.text,
             images: &self.images,
+            files: &self.files,
             unknown: self.unknown,
         }
     }
@@ -72,6 +75,7 @@ impl ConversationState {
                 mode: receipt.mode,
                 text: receipt.text.clone(),
                 images: receipt.images.clone(),
+                files: receipt.files.clone(),
                 unknown: receipt.unknown,
             })
             .collect()
@@ -97,6 +101,7 @@ impl ConversationState {
                 mode: entry.mode,
                 text: &entry.item.text,
                 images: &entry.item.images,
+                files: &entry.item.files,
                 unknown: entry.unknown,
             })
             .collect()

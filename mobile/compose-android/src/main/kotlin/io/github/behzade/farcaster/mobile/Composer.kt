@@ -33,6 +33,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
 import coil3.compose.AsyncImage
+import io.github.behzade.farcaster.mobile.core.AttachmentChange
+import io.github.behzade.farcaster.mobile.core.AttachmentDetails
 import io.github.behzade.farcaster.mobile.core.ModelOption
 
 @Composable
@@ -41,10 +43,9 @@ internal fun ComposerBox(
     editable: Boolean,
     readOnly: Boolean,
     voice: VoiceRecorder,
-    attachment: String?,
-    attachmentImage: ByteArray?,
-    canRemoveAttachment: Boolean,
-    removeAttachment: () -> Unit,
+    file: AttachmentDetails?,
+    canChangeAttachment: Boolean,
+    changeAttachment: (AttachmentChange) -> Unit,
     modifier: Modifier = Modifier,
     receiver: Modifier = Modifier,
     scrollableParent: Boolean = false,
@@ -54,22 +55,32 @@ internal fun ComposerBox(
     val rtl by remember(text) { derivedStateOf { containsRtlText(text.text) } }
     val body = MaterialTheme.typography.bodyLarge
     val shape = MaterialTheme.shapes.large
-    val inlineAttachment = attachment != null && windowSize.width >= 560.dp
+    val besideText = file != null && windowSize.width >= 640.dp
 
     @Composable
     fun AttachmentPreview(modifier: Modifier) {
-        if (attachment == null) return
+        if (file == null) return
         Row(
             modifier.padding(start = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (attachmentImage != null) {
-                AsyncImage(attachmentImage, null, Modifier.size(width = 76.dp, height = 56.dp))
+            if (file.image != null) {
+                AsyncImage(file.image, "Attached image", Modifier.size(width = 64.dp, height = 48.dp))
             } else Glyph(R.drawable.fc_paperclip, size = 14.dp)
-            Text(attachment, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text(file.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = colors.muted, style = MaterialTheme.typography.bodyMedium)
-            IconButton(enabled = canRemoveAttachment, onClick = removeAttachment) {
+            file.inline?.let { inline ->
+                TextButton(
+                    enabled = canChangeAttachment,
+                    onClick = { changeAttachment(AttachmentChange.ToggleInline) },
+                    modifier = Modifier.semantics {
+                        contentDescription = if (inline) "Send as a file reference" else "Send contents inline"
+                    },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                ) { Text(if (inline) "Inline" else "Link", maxLines = 1) }
+            }
+            IconButton(enabled = canChangeAttachment, onClick = { changeAttachment(AttachmentChange.Remove) }) {
                 Glyph(R.drawable.fc_x, "Remove attachment")
             }
         }
@@ -86,7 +97,7 @@ internal fun ComposerBox(
         if (voice.meter != null) {
             Row(fieldModifier, verticalAlignment = Alignment.CenterVertically) {
                 RecordingStrip(voice.meter, voice.dictation, Modifier.weight(1f))
-                if (inlineAttachment) AttachmentPreview(Modifier.widthIn(max = 224.dp))
+                if (besideText) AttachmentPreview(Modifier.widthIn(max = 292.dp))
             }
         } else BasicTextField(
             state = text,
@@ -111,11 +122,11 @@ internal fun ComposerBox(
                             style = body, lineHeight = 22.sp)
                         field()
                     }
-                    if (inlineAttachment) AttachmentPreview(Modifier.widthIn(max = 224.dp))
+                    if (besideText) AttachmentPreview(Modifier.widthIn(max = 292.dp))
                 }
             },
         )
-        if (!inlineAttachment) AttachmentPreview(Modifier)
+        if (!besideText) AttachmentPreview(Modifier)
         toolbar(focused)
     }
 }

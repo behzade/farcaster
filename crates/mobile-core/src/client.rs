@@ -2075,7 +2075,6 @@ impl MobileClient {
     ) -> Result<SendResult, MobileError> {
         let session = MachineSessionId::new(client.machine(), local);
         let id = pending.id;
-        let text = &pending.text;
         let mode = if pending.steer {
             Delivery::Steer
         } else {
@@ -2086,50 +2085,17 @@ impl MobileClient {
         } else {
             session
         };
-        let request = match (
-            pending.attachment.clone(),
-            pending.composer_attachment.clone(),
-        ) {
-            (Some(voice), Some(selected)) => Request::AttachmentsPrompt {
-                session: target,
-                id,
-                mode,
-                text: text.clone(),
-                new_chat: local < 0,
-                attachments: [voice, selected],
-            },
-            (Some(Upload::Image(image)), None) | (None, Some(Upload::Image(image))) => {
-                Request::ImagePrompt {
-                    session: target,
-                    id,
-                    mode,
-                    text: text.clone(),
-                    new_chat: local < 0,
-                    image,
-                }
-            }
-            (Some(Upload::File(file)), None) | (None, Some(Upload::File(file))) => {
-                Request::FilePrompt {
-                    session: target,
-                    id,
-                    mode,
-                    text: text.clone(),
-                    new_chat: local < 0,
-                    file,
-                }
-            }
-            (None, None) if local < 0 => Request::StartChat {
-                from: target,
-                id,
-                text: text.clone(),
-            },
-            (None, None) => Request::Prompt {
-                session,
-                id,
-                mode,
-                text: text.clone(),
-            },
-        };
+        let request = Request::prompt(
+            target,
+            id,
+            mode,
+            pending.text.clone(),
+            local < 0,
+            [
+                pending.attachment.clone(),
+                pending.composer_attachment.clone(),
+            ],
+        );
         let started = Arc::new(AtomicBool::new(false));
         let response = farcaster_pairing::run({
             let (client, started) = (client.clone(), started.clone());

@@ -76,8 +76,9 @@ fn startup_restores_selected_chat_and_its_unsent_composer(cx: &mut gpui::TestApp
                     target: session_target(&selected.path),
                     text: "continue here".into(),
                     cursor: 13,
-                    attachments: vec![crate::storage::ComposerAttachment::TextFile {
+                    attachments: vec![crate::storage::ComposerAttachment::File {
                         path: project.join("notes.txt"),
+                        inline: false,
                     }],
                     ..Default::default()
                 })

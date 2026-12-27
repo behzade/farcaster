@@ -225,6 +225,7 @@ impl From<Row> for TranscriptItem {
                     .map(|name| FileAttachment {
                         name,
                         path: Default::default(),
+                        metadata: None,
                     })
                     .collect(),
             ),

@@ -126,8 +126,7 @@ fn chat_voice_sends_only_original_attachments_and_recovers_a_rejected_send(
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::{
-        app::composer::{ComposerImage, ComposerPaste},
-        protocol::PromptImage,
+        app::{composer::ComposerFile, test_support::image_attachment},
         runtime::RuntimeCommand,
     };
     crate::app::test_support::with_offline_app(
@@ -136,7 +135,7 @@ fn chat_voice_sends_only_original_attachments_and_recovers_a_rejected_send(
             "::chat_voice_sends_only_original_attachments_and_recovers_a_rejected_send"
         ),
         cx,
-        |cx, app, runtime, project| {
+        |cx, app, runtime, _| {
             cx.update(|window, _| window.activate_window());
             cx.run_until_parked();
             while runtime.try_recv_command().is_some() {}
@@ -145,34 +144,22 @@ fn chat_voice_sends_only_original_attachments_and_recovers_a_rejected_send(
                     app.workspace.surface = AppSurface::Chat;
                     app.workspace.voice.available = true;
                     let buffer = app.composer.sessions.current_buffer().to_owned();
-                    let image = || {
-                        ComposerImage::from_prompt(PromptImage::new(
-                            "AQID".into(),
-                            "image/png".into(),
-                        ))
-                        .expect("test image")
-                    };
-                    let file = ComposerPaste {
-                        path: project.join("voice.txt"),
-                        content: "attached content".into(),
-                        line_count: 1,
-                    };
-                    app.composer
-                        .images
-                        .insert(buffer.clone(), vec![image(), image()]);
-                    app.composer
-                        .pastes
-                        .insert(buffer.clone(), vec![file.clone()]);
+                    let file = ComposerFile::store("voice.txt", b"attached content".as_slice())
+                        .expect("test text");
+                    app.composer.files.insert(
+                        buffer.clone(),
+                        vec![image_attachment(), image_attachment(), file.clone()],
+                    );
                     app.save_composer_attachments(&buffer);
                     app.composer.input.update(cx, |input, cx| {
                         input.set_value("unfinished draft", window, cx)
                     });
                     app.start_voice(window, cx);
                     // Replace a removed image with an identical new paste during transcription.
-                    app.remove_composer_image(1, cx);
-                    let later = image();
+                    app.remove_composer_file(1, cx);
+                    let later = image_attachment();
                     app.composer
-                        .images
+                        .files
                         .get_mut(&buffer)
                         .expect("images kept in the original draft")
                         .push(later.clone());
@@ -187,19 +174,18 @@ fn chat_voice_sends_only_original_attachments_and_recovers_a_rejected_send(
                     else {
                         panic!("expected SendToSession")
                     };
-                    assert_eq!(images, std::slice::from_ref(&later.prompt));
-                    assert!(message.starts_with("Describe this\n\n"));
-                    assert_eq!(message.matches("attached content").count(), 1);
+                    assert!(images.is_empty());
+                    let (text, files) = crate::conversation::split_prompt_files(&message);
+                    assert_eq!(text, "Describe this");
+                    assert_eq!(files.len(), 2);
+                    assert_eq!(files[0].path, later.path);
+                    assert_eq!(files[1].path, file.path);
+                    assert!(!message.contains("attached content"));
                     assert_eq!(
                         app.composer.input.read(cx).value().as_ref(),
                         "unfinished draft"
                     );
-                    assert_eq!(app.current_composer_images().len(), 1);
-                    assert!(std::sync::Arc::ptr_eq(
-                        &app.current_composer_images()[0].preview,
-                        &later.preview
-                    ));
-                    assert!(app.current_composer_pastes().is_empty());
+                    assert_eq!(app.current_composer_files(), std::slice::from_ref(&later));
                     let pending = app
                         .composer
                         .pending_submissions
@@ -214,8 +200,8 @@ fn chat_voice_sends_only_original_attachments_and_recovers_a_rejected_send(
                         text.starts_with("unfinished draft") && text.ends_with("Describe this")
                     );
                     assert!(!text.contains("attached content"));
-                    assert_eq!(app.current_composer_images().len(), 2);
-                    assert_eq!(app.current_composer_pastes(), &[file]);
+                    assert_eq!(app.current_composer_files().len(), 3);
+                    assert!(app.current_composer_files().contains(&file));
                 });
             });
         },
@@ -227,8 +213,7 @@ fn delayed_voice_uses_the_starting_chat_and_leaves_the_next_chat_alone(
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::{
-        app::composer::ComposerImage,
-        protocol::PromptImage,
+        app::test_support::image_attachment,
         runtime::{RuntimeCommand, RuntimeEvent},
     };
     crate::app::test_support::with_offline_app(
@@ -246,19 +231,16 @@ fn delayed_voice_uses_the_starting_chat_and_leaves_the_next_chat_alone(
                     app.workspace.surface = AppSurface::Chat;
                     app.workspace.voice.available = true;
                     let original = app.composer.sessions.current_buffer().to_owned();
-                    let image = ComposerImage::from_prompt(PromptImage::new(
-                        "AQID".into(),
-                        "image/png".into(),
-                    ))
-                    .expect("test image");
+                    let mut image = image_attachment();
+                    image.inline = true;
                     app.composer
-                        .images
+                        .files
                         .insert(original.clone(), vec![image.clone()]);
                     app.save_composer_attachments(&original);
                     app.start_voice(window, cx);
                     active_input(app).transcript = Some("  ".into());
                     app.submit_voice_if_ready(window, cx);
-                    assert!(app.has_composer_images());
+                    assert!(app.has_composer_attachments());
                     assert!(runtime.try_recv_command().is_none());
                     let other = crate::sessions::draft_target("other");
                     app.start_composer_voice(window, cx);
@@ -277,7 +259,7 @@ fn delayed_voice_uses_the_starting_chat_and_leaves_the_next_chat_alone(
                         cx,
                     );
                     assert!(runtime.try_recv_command().is_none());
-                    assert!(app.has_composer_images());
+                    assert!(app.has_composer_attachments());
                     app.send_composer_voice(cx);
                     assert!(matches!(
                         app.workspace.voice.composer_voice(),
@@ -286,7 +268,7 @@ fn delayed_voice_uses_the_starting_chat_and_leaves_the_next_chat_alone(
                     app.switch_composer_target(other.clone(), window, cx);
                     assert!(app.workspace.voice.composer_voice().is_none());
                     app.composer
-                        .images
+                        .files
                         .insert(other.clone(), vec![image.clone()]);
                     app.save_composer_attachments(&other);
                     active_input(app).transcript = Some("What is here?".into());
@@ -301,8 +283,9 @@ fn delayed_voice_uses_the_starting_chat_and_leaves_the_next_chat_alone(
                         panic!("expected SendToSession")
                     };
                     assert_eq!(target, original);
-                    assert_eq!(images, [image.prompt]);
-                    assert!(!app.composer.images.contains_key(&original));
+                    assert_eq!(images.len(), 1);
+                    assert_eq!(images[0].path.as_ref(), Some(&image.path));
+                    assert!(!app.composer.files.contains_key(&original));
                     assert_eq!(app.composer.sessions.attachments_for(&original).len(), 1);
                     runtime.send_event(RuntimeEvent::PromptResult {
                         submission_id: Some(submission_id),
@@ -314,7 +297,7 @@ fn delayed_voice_uses_the_starting_chat_and_leaves_the_next_chat_alone(
                     app.resolve_pending_submission(window, cx);
                     assert!(app.composer.sessions.attachments_for(&original).is_empty());
                     assert_eq!(app.composer.sessions.attachments_for(&other).len(), 1);
-                    assert_eq!(app.current_composer_images().len(), 1);
+                    assert_eq!(app.current_composer_files().len(), 1);
                 });
             });
         },

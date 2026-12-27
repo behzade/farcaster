@@ -500,10 +500,10 @@ private fun Composer(
     val canAttach = enabled && !editor.voiceBusy && !editor.attachmentBusy
     val onError = { error: String -> editor.savingError = error }
     val attachments = rememberAttachmentInput(
-        { editor.loaded && !editor.staging && !missing && !editor.voiceBusy && !editor.removingAttachment },
-        onError, editor.loadingAttachment,
-    ) { media ->
-        model.updateAttachment(key, editor, media)
+        { editor.loaded && !editor.staging && !missing && !editor.voiceBusy },
+        onError, { editor.file != null }, editor.loadingAttachment,
+    ) { change ->
+        model.updateAttachment(key, editor, change)
     }
     fun setModel(choice: ModelOption, effort: String?) {
         if (updating) return
@@ -524,21 +524,9 @@ private fun Composer(
         editable = editor.loaded && !missing,
         readOnly = editor.staging,
         receiver = attachments.receiver,
-        attachment = editor.attachment,
-        attachmentImage = editor.attachmentImage,
-        canRemoveAttachment = canAttach,
-        removeAttachment = {
-            if (!editor.attachmentBusy && !editor.staging && !editor.voiceBusy) {
-                editor.removingAttachment = true
-                scope.launch {
-                    try {
-                        handling(onError) { model.updateAttachment(key, editor, null) }
-                    } finally {
-                        editor.removingAttachment = false
-                    }
-                }
-            }
-        },
+        file = editor.file,
+        canChangeAttachment = canAttach,
+        changeAttachment = attachments.change,
         modifier = Modifier.padding(horizontal = screenInset).padding(bottom = 8.dp),
     ) { focused ->
         ComposerToolbar(
@@ -556,7 +544,7 @@ private fun Composer(
             },
         ) {
             val connected = !connecting && !disconnected
-            val content = composerContent(editor.text.text, editor.attachment != null)
+            val content = composerContent(editor.text.text, editor.file != null)
             val steer = primaryAction(content != ComposerContent.EMPTY, connected, running) == MobileAction.STEER
             ComposerActions(
                 voice, content, canSend = canAttach && !updating,
@@ -845,8 +833,4 @@ private fun QuestionsCard(
             TextButton(enabled = enabled, onClick = { finish(true) }) { Text("Cancel") }
         }
     }
-}
-
-internal suspend fun ChatModel.loadAttachmentImage(key: ChatKey) = local {
-    attachmentImage(key.machine, key.id)
 }

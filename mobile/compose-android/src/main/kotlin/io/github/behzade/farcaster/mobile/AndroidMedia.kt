@@ -27,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.exifinterface.media.ExifInterface
+import io.github.behzade.farcaster.mobile.core.AttachmentChange
 import io.github.behzade.farcaster.mobile.core.VoicePart
 import kotlinx.coroutines.*
 import java.io.ByteArrayOutputStream
@@ -34,36 +35,44 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal data class NativeAttachment(val name: String, val data: ByteArray, val image: Boolean)
+internal data class AttachmentInput(
+    val pick: () -> Unit,
+    val receiver: Modifier,
+    val loading: State<Boolean>,
+    val change: (AttachmentChange) -> Unit,
+)
 
-internal data class AttachmentInput(val pick: () -> Unit, val receiver: Modifier, val loading: State<Boolean>)
+internal fun longTextPaste(text: CharSequence?): String? {
+    if (text == null || text.length <= 1000) return null
+    val normalized = text.toString().replace("\r\n", "\n").replace('\r', '\n')
+    return normalized.takeIf { it.codePointCount(0, it.length) > 1000 }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun rememberAttachmentInput(
     enabled: () -> Boolean,
     onError: (String) -> Unit,
+    hasAttachment: () -> Boolean,
     loading: MutableState<Boolean> = remember { mutableStateOf(false) },
-    selected: suspend (NativeAttachment) -> Unit,
+    update: suspend (AttachmentChange) -> Unit,
 ): AttachmentInput {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val onPicked by rememberUpdatedState(selected)
+    val onChange by rememberUpdatedState(update)
     val report by rememberUpdatedState(onError)
     val canAccept by rememberUpdatedState(enabled)
+    val attached by rememberUpdatedState(hasAttachment)
     // The IME's read permission lives in this payload until decoding finishes.
     val clipboardPayload = remember { mutableStateOf<TransferableContent?>(null) }
-    fun accept(uri: Uri, content: TransferableContent? = null): Boolean {
+    fun accept(content: TransferableContent? = null, load: () -> AttachmentChange): Boolean {
         if (!canAccept() || loading.value) return false
         loading.value = true
         clipboardPayload.value = content
         scope.launch {
             try {
                 handling(report) {
-                    val media = withContext(Dispatchers.IO) {
-                        readAttachment(context.contentResolver, uri, imageOnly = content != null)
-                    }
-                    onPicked(media)
+                    onChange(withContext(Dispatchers.IO) { load() })
                 }
             } finally {
                 clipboardPayload.value = null
@@ -73,12 +82,12 @@ internal fun rememberAttachmentInput(
         return true
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) accept(uri)
+        if (uri != null) accept { readAttachment(context.contentResolver, uri, imageOnly = false) }
     }
     val receiver = Modifier.contentReceiver { content ->
-        if (!content.hasMediaType(MediaType.Image)) content
-        else {
-            val description = content.clipEntry.clipData.description
+        val clip = content.clipEntry.clipData
+        if (content.hasMediaType(MediaType.Image)) {
+            val description = clip.description
             val mixed = (0 until description.mimeTypeCount).any {
                 !ClipDescription.compareMimeTypes(description.getMimeType(it), "image/*")
             }
@@ -86,14 +95,25 @@ internal fun rememberAttachmentInput(
                 val uri = item.uri
                 uri != null && uri.scheme == ContentResolver.SCHEME_CONTENT && !loading.value &&
                     (!mixed || runCatching { context.contentResolver.getType(uri)?.startsWith("image/") }.getOrNull() == true) &&
-                    accept(uri, content)
+                    accept(content) { readAttachment(context.contentResolver, uri, imageOnly = true) }
             }
-        }
+        } else if (content.source == TransferableContent.Source.Clipboard && clip.itemCount == 1 && !attached()) {
+            // A paste must never replace a file already selected in this draft.
+            val text = longTextPaste(clip.getItemAt(0).text)
+            if (text != null && accept {
+                AttachmentChange.Replace("pasted-text.txt", text.toByteArray(), image = false)
+            }) null else content
+        } else content
     }
-    return AttachmentInput({ if (canAccept() && !loading.value) picker.launch(arrayOf("*/*")) }, receiver, loading)
+    return AttachmentInput(
+        pick = { if (canAccept() && !loading.value) picker.launch(arrayOf("*/*")) },
+        receiver = receiver,
+        loading = loading,
+        change = { change -> accept { change } },
+    )
 }
 
-private fun readAttachment(resolver: ContentResolver, uri: Uri, imageOnly: Boolean): NativeAttachment {
+private fun readAttachment(resolver: ContentResolver, uri: Uri, imageOnly: Boolean): AttachmentChange.Replace {
     val name = if (imageOnly) "Pasted image" else runCatching {
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
@@ -142,7 +162,7 @@ private fun readAttachment(resolver: ContentResolver, uri: Uri, imageOnly: Boole
                         check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) { "Could not read the image." }
                         output.toByteArray()
                     }
-                    if (bytes.size <= 768 * 1024) return NativeAttachment(name, bytes, true)
+                    if (bytes.size <= 768 * 1024) return AttachmentChange.Replace(name, bytes, true)
                 }
                 error("This image is too large to attach.")
             } finally {
@@ -153,7 +173,7 @@ private fun readAttachment(resolver: ContentResolver, uri: Uri, imageOnly: Boole
     }
     if (imageOnly) error(readError)
     check(data.size <= 4 * 1024 * 1024) { "Files must be 4 MB or smaller." }
-    return NativeAttachment(name, data, false)
+    return AttachmentChange.Replace(name, data, false)
 }
 
 @Composable

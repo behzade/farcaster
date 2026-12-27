@@ -1312,8 +1312,7 @@ impl FarcasterApp {
         }
         let was_selected = self.sessions.selected_draft.as_deref() == Some(id);
         let target = draft_target(id);
-        self.composer.images.remove(&target);
-        self.composer.pastes.remove(&target);
+        self.composer.files.remove(&target);
         self.workspace.session_surfaces.remove(&target);
         self.workspace.editor.session_tabs.remove(&target);
         self.sessions.drafts.retain(|draft| draft.id != id);

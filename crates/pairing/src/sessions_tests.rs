@@ -142,6 +142,43 @@ fn jpeg_payload(length: usize) -> Vec<u8> {
 }
 
 #[test]
+fn saved_uploads_default_to_links_and_preserve_explicit_inline_choices() -> serde_json::Result<()> {
+    let jpeg = jpeg_payload(40);
+    let image: Upload = serde_json::from_value(serde_json::json!(STANDARD.encode(&jpeg)))?;
+    let text: Upload =
+        serde_json::from_value(serde_json::json!({"name":"notes", "data":"dGV4dA=="}))?;
+    let request = |upload| {
+        Request::prompt(
+            1,
+            [1; 16],
+            Delivery::Queue,
+            String::new(),
+            false,
+            [None, Some(upload)],
+        )
+    };
+    let Request::FilePrompt { file, .. } = request(image.clone()) else {
+        panic!("default images must use file delivery");
+    };
+    assert_eq!(file.bytes(), Some(jpeg));
+    for original in [image, text] {
+        assert!(!original.inline());
+        let mut item = original.clone();
+        assert!(item.toggle_inline());
+        let mut saved: Upload = serde_json::from_slice(&serde_json::to_vec(&item)?)?;
+        assert!(saved.inline());
+        if matches!(original, Upload::Image(_)) {
+            assert!(matches!(
+                request(saved.clone()),
+                Request::ImagePrompt { .. }
+            ));
+        }
+        assert!(saved.toggle_inline() && saved == original);
+    }
+    Ok(())
+}
+
+#[test]
 fn image_attachment_rejects_invalid_or_oversize_data() {
     assert!(ImageAttachment::jpeg(b"not a jpeg").is_none());
     assert!(ImageAttachment::jpeg(&jpeg_payload(MAX_IMAGE_BYTES + 1)).is_none());

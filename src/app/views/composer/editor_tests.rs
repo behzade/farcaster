@@ -127,7 +127,7 @@ fn composer_paste_preserves_markdown_code_and_selection(cx: &mut gpui::TestAppCo
                         input.read(cx).value().as_ref(),
                         format!("before {sample} after")
                     );
-                    assert!(app.read(cx).current_composer_pastes().is_empty());
+                    assert!(app.read(cx).current_composer_files().is_empty());
                 });
                 cx.simulate_keystrokes(&crate::app::ui::keybindings::application_key("z"));
                 cx.update(|_, cx| {
@@ -236,7 +236,7 @@ fn composer_text_attachments_and_controls_share_an_inset(cx: &mut gpui::TestAppC
             "::composer_text_attachments_and_controls_share_an_inset"
         ),
         cx,
-        |cx, app, _, project| {
+        |cx, app, _, _| {
             cx.simulate_resize(gpui::size(px(1_240.), px(820.)));
             for (text, attachment, running, context) in [
                 ("", false, false, false),
@@ -262,13 +262,12 @@ fn composer_text_attachments_and_controls_share_an_inset(cx: &mut gpui::TestAppC
                             serde_json::Value::Null
                         };
                         if attachment {
-                            app.composer.pastes.insert(
+                            let file = crate::app::composer::ComposerFile::store(
+                                "paste.txt", b"pasted text".as_slice(),
+                            ).expect("test paste");
+                            app.composer.files.insert(
                                 app.composer.sessions.current_target().to_owned(),
-                                vec![crate::app::composer::pastes::ComposerPaste {
-                                    path: project.join("paste.txt"),
-                                    content: "pasted text".into(),
-                                    line_count: 1,
-                                }],
+                                vec![file],
                             );
                         }
                         app.composer

@@ -15,6 +15,12 @@ const INHERITED_ENV: &[&str] = &[
     "FARCASTER_TEST_CODEX_THREAD",
 ];
 
+pub(crate) const PNG: &[u8] = include_bytes!("../../assets/icons/app/icon_16x16.png");
+
+pub(crate) fn image_attachment() -> super::composer::ComposerFile {
+    super::composer::ComposerFile::store("image.png", PNG).expect("test image")
+}
+
 pub(crate) fn with_offline_app(
     test_name: &str,
     cx: &mut TestAppContext,

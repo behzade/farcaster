@@ -366,7 +366,7 @@ pub(super) fn project_message_items(message: &Value) -> Vec<TranscriptItem> {
     let (user_text, mut files) = projected_user
         .as_deref()
         .map(|text| {
-            let (body, files) = super::split_pasted_files(text);
+            let (body, files) = super::split_prompt_files(text);
             ((body.len() != text.len()).then(|| body.to_owned()), files)
         })
         .unwrap_or_default();

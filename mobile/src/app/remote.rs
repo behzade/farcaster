@@ -103,6 +103,7 @@ impl SavedPrompt {
             Arc::make_mut(&mut item).files = Arc::new(vec![FileAttachment {
                 name: file.name().into(),
                 path: Default::default(),
+                metadata: None,
             }]);
         }
         Some(PendingPrompt {
@@ -1247,35 +1248,14 @@ impl SessionScreen {
         let saved = self.checkpoint_writer.as_ref().map(|writer| writer.flush());
         self.remote.send = Some(cx.spawn_in(window, async move |weak, cx| {
             let has_attachment = attachment.is_some();
-            let message = match attachment {
-                Some(Upload::Image(image)) => Request::ImagePrompt {
-                    session: target,
-                    id,
-                    mode,
-                    text,
-                    new_chat: session.local < 0,
-                    image,
-                },
-                Some(Upload::File(file)) => Request::FilePrompt {
-                    session: target,
-                    id,
-                    mode,
-                    text,
-                    new_chat: session.local < 0,
-                    file,
-                },
-                None if session.local < 0 => Request::StartChat {
-                    from: target,
-                    id,
-                    text,
-                },
-                None => Request::Prompt {
-                    session,
-                    id,
-                    mode,
-                    text,
-                },
-            };
+            let message = Request::prompt(
+                target,
+                id,
+                mode,
+                text,
+                session.local < 0,
+                [attachment, None],
+            );
             let result = if let Some(saved) = saved
                 && saved.wait().await.is_err()
             {

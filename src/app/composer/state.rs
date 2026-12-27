@@ -12,8 +12,7 @@ impl FarcasterApp {
         let legacy = session_target(path);
         let buffer = crate::sessions::session_buffer(harness, path);
         self.composer.sessions.bind_legacy_buffer(&legacy, &buffer);
-        self.promote_composer_images(&legacy, &buffer);
-        self.promote_composer_pastes(&legacy, &buffer);
+        self.promote_composer_files(&legacy, &buffer);
         for pending in self.composer.pending_submissions.values_mut() {
             if pending.submitted_target == legacy {
                 pending.submitted_target.clone_from(&buffer);

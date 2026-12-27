@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod accounts;
+pub mod attachments;
 mod backend;
 mod composer;
 mod composer_worker;
@@ -212,7 +213,7 @@ pub type ComposerRecord = sessions::ComposerRecord<ComposerAttachment>;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ComposerAttachment {
     Image(PromptImage),
-    TextFile { path: PathBuf },
+    File { path: PathBuf, inline: bool },
 }
 
 fn now_ms() -> u64 {

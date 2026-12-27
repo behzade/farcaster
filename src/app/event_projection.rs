@@ -768,8 +768,7 @@ impl FarcasterApp {
             self.workspace.session_surfaces.remove(&target);
             for buffer in self.composer.sessions.buffers_for_target(&target) {
                 self.composer.sessions.remove(&buffer);
-                self.composer.images.remove(&buffer);
-                self.composer.pastes.remove(&buffer);
+                self.composer.files.remove(&buffer);
             }
             self.composer.pending_submissions.retain(|_, pending| {
                 sessions::composer_command_target(&pending.submitted_target) != target
@@ -781,8 +780,7 @@ impl FarcasterApp {
             self.workspace.editor.session_tabs.remove(&target);
             self.composer.sessions.remove(&target);
             self.workspace.session_surfaces.remove(&target);
-            self.composer.images.remove(&target);
-            self.composer.pastes.remove(&target);
+            self.composer.files.remove(&target);
             self.composer
                 .pending_submissions
                 .retain(|_, pending| pending.submitted_target != target);
@@ -892,8 +890,7 @@ impl FarcasterApp {
                         |(harness, _)| sessions::session_buffer(harness, target),
                     );
                     self.composer.sessions.promote(&old, new.clone());
-                    self.promote_composer_images(&old, &new);
-                    self.promote_composer_pastes(&old, &new);
+                    self.promote_composer_files(&old, &new);
                 }
             }
             self.promote_center_surface(&source_target, &target_target);

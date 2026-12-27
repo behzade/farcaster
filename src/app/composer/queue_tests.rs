@@ -1,8 +1,42 @@
 use super::*;
 
 #[test]
+fn restored_attachment_only_receipt_shows_its_filename_until_delivery() {
+    let mut conversation = crate::conversation::ConversationState::default();
+    let mut event = serde_json::json!({
+        "type":"prompt_delivery", "submissionId":"queued", "status":"accepted",
+        "message":{"role":"user", "queued":true, "deliveryTracked":true,
+            "content":"Attached files:\n- [screen.png](</private/screen.png>) (image/png, 17 bytes)"}
+    });
+    conversation.reduce(&event);
+    conversation.replace_history(&[]);
+    let receipts = conversation.pending_receipts();
+    let view = prepare(
+        &QueueState::default(),
+        &[receipts[0].as_ref()],
+        "target",
+        Some(Path::new("/session")),
+        true,
+        true,
+    );
+    assert_eq!(view.groups[0].rows[0].preview, "screen.png");
+    event["status"] = "delivered".into();
+    conversation.reduce(&event);
+    assert!(conversation.pending_receipts().is_empty());
+    assert_eq!(conversation.items[0].files[0].name, "screen.png");
+}
+
+#[test]
 fn queued_message_preview_hides_multiline_payloads() {
     for (message, expected) in [
+        (
+            concat!(
+                "read\n\nAttached files:\n- [one.png](</private/one.png>) (image/png, 17 bytes)",
+                "\n\nPasted text files:\n- [pasted-text.txt](</private/pasted-text.txt>)",
+                "\n\n--- BEGIN PASTED FILE pasted-text.txt ---\nsecret"
+            ),
+            "one.png · Pasted text · read",
+        ),
         (
             "inspect this\n\nPasted text files:\n- file.txt",
             "inspect this…",
@@ -28,7 +62,7 @@ fn queued_message_preview_hides_multiline_payloads() {
             "Message from Farcaster worker bad id:…",
         ),
     ] {
-        assert_eq!(display_text(message).0, expected, "{message:?}");
+        assert_eq!(display_text(message, &[]).0, expected, "{message:?}");
     }
 }
 
@@ -69,6 +103,7 @@ fn prepared_actions_preserve_exact_ids_and_receipt_ownership() {
             text: "same".into(),
             mode: Some(PromptMode::Steer),
             images: Default::default(),
+            files: Default::default(),
             unknown: false,
         },
         crate::conversation::PendingReceipt {
@@ -76,6 +111,7 @@ fn prepared_actions_preserve_exact_ids_and_receipt_ownership() {
             text: "same".into(),
             mode: Some(PromptMode::Steer),
             images: Default::default(),
+            files: Default::default(),
             unknown: true,
         },
         crate::conversation::PendingReceipt {
@@ -83,6 +119,7 @@ fn prepared_actions_preserve_exact_ids_and_receipt_ownership() {
             text: "again".into(),
             mode: Some(PromptMode::FollowUp),
             images: Default::default(),
+            files: Default::default(),
             unknown: true,
         },
     ];
@@ -156,10 +193,13 @@ fn display_text_compares_visible_content_without_transport_or_outer_whitespace()
         "سلام",
         "Message from Farcaster worker review:\n\n done \n",
     ] {
-        let (preview, body) = display_text(text);
+        let (preview, body) = display_text(text, &[]);
         assert_eq!(preview, body, "{text:?}");
     }
-    let (preview, body) = display_text("Message from Farcaster worker review:\n\nfirst\nsecond");
+    let (preview, body) = display_text(
+        "Message from Farcaster worker review:\n\nfirst\nsecond",
+        &[],
+    );
     assert_eq!(preview, "review: first…");
     assert_eq!(body, "review: first\nsecond");
 }
