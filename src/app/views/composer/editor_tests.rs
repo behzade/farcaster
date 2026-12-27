@@ -186,9 +186,11 @@ fn typing_through_wrapping_keeps_composer_position_and_text_scroll_stable(
             cx.update(|window, cx| window.draw(cx).clear(cx));
             let frame = cx.debug_bounds("composer-frame").expect("composer frame");
             let input = cx.update(|_, cx| app.read(cx).composer.input.clone());
-            // The editor's internal bounds have a two-row minimum. Measure the
-            // rendered text so the first wrap counts as a line of growth too.
+            // Text can wrap within the minimum height before the frame grows.
             let line = composer_line_height();
+            let t = theme();
+            let overhead = (t.border + t.space.sm) * 2. + t.space.xs + t.controls.icon_button;
+            assert_eq!(frame.size.height, t.layout.composer_min);
             let chars = 300;
             for i in 0..chars {
                 cx.simulate_input("w");
@@ -204,8 +206,8 @@ fn typing_through_wrapping_keeps_composer_position_and_text_scroll_stable(
                     assert_eq!(current.size.width, frame.size.width);
                     let text = input.range_to_bounds(&(0..i + 1)).expect("rendered text");
                     assert_eq!(
-                        current.size.height - frame.size.height,
-                        text.size.height - line,
+                        current.size.height,
+                        (editor_height(text.size.height) + overhead).max(t.layout.composer_min),
                         "composer did not grow with the text at character {i}"
                     );
                     assert_eq!(
@@ -377,11 +379,8 @@ fn composer_text_attachments_and_controls_share_an_inset(cx: &mut gpui::TestAppC
                     assert_eq!(input.top() - card.bottom(), theme().space.md);
                 } else {
                     assert_eq!(input.top(), frame.top() + theme().border + theme().space.md);
-                    let gap = add.top() - input.top() - composer_line_height();
-                    assert!(
-                        (px(0.)..=theme().space.md).contains(&gap),
-                        "gap between first line and toolbar: {gap:?}"
-                    );
+                    assert_eq!(frame.size.height, theme().layout.composer_min);
+                    assert!(add.top() >= input.top() + composer_line_height());
                 }
             }
             let context = cx
