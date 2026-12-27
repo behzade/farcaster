@@ -91,6 +91,20 @@ impl PendingPrompt {
 }
 
 impl RuntimeOwner {
+    pub(super) fn pending_user(&self) -> Option<(String, Arc<TranscriptItem>)> {
+        let prompt = self.pending_prompt.as_ref()?;
+        if self.parked_snapshot.is_some() || prompt.delivered() {
+            return None;
+        }
+        // Acknowledgement can replace the original row before delivery.
+        let original = prompt.item.as_ref()?;
+        let row = prompt
+            .request_id()
+            .and_then(|id| self.snapshot.conversation.submitted_user(id))
+            .unwrap_or(original);
+        Some((prompt.submission_id.clone()?, row.clone()))
+    }
+
     pub(super) fn pending_request_id(&self) -> Option<&str> {
         self.pending_prompt
             .as_ref()

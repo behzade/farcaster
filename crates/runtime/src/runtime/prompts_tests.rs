@@ -207,6 +207,15 @@ fn normal_receipt_after_steering_settles_releases_the_next_send() -> Result<(), 
         allow_while_running: false,
     };
     owner.apply_command(submit("normal", PromptMode::Normal, "original"));
+    let check_pending = |owner: &RuntimeOwner| {
+        let (client, row) = owner.pending_user().unwrap();
+        assert_eq!(client, "normal");
+        assert!(std::sync::Arc::ptr_eq(
+            &row,
+            &owner.snapshot.conversation.items[0]
+        ));
+    };
+    check_pending(&owner);
     let normal = owner
         .pending_request_id()
         .expect("normal was dispatched")
@@ -217,6 +226,7 @@ fn normal_receipt_after_steering_settles_releases_the_next_send() -> Result<(), 
         })
         .into(),
     ));
+    check_pending(&owner);
     owner.apply_command(submit("steer", PromptMode::Steer, "steer"));
     let steer = owner
         .pending_queued_prompts

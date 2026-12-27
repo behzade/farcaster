@@ -50,6 +50,10 @@ impl SubmittedUser {
 }
 
 impl ConversationState {
+    pub fn submitted_user(&self, id: &str) -> Option<&Arc<TranscriptItem>> {
+        self.submitted_users.get(id).map(|entry| &entry.item)
+    }
+
     pub fn dismiss_pending_receipt(&mut self, id: &str) {
         if self
             .submitted_users

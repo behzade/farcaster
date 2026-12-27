@@ -389,6 +389,8 @@ pub struct RuntimeSnapshot {
     pub pending_initial_service_tier: bool,
     pub selected_session: Option<PathBuf>,
     pub conversation: Arc<ConversationState>,
+    /// Client submission ID and local row awaiting proof of delivery.
+    pub pending_user: Option<(String, Arc<TranscriptItem>)>,
     pub history_tail: Option<Arc<crate::agents::HistoryPage<ConversationState>>>,
     pub prompt_queue: Option<Arc<crate::conversation::QueueState>>,
     pub models: Vec<Model>,

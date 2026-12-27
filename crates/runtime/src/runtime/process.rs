@@ -838,6 +838,7 @@ impl RuntimeOwner {
         self.update_prompt_queue();
         let active_snapshot = self.active_snapshot();
         let mut snapshot = self.snapshot.clone();
+        snapshot.pending_user = self.pending_user();
         snapshot.harness.clone_from(&self.harness);
         snapshot.live_session = self
             .active_session

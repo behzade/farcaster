@@ -1508,7 +1508,13 @@ fn transcript(
             None => (None, 0, stored.as_ref()),
         }
     };
-    let total = prefix_len + conversation.items.len();
+    // The phone shows its own pending bubble. Omit the desktop copy before
+    // paging so the phone sees contiguous row indices until delivery.
+    let mut items = conversation.items.clone();
+    if let Some(index) = resident.and_then(|snapshot| pending_mobile_row(snapshot, conversation)) {
+        items.remove(index);
+    }
+    let total = prefix_len + items.len();
     let end = before.unwrap_or(total).min(total);
     let start = end.saturating_sub(TRANSCRIPT_PAGE_SIZE);
     let prefix_range = start.min(prefix_len)..end.min(prefix_len);
@@ -1524,7 +1530,7 @@ fn transcript(
         rows: prefix
             .into_iter()
             .flat_map(|saved| saved.items.iter_range(prefix_range.clone()))
-            .chain(conversation.items.iter_range(live_range))
+            .chain(items.iter_range(live_range))
             .cloned()
             .collect(),
         running: resident.map_or(session.is_running, |snapshot| snapshot.conversation.running),
@@ -1557,6 +1563,26 @@ fn transcript(
         .pages
         .respond(session.app_session_id, page, revision)
         .map_err(|error| error.to_string())
+}
+
+fn pending_mobile_row(
+    snapshot: &RuntimeSnapshot,
+    conversation: &ConversationState,
+) -> Option<usize> {
+    let (client, pending) = snapshot.pending_user.as_ref()?;
+    if !client.starts_with("mobile-") {
+        return None;
+    }
+    if std::ptr::eq(conversation, snapshot.conversation.as_ref()) {
+        return conversation
+            .items
+            .rposition(|item| Arc::ptr_eq(item, pending));
+    }
+    // A saved copy can only match once the backend has assigned a receipt.
+    let receipt = pending.submission_id.as_ref()?;
+    conversation.items.rposition(|item| {
+        item.kind == TranscriptKind::User && item.submission_id.as_ref() == Some(receipt)
+    })
 }
 
 fn saved_transcript(
