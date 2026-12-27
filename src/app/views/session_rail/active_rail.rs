@@ -45,6 +45,7 @@ impl PreparedActiveRows {
             let next = height
                 + match row.as_ref() {
                     FolderRow::Session(_) => super::session_row_height(),
+                    FolderRow::Pinned(_) => Panel::header_height(),
                     _ => super::rendering::section_header_height(),
                 };
             if next > limit {
@@ -283,18 +284,16 @@ impl FarcasterApp {
                     .map(|(_, position)| *position),
             };
             let row = match active_rows.get(index).map(std::rc::Rc::as_ref) {
-                Some(FolderRow::Pinned(count)) => super::rendering::session_section_header()
-                    .id("pinned-sessions")
-                    .debug_selector(|| "pinned-sessions".into())
-                    .px(super::rail_inset())
-                    .child(app_icon(AppIcon::PushPin, AppIconSize::Inline))
-                    .child("Pinned")
-                    .child(
-                        div()
-                            .text_size(theme().type_scale.caption)
-                            .child(count.to_string()),
-                    )
-                    .into_any_element(),
+                Some(FolderRow::Pinned(count)) => {
+                    Panel::header("pinned-sessions", "Pinned", Some(AppIcon::PushPin), *count)
+                        .w_full()
+                        .role(gpui::Role::Heading)
+                        .aria_level(2)
+                        .aria_label(format!("Pinned {count}"))
+                        // Keep the count in line with panels that have a caret.
+                        .child(div().flex_none().w(theme().icons.inline))
+                        .into_any_element()
+                }
                 Some(FolderRow::Session(item)) => {
                     let row = app.active_item_row(
                         item,
@@ -470,6 +469,12 @@ impl FarcasterApp {
         } else {
             colors.canvas
         };
+        let show_history = !self.navigation.session_filter.is_empty();
+        let divider_gap = match prepared.rows.first().map(Rc::as_ref) {
+            Some(FolderRow::Pinned(_)) if !show_history && notice.is_none() => gpui::px(0.),
+            _ if self.settings.group_sessions_by_project => theme().space.xs,
+            _ => theme().space.sm,
+        };
         let header = div()
             .flex_none()
             .flex()
@@ -502,16 +507,13 @@ impl FarcasterApp {
             .child(self.session_scope_row(entity.clone(), &activity, active_entry_count, compact))
             .child(
                 div()
+                    .debug_selector(|| "session-scope-divider".into())
                     .mx(super::rail_inset())
                     .h(theme().border)
                     .bg(theme().colors.border.opacity(0.55))
-                    .mb(if self.settings.group_sessions_by_project {
-                        theme().space.xs
-                    } else {
-                        theme().space.sm
-                    }),
+                    .mb(divider_gap),
             )
-            .when(!self.navigation.session_filter.is_empty(), |rail| {
+            .when(show_history, |rail| {
                 let search = entity.clone();
                 rail.child(button(
                     "search-history",

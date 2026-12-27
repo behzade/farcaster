@@ -103,6 +103,46 @@ impl Panel {
         self.children.extend(elements);
         self
     }
+
+    pub(crate) fn header(
+        id: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        icon: Option<AppIcon>,
+        count: usize,
+    ) -> gpui::Stateful<gpui::Div> {
+        let id = id.into();
+        div()
+            .debug_selector(|| id.to_string())
+            .h(Self::header_height())
+            .rounded(surface_radius())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(theme().space.sm)
+            .px(crate::app::ui::grid::sidebar_inset())
+            .text_size(theme().type_scale.body)
+            .font_weight(FontWeight::NORMAL)
+            .text_color(theme().colors.muted)
+            .when_some(icon, |header, icon| {
+                header.child(app_icon(icon, AppIconSize::Control).text_color(theme().colors.muted))
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(title.into()),
+            )
+            .child(
+                div()
+                    .debug_selector(|| format!("{id}-count"))
+                    .flex_none()
+                    .text_size(theme().type_scale.caption)
+                    .when(count > 0, |label| label.child(count.to_string())),
+            )
+            .id(id)
+    }
 }
 
 impl RenderOnce for Panel {
@@ -126,52 +166,15 @@ impl RenderOnce for Panel {
         } else {
             format!("Hide {title}")
         };
-        let header = div()
-            .id(ElementId::Name(id.clone()))
-            .debug_selector({
-                let id = id.clone();
-                move || id.to_string()
-            })
+        let header = Self::header(id.clone(), title, icon, count)
             .role(gpui::Role::Button)
             .tab_index(0)
             .aria_expanded(!collapsed)
-            .h(Self::header_height())
-            .rounded(surface_radius())
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(theme().space.sm)
-            .px(crate::app::ui::grid::sidebar_inset())
-            .text_size(theme().type_scale.body)
-            .font_weight(FontWeight::NORMAL)
-            .text_color(theme().colors.muted)
             .cursor_pointer()
             .aria_label(toggle.clone())
             .app_tooltip(toggle)
             .hover(|header| header.bg(theme().colors.highlight))
             .focus_visible(|header| header.bg(theme().colors.highlight))
-            .when_some(icon, |header, icon| {
-                header.child(app_icon(icon, AppIconSize::Control).text_color(theme().colors.muted))
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(title),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(theme().type_scale.caption)
-                    .text_color(theme().colors.muted)
-                    .child(if count == 0 {
-                        String::new()
-                    } else {
-                        count.to_string()
-                    }),
-            )
             .child(
                 app_icon(
                     if collapsed {

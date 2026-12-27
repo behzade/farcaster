@@ -170,6 +170,7 @@ fn working_panel_collapse_and_pin_controls_follow_live_events(cx: &mut gpui::Tes
             assert!(cx.debug_bounds("session-status-glyph").is_none());
             assert!(cx.debug_bounds("session-status-label").is_none());
             let working = cx.debug_bounds("working-panel").expect("Working header");
+            let working_count = cx.debug_bounds("working-panel-count").unwrap();
             let archived = cx.debug_bounds("archived-panel").expect("Archived header");
             let chat = cx.debug_bounds("session-pin-2").expect("Working chat");
             assert!(
@@ -191,7 +192,12 @@ fn working_panel_collapse_and_pin_controls_follow_live_events(cx: &mut gpui::Tes
             draw(cx);
             assert!(cx.debug_bounds("session-status-label").is_none());
             click(cx, "session-pin-2");
-            assert!(cx.debug_bounds("pinned-sessions").is_some());
+            let pinned = cx.debug_bounds("pinned-sessions").expect("Pinned header");
+            let pinned_count = cx.debug_bounds("pinned-sessions-count").unwrap();
+            let divider = cx.debug_bounds("session-scope-divider").expect("divider");
+            assert_eq!(pinned.top(), divider.bottom());
+            assert_eq!(pinned.size, working.size);
+            assert_eq!(pinned_count.right(), working_count.right());
             assert!(cx.debug_bounds("working-panel").is_none());
             assert!(cx.debug_bounds("session-status-label").is_some());
             runtime.send_event(status(&rows[1], RunStatus::Done));
