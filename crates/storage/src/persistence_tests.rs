@@ -447,6 +447,7 @@ fn panel_layout_survives_reopen() -> Result<(), Box<dyn std::error::Error>> {
         run_panel_hidden: true,
         archived_expanded: true,
         archived_height: Some(160.0),
+        working_height: Some(280.0),
     };
     store.save_panel_layout(&layout)?;
     assert_eq!(
@@ -2594,4 +2595,5 @@ fn panel_layout_ignores_retired_notifications_fields() {
     assert!(layout.session_rail_hidden);
     assert!(layout.archived_expanded);
     assert_eq!(layout.archived_height, Some(160.0));
+    assert_eq!(layout.working_height, None);
 }

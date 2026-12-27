@@ -337,9 +337,14 @@ fn working_scroll_reveals_offscreen_chat_and_preserves_archive_space(
             "::working_scroll_reveals_offscreen_chat_and_preserves_archive_space"
         ),
         cx,
-        |cx, app, runtime, _| {
+        |cx, app, runtime, project| {
+            crate::app::project::trust::apply(project, crate::projects::TrustChoice::TrustProject)
+                .expect("trust the test project");
             let mut rows = chats();
             rows.push(item("Archived", 5, "/project", SessionRailKind::Archived, false).session);
+            for chat in &mut rows {
+                chat.project = project.to_owned();
+            }
             cx.simulate_resize(size(px(1400.), px(900.)));
             cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
@@ -353,9 +358,11 @@ fn working_scroll_reveals_offscreen_chat_and_preserves_archive_space(
                 })
             });
             let draw = |cx: &mut gpui::VisualTestContext| {
-                cx.update(|window, cx| window.draw(cx).clear(cx))
+                cx.update(|_, cx| app.update(cx, |app, cx| app.drain_runtime(cx)));
+                for _ in 0..2 {
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                }
             };
-            draw(cx);
             draw(cx);
             let working = cx.debug_bounds("working-panel").expect("Working header");
             let archive = cx.debug_bounds("archived-panel").expect("Archived header");
@@ -367,7 +374,6 @@ fn working_scroll_reveals_offscreen_chat_and_preserves_archive_space(
                 app.update(cx, |app, cx| app.switch_to_session_number(4, window, cx))
             });
             draw(cx);
-            draw(cx);
             let last = cx
                 .debug_bounds("session-pin-1")
                 .expect("last running session");
@@ -375,6 +381,37 @@ fn working_scroll_reveals_offscreen_chat_and_preserves_archive_space(
                 last.top() >= working.bottom() && last.bottom() <= archive.top(),
                 "{last:?} {working:?} {archive:?}"
             );
+
+            let row = super::super::session_row_height();
+            let start = point(working.center().x, working.top() + px(2.));
+            let end = start - point(px(0.), row * 2.);
+            cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+            cx.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
+            draw(cx);
+            cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+            draw(cx);
+
+            // The drag stops at four chats and leaves Archived in place.
+            let resized = cx.debug_bounds("working-panel").unwrap();
+            assert_eq!(resized.top(), working.top() - row);
+            assert_eq!(cx.debug_bounds("archived-panel").unwrap(), archive);
+            let saved = crate::app::persistence::open()
+                .unwrap()
+                .load_panel_layout()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                saved.working_height,
+                Some(f32::from(working.size.height + row * 4.))
+            );
+            assert_eq!(saved.archived_height, None);
+
+            runtime.send_event(status(&rows[0], RunStatus::Done));
+            draw(cx);
+            assert_eq!(cx.debug_bounds("working-panel").unwrap(), working);
+            runtime.send_event(status(&rows[0], RunStatus::Working));
+            draw(cx);
+            assert_eq!(cx.debug_bounds("working-panel").unwrap(), resized);
         },
     );
 }

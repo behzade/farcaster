@@ -22,9 +22,9 @@ use crate::{
     app::ui::assets::AppIcon,
     app::ui::layout::composer_bottom_clearance,
     app::ui::primitives::{
-        AppIconSize, AppTooltip as _, ButtonTone, FeedbackTone, Panel, Popover, SearchField,
-        app_icon, button, dropdown_content_button, feedback, icon_button, icon_button_with_size,
-        panel_space,
+        AppIconSize, AppTooltip as _, ButtonTone, FeedbackTone, Panel, Popover, ResizeBounds,
+        ResizeState, SearchField, app_icon, button, dropdown_content_button, feedback, icon_button,
+        icon_button_with_size, panel_space,
     },
     app::ui::theme::theme,
     app::workspace::SettingsTab,
@@ -73,6 +73,19 @@ fn panel_card(selector: &'static str, panel: Panel) -> gpui::Div {
         .child(panel)
 }
 
+fn panel_resize(
+    entity: WeakEntity<FarcasterApp>,
+    bounds: ResizeBounds,
+    panel: fn(&mut FarcasterApp) -> &mut ResizeState,
+) -> impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) {
+    move |event, _, cx| {
+        let _ = entity.update(cx, |app, cx| {
+            app.finish_rail_panel_resize(cx);
+            panel(app).begin_resize(bounds, event.position.y);
+        });
+    }
+}
+
 impl FarcasterApp {
     fn render_archive_panel(
         &self,
@@ -84,7 +97,6 @@ impl FarcasterApp {
         let mut state = self.views.archived_panel;
         state.set_collapsed(collapsed);
         let toggle_entity = entity.clone();
-        let resize_entity = entity.clone();
         let bounds = self.archive_bounds(collapsed, prepared);
         Panel::new("archived-panel", &state, bounds, "Archived")
             .icon(AppIcon::Archive)
@@ -93,11 +105,9 @@ impl FarcasterApp {
             .on_toggle(move |_, cx| {
                 let _ = toggle_entity.update(cx, |this, cx| this.toggle_archive(cx));
             })
-            .on_resize(move |event, _, cx| {
-                let _ = resize_entity.update(cx, |this, cx| {
-                    this.begin_archive_resize(event.position.y, cx)
-                });
-            })
+            .on_resize(panel_resize(entity.clone(), bounds, |app| {
+                &mut app.views.archived_panel
+            }))
             .children([div()
                 .flex_1()
                 .min_h_0()
@@ -209,16 +219,15 @@ impl FarcasterApp {
         .track_scroll(&self.views.working_list)
         .size_full();
         let bounds = self.working_bounds(count);
-        Some(
-            Panel::new(
-                "working-panel",
-                &crate::app::ui::primitives::ResizeState::restored(None, !expanded),
-                bounds,
-                "Working",
-            )
+        let mut state = self.views.working_panel;
+        state.set_collapsed(!expanded);
+        let panel = Panel::new("working-panel", &state, bounds, "Working")
             .icon(AppIcon::SpinnerGap)
             .count(count)
             .flush_body()
+            .on_resize(panel_resize(entity.clone(), bounds, |app| {
+                &mut app.views.working_panel
+            }))
             .on_toggle(move |_, cx| {
                 let _ = entity.update(cx, |app, cx| {
                     let mut order = app.sessions.order.clone();
@@ -235,8 +244,8 @@ impl FarcasterApp {
                 .child(super::rendering::session_scrollbar(
                     &self.views.working_list,
                 ))
-                .into_any_element()]),
-        )
+                .into_any_element()]);
+        Some(panel)
     }
 
     fn active_session_list(

@@ -430,6 +430,10 @@ impl FarcasterApp {
                     persisted.panel_layout.archived_height,
                     !persisted.panel_layout.archived_expanded,
                 ),
+                working_panel: ui::primitives::ResizeState::restored(
+                    persisted.panel_layout.working_height,
+                    false,
+                ),
                 working_list: Default::default(),
                 sidebar_resize: None,
                 panel_space: None,

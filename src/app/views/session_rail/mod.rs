@@ -461,18 +461,22 @@ impl FarcasterApp {
     }
 
     fn working_bounds(&self, count: usize) -> ResizeBounds {
-        let archive = rendering::archived_panel_slot(1, !self.sessions.archived_expanded);
+        let archive = archived_panel_slot(1, !self.sessions.archived_expanded);
         let room = self.panel_budget() - archive.floor - theme().border;
+        // A shorter list limits the displayed height without changing the saved height.
+        let collapsed = !self.working_expanded();
+        let content = rendering::session_panel_height(if collapsed { 0 } else { count });
         panel_bounds(
-            room,
-            archived_panel_slot(count.min(3), !self.working_expanded()),
+            room.min(content),
+            rendering::session_panel_slot(count.min(3), collapsed),
         )
     }
 
     fn archive_bounds(&self, collapsed: bool, prepared: &PreparedActiveRows) -> ResizeBounds {
         let mut room = self.panel_budget();
         if !prepared.working.is_empty() {
-            room -= self.working_bounds(prepared.working.len()).height + theme().border;
+            let bounds = self.working_bounds(prepared.working.len());
+            room -= self.views.working_panel.height(bounds) + theme().border;
         }
         let rows = prepared
             .archived_count
@@ -492,27 +496,29 @@ impl FarcasterApp {
         self.repaint_archived_session_rail(cx);
     }
 
-    fn begin_archive_resize(&mut self, pointer_y: Pixels, cx: &mut gpui::Context<Self>) {
-        let prepared = self.prepared_active_rows(cx);
-        let bounds = self.archive_bounds(false, &prepared);
-        self.views.archived_panel.begin_resize(bounds, pointer_y);
-        self.notify_session_rail_shell(cx);
-    }
-
     pub(super) fn update_rail_panel_resize(
         &mut self,
         pointer_y: Pixels,
         cx: &mut gpui::Context<Self>,
     ) {
-        let prepared = self.prepared_active_rows(cx);
-        let bounds = self.archive_bounds(false, &prepared);
-        if self.views.archived_panel.update_resize(bounds, pointer_y) {
+        let (panel, bounds) = if self.views.working_panel.is_resizing() {
+            let count = self.prepared_active_rows(cx).working.len();
+            let bounds = self.working_bounds(count);
+            (&mut self.views.working_panel, bounds)
+        } else if self.views.archived_panel.is_resizing() {
+            let prepared = self.prepared_active_rows(cx);
+            let bounds = self.archive_bounds(false, &prepared);
+            (&mut self.views.archived_panel, bounds)
+        } else {
+            return;
+        };
+        if panel.update_resize(bounds, pointer_y) {
             self.notify_session_rail_shell(cx);
         }
     }
 
     pub(super) fn finish_rail_panel_resize(&mut self, cx: &mut gpui::Context<Self>) {
-        if self.views.archived_panel.finish_resize() {
+        if self.views.working_panel.finish_resize() || self.views.archived_panel.finish_resize() {
             self.save_panel_layout();
             self.notify_session_rail_shell(cx);
         }

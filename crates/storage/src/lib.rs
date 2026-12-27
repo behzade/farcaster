@@ -179,23 +179,13 @@ pub struct FontFamilies {
     pub monospace: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct PanelLayout {
     pub session_rail_hidden: bool,
     pub run_panel_hidden: bool,
     pub archived_expanded: bool,
     pub archived_height: Option<f32>,
-}
-
-impl Default for PanelLayout {
-    fn default() -> Self {
-        Self {
-            session_rail_hidden: false,
-            run_panel_hidden: false,
-            archived_expanded: false,
-            archived_height: None,
-        }
-    }
+    pub working_height: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]

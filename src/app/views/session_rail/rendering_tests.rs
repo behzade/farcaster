@@ -8,14 +8,14 @@ fn the_archive_resizes_freely_up_to_the_room_the_stack_measured() {
     let mut state = crate::app::ui::primitives::ResizeState::default();
     let bounds = panel_bounds(room, archived_panel_slot(3, false));
     assert_eq!(bounds.max_height, room);
-    assert_eq!(bounds.min_height, archived_panel_height(1));
-    assert_eq!(state.height(bounds), archived_panel_height(3));
+    assert_eq!(bounds.min_height, session_panel_height(1));
+    assert_eq!(state.height(bounds), session_panel_height(3));
     state.begin_resize(bounds, px(1000.0));
     state.update_resize(bounds, px(1000.0) - row / 2.0);
     state.finish_resize();
     assert_eq!(
         state.height(bounds),
-        archived_panel_height(3) + row / 2.0,
+        session_panel_height(3) + row / 2.0,
         "a drag lands on any pixel"
     );
     state.begin_resize(bounds, px(1000.0));
@@ -31,7 +31,7 @@ fn the_archive_resizes_freely_up_to_the_room_the_stack_measured() {
     state.finish_resize();
     assert_eq!(
         state.height(bounds),
-        archived_panel_height(1),
+        session_panel_height(1),
         "the floor is one whole chat"
     );
 }

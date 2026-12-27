@@ -114,18 +114,19 @@ pub(super) fn session_section_drop_target(
         })
 }
 
-pub(super) fn archived_panel_height(rows: usize) -> Pixels {
+pub(super) fn session_panel_height(rows: usize) -> Pixels {
     Panel::header_height() + super::session_row_height() * rows as f32
 }
 
 pub(super) fn archived_panel_slot(archived: usize, collapsed: bool) -> PanelSlot {
+    session_panel_slot(archived.min(ARCHIVED_OPEN_ROWS), collapsed)
+}
+
+pub(super) fn session_panel_slot(rows: usize, collapsed: bool) -> PanelSlot {
     if collapsed {
         return PanelSlot::new(Panel::header_height(), Panel::header_height());
     }
-    PanelSlot::new(
-        archived_panel_height(1),
-        archived_panel_height(archived.clamp(1, ARCHIVED_OPEN_ROWS)),
-    )
+    PanelSlot::new(session_panel_height(1), session_panel_height(rows.max(1)))
 }
 
 pub(super) fn archived_panel_rows(height: Pixels) -> usize {

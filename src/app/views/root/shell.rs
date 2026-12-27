@@ -194,6 +194,7 @@ impl FarcasterApp {
             run_panel_hidden: self.workspace.run_panel_hidden,
             archived_expanded: self.sessions.archived_expanded,
             archived_height: self.views.archived_panel.stored_height(),
+            working_height: self.views.working_panel.stored_height(),
         };
         if let Err(error) = crate::app::infrastructure::persistence::open()
             .and_then(|store| store.save_panel_layout(&layout))

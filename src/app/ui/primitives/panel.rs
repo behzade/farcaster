@@ -151,7 +151,7 @@ impl RenderOnce for Panel {
         let Self {
             id,
             state,
-            bounds: _,
+            bounds,
             title,
             icon,
             count,
@@ -161,6 +161,7 @@ impl RenderOnce for Panel {
             children,
         } = self;
         let collapsed = state.is_collapsed();
+        let resize = on_resize.filter(|_| !collapsed && bounds.can_resize());
         let toggle = if collapsed {
             format!("Show {title}")
         } else {
@@ -216,14 +217,10 @@ impl RenderOnce for Panel {
                         .overflow_y_scrollbar(),
                 )
             })
-            .when(!collapsed && on_resize.is_some(), |panel| {
+            .when_some(resize, |panel, resize| {
                 panel.child(resize_handle(
                     ElementId::Name(format!("{id}-resize").into()),
-                    move |event, window, cx| {
-                        if let Some(on_resize) = on_resize.as_ref() {
-                            on_resize(event, window, cx);
-                        }
-                    },
+                    move |event, window, cx| resize(event, window, cx),
                 ))
             })
     }

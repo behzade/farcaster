@@ -12,6 +12,12 @@ pub(crate) struct ResizeBounds {
     pub max_height: Pixels,
 }
 
+impl ResizeBounds {
+    pub(crate) fn can_resize(self) -> bool {
+        self.max_height > self.min_height
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ResizeState {
     height: Option<Pixels>,
@@ -50,10 +56,17 @@ impl ResizeState {
         self.resize_start = Some((pointer_y, self.height(bounds)));
     }
 
+    pub(crate) fn is_resizing(&self) -> bool {
+        self.resize_start.is_some()
+    }
+
     pub(crate) fn update_resize(&mut self, bounds: ResizeBounds, pointer_y: Pixels) -> bool {
         let Some((start_y, start_height)) = self.resize_start else {
             return false;
         };
+        if !bounds.can_resize() {
+            return false;
+        }
         let height =
             (start_height + start_y - pointer_y).clamp(bounds.min_height, bounds.max_height);
         let current = self
