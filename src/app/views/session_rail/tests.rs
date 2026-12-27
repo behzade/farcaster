@@ -202,6 +202,7 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
     use gpui::{IntoElement as _, ParentElement as _, Styled as _};
     struct RowHarness {
         app: gpui::WeakEntity<crate::app::FarcasterApp>,
+        selected: bool,
         draft: bool,
         submitted: bool,
         archived: bool,
@@ -216,11 +217,12 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
             let row = if self.draft {
                 let mut draft =
                     DraftSession::with_id(Some(Backend::Pi), "draft".into(), "/project".into());
+                draft.app_session_id = 1;
                 draft.submitted = self.submitted;
                 super::draft_row::DraftRow::new(
                     &draft,
                     super::draft_row::DraftRowInput {
-                        selected: false,
+                        selected: self.selected,
                         status: if self.submitted {
                             RunStatus::Working
                         } else {
@@ -243,7 +245,7 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
                     SessionRailKind::Project
                 };
                 let mut input = super::rows::SessionRowInput::standard(
-                    false,
+                    self.selected,
                     (!self.archived).then_some(RunStatus::Working),
                 );
                 input.layout.grouped = self.grouped && !self.archived;
@@ -265,11 +267,12 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
         cx,
         |cx, app, _, _| {
             for (draft, submitted) in [(false, true), (true, false), (true, true)] {
-                for grouped in [false, true] {
+                for (grouped, selected) in [(false, false), (false, true), (true, false)] {
                     for archived in [false, true] {
                         cx.update(|window, cx| {
                             window.replace_root(cx, |_, _| RowHarness {
                                 app: app.downgrade(),
+                                selected,
                                 draft,
                                 submitted,
                                 archived,
@@ -308,14 +311,17 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
                             "session-status-glyph",
                             "session-archived-options",
                             "session-status-label",
+                            "session-pin-1",
                         ];
                         let bounds = slots.map(|selector| cx.debug_bounds(selector));
-                        let [action, glyph, options, label] = bounds;
+                        let [action, glyph, options, label, pin] = bounds;
                         let action = action.expect("row action");
                         assert!(metadata.right() <= action.left());
                         if let Some(glyph) = glyph {
                             assert_eq!(action.center(), glyph.center());
-                            assert!(action.right() <= label.expect("status label").left());
+                            let label = label.expect("status label");
+                            assert!(metadata.right() <= label.left());
+                            assert!(label.right() <= action.left());
                         }
                         if let Some(options) = options {
                             assert!(
@@ -323,13 +329,38 @@ fn row_actions_distinguish_drafts_from_submitted_chats(cx: &mut gpui::TestAppCon
                                     && options.right() <= action.left()
                             );
                         }
+                        let title = cx.debug_bounds("session-title").expect("session title");
+                        assert_eq!(pin.is_some(), !archived);
+                        if let Some(pin) = pin {
+                            assert_eq!(pin.center().x, action.center().x);
+                            assert_eq!(pin.center().y, title.center().y);
+                        }
                         cx.simulate_mouse_move(action.center(), None, gpui::Modifiers::default());
+                        cx.update(|window, cx| {
+                            window.draw(cx).clear(cx);
+                            let quads = window.painted_quads();
+                            let fill = quads
+                                .iter()
+                                .find(|q| {
+                                    q.bounds
+                                        .contains(&title.center().scale(window.scale_factor()))
+                                })
+                                .expect("hovered row")
+                                .background;
+                            for control in std::iter::once(action).chain(pin) {
+                                let bounds = control.scale(window.scale_factor());
+                                let button = quads
+                                    .iter()
+                                    .find(|q| q.bounds == bounds)
+                                    .expect("visible row action");
+                                assert_eq!(button.background, fill);
+                            }
+                        });
                         assert_eq!(
                             slots.map(|selector| cx.debug_bounds(selector)),
                             bounds,
                             "hover must not shift columns"
                         );
-                        let title = cx.debug_bounds("session-title").expect("session title");
                         for _ in 0..3 {
                             cx.update(|window, cx| {
                                 window.focus_next(cx);

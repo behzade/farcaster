@@ -200,8 +200,10 @@ fn working_panel_collapse_and_pin_controls_follow_live_events(cx: &mut gpui::Tes
             assert_eq!(pinned_count.right(), working_count.right());
             assert!(cx.debug_bounds("working-panel").is_none());
             assert!(cx.debug_bounds("session-status-label").is_some());
+            let pin = cx.debug_bounds("session-pin-2").unwrap();
             runtime.send_event(status(&rows[1], RunStatus::Done));
             draw(cx);
+            assert_eq!(cx.debug_bounds("session-pin-2"), Some(pin));
             cx.update(|_, cx| app.update(cx, |app, cx| check(app, &[2, 4, 3, 1], &[], cx)));
             click(cx, "session-pin-2");
             assert!(cx.debug_bounds("pinned-sessions").is_none());
@@ -211,8 +213,11 @@ fn working_panel_collapse_and_pin_controls_follow_live_events(cx: &mut gpui::Tes
             let drop_after_a = |cx: &mut gpui::VisualTestContext| {
                 let source = cx.debug_bounds("session-pin-1").expect("D").center();
                 let target = cx.debug_bounds("session-pin-4").expect("A").center();
-                let start = point(source.x - px(64.), source.y - px(12.));
-                let end = point(target.x - px(64.), target.y);
+                let start = point(source.x - px(64.), source.y);
+                let end = point(
+                    target.x - px(64.),
+                    target.y + super::super::session_row_height() / 2.,
+                );
                 cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
                 cx.simulate_mouse_move(
                     start + point(px(12.), px(0.)),

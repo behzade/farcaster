@@ -158,26 +158,26 @@ impl RenderOnce for SessionRow {
             accessible_label.push_str(detail);
         }
         let hover_details = session_hover_details(session, accessible_state, &age, subagents);
-        let action_group = format!("{identity}:actions");
-        let archive_action = session_archive_action(
-            &identity,
-            open_key.clone(),
-            is_archived,
-            action_group.clone(),
-            entity.clone(),
-        );
+        let actions = RowActions::new(&identity, selected, is_archived);
+        let archive_action = {
+            let key = open_key.clone();
+            let entity = entity.clone();
+            actions.archive(&identity, move |apply, window, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    this.request_rail_archive(key.clone(), apply, window, cx);
+                });
+            })
+        };
         let menu = item.menu(entity.clone());
-        let options = row_options(
-            &identity,
-            session.app_session_id,
-            layout.pinned,
-            &action_group,
-            entity.clone(),
-            is_archived.then(|| menu.clone()),
-        );
+        let options = actions.archived_menu(&menu);
+        let pin = if title_editor.is_none() {
+            actions.pin(session.app_session_id, layout.pinned, entity.clone())
+        } else {
+            None
+        };
         let row = session_row(identity.clone(), selected, variable_height)
             .aria_label(accessible_label)
-            .group(action_group)
+            .group(actions.group)
             .when_some(color, |row, color| row.child(line_indicator(color)))
             .when(draggable, |row| {
                 drag.bind(row, layout.working, drop_position, &entity)
@@ -211,6 +211,7 @@ impl RenderOnce for SessionRow {
                     title_editor,
                     cancel_entity,
                 ),
+                pin,
                 project_metadata(
                     (!layout.grouped).then(|| {
                         div()
@@ -344,118 +345,105 @@ pub(super) fn session_title(title: String, selected: bool, archived: bool, secon
         .child(title)
 }
 
-fn session_archive_action(
-    id: &str,
-    key: crate::sessions::SessionKey,
-    is_archived: bool,
-    action_group: String,
-    entity: WeakEntity<FarcasterApp>,
-) -> AnyElement {
-    archive_action(id, is_archived, action_group, move |apply, window, cx| {
-        let _ = entity.update(cx, |this, cx| {
-            this.request_rail_archive(key.clone(), apply, window, cx);
-        });
-    })
+pub(super) struct RowActions<'a> {
+    identity: &'a str,
+    pub(super) group: gpui::SharedString,
+    selected: bool,
+    archived: bool,
 }
 
-pub(super) fn archive_action(
-    id: &str,
-    is_archived: bool,
-    action_group: String,
-    on_press: impl Fn(bool, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let label = if is_archived { "Restore" } else { "Archive" };
-    let apply = !is_archived;
-    let icon = if is_archived {
-        AppIcon::ArrowCounterClockwise
-    } else {
-        AppIcon::Archive
-    };
-    div()
-        .id(format!("archive-{id}"))
-        .debug_selector(|| "session-archive-action".into())
-        .role(Role::Button)
-        .aria_label(format!("{label} session"))
-        .tab_index(0)
-        .on_mouse_down(
-            MouseButton::Left,
-            crate::app::ui::primitives::preserve_pointer_focus,
+impl<'a> RowActions<'a> {
+    pub(super) fn new(identity: &'a str, selected: bool, archived: bool) -> Self {
+        Self {
+            identity,
+            group: format!("{identity}:actions").into(),
+            selected,
+            archived,
+        }
+    }
+
+    pub(super) fn button(&self, id: String, label: &'static str) -> gpui::Stateful<Div> {
+        // Cover the title or status underneath using the row's own fill.
+        let colors = theme().colors;
+        let (resting, hovered) = if self.selected {
+            (colors.selected_fill(), colors.selected_fill())
+        } else {
+            (colors.composer, colors.surface)
+        };
+        crate::app::ui::primitives::icon_control(id, label)
+            .h(session_action_height())
+            .opacity(0.)
+            .focus(|button| button.opacity(1.).bg(resting))
+            .group_hover(self.group.clone(), |button| button.opacity(1.).bg(hovered))
+    }
+
+    pub(super) fn archive(
+        &self,
+        id: &str,
+        on_press: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let colors = theme().colors;
+        let (label, icon, color) = if self.archived {
+            (
+                "Restore session",
+                AppIcon::ArrowCounterClockwise,
+                colors.success,
+            )
+        } else {
+            ("Archive session", AppIcon::Archive, colors.muted)
+        };
+        let apply = !self.archived;
+        self.button(format!("archive-{id}"), label)
+            .debug_selector(|| "session-archive-action".into())
+            .text_color(color)
+            .child(app_icon(icon, AppIconSize::Control))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                on_press(apply, window, cx);
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn archived_menu<F>(&self, menu: &F) -> Option<AnyElement>
+    where
+        F: Fn(PopupMenu, &mut Window, &mut gpui::Context<PopupMenu>) -> PopupMenu + Clone + 'static,
+    {
+        self.archived
+            .then(|| archived_options(self.identity, &self.group, menu.clone()))
+    }
+
+    pub(super) fn pin(
+        &self,
+        id: i64,
+        pinned: bool,
+        entity: WeakEntity<FarcasterApp>,
+    ) -> Option<AnyElement> {
+        if self.archived || id <= 0 {
+            return None;
+        }
+        let colors = theme().colors;
+        let (label, color) = if pinned {
+            ("Unpin session", colors.indicator)
+        } else {
+            ("Pin session", colors.muted)
+        };
+        let button = self
+            .button(format!("pin-{}", self.identity), label)
+            .debug_selector(move || format!("session-pin-{id}"))
+            .absolute()
+            .right_0()
+            .top_0()
+            .h(theme().type_scale.line_body)
+            .text_color(color)
+            .child(app_icon(AppIcon::PushPin, AppIconSize::Inline));
+        Some(
+            crate::app::ui::primitives::on_button_press(button, move |_, cx| {
+                cx.stop_propagation();
+                let _ = entity.update(cx, |app, cx| app.set_session_pinned(id, !pinned, cx));
+            })
+            .into_any_element(),
         )
-        .flex_none()
-        .w(theme().controls.icon_button)
-        .h(session_action_height())
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(theme().radius)
-        .bg(theme().colors.highlight)
-        .opacity(0.0)
-        .group_hover(action_group, |button| button.opacity(1.0))
-        .focus(|button| {
-            button
-                .opacity(1.0)
-                .border(theme().border)
-                .border_color(theme().colors.indicator)
-        })
-        .text_color(if is_archived {
-            theme().colors.success
-        } else {
-            theme().colors.muted
-        })
-        .hover(|button| button.bg(theme().colors.highlight))
-        .app_tooltip(format!("{label} session"))
-        .child(app_icon(icon, AppIconSize::Control))
-        .on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on_press(apply, window, cx);
-        })
-        .into_any_element()
-}
-
-pub(super) fn row_options(
-    identity: &str,
-    id: i64,
-    pinned: bool,
-    group: &str,
-    entity: WeakEntity<FarcasterApp>,
-    archived_menu: Option<
-        impl Fn(PopupMenu, &mut Window, &mut gpui::Context<PopupMenu>) -> PopupMenu + 'static,
-    >,
-) -> Option<AnyElement> {
-    if let Some(menu) = archived_menu {
-        return Some(archived_options(identity, group, menu));
     }
-    if id <= 0 {
-        return None;
-    }
-    let label = if pinned {
-        "Unpin session"
-    } else {
-        "Pin session"
-    };
-    let button = crate::app::ui::primitives::icon_control(format!("pin-{identity}"), label)
-        .debug_selector(move || format!("session-pin-{id}"))
-        .h(session_action_height())
-        .text_color(if pinned {
-            theme().colors.indicator
-        } else {
-            theme().colors.muted
-        })
-        .when(!pinned, |button| {
-            button
-                .opacity(0.)
-                .group_hover(group.to_owned(), |style| style.opacity(1.))
-        })
-        .focus(|style| style.opacity(1.))
-        .hover(|style| style.bg(theme().colors.highlight))
-        .child(app_icon(AppIcon::PushPin, AppIconSize::Inline));
-    Some(
-        crate::app::ui::primitives::on_button_press(button, move |_, cx| {
-            cx.stop_propagation();
-            let _ = entity.update(cx, |app, cx| app.set_session_pinned(id, !pinned, cx));
-        })
-        .into_any_element(),
-    )
 }
 
 pub(super) fn pin_menu_item(
@@ -712,7 +700,6 @@ pub(super) fn session_row_trailing(
     row.text_color(color)
         .text_size(theme().type_scale.caption)
         .font_weight(FontWeight::NORMAL)
-        .child(slot)
         .when_some(status.filter(|s| *s != RunStatus::Done), |row, status| {
             row.child(
                 div()
@@ -720,6 +707,7 @@ pub(super) fn session_row_trailing(
                     .child(run_status_label(status)),
             )
         })
+        .child(slot)
         .into_any_element()
 }
 
@@ -871,6 +859,7 @@ pub(super) fn session_row_content(
     layout: &RowLayout,
     question: bool,
     title: AnyElement,
+    pin: Option<AnyElement>,
     project: AnyElement,
     actions: AnyElement,
 ) -> AnyElement {
@@ -903,7 +892,15 @@ pub(super) fn session_row_content(
             row.py(theme().space.sm)
                 .when(question, |row| row.child(detail(text).mb(theme().space.xs)))
         })
-        .child(div().min_w_0().w_full().overflow_hidden().child(title))
+        .child(
+            div()
+                .relative()
+                .min_w_0()
+                .w_full()
+                .overflow_hidden()
+                .child(title)
+                .children(pin),
+        )
         .child(
             div()
                 .w_full()

@@ -1,7 +1,6 @@
 mod button;
 mod content;
 mod context_menu;
-mod delete;
 mod dialog;
 mod disclosure;
 mod dropdown;
@@ -33,7 +32,6 @@ pub(crate) use content::{
     section_heading,
 };
 pub(crate) use context_menu::ContextMenuTrigger;
-pub(crate) use delete::DeleteButton;
 pub(crate) use dialog::{confirmation_modal, modal};
 pub(crate) use disclosure::{disclosure_detail, disclosure_title_row, tree_folder_row};
 pub(crate) use dropdown::{Dropdown, DropdownItem};

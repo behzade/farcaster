@@ -29,6 +29,7 @@ fn titles_get_the_full_first_line_in_both_views(cx: &mut gpui::TestAppContext) {
                             )
                             .debug_selector(|| "title".into())
                             .into_any_element(),
+                            None,
                             div()
                                 .debug_selector(|| "project".into())
                                 .min_w_0()

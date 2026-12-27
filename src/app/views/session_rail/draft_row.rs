@@ -1,7 +1,7 @@
 use crate::{app::session::status::run_status_label, runtime::RunStatus};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
+    App, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
 };
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
@@ -12,14 +12,15 @@ use super::{
     groups::SessionRailKind,
     hover::{draft_hover_details, session_tooltip_content},
     rows::{
-        RowLayout, archive_action, pin_menu_item, project_badge, project_label, project_metadata,
-        relative_age, row_context_menu, row_options, session_row, session_row_content,
-        session_row_height, session_row_trailing, session_title,
+        RowActions, RowLayout, pin_menu_item, project_badge, project_label, project_metadata,
+        relative_age, row_context_menu, session_row, session_row_content, session_row_height,
+        session_row_trailing, session_title,
     },
 };
 use crate::{
     app::FarcasterApp,
-    app::ui::primitives::{AppTooltip as _, DeleteButton, ReorderPosition},
+    app::ui::assets::AppIcon,
+    app::ui::primitives::{AppIconSize, AppTooltip as _, ReorderPosition, app_icon},
     app::ui::theme::theme,
     sessions::DraftSession,
 };
@@ -67,20 +68,6 @@ pub(in crate::app::views) fn draft_title(draft: &DraftSession, text: &str) -> St
         }
     }
     "New session".into()
-}
-
-fn archive_draft_action(
-    id: &str,
-    archived: bool,
-    action_group: String,
-    entity: WeakEntity<FarcasterApp>,
-) -> AnyElement {
-    let draft_id = id.to_owned();
-    archive_action(id, archived, action_group, move |apply, window, cx| {
-        let _ = entity.update(cx, |this, cx| {
-            this.request_draft_archive(draft_id.clone(), apply, window, cx);
-        });
-    })
 }
 
 pub(super) struct DraftRowInput {
@@ -149,7 +136,7 @@ impl RenderOnce for DraftRow {
             title: title.clone(),
             project: project_label(&draft.project),
         };
-        let action_group = format!("draft-actions-{id}");
+        let actions = RowActions::new(&identity, selected, archived);
         let hover_details = draft_hover_details(&draft, title.clone(), status_text);
         let discard_id = id.clone();
         let discard_entity = entity.clone();
@@ -170,29 +157,31 @@ impl RenderOnce for DraftRow {
                 let discard = discard.clone();
                 menu.item(
                     PopupMenuItem::new("Discard draft")
-                        .icon(crate::app::ui::assets::AppIcon::Trash)
+                        .icon(AppIcon::Trash)
                         .on_click(move |_, window, cx| discard(window, cx)),
                 )
             }
         };
-        let options = row_options(
-            &identity,
-            target_app_session_id,
-            layout.pinned,
-            &action_group,
-            entity.clone(),
-            archived.then(|| menu.clone()),
-        );
+        let options = actions.archived_menu(&menu);
+        let pin = actions.pin(target_app_session_id, layout.pinned, entity.clone());
         let action = if draft.submitted || archived {
-            archive_draft_action(&id, archived, action_group.clone(), entity.clone())
+            let draft_id = id.clone();
+            let entity = entity.clone();
+            actions.archive(&id, move |apply, window, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    this.request_draft_archive(draft_id.clone(), apply, window, cx);
+                });
+            })
         } else {
-            div()
+            actions
+                .button(format!("discard-{id}"), "Discard draft")
                 .debug_selector(|| "session-delete-action".into())
-                .child(
-                    DeleteButton::new(format!("discard-{id}"), "Discard draft")
-                        .reveal_on(action_group.clone())
-                        .on_delete(discard),
-                )
+                .text_color(theme().colors.danger)
+                .child(app_icon(AppIcon::Trash, AppIconSize::Control))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    discard(window, cx);
+                })
                 .into_any_element()
         };
         div()
@@ -209,7 +198,7 @@ impl RenderOnce for DraftRow {
                         if layout.pinned { "Pinned. " } else { "" },
                         layout.detail.as_deref().unwrap_or_default()
                     ))
-                    .group(action_group)
+                    .group(actions.group)
                     .when(!layout.filtered, |row| {
                         drag.bind(row, layout.working, drop_position, &entity)
                     })
@@ -222,6 +211,7 @@ impl RenderOnce for DraftRow {
                         &layout,
                         question,
                         session_title(title, selected, archived, question).into_any_element(),
+                        pin,
                         project_metadata(
                             (!layout.grouped).then(|| project_badge(&draft.project)),
                             age,
