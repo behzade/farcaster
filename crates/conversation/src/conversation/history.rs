@@ -53,7 +53,7 @@ impl ConversationState {
                 .map(|(_, id, entry)| (id.clone(), entry.clone())),
         );
         self.run_started_at = None;
-        self.completed_runs.clear();
+        self.completed_runs = Arc::default();
         self.average_cache_hit_rate = None;
         self.cache_read_tokens = 0;
         self.prompt_tokens = 0;

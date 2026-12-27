@@ -17,7 +17,7 @@ impl From<&ConversationState> for TranscriptPresentation {
         Self {
             items: source.items.clone(),
             active_start: source.active_run_start(),
-            completed_runs: Arc::new(source.completed_runs.clone()),
+            completed_runs: source.completed_runs.clone(),
             insertions: Arc::default(),
         }
     }
@@ -72,6 +72,11 @@ impl TranscriptPresentation {
     }
 
     pub fn update_runs(&mut self, source: &ConversationState) {
+        if self.insertions.is_empty() {
+            self.active_start = source.active_run_start();
+            self.completed_runs = source.completed_runs.clone();
+            return;
+        }
         let shift = |index: usize, inclusive: bool| {
             index
                 + self.insertions.partition_point(|(position, _)| {

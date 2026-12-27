@@ -171,8 +171,7 @@ pub(super) fn reconcile_live_session_documents(
             SessionRuntimeHandle::spawn(
                 session.project.clone(),
                 process_command.clone(),
-                false,
-                Some(session.harness),
+                SessionRole::Chat(Some(session.harness)),
                 supervisor.clone(),
                 host.clone(),
             )

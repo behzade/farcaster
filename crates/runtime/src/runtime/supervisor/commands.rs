@@ -151,8 +151,7 @@ impl Supervisor {
                 SessionRuntimeHandle::spawn(
                     project.clone(),
                     self.process_command.clone(),
-                    false,
-                    Some(session.harness),
+                    SessionRole::Chat(Some(session.harness)),
                     self.supervisor_thread.clone(),
                     self.host.clone(),
                 )
@@ -283,8 +282,7 @@ impl Supervisor {
             SessionRuntimeHandle::spawn(
                 settings.project.clone(),
                 process_command,
-                false,
-                settings.harness,
+                SessionRole::Chat(settings.harness),
                 self.supervisor_thread.clone(),
                 self.host.clone(),
             )
@@ -753,8 +751,7 @@ impl Supervisor {
                         SessionRuntimeHandle::spawn(
                             project,
                             self.process_command.clone(),
-                            false,
-                            harness,
+                            SessionRole::Chat(harness),
                             self.supervisor_thread.clone(),
                             self.host.clone(),
                         )
@@ -777,9 +774,6 @@ impl Supervisor {
                             .refresh_snapshot_catalog(Arc::make_mut(&mut snapshot));
                         if let Some(mode) = access_mode {
                             Arc::make_mut(&mut snapshot).access_mode = mode;
-                        }
-                        if view_only {
-                            Arc::make_mut(&mut snapshot).transcript_changed_from = None;
                         }
                         self.latest.insert(key.clone(), snapshot.clone());
                         let _ = self.event_tx.send(RuntimeEvent::Snapshot {

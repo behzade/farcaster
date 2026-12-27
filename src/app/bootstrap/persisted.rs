@@ -9,6 +9,7 @@ pub(super) struct PersistedState {
     pub(super) session_folders: crate::app::session_folders::SessionFolders,
     pub(super) initial_draft: sessions::DraftSession,
     pub(super) initial_session: Option<SessionSummary>,
+    pub(super) initial_catalog: Option<Vec<SessionSummary>>,
     pub(super) preferred_harness: Option<Backend>,
     pub(super) preferred_profile_id: Option<String>,
     pub(super) draft_session_ids: HashMap<String, i64>,
@@ -27,6 +28,15 @@ pub(super) struct PersistedState {
     pub(super) panel_layout: crate::app::infrastructure::persistence::PanelLayout,
     pub(super) theme_error: Option<String>,
     pub(super) dismissed_store_migrations: std::collections::BTreeSet<String>,
+}
+
+pub(super) fn initial_catalog() -> Option<Vec<SessionSummary>> {
+    let _timing =
+        crate::app::infrastructure::performance::StartupTiming::new("app.seed_session_catalog");
+    // Keep an empty database distinct from a failed read so the runtime can retry.
+    crate::app::persistence::open()
+        .and_then(|store| store.cached_sessions(""))
+        .ok()
 }
 
 pub(super) fn load(
@@ -102,11 +112,7 @@ pub(super) fn load(
             let Some(id) = store.load_selected_session(project)? else {
                 return Ok((None, None));
             };
-            let session = store
-                .cached_sessions("")?
-                .into_iter()
-                .find(|session| session.app_session_id == id);
-            Ok((Some(id), session))
+            Ok((Some(id), store.cached_session(id)?))
         })
         .unwrap_or_else(|load_error| {
             error.get_or_insert(load_error);
@@ -237,6 +243,7 @@ pub(super) fn load(
         });
 
     PersistedState {
+        initial_catalog: initial_catalog(),
         projects,
         drafts,
         error,

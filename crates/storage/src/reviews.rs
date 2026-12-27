@@ -7,9 +7,7 @@ impl StateStore {
     ) -> Result<SessionSummary, String> {
         let id = find_caller_session_id(&self.connection, caller)?
             .ok_or("authenticated session is not indexed yet; retry after session discovery")?;
-        self.cached_sessions("")?
-            .into_iter()
-            .find(|session| session.app_session_id == id)
+        self.cached_session(id)?
             .ok_or_else(|| "authenticated session has no indexed locator yet".into())
     }
 

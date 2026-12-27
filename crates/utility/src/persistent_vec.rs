@@ -1,6 +1,7 @@
 use std::{
     fmt,
     ops::{Index, Range},
+    sync::Arc,
 };
 
 use sum_tree::{Bias, ContextLessSummary, Dimension, Item, SumTree};
@@ -83,20 +84,73 @@ impl<T> Indexed<T> for Vec<T> {
     }
 }
 
+/// A reader's position in a sequence of vector snapshots. No items are retained.
+#[derive(Default)]
+pub struct EditCursor(Option<Arc<()>>);
+
+#[derive(Clone, Default)]
+struct Edits {
+    revision: Arc<()>,
+    previous: Option<(Arc<()>, usize)>,
+}
+
+impl Edits {
+    fn record(&mut self, index: usize) {
+        // A snapshot or cursor holds the revision it observed. Fork once on
+        // the next edit, then combine edits until another reader observes it.
+        if Arc::get_mut(&mut self.revision).is_none() {
+            self.previous = Some((std::mem::take(&mut self.revision), index));
+        } else if let Some((_, start)) = &mut self.previous {
+            *start = (*start).min(index);
+        }
+    }
+
+    fn since(&self, seen: &Arc<()>) -> Option<usize> {
+        if Arc::ptr_eq(seen, &self.revision) {
+            return None;
+        }
+        match &self.previous {
+            Some((base, index)) if Arc::ptr_eq(base, seen) => Some(*index),
+            _ => Some(0),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct PersistentVec<T: Clone> {
     tree: SumTree<Entry<T>>,
+    edits: Edits,
 }
 
 impl<T: Clone> Default for PersistentVec<T> {
     fn default() -> Self {
         Self {
             tree: SumTree::new(()),
+            edits: Edits::default(),
         }
     }
 }
 
 impl<T: Clone> PersistentVec<T> {
+    /// Return the first possibly changed index relative to the given snapshot.
+    /// We keep one prior revision. Skipped revisions, forks and replacements
+    /// fall back to a full refresh.
+    pub fn changed_since(&self, previous: &Self) -> Option<usize> {
+        self.edits.since(&previous.edits.revision)
+    }
+
+    /// Like `changed_since`, for readers that don't retain the previous vector.
+    pub fn read_changes(&self, cursor: &mut EditCursor) -> Option<usize> {
+        let changed = cursor
+            .0
+            .as_ref()
+            .map_or(Some(0), |seen| self.edits.since(seen));
+        if changed.is_some() {
+            cursor.0 = Some(self.edits.revision.clone());
+        }
+        changed
+    }
+
     pub fn shares_storage(&self, other: &Self) -> bool {
         std::ptr::eq(self.tree.summary(), other.tree.summary())
     }
@@ -111,6 +165,14 @@ impl<T: Clone> PersistentVec<T> {
 
     pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.tree.iter().map(|entry| &entry.0)
+    }
+
+    /// Seek once, then walk the remaining entries in order.
+    pub fn iter_from(&self, start: usize) -> impl Iterator<Item = &T> {
+        assert!(start <= self.len());
+        let mut cursor = self.tree.cursor::<Count>(());
+        cursor.seek(&Count(start), Bias::Right);
+        cursor.map(|entry| &entry.0)
     }
 
     pub fn iter_rev(&self) -> impl DoubleEndedIterator<Item = &T> + ExactSizeIterator {
@@ -144,14 +206,17 @@ impl<T: Clone> PersistentVec<T> {
     }
 
     pub fn push(&mut self, value: T) {
+        self.edits.record(self.len());
         self.tree.push(Entry(value), ());
     }
 
     pub fn extend(&mut self, values: impl IntoIterator<Item = T>) {
+        self.edits.record(self.len());
         self.tree.extend(values.into_iter().map(Entry), ());
     }
 
     pub fn clear(&mut self) {
+        self.edits.record(0);
         self.tree = SumTree::new(());
     }
 
@@ -159,6 +224,7 @@ impl<T: Clone> PersistentVec<T> {
         let len = self.len();
         assert!(index < len, "persistent vector index out of bounds");
         if index + 1 == len {
+            self.edits.record(index);
             self.tree.update_last(|entry| entry.0 = value, ());
         } else {
             self.splice(index..index + 1, [value]);
@@ -178,6 +244,7 @@ impl<T: Clone> PersistentVec<T> {
 
     pub fn splice(&mut self, range: Range<usize>, values: impl IntoIterator<Item = T>) {
         assert!(range.start <= range.end && range.end <= self.len());
+        self.edits.record(range.start);
         let next = {
             let mut cursor = self.tree.cursor::<Count>(());
             let mut next = cursor.slice(&Count(range.start), Bias::Right);
@@ -226,6 +293,7 @@ impl<T: Clone> FromIterator<T> for PersistentVec<T> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         Self {
             tree: SumTree::from_iter(iter.into_iter().map(Entry), ()),
+            edits: Edits::default(),
         }
     }
 }

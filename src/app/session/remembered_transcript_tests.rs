@@ -111,9 +111,8 @@ fn a_loading_snapshot_does_not_replace_the_remembered_read() {
     let loading = snapshot(&path, None);
     remember(&loading);
     let shown = stand_in(loading);
-    assert_eq!(shown.conversation.items.len(), 1);
+    assert_eq!(shown.transcript_presentation().items[0].text, "old");
     assert_eq!(shown.status, "Loading history");
-    assert_eq!(shown.transcript_changed_from, Some(0));
 }
 
 #[test]

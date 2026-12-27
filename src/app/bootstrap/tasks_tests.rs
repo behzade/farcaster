@@ -49,3 +49,48 @@ fn closed_notice_updates_stop_refresh() {
         future::pending(),
     )));
 }
+
+#[gpui::test]
+fn a_single_wake_drains_multiple_batches_in_order(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::a_single_wake_drains_multiple_batches_in_order"
+        ),
+        cx,
+        |cx, app, events, project| {
+            let first = project.join("a");
+            let second = project.join("b");
+            let third = project.join("c");
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.lifecycle._event_task = spawn_runtime_events(
+                        &app.runtime,
+                        window.window_handle(),
+                        Duration::ZERO,
+                        cx,
+                    );
+                    for (path, id) in [(&first, "1"), (&second, "2"), (&third, "3"), (&second, "4")]
+                    {
+                        events.send_event(RuntimeEvent::SessionTarget(SessionTarget {
+                            path: path.clone(),
+                            harness: Backend::Codex,
+                            id: id.into(),
+                        }));
+                    }
+                    // A zero budget still finishes one event. Leave the other
+                    // three to the foreground task with only one pending wake.
+                    assert!(app.drain_runtime_batch(Duration::ZERO, cx));
+                    assert_eq!(app.runtime.session_targets[&first].id, "1");
+                    assert!(!app.runtime.session_targets.contains_key(&second));
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let targets = &app.read(cx).runtime.session_targets;
+                assert_eq!(targets[&second].id, "4");
+                assert_eq!(targets[&third].id, "3");
+            });
+        },
+    );
+}

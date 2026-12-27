@@ -1,9 +1,12 @@
 use super::*;
 
 use futures::future::{Either, select};
-use std::future::Future;
+use std::{future::Future, time::Duration};
 
-const NOTICE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
+const NOTICE_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+// Leave time for input and drawing even on a 120 Hz display. A single event
+// always finishes, so this is a target for a batch, not a deadline.
+const RUNTIME_BATCH_BUDGET: Duration = Duration::from_millis(2);
 
 struct NoticeRefresh {
     active: bool,
@@ -29,6 +32,33 @@ pub(super) struct PerformanceState {
     pub(super) task: Option<Task<()>>,
 }
 
+fn spawn_runtime_events(
+    runtime: &RuntimeHandle,
+    window: gpui::AnyWindowHandle,
+    budget: Duration,
+    cx: &mut Context<FarcasterApp>,
+) -> Task<()> {
+    let runtime_wake = runtime.wake_receiver();
+    cx.spawn(async move |weak, cx| {
+        let mut resume = false;
+        while resume || runtime_wake.recv().await.is_ok() {
+            let Ok(yielded) = weak.update(cx, |this, cx| this.drain_runtime_batch(budget, cx))
+            else {
+                break;
+            };
+            let _ = window.update(cx, |_, window, cx| {
+                crate::app::ui::accessibility::refresh_hidden_accessibility(window, cx);
+            });
+            // Wakes coalesce. Queue the continuation behind other foreground
+            // work without depending on another event or a visible window.
+            resume = yielded;
+            if resume {
+                cx.foreground_executor().spawn(std::future::ready(())).await;
+            }
+        }
+    })
+}
+
 pub(super) fn spawn(
     runtime: &RuntimeHandle,
     workgraph_updates: async_channel::Receiver<()>,
@@ -37,17 +67,7 @@ pub(super) fn spawn(
     window: gpui::AnyWindowHandle,
     cx: &mut Context<FarcasterApp>,
 ) -> BootstrapTasks {
-    let runtime_wake = runtime.wake_receiver();
-    let runtime_events = cx.spawn(async move |weak, cx| {
-        while runtime_wake.recv().await.is_ok() {
-            if weak.update(cx, |this, cx| this.drain_runtime(cx)).is_err() {
-                break;
-            }
-            let _ = window.update(cx, |_, window, cx| {
-                crate::app::ui::accessibility::refresh_hidden_accessibility(window, cx);
-            });
-        }
-    });
+    let runtime_events = spawn_runtime_events(runtime, window, RUNTIME_BATCH_BUDGET, cx);
     let workgraph_updates = cx.spawn(async move |weak, cx| {
         while workgraph_updates.recv().await.is_ok() {
             if weak

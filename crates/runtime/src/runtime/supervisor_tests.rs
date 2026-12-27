@@ -7,6 +7,23 @@ use std::{
 
 use super::*;
 
+fn supervisor_for_draft(
+    draft: sessions::DraftSession,
+    host: Arc<dyn RuntimeHost>,
+) -> (RuntimeHandle, Supervisor) {
+    let (handle, channels) = RuntimeHandle::channels();
+    let startup = Startup {
+        project: draft.project.clone(),
+        draft,
+        initial_session: None,
+        process_command: AgentLaunchConfig::default(),
+        host,
+        catalog: None,
+        refresh_configuration: false,
+    };
+    (handle, Supervisor::new(startup, channels))
+}
+
 #[test]
 fn repeated_forks_get_distinct_actors_and_selection_reuses_a_fork() {
     let command = RuntimeCommand::ForkSession {
@@ -86,30 +103,15 @@ fn startup_and_later_draft_selection_use_the_same_profile_defaults() -> Result<(
         }
     });
     state.with(|store| store.save_session_control_defaults(&defaults))?;
-    let (commands, command_rx) = mpsc::channel();
-    let (events, _) = mpsc::channel();
-    let (wake, _) = async_channel::bounded(1);
-    let mut supervisor = Supervisor::new(
-        project.clone(),
-        draft,
-        None,
-        AgentLaunchConfig::default(),
-        host,
-        command_rx,
-        mpsc::channel().1,
-        UiEventSender { events, wake },
-        false,
-    );
+    let (handle, mut supervisor) = supervisor_for_draft(draft, host);
     for select_again in [false, true] {
         if select_again {
-            commands
-                .send(RuntimeCommand::ResumeDraft {
-                    request: None,
-                    id: "custom-startup".into(),
-                    harness: Some(Backend::Codex),
-                    project: project.clone(),
-                })
-                .map_err(|error| error.to_string())?;
+            handle.send(RuntimeCommand::ResumeDraft {
+                request: None,
+                id: "custom-startup".into(),
+                harness: Some(Backend::Codex),
+                project: project.clone(),
+            })?;
             assert!(supervisor.process_next_command());
         }
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -145,12 +147,60 @@ fn startup_and_later_draft_selection_use_the_same_profile_defaults() -> Result<(
 }
 
 #[test]
+fn catalog_actor_reuses_startup_rows_then_refreshes_from_storage() -> Result<(), String> {
+    let host = crate::test_support::host();
+    let state = host.state_store()?;
+    let project = PathBuf::from("/project");
+    let save = |id: &str| {
+        let mut draft =
+            sessions::DraftSession::with_id(Some(Backend::Pi), id.into(), project.clone());
+        draft.session_path = Some(project.join(format!("{id}.jsonl")));
+        draft.submitted = true;
+        state.with(|store| store.allocate_app_session_id(&draft))
+    };
+    let first = save("first")?;
+    let seed = state.with(|store| store.cached_sessions(""))?;
+    // Let storage advance before launch so a second startup read is observable.
+    let second = save("second")?;
+    let actor = SessionRuntimeHandle::spawn(
+        project,
+        AgentLaunchConfig::default(),
+        SessionRole::Catalog(Some(seed)),
+        thread::current(),
+        host,
+    );
+    let receive = || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match actor
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("catalog actor should publish sessions")
+            {
+                RuntimeEvent::Sessions { all_sessions, .. } => return all_sessions,
+                RuntimeEvent::SessionsFailed { message, .. } => panic!("{message}"),
+                _ => {}
+            }
+        }
+    };
+    let startup = receive();
+    actor.send(RuntimeCommand::RefreshSessions);
+    let refreshed = receive();
+    actor.send(RuntimeCommand::Shutdown);
+    actor.join()?;
+    assert_eq!(startup.len(), 1);
+    assert_eq!(startup[0].app_session_id, first);
+    assert_eq!(refreshed.len(), 2);
+    assert!(refreshed.iter().any(|row| row.app_session_id == second));
+    Ok(())
+}
+
+#[test]
 fn session_actor_publishes_the_harness_it_was_born_with() {
     let actor = SessionRuntimeHandle::spawn(
         PathBuf::from("/project"),
         AgentLaunchConfig::default(),
-        false,
-        Some(Backend::Cursor),
+        SessionRole::Chat(Some(Backend::Cursor)),
         thread::current(),
         crate::test_support::host(),
     );
@@ -205,23 +255,8 @@ fn recovered_draft_prompts_follow_their_own_actors_and_stay_saved() -> Result<()
             &[],
         )
     })?;
-    let (commands, command_rx) = mpsc::channel();
-    let (events_tx, events) = mpsc::channel();
-    let (wake, _) = async_channel::bounded(1);
-    let mut supervisor = Supervisor::new(
-        initial_project.clone(),
-        crate::sessions::DraftSession::with_id(None, "initial".into(), initial_project),
-        None,
-        AgentLaunchConfig::default(),
-        host,
-        command_rx,
-        mpsc::channel().1,
-        UiEventSender {
-            events: events_tx,
-            wake,
-        },
-        false,
-    );
+    let initial = sessions::DraftSession::with_id(None, "initial".into(), initial_project);
+    let (handle, mut supervisor) = supervisor_for_draft(initial, host);
 
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
@@ -251,16 +286,14 @@ fn recovered_draft_prompts_follow_their_own_actors_and_stay_saved() -> Result<()
             "recovery must not replay input"
         );
 
-        commands
-            .send(RuntimeCommand::ResumeDraft {
-                request: None,
-                id: key.trim_start_matches("draft:").into(),
-                harness: Some(harness),
-                project,
-            })
-            .map_err(|error| error.to_string())?;
+        handle.send(RuntimeCommand::ResumeDraft {
+            request: None,
+            id: key.trim_start_matches("draft:").into(),
+            harness: Some(harness),
+            project,
+        })?;
         assert!(supervisor.process_next_command());
-        assert!(events.try_iter().any(|event| matches!(
+        assert!(handle.events.try_iter().any(|event| matches!(
             event,
             RuntimeEvent::Snapshot { snapshot, .. }
                 if snapshot.prompt_queue().saved.len() == 1

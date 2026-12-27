@@ -8,7 +8,7 @@ impl ConversationState {
         self.running = false;
         self.waiting = false;
         if let Some(start) = self.run_started_at.take() {
-            self.completed_runs.push(start..self.items.len());
+            Arc::make_mut(&mut self.completed_runs).push(start..self.items.len());
         }
         self.settled = true;
         self.retrying = false;

@@ -1,16 +1,24 @@
 use super::*;
 use crate::agents::Backend;
 
+pub(super) enum SessionRole {
+    Catalog(Option<Vec<SessionSummary>>),
+    Chat(Option<Backend>),
+}
+
 pub(super) fn run(
     project: PathBuf,
     process_command: AgentLaunchConfig,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     signal_rx: mpsc::Receiver<RuntimeSignal>,
     event_tx: SessionEventSender,
-    load_catalog: bool,
-    harness: Option<Backend>,
+    role: SessionRole,
     host: Arc<dyn RuntimeHost>,
 ) -> Result<(), String> {
+    let harness = match &role {
+        SessionRole::Catalog(_) => None,
+        SessionRole::Chat(harness) => *harness,
+    };
     let (history_tx, history_rx) = mpsc::channel();
     let (state, state_error) = match host.state_store() {
         Ok(state) => (Some(state), None),
@@ -33,14 +41,13 @@ pub(super) fn run(
             auto_retry: true,
             ..RuntimeSnapshot::default()
         },
-        owns_session_catalog: load_catalog,
+        owns_session_catalog: matches!(role, SessionRole::Catalog(_)),
         session_generation: 0,
         process_generation: 0,
         retired_prompts: HashMap::new(),
         pending_prompt: None,
         pending_queued_prompts: HashMap::new(),
         title_generation: SessionTitleGeneration::default(),
-        transcript_changed_from: Some(0),
         event_tx,
         history_tx,
         history_generation: 0,
@@ -66,8 +73,8 @@ pub(super) fn run(
     if let Some(error) = state_error {
         conversation_mut(&mut owner.snapshot).push_local_error("State unavailable", error);
     }
-    if load_catalog {
-        owner.load_sessions(String::new());
+    if let SessionRole::Catalog(initial) = role {
+        owner.publish_cached_sessions(initial);
     }
     let _review_updates = crate::reviews::delivery::subscribe();
     let mut review_revision = crate::reviews::delivery::revision();

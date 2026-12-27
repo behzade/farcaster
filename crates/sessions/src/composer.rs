@@ -93,6 +93,9 @@ struct SessionComposer<A> {
     composer: ComposerSnapshot,
     attachments: Vec<A>,
     history: Arc<Vec<String>>,
+    // Local submissions can be ahead of the transcript. Share its last
+    // normalized history until a submission changes the local copy.
+    transcript_history: Option<Arc<Vec<String>>>,
     history_index: Option<usize>,
     history_draft: Option<ComposerSnapshot>,
 }
@@ -104,6 +107,7 @@ impl<A> Default for SessionComposer<A> {
             composer: ComposerSnapshot::default(),
             attachments: Vec::new(),
             history: Arc::default(),
+            transcript_history: None,
             history_index: None,
             history_draft: None,
         }
@@ -123,6 +127,7 @@ impl<A: Clone + Eq> SessionComposer<A> {
                 record.selection_start..record.selection_end,
             ),
             history: record.history,
+            transcript_history: None,
             attachments: record.attachments,
             history_index: None,
             history_draft: None,
@@ -147,6 +152,11 @@ impl<A: Clone + Eq> SessionComposer<A> {
             history: self.history.clone(),
             attachments: self.attachments.clone(),
         }
+    }
+
+    fn exit_history(&mut self) {
+        self.history_index = None;
+        self.history_draft = None;
     }
 
     fn add_history(&mut self, text: &str) -> bool {
@@ -299,8 +309,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
                 text.len(),
                 text.len()..text.len(),
             ));
-            session.history_index = None;
-            session.history_draft = None;
+            session.exit_history();
             self.persistence.save(session.record(buffer.to_owned()));
             changed = true;
         }
@@ -329,10 +338,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
 
     pub fn switch_to(&mut self, target: String, current: ComposerSnapshot) -> ComposerSnapshot {
         self.capture_current(current);
-        if let Some(session) = self.sessions.get_mut(&self.current_buffer) {
-            session.history_index = None;
-            session.history_draft = None;
-        }
+        self.exit_history();
         self.current_buffer = target;
         self.current()
     }
@@ -353,21 +359,20 @@ impl<A: Clone + Eq> ComposerSessions<A> {
         if from == to {
             return;
         }
-        let Some(mut source) = self.sessions.remove(from) else {
+        let Some(source) = self.sessions.remove(from) else {
             if self.current_buffer == from {
                 self.current_buffer = to;
             }
             self.persistence.delete(from.to_owned());
             return;
         };
-        source.history_index = None;
-        source.history_draft = None;
         let target = self.sessions.entry(to.clone()).or_default();
         if !source.composer.text.is_empty() || target.composer.text.is_empty() {
             target.replace_snapshot(source.composer);
         }
         if !source.history.is_empty() {
             target.history = source.history;
+            target.transcript_history = source.transcript_history;
         }
         target.attachments.extend(source.attachments);
         if self.current_buffer == from {
@@ -379,8 +384,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
     pub fn record_submission(&mut self, target: &str, text: &str) {
         let session = self.sessions.entry(target.to_owned()).or_default();
         let changed = session.add_history(text);
-        session.history_index = None;
-        session.history_draft = None;
+        session.exit_history();
         if changed {
             self.persistence.save(session.record(target.to_owned()));
         }
@@ -394,8 +398,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
             return false;
         }
         session.replace_snapshot(ComposerSnapshot::default());
-        session.history_index = None;
-        session.history_draft = None;
+        session.exit_history();
         self.persistence.save(session.record(target.to_owned()));
         true
     }
@@ -422,8 +425,7 @@ impl<A: Clone + Eq> ComposerSessions<A> {
         }
         session.composer.text.push_str(text);
         session.text_revision = uuid::Uuid::new_v4();
-        session.history_index = None;
-        session.history_draft = None;
+        session.exit_history();
         self.persistence.save(session.record(target.to_owned()));
         session.composer.clone()
     }
@@ -449,23 +451,23 @@ impl<A: Clone + Eq> ComposerSessions<A> {
         }
         let session = self.sessions.entry(target.to_owned()).or_default();
         if session
-            .history
-            .iter()
-            .map(String::as_str)
-            .eq(history.iter().copied())
+            .transcript_history
+            .as_ref()
+            .is_some_and(|previous| previous.as_slice() == history.as_slice())
         {
             return;
         }
-        session.history = Arc::new(history.into_iter().map(str::to_owned).collect());
-        session.history_index = None;
-        session.history_draft = None;
-        self.persistence.save(session.record(target.to_owned()));
+        if session.history.as_slice() != history.as_slice() {
+            session.history = Arc::new(history.into_iter().map(str::to_owned).collect());
+            session.exit_history();
+            self.persistence.save(session.record(target.to_owned()));
+        }
+        session.transcript_history = Some(session.history.clone());
     }
 
     pub fn exit_history(&mut self) {
         if let Some(session) = self.sessions.get_mut(&self.current_buffer) {
-            session.history_index = None;
-            session.history_draft = None;
+            session.exit_history();
         }
     }
 

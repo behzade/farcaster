@@ -278,33 +278,29 @@ pub(crate) fn update_conversation_rows(
     previous_rows: &PersistentVec<TranscriptRow>,
     previous: &conversation::ConversationState,
     next: &conversation::ConversationState,
-    changed_from: Option<usize>,
 ) -> TranscriptRowUpdate {
-    update_presentation_rows(previous_rows, &previous.into(), &next.into(), changed_from)
+    update_presentation_rows(previous_rows, &previous.into(), &next.into())
 }
 
 pub(crate) fn update_presentation_rows(
     previous_rows: &PersistentVec<TranscriptRow>,
     previous: &crate::reviews::presentation::TranscriptPresentation,
     next: &crate::reviews::presentation::TranscriptPresentation,
-    changed_from: Option<usize>,
 ) -> TranscriptRowUpdate {
-    if changed_from.is_none_or(|dirty| dirty >= next.items.len())
-        && previous.items.shares_storage(&next.items)
-        && previous.active_start == next.active_start
-        && previous.completed_runs == next.completed_runs
-    {
+    if previous_rows.is_empty() && !next.items.is_empty() {
+        return TranscriptRowUpdate::replace(project_presentation_rows(next));
+    }
+    let changed_from = next.items.changed_since(&previous.items);
+    let runs_changed = previous.active_start != next.active_start
+        || (!Arc::ptr_eq(&previous.completed_runs, &next.completed_runs)
+            && previous.completed_runs != next.completed_runs);
+    if changed_from.is_none() && !runs_changed {
         return TranscriptRowUpdate {
             rows: None,
             unchanged_prefix_rows: previous_rows.len(),
         };
     }
-    if previous_rows.is_empty() && !next.items.is_empty() {
-        return TranscriptRowUpdate::replace(project_presentation_rows(next));
-    }
-    let changed_from = if previous.active_start != next.active_start
-        || previous.completed_runs != next.completed_runs
-    {
+    let changed_from = if runs_changed {
         Some(
             changed_from
                 .unwrap_or(next.items.len())

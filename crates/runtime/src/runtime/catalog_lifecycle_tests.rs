@@ -185,7 +185,7 @@ impl Harness {
         listener
             .set_nonblocking(true)
             .expect("test operation should succeed");
-        let runtime = RuntimeHandle::spawn_with_configuration_refresh(
+        let runtime = RuntimeHandle::spawn(
             project.clone(),
             crate::sessions::DraftSession::with_id(
                 Some(Backend::Pi),
@@ -203,7 +203,6 @@ impl Harness {
                 )
                 .join("state.sqlite3"),
             ),
-            true,
         );
         Self {
             listener,

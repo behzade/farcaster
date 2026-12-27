@@ -48,7 +48,6 @@ fn informational_extension_events_update_transcript_without_a_toast() {
         tone: crate::protocol::NotifyTone::Info,
     }));
     assert!(matches!(change, SnapshotChange::Immediate));
-    assert_eq!(owner.transcript_changed_from, Some(0));
     assert_eq!(owner.snapshot.conversation.items.len(), 1);
     assert_eq!(
         owner.snapshot.conversation.items[0].kind,
@@ -57,6 +56,11 @@ fn informational_extension_events_update_transcript_without_a_toast() {
     assert_eq!(
         owner.snapshot.conversation.items[0].complete_text(),
         message
+    );
+    owner.publish();
+    assert!(
+        matches!(events.try_recv(), Ok(RuntimeEvent::Snapshot { snapshot, .. })
+        if snapshot.transcript_presentation().items[0].complete_text() == message)
     );
     assert!(events.try_iter().next().is_none());
 }

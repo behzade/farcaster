@@ -180,6 +180,26 @@ fn synced_history_trims_deduplicates_and_bounds_the_latest_messages() {
 }
 
 #[test]
+fn unchanged_transcript_preserves_submissions_through_promotion_and_delivery() {
+    let mut store = sessions("draft:one");
+    store.sync_history("draft:one", ["first"].into_iter());
+    store.record_submission("draft:one", "queued");
+    store.promote("draft:one", "session:one".into());
+    let target = "session:one";
+    store.sync_history(target, [" first ", "", "first"].into_iter());
+    assert_eq!(
+        store.sessions[target].history.as_slice(),
+        ["queued", "first"]
+    );
+
+    // Delivery catches up with local history. A subsequent real removal
+    // must apply even though it brings back a previous transcript.
+    store.sync_history(target, ["queued", "first"].into_iter());
+    store.sync_history(target, ["first"].into_iter());
+    assert_eq!(store.sessions[target].history.as_slice(), ["first"]);
+}
+
+#[test]
 fn history_keys_only_take_over_at_the_text_edges() {
     let mut sessions = sessions("session:one");
     sessions.record_submission("session:one", "sent");

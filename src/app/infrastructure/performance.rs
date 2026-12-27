@@ -324,9 +324,11 @@ impl StartupTiming {
     }
 
     pub(crate) fn new(name: &'static str) -> Self {
+        // Startup runs before the window's performance monitor exists.
+        let debug = std::env::var("DEBUG").as_deref() == Ok("true");
         Self {
             name,
-            started_at: (std::env::var("DEBUG").ok().as_deref() == Some("true")).then(Instant::now),
+            started_at: (debug || tracing_every_operation()).then(Instant::now),
         }
     }
 }
@@ -631,7 +633,7 @@ fn install_trace_logging() {
     }
 }
 
-fn trace_from_env(value: Option<&str>) -> bool {
+pub(in crate::app) fn trace_from_env(value: Option<&str>) -> bool {
     matches!(value, Some("1" | "true" | "yes"))
 }
 
@@ -742,7 +744,7 @@ fn active_operations(summary: &PerformanceSummary) -> Vec<&OperationSummary> {
         .collect()
 }
 
-fn percentile(values: &[Duration], percentile: usize) -> Duration {
+pub(crate) fn percentile(values: &[Duration], percentile: usize) -> Duration {
     if values.is_empty() {
         return Duration::default();
     }

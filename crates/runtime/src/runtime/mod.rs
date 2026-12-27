@@ -36,7 +36,7 @@ use projection::{
     historical_context_stats, update_context_from_event, update_session_goal_from_event,
     update_tokens_from_event,
 };
-use session_loop::run;
+use session_loop::{SessionRole, run};
 use status::{failure_details, failure_summary, notification_target, run_status, semantic_status};
 
 use std::{
@@ -149,7 +149,6 @@ struct RuntimeOwner {
     pending_queued_prompts: HashMap<String, PendingQueuedPrompt>,
     retired_prompts: HashMap<String, prompt_receipts::RetiredPrompt>,
     title_generation: SessionTitleGeneration,
-    transcript_changed_from: Option<usize>,
     event_tx: SessionEventSender,
     history_tx: mpsc::Sender<HistoryUpdate>,
     history_generation: u64,

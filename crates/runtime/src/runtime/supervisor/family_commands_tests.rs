@@ -229,8 +229,7 @@ fn attach_catalog(supervisor: &mut Supervisor, database: &Path) {
     let actor = SessionRuntimeHandle::spawn(
         supervisor.selected_project.clone(),
         Default::default(),
-        false,
-        None,
+        SessionRole::Chat(None),
         thread::current(),
         crate::test_support::host_at(database),
     );

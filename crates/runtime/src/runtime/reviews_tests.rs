@@ -52,7 +52,6 @@ fn apply_snapshot(snapshot: &mut RuntimeSnapshot) {
 fn replayed_submit_rows_render_the_review_from_their_own_arguments() -> Result<(), String> {
     let temp = tempfile::tempdir().expect("project");
     let mut snapshot = snapshot(temp.path(), replayed_review_history(&review_arguments()));
-    snapshot.transcript_changed_from = Some(0);
     apply_snapshot(&mut snapshot);
     assert_eq!(cards(&snapshot), 1, "the replayed row renders the card");
     let document = snapshot.transcript_presentation();
@@ -77,7 +76,6 @@ fn nested_farcaster_proxy_arguments_render_the_review() -> Result<(), String> {
         "args": review_arguments()
     });
     let mut snapshot = snapshot(temp.path(), replayed_review_history(&nested));
-    snapshot.transcript_changed_from = Some(0);
     apply_snapshot(&mut snapshot);
     assert_eq!(cards(&snapshot), 1);
     Ok(())
@@ -138,7 +136,6 @@ fn streaming_rebuilds_only_the_changed_suffix_and_keeps_runs() -> Result<(), Str
     let mut snapshot = snapshot(temp.path(), state);
     let mut projection = ReviewProjection::default();
     projection.apply(&mut snapshot);
-    assert_eq!(snapshot.transcript_presentation().active_start, Some(1));
     let previous = snapshot.transcript_presentation();
     let last = snapshot.conversation.items.len() - 1;
     let mut tail = snapshot.conversation.items[last].as_ref().clone();
@@ -146,15 +143,68 @@ fn streaming_rebuilds_only_the_changed_suffix_and_keeps_runs() -> Result<(), Str
     Arc::make_mut(&mut snapshot.conversation)
         .items
         .set(last, Arc::new(tail));
-    snapshot.transcript_changed_from = Some(last);
     projection.apply(&mut snapshot);
-    assert!(snapshot.transcript_changed_from.expect("dirty suffix") >= last);
-    assert!(Arc::ptr_eq(
-        &previous.items[0],
-        &snapshot.transcript_presentation().items[0]
-    ));
+    let active = snapshot.transcript_presentation();
+    assert_eq!(active.items.changed_since(&previous.items), Some(last));
+    assert!(Arc::ptr_eq(&previous.items[0], &active.items[0]));
     assert_eq!(cards(&snapshot), 0);
+    projection.apply(&mut snapshot);
+    assert!(Arc::ptr_eq(&active, &snapshot.transcript_presentation()));
+    Arc::make_mut(&mut snapshot.conversation).settle_run();
+    projection.apply(&mut snapshot);
+    let settled = snapshot.transcript_presentation();
+    assert!(active.items.shares_storage(&settled.items));
+    assert_eq!(active.active_start, Some(1));
+    assert_eq!(settled.active_start, None);
+    assert_eq!(settled.completed_runs.last(), Some(&(1..last + 1)));
+    assert!(Arc::ptr_eq(
+        &settled.completed_runs,
+        &snapshot.conversation.completed_runs
+    ));
     Ok(())
+}
+
+#[test]
+fn edits_keep_hydrated_rows_until_the_project_or_source_changes() {
+    let mut snapshot = snapshot(
+        std::path::Path::new("/first"),
+        replayed_review_history(&review_arguments()),
+    );
+    let mut projection = ReviewProjection::default();
+    projection.apply(&mut snapshot);
+    let before = snapshot.transcript_presentation();
+    let index = before
+        .items
+        .position(|row| artifact::from_item(row).is_some())
+        .expect("hydrated review in the original project");
+    let last = before.items.len() - 1;
+    assert!(last > index);
+    Arc::make_mut(&mut snapshot.conversation).items.remove(last);
+    projection.apply(&mut snapshot);
+    let shorter = snapshot.transcript_presentation();
+    assert_eq!(shorter.items.len(), last);
+    assert!(Arc::ptr_eq(&before.items[index], &shorter.items[index]));
+
+    snapshot.project = "/second".into();
+    projection.apply(&mut snapshot);
+    let moved = snapshot.transcript_presentation();
+    assert_eq!(
+        artifact::from_item(&moved.items[index])
+            .expect("hydrated review in the new project")
+            .project,
+        snapshot.project
+    );
+
+    let mut replacement = ConversationState::default();
+    for i in 0..last {
+        replacement.push_local_user(format!("new {i}"), 0, false);
+    }
+    snapshot.conversation = Arc::new(replacement);
+    projection.apply(&mut snapshot);
+    assert_eq!(
+        snapshot.transcript_presentation().items,
+        snapshot.conversation.items
+    );
 }
 
 #[test]
@@ -163,7 +213,6 @@ fn a_replay_that_later_regains_its_result_rehydrates_away() -> Result<(), String
     let arguments = review_arguments();
     let state = replayed_review_history(&arguments);
     let mut snapshot = snapshot(temp.path(), state);
-    snapshot.transcript_changed_from = Some(0);
     apply_snapshot(&mut snapshot);
     assert_eq!(cards(&snapshot), 1);
     let tool_index = snapshot
@@ -182,7 +231,6 @@ fn a_replay_that_later_regains_its_result_rehydrates_away() -> Result<(), String
     Arc::make_mut(&mut snapshot.conversation)
         .items
         .set(tool_index, Arc::new(row));
-    snapshot.transcript_changed_from = Some(tool_index);
     apply_snapshot(&mut snapshot);
     assert_eq!(cards(&snapshot), 1, "no duplicate review rows");
     Ok(())
@@ -232,7 +280,6 @@ fn the_real_cursor_replay_payload_renders_the_review() -> Result<(), String> {
         json!({"role":"assistant","content":[{"type":"text","text":"Submitted a review."}]}),
     ]);
     let mut snapshot = snapshot(temp.path(), state);
-    snapshot.transcript_changed_from = Some(0);
     ReviewProjection::default().apply(&mut snapshot);
     assert_eq!(
         cards(&snapshot),
@@ -260,7 +307,6 @@ fn the_prompt_wrapped_update_arguments_render_the_review() -> Result<(), String>
             "content":[{"type":"text","text":"The review was submitted successfully."}]}),
     ]);
     let mut snapshot = snapshot(temp.path(), state);
-    snapshot.transcript_changed_from = Some(0);
     ReviewProjection::default().apply(&mut snapshot);
     assert_eq!(cards(&snapshot), 1, "prompt-wrapped arguments render");
     Ok(())

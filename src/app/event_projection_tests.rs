@@ -48,14 +48,13 @@ fn transcript_keeps_working_visible_through_delivery(cx: &mut gpui::TestAppConte
                 (json!({"type":"agent_start"}), true),
                 (json!({"type":"agent_settled"}), false),
             ] {
-                let changed = state.reduce(&event);
+                state.reduce(&event);
                 runtime.send_event(RuntimeEvent::Snapshot {
                     generation: 1,
                     snapshot: Arc::new(RuntimeSnapshot {
                         project: project.into(),
                         selected_session: Some(project.join("working-status")),
                         conversation: Arc::new(state.clone()),
-                        transcript_changed_from: changed,
                         document_ready: true,
                         ..Default::default()
                     }),

@@ -366,8 +366,7 @@ impl Supervisor {
         let actor = SessionRuntimeHandle::spawn(
             session.project.clone(),
             self.process_command.clone(),
-            false,
-            Some(session.harness),
+            SessionRole::Chat(Some(session.harness)),
             self.supervisor_thread.clone(),
             self.host.clone(),
         );

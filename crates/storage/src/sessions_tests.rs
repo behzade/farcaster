@@ -30,6 +30,38 @@ fn session_metadata_waits_for_a_concurrent_writer_before_reading_its_profile()
 #[cfg(unix)]
 use std::{fs, os::unix::fs::symlink};
 
+#[cfg(unix)]
+#[test]
+fn catalog_paths_resolve_links_per_read_and_share_missing_locator_parents() -> std::io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let nested = root.join("first/nested");
+    let other = root.join("other");
+    let alias = root.join("alias");
+    fs::create_dir_all(&nested)?;
+    fs::create_dir_all(&other)?;
+    symlink(&nested, &alias)?;
+    let mut paths = CatalogPaths::default();
+    let parent = alias.join("../missing");
+    for name in ["one", "two"] {
+        let file = parent.join(name);
+        assert_eq!(
+            paths.locator(&file),
+            crate::sessions::normalize_session_path(&file)
+        );
+    }
+    assert_eq!(paths.directories.len(), 1);
+    assert_eq!(paths.directory(&alias), nested);
+    let link = alias.join("saved");
+    fs::write(other.join("chat"), "saved")?;
+    symlink(other.join("chat"), &link)?;
+    assert_eq!(paths.locator(&link), other.join("chat"));
+    fs::remove_file(&alias)?;
+    symlink(&other, &alias)?;
+    assert_eq!(CatalogPaths::default().directory(&alias), other);
+    Ok(())
+}
+
 fn metadata(id: &str) -> crate::agents::SessionMetadata {
     crate::agents::SessionMetadata {
         harness: Backend::Codex,
@@ -580,6 +612,11 @@ fn unsupported_cached_backends_do_not_block_supported_sessions() -> Result<(), S
             .iter()
             .find(|session| session.id == child.id)
             .expect("supported child remains visible");
+        assert_eq!(
+            store.cached_session(child.app_session_id)?.as_ref(),
+            Some(restored)
+        );
+        assert!(store.cached_session(parent.app_session_id)?.is_none());
         assert_eq!(restored.parent_app_session_id, Some(parent.app_session_id));
         assert_eq!(restored.parent_harness, None);
         let saved: String = store

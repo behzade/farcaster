@@ -10,12 +10,7 @@ impl RuntimeOwner {
                 tone: crate::protocol::NotifyTone::Info,
                 ..
             } if !desktop_alert => {
-                let changed_from =
-                    conversation_mut(self.active_snapshot_mut()).push_extension_notice(message);
-                self.transcript_changed_from = Some(
-                    self.transcript_changed_from
-                        .map_or(changed_from, |previous| previous.min(changed_from)),
-                );
+                conversation_mut(self.active_snapshot_mut()).push_extension_notice(message);
                 SnapshotChange::Immediate
             }
             request => {

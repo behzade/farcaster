@@ -434,8 +434,9 @@ impl Scenario {
     }
 
     fn prompt(&mut self) {
-        let before = self.events.len();
-        self.owner.send_prompt(
+        let submission = uuid::Uuid::new_v4().to_string();
+        self.owner.send_prompt_for_submission(
+            submission.clone(),
             format!(
                 "session:{}",
                 self.owner
@@ -449,19 +450,21 @@ impl Scenario {
             Vec::new(),
             false,
         );
-        self.until(|s| {
-            s.events[before..]
-                .iter()
-                .any(|event| matches!(event, RuntimeEvent::PromptResult { .. }))
-        });
-        assert!(
-            self.events[before..].iter().any(|event| matches!(
-                event,
+        // Earlier CLI commands can still have results waiting in incoming_events.
+        let outcome = |s: &Self| {
+            s.events.iter().find_map(|event| match event {
                 RuntimeEvent::PromptResult {
-                    outcome: crate::agents::PromptOutcome::Accepted,
+                    submission_id: Some(id),
+                    outcome,
                     ..
-                }
-            )),
+                } if id == &submission => Some(*outcome),
+                _ => None,
+            })
+        };
+        self.until(|s| outcome(s).is_some());
+        assert_eq!(
+            outcome(self),
+            Some(crate::agents::PromptOutcome::Accepted),
             "{} fixture prompt was rejected: {}",
             self.owner.harness.map(Backend::as_str).unwrap_or(""),
             self.owner.snapshot.status

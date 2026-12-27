@@ -29,6 +29,52 @@ fn send_snapshot(runtime: &TestRuntime, generation: u64, snapshot: Arc<RuntimeSn
     });
 }
 
+#[gpui::test]
+fn reading_survives_a_skipped_transcript_update(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::reading_survives_a_skipped_transcript_update"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            let mut snapshot = reading_snapshot(project, "stream", 60);
+            let state = Arc::make_mut(&mut Arc::make_mut(&mut snapshot).conversation);
+            state.begin_run();
+            state.push_extension_notice("working".into());
+            cx.update(|_, cx| app.update(cx, |app, _| app.sessions.selected_draft = None));
+            send_snapshot(runtime, 1, snapshot.clone());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| app.scroll_transcript_to_row(10, cx));
+                window.draw(cx).clear(cx);
+            });
+            let before = cx.debug_bounds("transcript-row-10").expect("visible row");
+
+            // A skipped publication changed a row before the active turn.
+            // The final publication only updates the last notice.
+            let state = Arc::make_mut(&mut Arc::make_mut(&mut snapshot).conversation);
+            let mut changed = (*state.items[59]).clone();
+            changed.text = "A paragraph of text.\n\n".repeat(2000);
+            state.items.set(59, Arc::new(changed));
+            let _skipped = snapshot.clone();
+            let state = Arc::make_mut(&mut Arc::make_mut(&mut snapshot).conversation);
+            state.push_extension_notice("more".into());
+            let expected = crate::app::views::transcript::project_conversation_rows(state);
+            assert!(expected.len() > 61);
+            send_snapshot(runtime, 1, snapshot);
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                assert_eq!(*app.views.transcript.read(cx).rows, expected);
+                assert_eq!(app.transcript_list(cx).item_count(), expected.len());
+            });
+            let after = cx.debug_bounds("transcript-row-10").expect("still visible");
+            assert_eq!(before.origin.y, after.origin.y);
+        },
+    );
+}
+
 #[test]
 fn locally_stored_suffix_retains_its_loading_boundary() {
     use crate::{

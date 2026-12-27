@@ -4,7 +4,7 @@ use gpui::Context;
 
 use super::{TranscriptRowUpdate, refresh_presentation_rows, update_presentation_rows};
 use crate::app::FarcasterApp;
-use crate::conversation::{TranscriptItem, TranscriptKind};
+use crate::conversation::TranscriptItem;
 use crate::utility::persistent_vec::PersistentVec;
 
 impl FarcasterApp {
@@ -109,7 +109,6 @@ impl FarcasterApp {
             &transcript.rows,
             &self.snapshot.transcript_presentation(),
             &snapshot.transcript_presentation(),
-            snapshot.transcript_changed_from,
         )
     }
 
@@ -145,49 +144,6 @@ impl FarcasterApp {
             }
             cx.notify();
         });
-    }
-
-    pub(in crate::app) fn sync_composer_history(&mut self) {
-        let target = self.composer.sessions.current_target();
-        if self.lifecycle.pending_session_switch.is_some()
-            || crate::sessions::composer_buffer_parts(self.composer.sessions.current_buffer())
-                .is_some_and(|(harness, _)| self.snapshot.harness != Some(harness))
-            || crate::sessions::session_path(target)
-                .is_some_and(|path| self.snapshot.selected_session.as_deref() != Some(path))
-            || (self.sessions.selected_draft.is_some()
-                && self.snapshot.selected_session.as_deref() != self.sidebar_session_path())
-        {
-            return;
-        }
-        let _timing = crate::app::infrastructure::performance::OperationTiming::new(
-            crate::app::infrastructure::performance::OperationKind::ComposerHistory,
-            self.snapshot.conversation.items.len(),
-        );
-        let target = self.composer.sessions.current_buffer().to_owned();
-        let mut user_count = 0;
-        let mut last_user = "";
-        for item in &self.snapshot.conversation.items {
-            if item.kind == TranscriptKind::User && !item.is_error {
-                user_count += 1;
-                last_user = &item.text;
-            }
-        }
-        if self.composer.history_marker.as_ref().is_some_and(
-            |(saved_target, saved_count, saved_last)| {
-                saved_target == &target && *saved_count == user_count && saved_last == last_user
-            },
-        ) {
-            return;
-        }
-        let history = self
-            .snapshot
-            .conversation
-            .items
-            .iter_rev()
-            .filter(|item| item.kind == TranscriptKind::User && !item.is_error)
-            .map(|item| item.text.as_str());
-        self.composer.sessions.sync_history(&target, history);
-        self.composer.history_marker = Some((target, user_count, last_user.to_owned()));
     }
 
     pub(in crate::app) fn apply_transcript_rows(

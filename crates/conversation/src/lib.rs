@@ -35,6 +35,7 @@ mod attachments;
 mod delivery;
 pub use delivery::{PendingReceipt, PendingReceiptRef};
 pub use farcaster_agent_protocol::CacheUsage;
+pub use farcaster_utility::persistent_vec::EditCursor as TranscriptCursor;
 #[cfg(test)]
 #[path = "conversation/delivery_tests.rs"]
 mod delivery_tests;
@@ -316,7 +317,7 @@ pub struct ConversationState {
     pub running: bool,
     pub waiting: bool,
     run_started_at: Option<usize>,
-    pub completed_runs: Vec<std::ops::Range<usize>>,
+    pub completed_runs: Arc<Vec<std::ops::Range<usize>>>,
     pub settled: bool,
     pub compacting: bool,
     pub retrying: bool,
@@ -473,7 +474,7 @@ impl ConversationState {
             true
         });
         self.run_started_at = self.run_started_at.map(shift);
-        for range in &mut self.completed_runs {
+        for range in Arc::make_mut(&mut self.completed_runs) {
             range.start = shift(range.start);
             range.end = shift(range.end);
         }
@@ -504,20 +505,18 @@ impl ConversationState {
 
     pub fn awaiting_first_activity(&self) -> bool {
         self.active_run_start().is_some_and(|start| {
-            self.items
-                .iter_range(start..self.items.len())
-                .all(|item| match item.kind {
-                    TranscriptKind::User | TranscriptKind::PeerMessage => true,
-                    TranscriptKind::Assistant => {
-                        !item.has_attachments()
-                            && item.text.trim_start().is_empty()
-                            && item
-                                .stream_chunks
-                                .iter()
-                                .all(|chunk| chunk.trim_start().is_empty())
-                    }
-                    _ => false,
-                })
+            self.items.iter_from(start).all(|item| match item.kind {
+                TranscriptKind::User | TranscriptKind::PeerMessage => true,
+                TranscriptKind::Assistant => {
+                    !item.has_attachments()
+                        && item.text.trim_start().is_empty()
+                        && item
+                            .stream_chunks
+                            .iter()
+                            .all(|chunk| chunk.trim_start().is_empty())
+                }
+                _ => false,
+            })
         })
     }
 

@@ -88,7 +88,6 @@ impl RuntimeOwner {
     fn restore_live_session(&mut self, project: PathBuf) {
         self.project = project.clone();
         self.snapshot.project = project;
-        self.transcript_changed_from = Some(0);
         let _ = self.event_tx.send(RuntimeEvent::HistoryReset {
             generation: self.process_generation,
         });
@@ -143,7 +142,6 @@ impl RuntimeOwner {
         self.snapshot.session = None;
         self.snapshot.conversation = Default::default();
         self.snapshot.restore_session_facts(facts);
-        self.transcript_changed_from = Some(0);
         self.publish();
         true
     }
@@ -471,7 +469,6 @@ impl RuntimeOwner {
         let mut conversation = ConversationState::default();
         conversation.replace_history(&history.messages);
         drop(projection);
-        self.transcript_changed_from = Some(0);
         self.snapshot = RuntimeSnapshot {
             profile_id,
             connected: false,

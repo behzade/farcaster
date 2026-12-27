@@ -604,6 +604,8 @@ impl FarcasterApp {
         dirty: &mut DirtyRegions,
         cx: &mut Context<Self>,
     ) {
+        let _timing =
+            crate::app::infrastructure::performance::Timing::new("runtime.project_sessions");
         self.sessions.generation = generation;
         if self.sessions.archive_writes.needs_overlay() {
             for row in all_sessions.iter_mut().chain(sessions.iter_mut()) {
@@ -1529,7 +1531,17 @@ fn clear_stopped_snapshot(snapshot: &mut RuntimeSnapshot, path: &Path) {
 }
 
 impl FarcasterApp {
+    #[cfg(test)]
     pub(super) fn drain_runtime(&mut self, cx: &mut Context<Self>) {
+        self.drain_runtime_batch(std::time::Duration::MAX, cx);
+    }
+
+    pub(super) fn drain_runtime_batch(
+        &mut self,
+        budget: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let started = Instant::now();
         let mut operation = crate::app::infrastructure::performance::OperationTiming::new(
             crate::app::infrastructure::performance::OperationKind::RuntimeDrain,
             0,
@@ -1541,11 +1553,17 @@ impl FarcasterApp {
             ),
             ..DirtyRegions::default()
         };
+        let mut yielded = false;
         while let Ok(event) = self.runtime.try_recv() {
             operation.increment_work();
             dirty.observe(self, &event);
             self.project_runtime_event(event, &mut dirty, cx);
+            if started.elapsed() >= budget {
+                yielded = true;
+                break;
+            }
         }
         dirty.notify(self, cx);
+        yielded
     }
 }

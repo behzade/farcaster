@@ -22,27 +22,41 @@ pub struct RuntimeHandle {
     join: Option<thread::JoinHandle<()>>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub struct TestRuntime {
+struct SupervisorChannels {
     commands: mpsc::Receiver<RuntimeCommand>,
     signals: mpsc::Receiver<(String, RuntimeSignal)>,
-    events: mpsc::Sender<RuntimeEvent>,
-    wake: async_channel::Sender<()>,
+    events: UiEventSender,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestRuntime {
+    channels: SupervisorChannels,
+    projection: reviews::ReviewProjection,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl TestRuntime {
+    pub fn publish(&mut self, mut snapshot: RuntimeSnapshot) {
+        self.projection.apply(&mut snapshot);
+        self.send_event(RuntimeEvent::Snapshot {
+            generation: 1,
+            snapshot: Arc::new(snapshot),
+        });
+    }
+
     pub fn send_event(&self, event: RuntimeEvent) {
-        self.events.send(event).expect("offline app event receiver");
-        let _ = self.wake.try_send(());
+        self.channels
+            .events
+            .send(event)
+            .expect("offline app event receiver");
     }
 
     pub fn try_recv_signal(&self) -> Option<(String, RuntimeSignal)> {
-        self.signals.try_recv().ok()
+        self.channels.signals.try_recv().ok()
     }
 
     pub fn try_recv_command(&self) -> Option<RuntimeCommand> {
-        self.commands.try_recv().ok()
+        self.channels.commands.try_recv().ok()
     }
 }
 
@@ -60,9 +74,18 @@ impl UiEventSender {
     }
 }
 
+struct Startup {
+    project: PathBuf,
+    draft: sessions::DraftSession,
+    initial_session: Option<sessions::SessionTarget>,
+    process_command: AgentLaunchConfig,
+    host: Arc<dyn RuntimeHost>,
+    catalog: Option<Vec<SessionSummary>>,
+    refresh_configuration: bool,
+}
+
 impl RuntimeHandle {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn offline_for_test() -> (Self, TestRuntime) {
+    fn channels() -> (Self, SupervisorChannels) {
         let (commands, command_rx) = mpsc::channel();
         let (signals, signal_rx) = mpsc::channel();
         let (events_tx, events) = mpsc::channel();
@@ -77,11 +100,25 @@ impl RuntimeHandle {
                 thread: thread::current(),
                 join: None,
             },
-            TestRuntime {
+            SupervisorChannels {
                 commands: command_rx,
                 signals: signal_rx,
-                events: events_tx,
-                wake: wake_tx,
+                events: UiEventSender {
+                    events: events_tx,
+                    wake: wake_tx,
+                },
+            },
+        )
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn offline_for_test() -> (Self, TestRuntime) {
+        let (handle, channels) = Self::channels();
+        (
+            handle,
+            TestRuntime {
+                channels,
+                projection: Default::default(),
             },
         )
     }
@@ -93,7 +130,26 @@ impl RuntimeHandle {
         command: AgentLaunchConfig,
         host: Arc<dyn RuntimeHost>,
     ) -> Self {
-        Self::spawn_with_configuration_refresh(project, draft, initial_session, command, host, true)
+        Self::spawn_with_catalog(project, draft, initial_session, command, host, None)
+    }
+
+    pub fn spawn_with_catalog(
+        project: PathBuf,
+        draft: crate::sessions::DraftSession,
+        initial_session: Option<crate::sessions::SessionTarget>,
+        command: AgentLaunchConfig,
+        host: Arc<dyn RuntimeHost>,
+        catalog: Option<Vec<SessionSummary>>,
+    ) -> Self {
+        Self::start(Startup {
+            project,
+            draft,
+            initial_session,
+            process_command: command,
+            host,
+            catalog,
+            refresh_configuration: true,
+        })
     }
 
     #[cfg(test)]
@@ -104,57 +160,26 @@ impl RuntimeHandle {
         process_command: AgentLaunchConfig,
         host: Arc<dyn RuntimeHost>,
     ) -> Self {
-        Self::spawn_with_configuration_refresh(
-            project.clone(),
-            crate::sessions::DraftSession::with_id(Some(Backend::Pi), draft_id, project),
+        Self::start(Startup {
+            draft: sessions::DraftSession::with_id(Some(Backend::Pi), draft_id, project.clone()),
+            project,
             initial_session,
             process_command,
             host,
-            false,
-        )
+            catalog: None,
+            refresh_configuration: false,
+        })
     }
 
-    fn spawn_with_configuration_refresh(
-        project: PathBuf,
-        draft: crate::sessions::DraftSession,
-        initial_session: Option<crate::sessions::SessionTarget>,
-        process_command: AgentLaunchConfig,
-        host: Arc<dyn RuntimeHost>,
-        refresh_configuration: bool,
-    ) -> Self {
-        let (commands, command_rx) = mpsc::channel();
-        let (signals, signal_rx) = mpsc::channel();
-        let (events_tx, events) = mpsc::channel();
-        let (wake_tx, wake) = async_channel::bounded(1);
-        let event_tx = UiEventSender {
-            events: events_tx,
-            wake: wake_tx,
-        };
-        let handle = thread::Builder::new()
+    fn start(startup: Startup) -> Self {
+        let (mut handle, channels) = Self::channels();
+        let join = thread::Builder::new()
             .name("farcaster-supervisor".into())
-            .spawn(move || {
-                run_supervisor(
-                    project,
-                    draft,
-                    initial_session,
-                    process_command,
-                    host,
-                    command_rx,
-                    signal_rx,
-                    event_tx,
-                    refresh_configuration,
-                );
-            })
+            .spawn(move || Supervisor::new(startup, channels).run())
             .expect("start session supervisor");
-        Self {
-            session_targets: HashMap::new(),
-            commands,
-            signals,
-            events,
-            wake,
-            thread: handle.thread().clone(),
-            join: Some(handle),
-        }
+        handle.thread = join.thread().clone();
+        handle.join = Some(join);
+        handle
     }
 
     pub fn send(&self, command: RuntimeCommand) -> Result<(), String> {
@@ -217,8 +242,7 @@ impl SessionRuntimeHandle {
     pub(super) fn spawn(
         project: PathBuf,
         process_command: AgentLaunchConfig,
-        load_catalog: bool,
-        harness: Option<Backend>,
+        role: SessionRole,
         supervisor: thread::Thread,
         host: Arc<dyn RuntimeHost>,
     ) -> Self {
@@ -238,8 +262,7 @@ impl SessionRuntimeHandle {
                     command_rx,
                     signal_rx,
                     event_tx,
-                    load_catalog,
-                    harness,
+                    role,
                     host,
                 )
             })
@@ -622,43 +645,18 @@ struct Supervisor {
     published_statuses: PublishedStatuses,
 }
 
-fn run_supervisor(
-    project: PathBuf,
-    draft: crate::sessions::DraftSession,
-    initial_session: Option<crate::sessions::SessionTarget>,
-    process_command: AgentLaunchConfig,
-    host: Arc<dyn RuntimeHost>,
-    command_rx: mpsc::Receiver<RuntimeCommand>,
-    signal_rx: mpsc::Receiver<(String, RuntimeSignal)>,
-    event_tx: UiEventSender,
-    refresh_configuration: bool,
-) {
-    Supervisor::new(
-        project,
-        draft,
-        initial_session,
-        process_command,
-        host,
-        command_rx,
-        signal_rx,
-        event_tx,
-        refresh_configuration,
-    )
-    .run();
-}
-
 impl Supervisor {
-    fn new(
-        project: PathBuf,
-        draft: crate::sessions::DraftSession,
-        initial_session: Option<crate::sessions::SessionTarget>,
-        process_command: AgentLaunchConfig,
-        host: Arc<dyn RuntimeHost>,
-        command_rx: mpsc::Receiver<RuntimeCommand>,
-        signal_rx: mpsc::Receiver<(String, RuntimeSignal)>,
-        event_tx: UiEventSender,
-        refresh_configuration: bool,
-    ) -> Self {
+    fn new(startup: Startup, channels: SupervisorChannels) -> Self {
+        let Startup {
+            project,
+            draft,
+            initial_session,
+            process_command,
+            host,
+            catalog,
+            refresh_configuration,
+        } = startup;
+        let event_tx = channels.events;
         let supervisor_thread = thread::current();
         let initial_key = format!("draft:{}", draft.id);
         let catalog_key = "catalog".to_owned();
@@ -671,8 +669,7 @@ impl Supervisor {
                 SessionRuntimeHandle::spawn(
                     project.clone(),
                     process_command.clone(),
-                    true,
-                    None,
+                    SessionRole::Catalog(catalog),
                     supervisor_thread.clone(),
                     host.clone(),
                 ),
@@ -682,8 +679,7 @@ impl Supervisor {
                 SessionRuntimeHandle::spawn(
                     project,
                     process_command.clone(),
-                    false,
-                    initial_harness,
+                    SessionRole::Chat(initial_harness),
                     supervisor_thread.clone(),
                     host.clone(),
                 ),
@@ -787,8 +783,7 @@ impl Supervisor {
                     SessionRuntimeHandle::spawn(
                         prompt.project.clone(),
                         process_command.clone(),
-                        false,
-                        Some(prompt.harness),
+                        SessionRole::Chat(Some(prompt.harness)),
                         supervisor_thread.clone(),
                         host.clone(),
                     )
@@ -803,9 +798,9 @@ impl Supervisor {
             accounts,
             host,
             process_command,
-            command_rx,
+            command_rx: channels.commands,
             pending_command: None,
-            signal_rx,
+            signal_rx: channels.signals,
             event_tx,
             supervisor_thread,
             catalog_key,

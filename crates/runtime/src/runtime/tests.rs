@@ -135,7 +135,6 @@ pub(super) fn owner_without_process(
             pending_prompt: None,
             pending_queued_prompts: HashMap::new(),
             title_generation: SessionTitleGeneration::default(),
-            transcript_changed_from: None,
             event_tx,
             history_tx,
             history_generation: 0,
@@ -2933,7 +2932,6 @@ fn active_session_events_stay_parked_while_other_history_is_visible() -> Result<
         }),
         pending_queued_prompts: HashMap::new(),
         title_generation: SessionTitleGeneration::default(),
-        transcript_changed_from: None,
         event_tx,
         history_tx,
         history_generation: 0,
@@ -3055,7 +3053,13 @@ fn active_session_events_stay_parked_while_other_history_is_visible() -> Result<
         })
         .last()
         .expect("restored live session");
-    assert_eq!(published.transcript_changed_from, Some(0));
+    assert_eq!(
+        published
+            .transcript_presentation()
+            .items
+            .changed_since(&visible.transcript_presentation().items),
+        Some(0)
+    );
     Ok(())
 }
 

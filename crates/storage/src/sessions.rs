@@ -96,6 +96,10 @@ impl StateStore {
         ))
     }
 
+    pub fn cached_session(&self, app_session_id: i64) -> Result<Option<SessionSummary>, String> {
+        Ok(Self::read_cached_sessions(&self.connection, Some(app_session_id))?.pop())
+    }
+
     pub(super) fn read_cached_sessions(
         connection: &Connection,
         id: Option<i64>,
@@ -127,13 +131,14 @@ impl StateStore {
                 }
             ))
             .map_err(|error| format!("prepare cached sessions: {error}"))?;
+        let mut paths = CatalogPaths::default();
         let rows = statement
             .query_map([id], |row| {
                 let harness = row.get::<_, String>(17)?;
                 if harness.parse::<Backend>().is_err() {
                     return Ok(None);
                 }
-                row_to_session(row).map(Some)
+                row_to_session(row, &mut paths).map(Some)
             })
             .map_err(|error| format!("query cached sessions: {error}"))?;
         let sessions = rows
@@ -925,7 +930,37 @@ fn legacy_session_id(
     ))
 }
 
-fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
+// A catalog read can contain thousands of locators under the same few
+// directories. Resolve those directories once per query, never across queries.
+#[derive(Default)]
+struct CatalogPaths {
+    directories: std::collections::HashMap<PathBuf, PathBuf>,
+}
+
+impl CatalogPaths {
+    fn directory(&mut self, path: &Path) -> &Path {
+        self.directories
+            .entry(path.to_path_buf())
+            .or_insert_with_key(|path| crate::sessions::normalize_session_path(path))
+    }
+
+    fn locator(&mut self, path: &Path) -> PathBuf {
+        // A missing file can't itself be a resolvable symlink. Its parent
+        // still may contain symlinks or '..' and must be resolved normally.
+        if path.is_absolute()
+            && let (Some(parent), Some(file)) = (path.parent(), path.file_name())
+            && matches!(path.try_exists(), Ok(false))
+        {
+            return self.directory(parent).join(file);
+        }
+        crate::sessions::normalize_session_path(path)
+    }
+}
+
+fn row_to_session(
+    row: &rusqlite::Row<'_>,
+    paths: &mut CatalogPaths,
+) -> rusqlite::Result<SessionSummary> {
     let id = row.get::<_, i64>(0)?;
     let locator = row.get::<_, String>(1)?;
     let project = row.get::<_, String>(2)?;
@@ -935,8 +970,8 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
     let mut session = SessionSummary::from_cached_for_harness(
         row.get(21)?,
         super::backend::get(row, 17)?,
-        crate::sessions::normalize_session_path(Path::new(&locator)),
-        crate::sessions::normalize_session_path(Path::new(&project)),
+        paths.locator(Path::new(&locator)),
+        paths.directory(Path::new(&project)).to_path_buf(),
         row.get(3)?,
         row.get(4)?,
         row.get::<_, Option<String>>(5)?.unwrap_or_default(),

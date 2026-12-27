@@ -87,10 +87,7 @@ impl StateStore {
              WHERE s.id=?1 AND (s.client_key=?2 OR (s.client_key IS NULL AND s.locator IS NOT NULL))",
             params![id.get(), draft], |row| row.get(0)
         ).map_err(|error| format!("resolve draft archive identity: {error}"))?;
-        Ok((
-            project.into(),
-            Self::read_cached_sessions(&self.connection, Some(id.get()))?.pop(),
-        ))
+        Ok((project.into(), self.cached_session(id.get())?))
     }
 
     pub fn set_app_session_archived(

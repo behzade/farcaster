@@ -54,7 +54,7 @@ impl FarcasterApp {
 
         let runtime_timing =
             crate::app::infrastructure::performance::StartupTiming::new("app.spawn_runtime");
-        let runtime = RuntimeHandle::spawn(
+        let runtime = RuntimeHandle::spawn_with_catalog(
             project.clone(),
             persisted.initial_draft.clone(),
             persisted
@@ -63,6 +63,7 @@ impl FarcasterApp {
                 .map(SessionSummary::target),
             agent_launch,
             runtime_host::host(cx.background_executor().clone()),
+            persisted.initial_catalog.clone(),
         );
         drop(runtime_timing);
 
@@ -107,6 +108,7 @@ impl FarcasterApp {
             },
             initial_draft: draft.clone(),
             initial_session: None,
+            initial_catalog: persisted::initial_catalog(),
             drafts: vec![draft],
             error: None,
             session_order: Default::default(),
@@ -187,12 +189,7 @@ impl FarcasterApp {
         let (composer_images, composer_pastes) =
             composer::attachments::restore(&persisted.composer_sessions);
 
-        let catalog_seed_timing =
-            crate::app::infrastructure::performance::StartupTiming::new("app.seed_session_catalog");
-        let remembered_catalog = crate::app::persistence::open()
-            .and_then(|store| store.cached_sessions(""))
-            .unwrap_or_default();
-        drop(catalog_seed_timing);
+        let remembered_catalog = persisted.initial_catalog.unwrap_or_default();
         let _ = warm_recent_history(
             &remembered_catalog,
             &project,
@@ -305,7 +302,7 @@ impl FarcasterApp {
                 project_files_project: None,
                 project_files_loading: None,
                 sessions: persisted.composer_sessions,
-                history_marker: None,
+                history: Default::default(),
                 images: composer_images,
                 pastes: composer_pastes,
                 focus: inputs.composer_focus,

@@ -127,7 +127,6 @@ impl RuntimeOwner {
         self.normal_prompt_in_flight = false;
         self.invalidate_auto_title_generation();
         self.title_generation.new_session = false;
-        self.transcript_changed_from = Some(0);
     }
 
     pub(super) fn start_process_from(
@@ -506,7 +505,7 @@ impl RuntimeOwner {
                 let previewing = self.parked_snapshot.is_some();
                 let previous_live_status =
                     previewing.then(|| semantic_status(self.active_snapshot()));
-                let (changed_from, snapshot_changed, live_status_changed) = {
+                let (snapshot_changed, live_status_changed) = {
                     let snapshot = self.active_snapshot_mut();
                     let (changed_from, conversation_state_changed) =
                         if let Some(delivery) = event.prompt_delivery() {
@@ -569,7 +568,6 @@ impl RuntimeOwner {
                     let live_status_changed = previous_live_status
                         .is_some_and(|status| status != semantic_status(snapshot));
                     (
-                        changed_from,
                         changed_from.is_some()
                             || conversation_state_changed
                             || context_changed
@@ -579,12 +577,6 @@ impl RuntimeOwner {
                         live_status_changed,
                     )
                 };
-                if let Some(changed_from) = changed_from {
-                    self.transcript_changed_from = Some(
-                        self.transcript_changed_from
-                            .map_or(changed_from, |previous| previous.min(changed_from)),
-                    );
-                }
                 let should_publish = (!previewing && snapshot_changed) || live_status_changed;
                 if session_starting {
                     self.send(SessionCommand::LoadState);
@@ -716,12 +708,7 @@ impl RuntimeOwner {
         self.normal_prompt_in_flight = false;
         let activity = std::mem::take(&mut self.backend_activity);
         if activity.turn.is_active() || activity.compaction.is_active() {
-            if let Some(row) = conversation_mut(self.active_snapshot_mut()).settle_run() {
-                self.transcript_changed_from = Some(
-                    self.transcript_changed_from
-                        .map_or(row, |previous| previous.min(row)),
-                );
-            }
+            conversation_mut(self.active_snapshot_mut()).settle_run();
             self.active_snapshot_mut().last_outcome = Some(SessionOutcome::Failed);
         } else {
             conversation_mut(self.active_snapshot_mut()).running = false;
@@ -845,7 +832,6 @@ impl RuntimeOwner {
             .clone()
             .or_else(|| active_snapshot.selected_session.clone());
         snapshot.live_status = semantic_status(active_snapshot);
-        snapshot.transcript_changed_from = self.transcript_changed_from.take();
         self.review_projection.apply(&mut snapshot);
         let _ = self.event_tx.send(RuntimeEvent::Snapshot {
             generation: self.process_generation,

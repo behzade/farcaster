@@ -2,6 +2,33 @@ use super::*;
 
 use std::time::SystemTime;
 
+#[test]
+fn catalog_timing_works_before_the_performance_monitor_starts() {
+    let name = concat!(
+        module_path!(),
+        "::catalog_timing_works_before_the_performance_monitor_starts"
+    );
+    for (debug, trace) in [(true, false), (false, true), (true, true), (false, false)] {
+        let env = [
+            ("DEBUG", if debug { "true" } else { "false" }),
+            ("FARCASTER_PERF_TRACE", if trace { "1" } else { "0" }),
+        ];
+        let Some(output) = crate::app::test_support::isolated_test_output(name, &env) else {
+            zlog::init();
+            zlog::init_output_stderr();
+            assert!(persisted::initial_catalog().is_some());
+            return;
+        };
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            log.matches("STARTUP operation=app.seed_session_catalog ")
+                .count(),
+            usize::from(debug || trace),
+            "{env:?}: {log}"
+        );
+    }
+}
+
 fn remembered_session(project: &Path, id: &str, title: &str) -> SessionSummary {
     SessionSummary::from_cached(
         id.into(),

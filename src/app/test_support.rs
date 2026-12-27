@@ -55,10 +55,7 @@ fn with_app(
     runtime: impl FnOnce(&Path) -> super::runtime::RuntimeHandle,
     test: impl FnOnce(&mut VisualTestContext, &Entity<FarcasterApp>, &Path),
 ) {
-    let test_name = test_name
-        .split_once("::")
-        .map_or(test_name, |(_, test_name)| test_name);
-    if !in_isolated_child(test_name) {
+    if isolated_test_output(test_name, &[]).is_some() {
         return;
     }
 
@@ -93,10 +90,17 @@ fn with_app(
     test(cx, &app, project.path());
 }
 
+/// The parent runs this test in a clean data directory. Only the child gets `None`.
 #[allow(clippy::print_stderr)]
-fn in_isolated_child(test_name: &str) -> bool {
+pub(crate) fn isolated_test_output(
+    test_name: &str,
+    env: &[(&str, &str)],
+) -> Option<std::process::Output> {
+    let test_name = test_name
+        .split_once("::")
+        .map_or(test_name, |(_, test_name)| test_name);
     if std::env::var(ISOLATED_APP_TEST).as_deref() == Ok(test_name) {
-        return true;
+        return None;
     }
     let sandbox = tempfile::tempdir().expect("isolated app test directory");
     let mut command = Command::new(std::env::current_exe().expect("current test executable"));
@@ -114,7 +118,10 @@ fn in_isolated_child(test_name: &str) -> bool {
             command.env(name, value);
         }
     }
-    let output = command.output().expect("run isolated app test");
+    let output = command
+        .envs(env.iter().copied())
+        .output()
+        .expect("run isolated app test");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -127,15 +134,26 @@ fn in_isolated_child(test_name: &str) -> bool {
         stdout.contains("1 passed") || stderr.contains("1 passed"),
         "isolated app filter did not run exactly one test:\n{stdout}\n{stderr}",
     );
-    if tracing_every_operation() {
+    let trace = std::env::var("FARCASTER_PERF_TRACE").ok();
+    if super::infrastructure::performance::trace_from_env(trace.as_deref()) {
         eprint!("{stdout}{stderr}");
     }
-    false
+    Some(output)
 }
 
-fn tracing_every_operation() -> bool {
-    matches!(
-        std::env::var("FARCASTER_PERF_TRACE").as_deref(),
-        Ok("1" | "true" | "yes")
-    )
+impl FarcasterApp {
+    pub(crate) fn transcript_list(
+        &self,
+        cx: &gpui::App,
+    ) -> farcaster_chat_ui::list::TranscriptListState {
+        self.views.transcript.read(cx).list.clone()
+    }
+
+    pub(crate) fn scroll_transcript_to_row(&self, index: usize, cx: &mut gpui::Context<Self>) {
+        self.transcript_list(cx).scroll_to(gpui::ListOffset {
+            item_ix: index,
+            offset_in_item: gpui::px(0.0),
+        });
+        self.notify_transcript(cx);
+    }
 }

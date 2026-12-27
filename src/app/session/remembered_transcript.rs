@@ -49,9 +49,7 @@ pub(in crate::app) fn stand_in(snapshot: Arc<RuntimeSnapshot>) -> Arc<RuntimeSna
             return snapshot;
         };
         if (tail.coverage == crate::agents::HistoryCoverage::Complete && start != 0)
-            || !items
-                .iter_range(start..items.len())
-                .eq(tail.content.items.iter())
+            || !items.iter_from(start).eq(tail.content.items.iter())
         {
             return snapshot;
         }
@@ -60,7 +58,6 @@ pub(in crate::app) fn stand_in(snapshot: Arc<RuntimeSnapshot>) -> Arc<RuntimeSna
         conversation: remembered.conversation.clone(),
         transcript: remembered.transcript.clone(),
         stats: remembered.stats.clone(),
-        transcript_changed_from: Some(0),
         ..(*snapshot).clone()
     })
 }

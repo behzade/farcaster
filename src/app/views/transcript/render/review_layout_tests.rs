@@ -49,7 +49,7 @@ fn live_review_stays_inline_then_moves_after_final_response_on_state_only_settle
     let before = state.clone();
     state.reduce(&json!({"type":"agent_settled"}));
     assert_eq!(before.items, state.items);
-    let update = update_conversation_rows(&live, &before, &state, None);
+    let update = update_conversation_rows(&live, &before, &state);
     let settled = update.rows.expect("updated rows");
     assert_eq!(settled, project_conversation_rows(&state));
     assert_eq!(order(&settled), vec![0, 2, 3, 4, 1]);
@@ -65,7 +65,7 @@ fn live_review_stays_inline_then_moves_after_final_response_on_state_only_settle
     assert_eq!(settled[4].disclosure_key(), live[1].disclosure_key());
     assert!(settled[4].same_position(&live[1]));
     assert!(
-        update_conversation_rows(&settled, &state, &state, None)
+        update_conversation_rows(&settled, &state, &state)
             .rows
             .is_none()
     );
@@ -120,12 +120,8 @@ fn restored_history_places_reviews_after_chunked_final_responses_without_duplica
         json!({"role":"user","content":[{"type":"text","text":"Next"}]}),
     ]);
     let rows = project_conversation_rows(&state);
-    let cold = update_conversation_rows(
-        &PersistentVec::default(),
-        &ConversationState::default(),
-        &state,
-        Some(state.items.len() - 1),
-    );
+    // Resetting the view can drop its rows while keeping the same document.
+    let cold = update_conversation_rows(&PersistentVec::default(), &state, &state);
     assert_eq!(cold.unchanged_prefix_rows, 0);
     assert_eq!(cold.rows.expect("first draw should install rows"), rows);
     let review_index = rows

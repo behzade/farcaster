@@ -410,7 +410,6 @@ pub struct RuntimeSnapshot {
     pub sandbox_adapter: Option<String>,
     pub sandbox_state: crate::agents::SandboxState,
     pub pending_question: Option<ExtensionUiRequest>,
-    pub transcript_changed_from: Option<usize>,
     pub transcript: Option<Arc<crate::reviews::presentation::TranscriptPresentation>>,
 }
 

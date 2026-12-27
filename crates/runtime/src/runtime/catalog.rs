@@ -185,7 +185,7 @@ impl RuntimeOwner {
 
     pub(super) fn load_sessions(&mut self, query: String) {
         self.session_query = query;
-        self.publish_cached_sessions();
+        self.publish_cached_sessions(None);
     }
 
     pub(super) fn refresh_worker_status(&mut self, id: &str) {
@@ -204,7 +204,7 @@ impl RuntimeOwner {
             return;
         }
         self.session_generation = self.session_generation.saturating_add(1);
-        self.publish_cached_sessions();
+        self.publish_cached_sessions(None);
     }
 
     pub(super) fn preview_import(
@@ -291,18 +291,21 @@ impl RuntimeOwner {
             return;
         }
         self.session_generation = self.session_generation.saturating_add(1);
-        self.publish_cached_sessions();
+        self.publish_cached_sessions(None);
     }
 
-    fn publish_cached_sessions(&self) {
+    pub(super) fn publish_cached_sessions(&self, initial: Option<Vec<SessionSummary>>) {
         let Some(state) = &self.state else {
             return;
         };
         let event = match state.with(|store| {
-            Ok((
-                crate::sessions::cached_sessions(store, "")?,
-                store.worker_outcomes()?,
-            ))
+            // The desktop has already read these rows to show the first frame.
+            // Every later refresh reads current storage, including worker outcomes.
+            let rows = match initial {
+                Some(rows) => rows,
+                None => crate::sessions::cached_sessions(store, "")?,
+            };
+            Ok((rows, store.worker_outcomes()?))
         }) {
             Ok((sessions, outcomes)) => self.catalog_event(sessions, outcomes),
             Err(message) => RuntimeEvent::SessionsFailed {
