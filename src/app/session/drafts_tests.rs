@@ -41,7 +41,27 @@ fn active_profile_uses_saved_native_session_identity_and_runtime_fallback(
                         None,
                         "a known built-in session owns its profile choice"
                     );
+                    let saved = app
+                        .sessions
+                        .all
+                        .by_app_id(draft.app_session_id)
+                        .unwrap()
+                        .clone();
+                    let mut sibling = saved.clone();
+                    sibling.app_session_id += 1;
+                    sibling.harness = Backend::Codex;
+                    sibling.profile_id = Some("sibling".into());
+                    let snapshot = std::sync::Arc::make_mut(&mut app.snapshot);
+                    snapshot.harness = Some(saved.harness);
+                    snapshot.project = saved.project.clone();
+                    snapshot.profile_id = None;
+                    app.sessions.all = vec![sibling, saved].into();
+                    assert_eq!(app.active_harness(), Some(Backend::Pi));
+                    assert_eq!(app.active_profile_id(), None);
+
                     app.sessions.all.clear();
+                    std::sync::Arc::make_mut(&mut app.snapshot).profile_id =
+                        Some("runtime-profile".into());
                     assert_eq!(app.active_profile_id().as_deref(), Some("runtime-profile"));
 
                     app.sessions.selected_draft = Some(draft.id.clone());

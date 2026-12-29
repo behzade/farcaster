@@ -186,15 +186,17 @@ impl FarcasterApp {
             })
     }
 
-    pub(in crate::app) fn editable_draft_project(&self) -> Option<PathBuf> {
+    fn editable_draft_id(&self) -> Option<&str> {
         let id = self.sessions.selected_draft.as_deref()?;
         let target = draft_target(id);
-        if self.composer.sessions.current_target() != target
-            || self.sessions.submitted_drafts.contains_key(id)
-            || has_pending_submission(&self.composer.pending_submissions, &target)
-        {
-            return None;
-        }
+        (self.composer.sessions.current_target() == target
+            && !self.sessions.submitted_drafts.contains_key(id)
+            && !has_pending_submission(&self.composer.pending_submissions, &target))
+        .then_some(id)
+    }
+
+    pub(in crate::app) fn editable_draft_project(&self) -> Option<PathBuf> {
+        let id = self.editable_draft_id()?;
         self.sessions
             .drafts
             .iter()
@@ -205,59 +207,42 @@ impl FarcasterApp {
             )
     }
 
-    pub(in crate::app) fn active_harness(&self) -> Option<Backend> {
+    pub(in crate::app) fn active_harness_and_profile(&self) -> (Option<Backend>, Option<&str>) {
         if let Some(id) = self.sessions.selected_draft.as_deref()
             && let Some(draft) = self.sessions.drafts.iter().find(|draft| draft.id == id)
         {
-            return draft.harness;
+            return (draft.harness, draft.profile_id.as_deref());
         }
-        self.snapshot
-            .selected_session
-            .as_deref()
-            .and_then(|path| {
-                self.sessions
-                    .all
-                    .iter()
-                    .find(|session| session.path == path)
-            })
-            .map(|session| session.harness)
-            .or(self.snapshot.harness)
+        let catalog = &self.sessions.all;
+        let selected = self.snapshot.selected_session.as_deref().and_then(|path| {
+            if catalog.has_shared_path(path) {
+                self.snapshot.catalog_row_at(catalog, path)
+            } else {
+                catalog.by_path(path)
+            }
+        });
+        match selected {
+            Some(row) => (Some(row.harness), row.profile_id.as_deref()),
+            None => (self.snapshot.harness, self.snapshot.profile_id.as_deref()),
+        }
+    }
+
+    pub(in crate::app) fn active_harness(&self) -> Option<Backend> {
+        self.active_harness_and_profile().0
     }
 
     pub(in crate::app) fn active_profile_id(&self) -> Option<String> {
-        if let Some(id) = self.sessions.selected_draft.as_deref()
-            && let Some(draft) = self.sessions.drafts.iter().find(|draft| draft.id == id)
-        {
-            return draft.profile_id.clone();
-        }
-        self.snapshot
-            .selected_session
-            .as_deref()
-            .and_then(|path| {
-                self.sessions
-                    .all
-                    .iter()
-                    .find(|session| session.path == path)
-            })
-            .map(|session| session.profile_id.clone())
-            .unwrap_or_else(|| self.snapshot.profile_id.clone())
+        self.active_harness_and_profile().1.map(str::to_owned)
     }
 
     pub(in crate::app) fn editable_draft_harness(&self) -> Option<Option<Backend>> {
-        let id = self.sessions.selected_draft.as_deref()?;
-        let target = draft_target(id);
-        if self.composer.sessions.current_target() != target
-            || self.sessions.submitted_drafts.contains_key(id)
-            || has_pending_submission(&self.composer.pending_submissions, &target)
-        {
-            return None;
-        }
+        let id = self.editable_draft_id()?;
         Some(
             self.sessions
                 .drafts
                 .iter()
                 .find(|draft| draft.id == id)
-                .map_or_else(|| self.snapshot.harness, |draft| draft.harness),
+                .map_or(self.snapshot.harness, |draft| draft.harness),
         )
     }
 
