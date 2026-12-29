@@ -22,7 +22,8 @@ impl StateStore {
             let migration = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|error| format!("start GUI state schema migration: {error}"))?;
-            match schema_version(&migration)? {
+            let version = schema_version(&migration)?;
+            match version {
                 None => {
                     migration
                         .execute_batch(include_str!("schema.sql"))
@@ -31,7 +32,7 @@ impl StateStore {
                         .execute("INSERT INTO ui_state(id) VALUES(1)", [])
                         .map_err(|error| format!("initialize GUI settings: {error}"))?;
                 }
-                Some(SCHEMA_VERSION) => {}
+                Some(34 | SCHEMA_VERSION) => {}
                 Some(version @ 1..=11) => {
                     super::migrate_legacy::migrate_to_v11(&migration, version)?;
                     super::migrate_v12::migrate_v11_to_v12(&migration)?;
@@ -69,31 +70,39 @@ impl StateStore {
                     ));
                 }
             }
-            let has_revision = migration.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('composer_sessions') WHERE name='text_revision')",
-                [], |row| row.get::<_, bool>(0),
-            ).map_err(|error| format!("read composer schema: {error}"))?;
-            if !has_revision {
+            // The older migrations rebuild the outbox and schedule transcript backfill.
+            if version.is_none_or(|v| v < 34) {
+                let has_revision = migration.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('composer_sessions') WHERE name='text_revision')",
+                    [], |row| row.get::<_, bool>(0),
+                ).map_err(|error| format!("read composer schema: {error}"))?;
+                if !has_revision {
+                    migration
+                        .execute_batch(
+                            "ALTER TABLE composer_sessions ADD COLUMN text_revision TEXT;",
+                        )
+                        .map_err(|error| format!("add composer revision: {error}"))?;
+                }
+                super::migrate_v16::migrate(&migration)?;
+                super::migrate_v17::migrate(&migration)?;
+                super::migrate_v18::migrate(&migration)?;
+                super::migrate_v19::migrate(&migration)?;
+                super::migrate_v20::migrate(&migration)?;
+                super::migrate_v21::migrate(&migration)?;
+                super::migrate_v22::migrate(&migration)?;
+                migration.execute_batch("CREATE TABLE IF NOT EXISTS account_state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);")
+                    .map_err(|e| format!("Create account state: {e}"))?;
                 migration
-                    .execute_batch("ALTER TABLE composer_sessions ADD COLUMN text_revision TEXT;")
-                    .map_err(|error| format!("add composer revision: {error}"))?;
+                    .execute_batch(include_str!("project_locations.sql"))
+                    .map_err(|e| e.to_string())?;
+                super::worker_status::migrate(&migration)?;
+                migration
+                    .execute_batch(include_str!("transcript_schema.sql"))
+                    .map_err(|error| format!("create stored transcripts: {error}"))?;
             }
-            super::migrate_v16::migrate(&migration)?;
-            super::migrate_v17::migrate(&migration)?;
-            super::migrate_v18::migrate(&migration)?;
-            super::migrate_v19::migrate(&migration)?;
-            super::migrate_v20::migrate(&migration)?;
-            super::migrate_v21::migrate(&migration)?;
-            super::migrate_v22::migrate(&migration)?;
-            migration.execute_batch("CREATE TABLE IF NOT EXISTS account_state (id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL);")
-                .map_err(|e| format!("Create account state: {e}"))?;
             migration
-                .execute_batch(include_str!("project_locations.sql"))
-                .map_err(|e| e.to_string())?;
-            super::worker_status::migrate(&migration)?;
-            migration
-                .execute_batch(include_str!("transcript_schema.sql"))
-                .map_err(|error| format!("create stored transcripts: {error}"))?;
+                .execute_batch(include_str!("schema_v35.sql"))
+                .map_err(|error| format!("update GUI state to v35: {error}"))?;
             migration
                 .execute(
                     "INSERT INTO meta(key, value) VALUES('schema_version', ?1)
@@ -252,3 +261,7 @@ fn schema_version(connection: &Connection) -> Result<Option<i64>, String> {
         .map(Some)
         .map_err(|error| format!("read GUI state schema version: {error}"))
 }
+
+#[cfg(test)]
+#[path = "schema_tests.rs"]
+mod tests;

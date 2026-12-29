@@ -8,6 +8,16 @@ pub enum SessionControlSelection {
     ServiceTier(Option<String>),
 }
 
+// Fetch all three controls from one snapshot. Each subquery stops at its first index entry.
+pub(super) const LATEST_CONTROLS: &str = "
+    WITH controls(name) AS (VALUES ('model'), ('effort'), ('service_tier'))
+    SELECT (
+        SELECT body FROM session_events
+        WHERE session_id=?1 AND json_extract(body,'$.type')='session_control_selection'
+          AND json_extract(body,'$.control')=controls.name
+        ORDER BY t DESC,seq DESC LIMIT 1
+    ) FROM controls";
+
 impl StateStore {
     pub fn save_session_control_selection(
         &mut self,
@@ -100,27 +110,26 @@ impl StateStore {
     ) -> Result<Vec<SessionControlSelection>, String> {
         let mut statement = self
             .connection
-            .prepare(
-                "SELECT body FROM (
-               SELECT body, ROW_NUMBER() OVER (
-                 PARTITION BY json_extract(body,'$.control') ORDER BY t DESC,seq DESC
-               ) AS rank FROM session_events
-               WHERE session_id=?1
-                 AND json_extract(body,'$.type')='session_control_selection'
-             ) WHERE rank=1
-             ORDER BY CASE json_extract(body,'$.control')
-               WHEN 'model' THEN 0 WHEN 'effort' THEN 1 ELSE 2 END",
-            )
+            .prepare(LATEST_CONTROLS)
             .map_err(|error| format!("prepare session selections: {error}"))?;
         let rows = statement
-            .query_map([id], |row| row.get::<_, String>(0))
+            .query_map([id], |row| row.get::<_, Option<String>>(0))
             .map_err(|error| format!("read session selections: {error}"))?;
-        rows.map(|row| {
-            let body = row.map_err(|error| format!("read session selection: {error}"))?;
-            serde_json::from_str(&body)
-                .map_err(|error| format!("decode session selection: {error}"))
-        })
-        .collect()
+        let mut selections = Vec::new();
+        for row in rows {
+            if let Some(body) = row.map_err(|error| format!("read session selection: {error}"))? {
+                selections.push(
+                    serde_json::from_str(&body)
+                        .map_err(|error| format!("decode session selection: {error}"))?,
+                );
+            }
+        }
+        selections.sort_by_key(|selection| match selection {
+            SessionControlSelection::Model(_) => 0,
+            SessionControlSelection::Effort(_) => 1,
+            SessionControlSelection::ServiceTier(_) => 2,
+        });
+        Ok(selections)
     }
 }
 

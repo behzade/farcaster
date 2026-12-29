@@ -18,6 +18,9 @@ pub struct SessionFacts {
     pub service_tier: Option<String>,
 }
 
+pub(super) const LATEST_METRICS: &str = "SELECT body FROM session_events WHERE session_id=?1
+    AND json_extract(body,'$.type')='session_metrics' ORDER BY t DESC,seq DESC LIMIT 1";
+
 impl StateStore {
     #[cfg(any(test, feature = "test-support"))]
     pub fn save_session_facts(
@@ -81,12 +84,7 @@ impl StateStore {
             )?
         };
         let previous: Option<String> = tx
-            .query_row(
-                "SELECT body FROM session_events WHERE session_id=?1
-             AND json_extract(body,'$.type')='session_metrics' ORDER BY t DESC,seq DESC LIMIT 1",
-                [id],
-                |row| row.get(0),
-            )
+            .query_row(LATEST_METRICS, [id], |row| row.get(0))
             .optional()
             .map_err(|error| format!("read prior session metrics: {error}"))?;
         if let Some(previous) = &previous {

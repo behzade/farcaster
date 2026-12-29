@@ -273,21 +273,27 @@ pub(super) fn family_locator_root(locator_root: &Path, project: &Path) -> PathBu
     locator_root.join(hash)
 }
 
-pub(super) fn repair_profiled_caller_placeholders(
-    connection: &mut Connection,
-    locator_root: &Path,
-) -> Result<(), String> {
-    let tx = connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|error| format!("repair caller session identity: {error}"))?;
-    let repaired: bool = tx
+fn caller_identity_repaired(connection: &Connection) -> Result<bool, String> {
+    connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM meta WHERE key='profiled_caller_identity_repaired_v1')",
             [],
             |row| row.get(0),
         )
-        .map_err(|error| format!("check caller identity repair: {error}"))?;
-    if repaired {
+        .map_err(|error| format!("check caller identity repair: {error}"))
+}
+
+pub(super) fn repair_profiled_caller_placeholders(
+    connection: &mut Connection,
+    locator_root: &Path,
+) -> Result<(), String> {
+    if caller_identity_repaired(connection)? {
+        return Ok(());
+    }
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| format!("repair caller session identity: {error}"))?;
+    if caller_identity_repaired(&tx)? {
         return Ok(());
     }
     let placeholders = {
