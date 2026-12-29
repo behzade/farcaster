@@ -12,8 +12,11 @@ use crate::{
 
 const SCHEMA_VERSION: &str = "4";
 
+type PrepareWrite = fn(&Transaction<'_>) -> Result<(), String>;
+
 pub struct SqliteAdapter<'a> {
     connection: ConnectionHandle<'a>,
+    prepare_write: Option<PrepareWrite>,
 }
 
 enum ConnectionHandle<'a> {
@@ -54,6 +57,7 @@ impl SqliteAdapter<'static> {
         migrate(&connection)?;
         Ok(Self {
             connection: ConnectionHandle::Owned(connection),
+            prepare_write: None,
         })
     }
 }
@@ -66,7 +70,15 @@ impl<'a> SqliteAdapter<'a> {
     pub fn borrow(connection: &'a mut Connection) -> Self {
         Self {
             connection: ConnectionHandle::Borrowed(connection),
+            prepare_write: None,
         }
+    }
+
+    /// Run application migrations in the same transaction as the first edit
+    /// that can see a repaired project.
+    pub fn before_write(mut self, prepare: PrepareWrite) -> Self {
+        self.prepare_write = Some(prepare);
+        self
     }
 }
 
@@ -84,13 +96,16 @@ impl Persistence for SqliteAdapter<'_> {
             TransactionMode::Read => TransactionBehavior::Deferred,
             TransactionMode::Write => TransactionBehavior::Immediate,
         };
-        self.connection
-            .transaction_with_behavior(behavior)
-            .map(|inner| SqliteTransaction {
-                inner,
-                loaded: Cell::default(),
-            })
-            .map_err(error)
+        let inner = self.connection.transaction_with_behavior(behavior)?;
+        if mode == TransactionMode::Write
+            && let Some(prepare) = self.prepare_write
+        {
+            prepare(&inner).map_err(PersistenceError::new)?;
+        }
+        Ok(SqliteTransaction {
+            inner,
+            loaded: Cell::default(),
+        })
     }
 }
 

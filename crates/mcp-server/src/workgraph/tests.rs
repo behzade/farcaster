@@ -5,6 +5,7 @@ use crate::{
     storage::StateStore,
 };
 use std::path::Path;
+use workgraph::SqliteAdapter;
 
 #[cfg(unix)]
 use std::os::unix::fs::symlink;

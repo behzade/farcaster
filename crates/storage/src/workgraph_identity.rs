@@ -3,6 +3,14 @@ use crate::sessions::AppSessionId;
 
 const MIGRATION_KEY: &str = "workgraph_application_session_keys";
 
+impl StateStore {
+    pub fn workgraph(&mut self) -> workgraph::WorkGraph<workgraph::SqliteAdapter<'_>> {
+        let adapter = workgraph::SqliteAdapter::borrow(&mut self.connection)
+            .before_write(migrate_in_transaction);
+        workgraph::WorkGraph::new(adapter)
+    }
+}
+
 struct IndexedIdentity {
     key: String,
     native_id: Option<String>,
@@ -30,11 +38,8 @@ enum Migration {
 
 fn migration(connection: &Connection) -> Result<Migration, String> {
     let marker: Option<String> = connection
-        .query_row(
-            "SELECT value FROM meta WHERE key=?1",
-            [MIGRATION_KEY],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT value FROM meta WHERE key=?1")
+        .and_then(|mut query| query.query_row([MIGRATION_KEY], |row| row.get(0)))
         .optional()
         .map_err(|error| format!("read workgraph identity migration: {error}"))?;
     let Some(marker) = marker else {

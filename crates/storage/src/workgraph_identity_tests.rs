@@ -123,6 +123,40 @@ fn repaired_legacy_owner_migrates_without_remapping_healthy_owners() -> Result<(
 }
 
 #[test]
+fn claims_after_a_live_repair_keep_the_application_owner() -> Result<(), String> {
+    let temp = tempfile::tempdir().unwrap();
+    let database = temp.path().join("state.sqlite3");
+    let mut store = StateStore::open_at(&database)?;
+    let owner = session(&store, "/project", "native", "/new", Backend::Codex);
+    let key = AppSessionId::try_from(owner)?.to_key();
+    workgraph::SqliteAdapter::initialize_connection(&store.connection).unwrap();
+    store
+        .connection
+        .execute("INSERT INTO wg_plan_store VALUES('/project','bad',1)", [])
+        .unwrap();
+    legacy(&store);
+    migrate(&mut store.connection)?;
+    store
+        .connection
+        .execute(
+            "UPDATE wg_plan_store SET data_json=?1 WHERE project='/project'",
+            [serde_json::to_string(&StoredProject::new()).unwrap()],
+        )
+        .unwrap();
+    claimed_task(&mut store, 1, &key, "/new")?;
+    drop(store);
+    let mut store = StateStore::open_at(&database)?;
+    edit_graph(
+        &mut store,
+        "release",
+        workgraph::EditAction::ReleaseTask {
+            task: 1,
+            session_id: key,
+        },
+    )
+}
+
+#[test]
 fn migrates_exact_legacy_paths_without_claiming_ambiguous_owners() -> Result<(), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     let path = temp.path().join("state.sqlite3");
@@ -365,42 +399,7 @@ fn binding_a_draft_moves_graph_ownership_to_the_retained_application_id() -> Res
     let retained = store.allocate_app_session_id(&draft)?;
     let old_key = AppSessionId::try_from(discovered)?.to_key();
     let new_key = AppSessionId::try_from(retained)?.to_key();
-    workgraph::SqliteAdapter::initialize_connection(&store.connection)
-        .map_err(|error| error.to_string())?;
-    let edit = |store: &mut StateStore, id: &str, action| {
-        store
-            .with_connection(|connection| {
-                workgraph::WorkGraph::new(workgraph::SqliteAdapter::borrow(connection)).edit(
-                    &workgraph::EditRequest {
-                        project: "/project".into(),
-                        idempotency_key: id.into(),
-                        action,
-                    },
-                )
-            })
-            .map_err(|error| error.to_string())
-    };
-    edit(
-        &mut store,
-        "create",
-        workgraph::EditAction::CreateTasks {
-            nodes: vec![workgraph::NodeDraft {
-                title: "Task".into(),
-                acceptance: "Checked".into(),
-            }],
-            after: None,
-            before: None,
-        },
-    )?;
-    edit(
-        &mut store,
-        "claim",
-        workgraph::EditAction::ClaimTask {
-            task: 1,
-            session_id: old_key.clone(),
-            session_path: "/bound".into(),
-        },
-    )?;
+    claimed_task(&mut store, 1, &old_key, "/bound")?;
     let tx = store
         .connection
         .transaction()
@@ -414,7 +413,7 @@ fn binding_a_draft_moves_graph_ownership_to_the_retained_application_id() -> Res
         new_key
     );
     assert!(
-        edit(
+        edit_graph(
             &mut store,
             "stale-release",
             workgraph::EditAction::ReleaseTask {
@@ -424,7 +423,7 @@ fn binding_a_draft_moves_graph_ownership_to_the_retained_application_id() -> Res
         )
         .is_err()
     );
-    edit(
+    edit_graph(
         &mut store,
         "complete",
         workgraph::EditAction::CompleteTask {
@@ -456,15 +455,13 @@ fn edit_graph(
     action: workgraph::EditAction,
 ) -> Result<(), String> {
     store
-        .with_connection(|connection| {
-            workgraph::WorkGraph::new(workgraph::SqliteAdapter::borrow(connection))
-                .edit(&workgraph::EditRequest {
-                    project: "/project".into(),
-                    idempotency_key: id.into(),
-                    action,
-                })
-                .map(|_| ())
+        .workgraph()
+        .edit(&workgraph::EditRequest {
+            project: "/project".into(),
+            idempotency_key: id.into(),
+            action,
         })
+        .map(|_| ())
         .map_err(|error| error.to_string())
 }
 

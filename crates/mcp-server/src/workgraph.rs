@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use workgraph::{
     EditAction, EditResult, Evidence, EvidenceKind, Node, NodeDraft, Outcome, ProjectGraph,
-    SearchRequest, SearchResult, SqliteAdapter, TaskState, WorkGraph, WorkGraphError,
+    SearchRequest, SearchResult, TaskState, WorkGraphError,
 };
 
 use crate::agents::CallerContext;
@@ -111,19 +111,16 @@ fn project_graph(
     store: &mut crate::storage::StateStore,
     caller: &CallerContext,
 ) -> Result<ProjectGraph, String> {
-    store.with_connection(|connection| {
-        let adapter = SqliteAdapter::borrow(connection);
-        let mut graph = WorkGraph::new(adapter);
-        let SearchResult::Project(project) = graph
-            .search(&SearchRequest::Project {
-                project: project_key(caller)?,
-            })
-            .map_err(|error| error.to_string())?
-        else {
-            return Err("work graph returned an unexpected search result".into());
-        };
-        Ok(project)
-    })
+    let SearchResult::Project(project) = store
+        .workgraph()
+        .search(&SearchRequest::Project {
+            project: project_key(caller)?,
+        })
+        .map_err(|error| error.to_string())?
+    else {
+        return Err("work graph returned an unexpected search result".into());
+    };
+    Ok(project)
 }
 
 struct TaskViews<'a> {
@@ -406,12 +403,10 @@ fn edit_project(
     caller: &CallerContext,
     action: impl FnOnce(&ProjectGraph) -> Result<EditAction, WorkGraphError>,
 ) -> Result<(EditResult, ProjectGraph), String> {
-    store.with_connection(|connection| {
-        let adapter = SqliteAdapter::borrow(connection);
-        WorkGraph::new(adapter)
-            .edit_with_project(project_key(caller)?, operation_id()?, action)
-            .map_err(|error| error.to_string())
-    })
+    store
+        .workgraph()
+        .edit_with_project(project_key(caller)?, operation_id()?, action)
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
