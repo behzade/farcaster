@@ -323,7 +323,14 @@ pub(super) trait BackendAdapter: Sync {
     ) -> Result<SessionTransfer, String> {
         self.move_family(family, project)
     }
-    fn validate_family_target(&self, _config: &AgentLaunchConfig, _id: &str) -> Result<(), String> {
+    fn validate_family_id(&self, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn validate_family_profile(
+        &self,
+        _config: &AgentLaunchConfig,
+        _destination: Option<&Path>,
+    ) -> Result<(), String> {
         Ok(())
     }
     fn delete_family_with_config(

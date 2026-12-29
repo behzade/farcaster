@@ -373,7 +373,7 @@ fn pi_replacement_and_missing_file_block_all_native_writes_and_restore() {
     let family = std::slice::from_ref(&original);
     let targets = std::slice::from_ref(&target);
     std::fs::write(&path, r#"{"type":"session","id":"pi_original"}"#).unwrap();
-    validate_session_move_with_config(&config, family).unwrap();
+    validate_session_move_with_config(&config, family, dir.path()).unwrap();
     validate_session_delete_with_config(&config, family).unwrap();
     assert!(can_restore_session(&target));
 
@@ -410,7 +410,7 @@ fn pi_locator_only_records_resolve_native_parent_and_child_ids() {
     worker.parent_session = Some(parent.id.clone());
     let targets = [parent.target(), worker.target()];
     let family = [parent, worker];
-    let plan = plan_move(&AgentLaunchConfig::default(), &family).unwrap();
+    let plan = plan_move(&AgentLaunchConfig::default(), &family, dir.path()).unwrap();
     let groups = &plan.groups;
     assert_eq!(groups[0].members[0].id, "root");
     assert_eq!(groups[0].members[1].id, "child");
@@ -455,11 +455,11 @@ fn family_preflight_checks_capabilities_profiles_and_native_ids_before_execution
             ))
             .is_err()
         );
-        assert!(validate_session_move_with_config(&config, &family).is_err());
+        assert!(validate_session_move_with_config(&config, &family, dir.path()).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), PI_HEADER);
     }
     let duplicate = summary(Backend::Codex, dir.path().join("codex-cli/root"), "root");
-    assert!(validate_session_move_with_config(&config, &[root, duplicate]).is_err());
+    assert!(validate_session_move_with_config(&config, &[root, duplicate], dir.path()).is_err());
 }
 
 #[test]
@@ -543,7 +543,7 @@ fn deletion_rejects_missing_wrong_backend_and_conflicting_saved_profiles_before_
         let preflight = validate_session_delete_with_config(&config, &family).unwrap_err();
         assert!(preflight.contains(expected), "{preflight}");
         assert_eq!(
-            validate_session_move_with_config(&config, &family).unwrap_err(),
+            validate_session_move_with_config(&config, &family, dir.path()).unwrap_err(),
             preflight
         );
         let execution = delete_session_family_with_progress(&config, &family, |_, _| {

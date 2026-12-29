@@ -64,7 +64,10 @@ fn checked_group<'a, T>(
     path: &Path,
     id: &str,
     profile: Option<&str>,
+    destination: Option<&Path>,
 ) -> Result<&'a mut FamilyGroup<T>, String> {
+    let adapter = for_backend(harness);
+    adapter.validate_family_id(id)?;
     let locator_profile = crate::profile_id_from_locator(path);
     if let (Some(saved), Some(locator)) = (profile, locator_profile.as_deref())
         && saved != locator
@@ -83,6 +86,7 @@ fn checked_group<'a, T>(
             let mut command = config.clone();
             command.profile_id = profile.map(str::to_owned);
             command.validate_profile_backend(harness)?;
+            adapter.validate_family_profile(&command, destination)?;
             groups.push_mut(FamilyGroup {
                 harness,
                 config: command,
@@ -90,7 +94,6 @@ fn checked_group<'a, T>(
             })
         }
     };
-    for_backend(harness).validate_family_target(&group.config, id)?;
     Ok(group)
 }
 
@@ -122,6 +125,7 @@ struct MovePlan<'a> {
 fn plan_move<'a>(
     config: &AgentLaunchConfig,
     family: &'a [SessionSummary],
+    destination: &Path,
 ) -> Result<MovePlan<'a>, String> {
     if family.is_empty() {
         return Err("session family is empty".into());
@@ -147,6 +151,7 @@ fn plan_move<'a>(
             &session.path,
             &id,
             session.profile_id.as_deref(),
+            Some(destination),
         )?;
         let mut member = session.clone();
         if member.id != id {
@@ -174,8 +179,9 @@ fn plan_move<'a>(
 pub fn validate_session_move_with_config(
     config: &AgentLaunchConfig,
     family: &[SessionSummary],
+    destination: &Path,
 ) -> Result<(), String> {
-    plan_move(config, family).map(|_| ())
+    plan_move(config, family, destination).map(|_| ())
 }
 
 pub fn move_session_family(
@@ -200,7 +206,7 @@ pub fn move_session_family_with_progress(
     target_project: &Path,
     mut completed: impl FnMut(&[SessionSummary], &SessionTransfer) -> Result<(), String>,
 ) -> Result<SessionTransfer, String> {
-    let plan = plan_move(config, family)?;
+    let plan = plan_move(config, family, target_project)?;
     let mut paths = HashMap::new();
     let mut ids = HashMap::new();
     for group in plan.groups {
@@ -264,7 +270,7 @@ fn delete_groups<'a>(
             return Err(format!("duplicate session in deletion: {}", path.display()));
         }
         let id = validate_native_id(harness, path, id)?;
-        checked_group(&mut groups, config, harness, path, &id, profile)?
+        checked_group(&mut groups, config, harness, path, &id, profile, None)?
             .members
             .push(SessionTarget {
                 harness,
