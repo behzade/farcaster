@@ -58,7 +58,11 @@ impl FamilyFence {
             .is_some_and(|identity| self.matches_identity(identity))
     }
 
-    fn matches_parent(
+    pub(super) fn contains_worker(&self, id: &str) -> bool {
+        self.workers.contains(id)
+    }
+
+    pub(super) fn matches_parent(
         &self,
         project: &Path,
         worker: Option<&str>,

@@ -122,6 +122,7 @@ struct RegisteredCaller {
     binding: SessionBinding,
     assignment: Option<super::WorkerAssignment>,
     activity: WorkerActivityState,
+    retiring: bool,
     inbox: mpsc::Sender<PeerMessage>,
     mailbox: Arc<Mutex<Mailbox>>,
     retained_inbox: Weak<RetainedInboxState>,
@@ -193,6 +194,32 @@ impl CallerContext {
 }
 
 impl CallerRegistry {
+    // Serialize the last inbox check with send_message. Once retirement starts,
+    // a sender must never get a queue acknowledgement for this process.
+    pub(super) fn retire_idle(&self, id: &str, slot: &super::WorkerSlot) -> Result<(), String> {
+        let mut callers = self
+            .callers
+            .lock()
+            .map_err(|_| "worker caller registry is unavailable")?;
+        let caller = callers.values_mut().find(|caller| caller.worker_id == id);
+        if let Some(caller) = caller.as_ref()
+            && caller
+                .mailbox
+                .lock()
+                .map_err(|_| "worker inbox is unavailable")?
+                .has_pending()
+        {
+            return Err("idle worker has pending messages".into());
+        }
+        if !slot.try_retire() {
+            return Err("idle worker reactivated before retirement".into());
+        }
+        if let Some(caller) = caller {
+            caller.retiring = true;
+        }
+        Ok(())
+    }
+
     pub fn child_inboxes_idle(&self, project: &Path) -> bool {
         self.callers.lock().is_ok_and(|callers| {
             callers
@@ -518,6 +545,7 @@ impl CallerRegistry {
                     binding: Arc::default(),
                     assignment: None,
                     activity: WorkerActivityState::Starting,
+                    retiring: false,
                     inbox,
                     mailbox: mailbox.clone(),
                     retained_inbox: Weak::new(),
@@ -617,6 +645,7 @@ impl CallerRegistry {
                 binding: Arc::default(),
                 assignment: None,
                 activity: WorkerActivityState::Starting,
+                retiring: false,
                 inbox,
                 mailbox: mailbox.clone(),
                 retained_inbox: Weak::new(),
@@ -937,6 +966,12 @@ impl RegisteredCaller {
     }
 
     fn send_message(&self, from: String, message: String) -> Result<(), String> {
+        if self.retiring {
+            return Err(format!(
+                "worker {} is retiring, retry shortly",
+                self.worker_name
+            ));
+        }
         self.inbox
             .send(PeerMessage { from, message })
             .map_err(|_| format!("worker {} is unavailable", self.worker_name))?;

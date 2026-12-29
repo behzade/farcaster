@@ -191,6 +191,7 @@ impl WorkerSession for FakeSession {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (gate, changed) = &*self.close_gate;
         let mut blocked = gate.lock().map_err(|_| "close gate")?;
+        changed.notify_all();
         while *blocked {
             blocked = changed.wait(blocked).map_err(|_| "close gate")?;
         }
@@ -1251,6 +1252,86 @@ fn rejected_starts_and_resumes_leave_the_idle_worker_running() -> Result<(), Str
     Ok(())
 }
 
+fn during_retirement<T>(
+    pool: &WorkerPool,
+    factory: &FakeFactory,
+    request: StartWorker,
+    assignment: Option<WorkerAssignment>,
+    inspect: impl FnOnce() -> T,
+) -> (Result<WorkerSnapshot, String>, T) {
+    std::thread::scope(|scope| {
+        let (gate, changed) = &*factory.close_gate;
+        *gate.lock().unwrap() = true;
+        let attempt = scope.spawn(|| pool.start_assigned(request, assignment));
+        let (guard, wait) = changed
+            .wait_timeout_while(gate.lock().unwrap(), Duration::from_secs(2), |_| {
+                factory.closes.load(std::sync::atomic::Ordering::SeqCst) == 0
+            })
+            .unwrap();
+        drop(guard);
+        let observed = inspect();
+        *gate.lock().unwrap() = false;
+        changed.notify_all();
+        assert!(!wait.timed_out(), "worker never started closing");
+        (attempt.join().unwrap(), observed)
+    })
+}
+
+#[test]
+fn retirement_rejects_late_messages_and_a_start_cancelled_by_a_completed_stop() -> Result<(), String>
+{
+    use std::sync::atomic::Ordering;
+    let project = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let factory = Arc::new(FakeFactory::default());
+    let (pool, _) = pool(factory.clone(), project.path(), 1)?;
+    let registry = CallerRegistry::shared();
+    let parent = canonical_parent(project.path(), None);
+    let other = canonical_parent(project.path(), Some("other"));
+    let context = registry.resolve(parent.token())?;
+    let incoming = registry.resolve(other.token())?;
+    let child = |owner: &crate::CallerContext| StartWorker {
+        parent_session: owner.session.clone(),
+        parent_worker_id: Some(owner.worker_id.clone()),
+        ..request(project.path())
+    };
+    let idle = pool.start_assigned(child(&context), Some(assignment()))?;
+    settle_worker(&pool, &factory, 0, &idle.id)?;
+
+    let keys = [incoming.session_key().unwrap()];
+    let (start, (late, stopped)) =
+        during_retirement(&pool, &factory, child(&incoming), None, || {
+            let late = registry.send(parent.token(), "implementation", "late".into());
+            let stopped = pool
+                .stop_session_family(project.path(), &keys)
+                .and_then(|_| pool.finish_session_family_stop(project.path(), &keys));
+            (late, stopped)
+        });
+    stopped?;
+    assert!(late.unwrap_err().contains("retiring"));
+    assert!(start.unwrap_err().contains("family stopped"));
+    assert_eq!(factory.creates.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn retirement_does_not_take_a_worker_from_a_stopping_family() -> Result<(), String> {
+    let project = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let factory = Arc::new(FakeFactory::default());
+    let (pool, _) = pool(factory.clone(), project.path(), 1)?;
+    let parent = canonical_parent(project.path(), None);
+    let context = CallerRegistry::shared().resolve(parent.token())?;
+    let mut child = request(project.path());
+    child.parent_worker_id = Some(context.worker_id.clone());
+    child.parent_session = context.session.clone();
+    let idle = pool.start(child)?;
+    settle_worker(&pool, &factory, 0, &idle.id)?;
+    pool.fence_family(&context)?;
+    assert!(pool.start(request(project.path())).is_err());
+    assert_eq!(factory.closes.load(std::sync::atomic::Ordering::SeqCst), 0);
+    pool.stop_session_family(project.path(), &[context.session_key().unwrap()])?;
+    Ok(())
+}
+
 #[test]
 fn blocked_retirement_keeps_pool_readable_and_releases_the_profile_on_failure() -> Result<(), String>
 {
@@ -1267,40 +1348,33 @@ fn blocked_retirement_keeps_pool_readable_and_releases_the_profile_on_failure() 
     let mut replacement = request(project.path());
     replacement.name = "replacement".into();
     factory.fail_close.store(true, Ordering::SeqCst);
-    let (gate, changed) = &*factory.close_gate;
-    *gate.lock().map_err(|_| "close gate")? = true;
-    let attempt = {
-        let pool = pool.clone();
-        let request = replacement.clone();
-        let profile = limited.clone();
-        std::thread::spawn(move || pool.start_assigned(request, Some(profile)))
-    };
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while factory.closes.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let closing = factory.closes.load(Ordering::SeqCst);
-    let activated = idle_slot.try_activate();
-    let competing = {
-        let pool = pool.clone();
-        let request = request(project.path());
-        std::thread::spawn(move || pool.start(request))
-    };
-    let (tx, rx) = mpsc::channel();
-    let reader = pool.clone();
-    std::thread::spawn(move || {
-        let _ = tx.send(reader.snapshots());
-    });
-    let read = rx.recv_timeout(Duration::from_secs(1));
-    *gate.lock().map_err(|_| "close gate")? = false;
-    changed.notify_all();
-    let failure = attempt.join().map_err(|_| "start thread")?.unwrap_err();
+    let (attempt, (activated, competing, read)) = during_retirement(
+        &pool,
+        &factory,
+        replacement.clone(),
+        Some(limited.clone()),
+        || {
+            let activated = idle_slot.try_activate();
+            let competing = {
+                let pool = pool.clone();
+                let request = request(project.path());
+                std::thread::spawn(move || pool.start(request))
+            };
+            let (tx, rx) = mpsc::channel();
+            let reader = pool.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(reader.snapshots());
+            });
+            let read = rx.recv_timeout(Duration::from_secs(1));
+            (activated, competing, read)
+        },
+    );
+    let failure = attempt.unwrap_err();
     let concurrent = competing
         .join()
         .map_err(|_| "competing start")?
         .unwrap_err();
     assert!(concurrent.contains("close failed"), "{concurrent}");
-    assert_eq!(closing, 1);
     assert!(!activated);
     assert_eq!(read.expect("pool lock held during close")?.len(), 1);
     assert!(failure.contains("close failed"), "{failure}");

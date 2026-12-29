@@ -59,9 +59,15 @@ struct PoolInner {
 #[derive(Default)]
 struct PoolState {
     sequence: u64,
-    retirement_done: Option<Arc<(Mutex<bool>, Condvar)>>,
+    retirement: Option<Retirement>,
     records: BTreeMap<String, WorkerRecord>,
     stopping_families: BTreeMap<(std::path::PathBuf, BTreeSet<SessionKey>), FamilyFence>,
+}
+
+struct Retirement {
+    done: Arc<(Mutex<bool>, Condvar)>,
+    incoming: Option<super::caller::WorkerParent>,
+    cancelled: bool,
 }
 
 struct WorkerRecord {
@@ -557,7 +563,7 @@ impl WorkerPool {
         let id = worker_id(state.sequence)?;
         join_terminal_runs(&mut state)?;
         reap_terminal(&mut state);
-        state = self.retire_idle_for_new_worker(state)?;
+        state = self.retire_idle_for_new_worker(state, parent.as_ref())?;
         check_family(&state)?;
         let launch = WorkerLaunch {
             slot: Some(slot),
@@ -699,6 +705,14 @@ impl WorkerPool {
             .lock()
             .map_err(|_| "worker pool state is unavailable")?;
         let ids = fence.expand(&state);
+        // The incoming worker has no record until retirement finishes. Its
+        // family can stop and release the fence while we wait for close().
+        if let Some(retirement) = &mut state.retirement
+            && let Some(parent) = &retirement.incoming
+            && fence.matches_parent(&parent.project, Some(&parent.id), &parent.binding)
+        {
+            retirement.cancelled = true;
+        }
         state.stopping_families.insert(fence_key, fence);
         let setup_waiters = ids
             .iter()
@@ -869,7 +883,13 @@ impl WorkerPool {
                 );
             }
             let slot = self.reserve_slot(Some(&assignment), saved.backend)?;
-            state = self.retire_idle_for_new_worker(state)?;
+            let worker_parent = super::caller::WorkerParent::new(
+                parent.worker_id.clone(),
+                parent.project.clone(),
+                record.launch.worker_name.clone(),
+                parent.session.clone(),
+            );
+            state = self.retire_idle_for_new_worker(state, Some(&worker_parent))?;
             state.check_parent(parent)?;
             let record = state
                 .records
@@ -899,12 +919,6 @@ impl WorkerPool {
                 current.error = None;
                 current.pending_input = None;
             }
-            let worker_parent = super::caller::WorkerParent::new(
-                parent.worker_id.clone(),
-                parent.project.clone(),
-                record.launch.worker_name.clone(),
-                parent.session.clone(),
-            );
             record.parent_binding = worker_parent.binding.clone();
             let prompt = crate::PeerMessage {
                 from: parent.worker_name.clone(),
@@ -1057,9 +1071,10 @@ impl WorkerPool {
                 .state
                 .lock()
                 .map_err(|_| "worker pool state is unavailable")?;
-            let Some(done) = state.retirement_done.clone() else {
+            let Some(retirement) = &state.retirement else {
                 return Ok(state);
             };
+            let done = retirement.done.clone();
             drop(state);
             wait_for_setup(&done)?;
         }
@@ -1068,24 +1083,27 @@ impl WorkerPool {
     fn retire_idle_for_new_worker<'a>(
         &'a self,
         mut state: MutexGuard<'a, PoolState>,
+        incoming: Option<&super::caller::WorkerParent>,
     ) -> Result<MutexGuard<'a, PoolState>, String> {
         while let Some(id) = idle_worker_to_retire(&state, self.inner.process_limit)? {
             let record = state.records.get_mut(&id).expect("selected worker exists");
-            if !record
+            let slot = record
                 .launch
                 .slot
                 .as_ref()
-                .is_some_and(|slot| slot.try_retire())
-            {
-                return Err("idle worker reactivated before retirement".into());
-            }
+                .ok_or("idle worker has no slot")?;
+            super::CallerRegistry::shared().retire_idle(&id, slot)?;
             // Give family shutdown the same completion signal as a pending setup.
             let done = Arc::new((Mutex::new(false), Condvar::new()));
             record.setup_done = done.clone();
             let commands = record.commands.take();
             let thread = record.thread.take();
             let completion = setup::SetupCompletion(done.clone());
-            state.retirement_done = Some(done);
+            state.retirement = Some(Retirement {
+                done,
+                incoming: incoming.cloned(),
+                cancelled: false,
+            });
             drop(state);
             let result = shutdown(commands, thread, RunCommand::Retire);
             state = self
@@ -1093,10 +1111,13 @@ impl WorkerPool {
                 .state
                 .lock()
                 .map_err(|_| "worker pool state is unavailable")?;
-            state.retirement_done = None;
+            let retirement = state.retirement.take().ok_or("missing worker retirement")?;
             drop(completion);
             let record = &state.records[&id];
             check_shutdown(record, result)?;
+            if retirement.cancelled {
+                return Err("worker session family stopped during admission".into());
+            }
         }
         Ok(state)
     }
@@ -1115,6 +1136,7 @@ fn idle_worker_to_retire(
         .count();
     let mut remaining = live.saturating_add(1).saturating_sub(process_limit);
     let mut first = None;
+    let mut stopping = false;
     for (id, record) in &state.records {
         if remaining == 0 {
             break;
@@ -1127,6 +1149,14 @@ fn idle_worker_to_retire(
                 .as_ref()
                 .is_some_and(|slot| !slot.is_active())
         {
+            if state
+                .stopping_families
+                .values()
+                .any(|fence| fence.contains_worker(id))
+            {
+                stopping = true;
+                continue;
+            }
             first.get_or_insert(id);
             remaining -= 1;
         }
@@ -1145,6 +1175,9 @@ fn idle_worker_to_retire(
         })
     {
         return Err(error);
+    }
+    if remaining > 0 && stopping {
+        return Err("worker capacity is reserved for family shutdown".into());
     }
     Ok(first.cloned())
 }
