@@ -340,23 +340,13 @@ pub(super) trait BackendAdapter: Sync {
     ) -> Result<LoadedHistory, String> {
         self.load_history_for_profile(config, path, project)
     }
-    fn move_family(
-        &self,
-        _family: &[SessionSummary],
-        _project: &Path,
-    ) -> Result<SessionTransfer, String> {
-        Err(format!(
-            "unsupported session move harness: {}",
-            self.descriptor().id
-        ))
-    }
     fn move_family_with_config(
         &self,
         _config: &AgentLaunchConfig,
-        family: &[SessionSummary],
-        project: &Path,
+        _family: &[SessionSummary],
+        _project: &Path,
     ) -> Result<SessionTransfer, crate::SessionChangeError> {
-        self.move_family(family, project).map_err(Into::into)
+        Err(format!("unsupported session move harness: {}", self.descriptor().id).into())
     }
     fn validate_family_id(&self, _id: &str) -> Result<(), String> {
         Ok(())

@@ -39,46 +39,45 @@ fn restores_renamed_files_when_preparing_one_member_fails() -> Result<(), Box<dy
     let error = delete_family(&[target(&root, "root"), target(&missing, "missing")])
         .expect_err("missing family member should prevent deletion");
 
-    assert!(error.contains("prepare session deletion"));
+    assert!(error.unconfirmed.is_empty());
     assert_eq!(fs::read_to_string(root)?, ROOT);
     assert_eq!(fs::read_dir(temp.path())?.count(), 1);
     Ok(())
 }
 
 #[test]
-fn attempts_every_quarantine_cleanup_and_reports_leftovers() {
-    let quarantines = vec![
-        (
-            PathBuf::from("root.jsonl"),
-            PathBuf::from("root.quarantine"),
-        ),
-        (
-            PathBuf::from("child.jsonl"),
-            PathBuf::from("child.quarantine"),
-        ),
-    ];
-    let mut attempted = Vec::new();
+fn rollback_never_overwrites_a_replacement() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let root = dir.path().join("root.jsonl");
+    let child = dir.path().join("child.jsonl");
+    fs::write(&root, ROOT)?;
+    fs::write(&child, CHILD)?;
+    let files = quarantine([(root.as_path(), "root"), (child.as_path(), "child")].into_iter())?;
+    fs::write(&child, "replacement")?;
+    let error = restore(&files, "interrupted".to_owned());
+    assert_eq!(error.unconfirmed, [target(&child, "child")]);
+    assert_eq!(fs::read_to_string(&child)?, "replacement");
+    assert_eq!(fs::read_to_string(&files[1].path)?, CHILD);
+    assert_eq!(fs::read_to_string(&root)?, ROOT);
+    Ok(())
+}
 
-    let leftovers = remove_quarantines(&quarantines, |path| {
-        attempted.push(path.to_path_buf());
-        if path == Path::new("root.quarantine") {
-            Err(std::io::Error::other("busy"))
-        } else {
-            Ok(())
-        }
-    });
-
-    assert_eq!(
-        attempted,
-        vec![
-            PathBuf::from("root.quarantine"),
-            PathBuf::from("child.quarantine")
-        ]
-    );
-    assert_eq!(
-        leftovers,
-        vec![(PathBuf::from("root.quarantine"), "busy".to_owned())]
-    );
+#[test]
+fn cleanup_continues_after_an_error() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let root = dir.path().join("root.jsonl");
+    let child = dir.path().join("child.jsonl");
+    fs::write(&root, ROOT)?;
+    fs::write(&child, CHILD)?;
+    let files = quarantine([(root.as_path(), "root"), (child.as_path(), "child")].into_iter())?;
+    let [first, second] = [&files[0].path, &files[1].path].map(Clone::clone);
+    fs::remove_file(&first)?;
+    fs::create_dir(&first)?;
+    let remaining = discard(files);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].0, first);
+    assert!(!second.exists());
+    Ok(())
 }
 
 #[test]
@@ -90,7 +89,8 @@ fn restores_the_whole_batch_if_a_quarantined_file_has_changed()
     fs::write(&root, ROOT)?;
     fs::write(&child, CHILD)?;
     let error = delete_family(&[target(&root, "root"), target(&child, "original")]).unwrap_err();
-    assert!(error.contains("identity changed"));
+    assert!(error.message.contains("identity changed"));
+    assert!(error.unconfirmed.is_empty());
     assert_eq!(fs::read_to_string(root)?, ROOT);
     assert_eq!(fs::read_to_string(child)?, CHILD);
     assert_eq!(fs::read_dir(temp.path())?.count(), 2);

@@ -3,9 +3,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead as _, BufReader, Write as _},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
+use super::deletion;
+use crate::SessionChangeError;
 use serde_json::Value;
 
 use farcaster_sessions::{SessionTransfer, TransferMember};
@@ -15,7 +16,7 @@ pub fn move_to_project(
     root_id: &str,
     project: &Path,
     source: &Path,
-) -> Result<SessionTransfer, String> {
+) -> Result<SessionTransfer, SessionChangeError> {
     let root = super::session_files::configured_session_root()?;
     let destination = destination_directory(&root, project, source);
     move_family(members, root_id, project, &destination)
@@ -47,7 +48,7 @@ pub fn move_family(
     root_id: &str,
     target_project: &Path,
     destination: &Path,
-) -> Result<SessionTransfer, String> {
+) -> Result<SessionTransfer, SessionChangeError> {
     let target_project = target_project.canonicalize().map_err(|error| {
         format!(
             "resolve target project {}: {error}",
@@ -71,10 +72,7 @@ pub fn move_family(
             .ok_or_else(|| format!("session path has no file name: {}", member.path.display()))?;
         let target = destination.join(file_name);
         if !file_names.insert(file_name) || (target.exists() && target != member.path) {
-            return Err(format!(
-                "target session already exists: {}",
-                target.display()
-            ));
+            return Err(format!("target session already exists: {}", target.display()).into());
         }
         destinations.insert(member.path.clone(), target);
     }
@@ -82,7 +80,7 @@ pub fn move_family(
         .iter()
         .map(|member| (member.id.as_str(), member))
         .collect::<HashMap<_, _>>();
-    let nonce = transfer_nonce();
+    let nonce = uuid::Uuid::new_v4();
     let mut staged = Vec::new();
     for (index, member) in members.iter().enumerate() {
         let target = destinations
@@ -110,30 +108,35 @@ pub fn move_family(
             parent.as_deref(),
         ) {
             cleanup_files(staged.iter().map(|(_, stage)| stage));
-            return Err(error);
+            return Err(error.into());
         }
         staged.push((target.clone(), stage));
     }
 
-    let quarantines = quarantine_sources(members, &nonce).inspect_err(|_| {
+    let quarantines = deletion::quarantine(
+        members
+            .iter()
+            .map(|member| (member.path.as_path(), member.id.as_str())),
+    )
+    .inspect_err(|_| {
         cleanup_files(staged.iter().map(|(_, stage)| stage));
     })?;
-    let mut committed = Vec::new();
-    for (target, stage) in &staged {
+    for (index, (target, stage)) in staged.iter().enumerate() {
         if let Err(error) = fs::rename(stage, target) {
-            cleanup_files(committed.iter());
-            restore_sources(&quarantines);
-            cleanup_files(staged.iter().map(|(_, stage)| stage));
-            return Err(format!(
-                "commit moved session {}: {error}",
-                target.display()
+            cleanup_files(staged[..index].iter().map(|(target, _)| target));
+            cleanup_files(staged[index..].iter().map(|(_, stage)| stage));
+            return Err(deletion::restore(
+                &quarantines,
+                format!("commit moved session {}: {error}", target.display()),
             ));
         }
-        committed.push(target.clone());
     }
 
-    for (_, quarantine) in &quarantines {
-        let _ = fs::remove_file(quarantine);
+    for (path, error) in deletion::discard(quarantines) {
+        zlog::warn!(
+            "Could not remove quarantined session {}: {error}",
+            path.display()
+        );
     }
     Ok(SessionTransfer {
         root: destinations
@@ -248,54 +251,10 @@ fn stage_session(
         .map_err(|error| format!("stage session {}: {error}", stage.display()))
 }
 
-fn quarantine_sources(
-    members: &[TransferMember],
-    nonce: &str,
-) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    let mut quarantines = Vec::new();
-    for (index, member) in members.iter().enumerate() {
-        let file_name = member
-            .path
-            .file_name()
-            .ok_or_else(|| format!("session path has no file name: {}", member.path.display()))?;
-        let quarantine = member.path.with_file_name(format!(
-            ".{}.pi-move-{nonce}-{index}.quarantine",
-            file_name.to_string_lossy()
-        ));
-        if let Err(error) = fs::rename(&member.path, &quarantine) {
-            restore_sources(&quarantines);
-            return Err(format!(
-                "quarantine source session {}: {error}",
-                member.path.display()
-            ));
-        }
-        quarantines.push((member.path.clone(), quarantine.clone()));
-        if let Err(error) = super::session_files::check_session_id(&quarantine, &member.id) {
-            restore_sources(&quarantines);
-            return Err(error);
-        }
-    }
-    Ok(quarantines)
-}
-
-fn restore_sources(quarantines: &[(PathBuf, PathBuf)]) {
-    for (source, quarantine) in quarantines.iter().rev() {
-        let _ = fs::rename(quarantine, source);
-    }
-}
-
 fn cleanup_files<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) {
     for path in paths {
         let _ = fs::remove_file(path);
     }
-}
-
-fn transfer_nonce() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    format!("{}-{nanos}", std::process::id())
 }
 
 #[cfg(test)]

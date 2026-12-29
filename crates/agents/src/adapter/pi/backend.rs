@@ -213,11 +213,12 @@ impl BackendAdapter for PiAdapter {
     fn fork_source(&self, path: &Path, _profile: Option<&crate::HarnessProfile>) -> Option<String> {
         super::session_files::fork_source(path)
     }
-    fn move_family(
+    fn move_family_with_config(
         &self,
+        _config: &AgentLaunchConfig,
         family: &[SessionSummary],
         project: &Path,
-    ) -> Result<SessionTransfer, String> {
+    ) -> Result<SessionTransfer, crate::SessionChangeError> {
         let root = family.first().ok_or("session family is empty")?;
         let ids: std::collections::HashSet<&str> =
             family.iter().map(|session| session.id.as_str()).collect();

@@ -234,13 +234,6 @@ impl BackendAdapter for CodexAdapter {
         super::catalog::load_history_with_config(config, path, project, Some(preview))
             .map(loaded_history)
     }
-    fn move_family(
-        &self,
-        family: &[SessionSummary],
-        project: &Path,
-    ) -> Result<SessionTransfer, String> {
-        super::move_family(family, project)
-    }
     fn move_family_with_config(
         &self,
         config: &AgentLaunchConfig,
