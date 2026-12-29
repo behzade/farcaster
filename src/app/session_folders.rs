@@ -101,39 +101,81 @@ impl FarcasterApp {
 
     pub(in crate::app) fn move_session_to_folder(
         &mut self,
-        session: i64,
-        path: std::path::PathBuf,
+        key: SessionKey,
         destination: FolderDestination,
-        archived: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let SessionKey::App(id) = key else {
+            // Unbound rows can only move between Active and Archived.
+            if !matches!(destination, FolderDestination::Folder(_)) {
+                self.request_rail_archive(
+                    key,
+                    destination == FolderDestination::Archived,
+                    window,
+                    cx,
+                );
+            }
+            return;
+        };
+        let Some(row) = self.sessions.row_for_key(&key) else {
+            return;
+        };
+        let archived_path = row.archived.then(|| row.path.clone());
+        let session = id.get();
+        let prior = self.sessions.folder_moves.remove(&session);
         if destination == FolderDestination::Archived {
-            self.request_session_archive(path, true, window, cx);
+            self.request_rail_archive(key, true, window, cx);
             return;
         }
         let folder = match destination {
             FolderDestination::Folder(id) => Some(id),
             _ => None,
         };
-        let previous = self.sessions.folders.folder_for(session);
+        let previous =
+            prior.map_or_else(|| self.sessions.folders.folder_for(session), |m| m.previous);
         if !self.assign_session_folder(session, folder, cx) {
             return;
         }
-        if archived {
-            match futures::executor::block_on(self.sessions.writer.flush()) {
-                Ok(()) => self.request_session_archive(path, false, window, cx),
-                Err(error) => {
-                    let mut next = self.sessions.folders.clone();
-                    next.assign(session, previous);
-                    self.save_session_folders(next, cx);
-                    self.sessions.error = Some(error);
-                    self.notify_session_rail(cx);
+        let Some(path) = archived_path else {
+            self.set_session_pinned(session, false, cx);
+            return;
+        };
+        let pinned = self.sessions.order.is_pinned(session);
+        let flush = self.sessions.writer.flush();
+        let task = cx.spawn_in(window, async move |weak, cx| {
+            let result = flush.await;
+            let _ = weak.update_in(cx, |app, window, cx| {
+                app.sessions.folder_moves.remove(&session);
+                if app.sessions.folders.folder_for(session) != folder {
                     return;
                 }
-            }
-        }
-        self.set_session_pinned(session, false, cx);
+                if let Err(error) = result {
+                    let mut next = app.sessions.folders.clone();
+                    next.assign(session, previous);
+                    app.save_session_folders(next, cx);
+                    app.sessions.error = Some(error);
+                    app.notify_session_rail(cx);
+                    return;
+                }
+                if app
+                    .sessions
+                    .row_for_key(&key)
+                    .is_some_and(|row| row.archived && row.path == path)
+                    && app.sessions.order.is_pinned(session) == pinned
+                {
+                    app.request_rail_archive(key, false, window, cx);
+                    app.set_session_pinned(session, false, cx);
+                }
+            });
+        });
+        self.sessions.folder_moves.insert(
+            session,
+            FolderMove {
+                previous,
+                _task: task,
+            },
+        );
     }
 
     pub(in crate::app) fn assign_session_folder(
@@ -228,6 +270,11 @@ impl FarcasterApp {
         self.notify_session_rail(cx);
         cx.notify();
     }
+}
+
+pub(in crate::app) struct FolderMove {
+    previous: Option<u64>,
+    _task: gpui::Task<()>,
 }
 
 #[cfg(test)]

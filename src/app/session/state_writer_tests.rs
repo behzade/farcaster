@@ -3,6 +3,107 @@ use crate::projects::ProjectList;
 use crate::runtime::RunStatus;
 use std::{sync::mpsc, time::Duration};
 
+pub(in crate::app) fn paused_writer() -> (SessionStateWriter, mpsc::Sender<()>) {
+    let (release, gate) = mpsc::channel();
+    let first = std::sync::Once::new();
+    let (writer, _) = SessionStateWriter::spawn(move || {
+        first.call_once(|| {
+            gate.recv_timeout(Duration::from_secs(5))
+                .expect("UI blocked on save")
+        });
+        persistence::shared()
+    });
+    (writer, release)
+}
+
+fn archived_row(project: &std::path::Path, id: i64) -> crate::sessions::SessionSummary {
+    crate::sessions::SessionSummary::from_cached(
+        "saved".into(),
+        project.join("session"),
+        project.into(),
+        "saved".into(),
+        String::new(),
+        String::new(),
+        None,
+        std::time::SystemTime::UNIX_EPOCH,
+        0,
+        Default::default(),
+        true,
+        false,
+        "saved".into(),
+    )
+    .with_app_session_id(id)
+}
+
+#[gpui::test]
+fn archived_folder_handoff_restores_only_after_latest_save(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        runtime::{ArchiveTarget, RuntimeCommand},
+        sessions::FolderDestination,
+    };
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::archived_folder_handoff_restores_only_after_latest_save"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            let (writer, release) = paused_writer();
+            let folder = cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.sessions.writer = writer;
+                    let row = archived_row(project, 17);
+                    let key = row.catalog_key();
+                    app.sessions.all = vec![row.clone()].into();
+                    app.sessions.visible = vec![row].into();
+                    app.set_session_pinned(17, true, cx);
+                    while runtime.try_recv_command().is_some() {}
+                    for name in ["First", "Second"] {
+                        app.sessions.folders.create(name.into(), None);
+                        let folder = app.sessions.folders.folders.last().unwrap().id;
+                        app.move_session_to_folder(
+                            key.clone(),
+                            FolderDestination::Folder(folder),
+                            window,
+                            cx,
+                        );
+                    }
+                    assert!(app.sessions.order.is_pinned(17));
+                    assert!(runtime.try_recv_command().is_none());
+                    app.sessions.folders.folders.last().unwrap().id
+                })
+            });
+            release.send(()).unwrap();
+            cx.update(|_, cx| {
+                futures::executor::block_on(app.read(cx).sessions.writer.flush()).unwrap()
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                assert!(!app.sessions.order.is_pinned(17));
+                assert_eq!(app.sessions.folders.folder_for(17), Some(folder));
+                assert_eq!(
+                    persistence::open()
+                        .unwrap()
+                        .load_session_folders()
+                        .unwrap()
+                        .folder_for(17),
+                    Some(folder)
+                );
+            });
+            let requests = std::iter::from_fn(|| runtime.try_recv_command())
+                .filter_map(|command| match command {
+                    RuntimeCommand::SetSessionArchived { request, .. } => Some(request),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(requests.len(), 1);
+            assert!(!requests[0].archived);
+            assert!(matches!(requests[0].target, ArchiveTarget::App(id) if id.get() == 17));
+        },
+    );
+}
+
 #[gpui::test]
 fn first_edits_survive_switching_before_draft_allocation(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(
@@ -12,7 +113,7 @@ fn first_edits_survive_switching_before_draft_allocation(cx: &mut gpui::TestAppC
         ),
         cx,
         |cx, app, _, project| {
-            let (resume, paused) = mpsc::channel();
+            let (writer, resume) = paused_writer();
             let first = cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
                     futures::executor::block_on(app.sessions.writer.flush()).unwrap();
@@ -21,15 +122,6 @@ fn first_edits_survive_switching_before_draft_allocation(cx: &mut gpui::TestAppC
                         crate::app::composer::sessions::load(target.clone(), cx);
                     assert_eq!(error, None);
                     app.composer.sessions = sessions;
-                    let gate = std::sync::Once::new();
-                    let (writer, _) = SessionStateWriter::spawn(move || {
-                        gate.call_once(|| {
-                            paused
-                                .recv_timeout(Duration::from_secs(5))
-                                .expect("release allocation")
-                        });
-                        persistence::shared()
-                    });
                     app.sessions.writer = writer;
                     target
                 })
@@ -92,7 +184,7 @@ fn failed_handoffs_restore_drafts_and_folder_membership(cx: &mut gpui::TestAppCo
         ),
         cx,
         |cx, app, runtime, project| {
-            cx.update(|window, cx| {
+            let (mut draft, failed) = cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     futures::executor::block_on(app.sessions.writer.flush())
                         .expect("initial saves");
@@ -119,9 +211,23 @@ fn failed_handoffs_restore_drafts_and_folder_membership(cx: &mut gpui::TestAppCo
                     while runtime.try_recv_command().is_some() {}
 
                     app.change_draft_harness(Backend::Claude, window, cx);
+                    assert!(futures::executor::block_on(app.sessions.writer.flush()).is_err());
+                    (draft, failed)
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
                     assert_eq!(app.sessions.drafts[0], draft);
                     app.change_draft_project(project.join("other"), window, cx);
+                    assert!(futures::executor::block_on(app.sessions.writer.flush()).is_err());
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
                     assert_eq!(app.sessions.drafts[0], draft);
+                    assert_eq!(app.sessions.error.as_deref(), Some("fixture write failure"));
                     assert_eq!(app.project.path, project);
                     draft.submitted = true;
                     draft.session_path = Some(project.join("session"));
@@ -141,14 +247,21 @@ fn failed_handoffs_restore_drafts_and_folder_membership(cx: &mut gpui::TestAppCo
 
                     app.sessions.folders.create("Folder".into(), None);
                     let folder = app.sessions.folders.folders.last().unwrap().id;
+                    let row = archived_row(project, draft.app_session_id);
+                    let key = row.catalog_key();
+                    app.sessions.all = vec![row].into();
                     app.move_session_to_folder(
-                        draft.app_session_id,
-                        project.join("session"),
+                        key,
                         crate::sessions::FolderDestination::Folder(folder),
-                        true,
                         window,
                         cx,
                     );
+                    assert!(futures::executor::block_on(app.sessions.writer.flush()).is_err());
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                app.update(cx, |app, _| {
                     assert_eq!(app.sessions.folders.folder_for(draft.app_session_id), None);
                     while let Some(command) = runtime.try_recv_command() {
                         assert!(!matches!(

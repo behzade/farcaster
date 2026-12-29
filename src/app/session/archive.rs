@@ -495,12 +495,7 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(row) = self
-            .sessions
-            .all
-            .by_key(&key)
-            .or_else(|| self.sessions.visible.by_key(&key))
-        else {
+        let Some(row) = self.sessions.row_for_key(&key) else {
             return;
         };
         self.request_archive(row.path.clone(), Some(key), archive, window, cx);

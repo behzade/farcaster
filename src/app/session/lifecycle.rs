@@ -621,12 +621,7 @@ impl FarcasterApp {
         cx: &mut Context<Self>,
     ) {
         self.begin_navigation_intent(cx);
-        let Some(row) = self
-            .sessions
-            .all
-            .by_key(&key)
-            .or_else(|| self.sessions.visible.by_key(&key))
-        else {
+        let Some(row) = self.sessions.row_for_key(&key) else {
             return;
         };
         let (path, project) = (row.path.clone(), row.project.clone());
@@ -649,12 +644,7 @@ impl FarcasterApp {
         use crate::app::infrastructure::performance::{self, SwitchPaintStage, SwitchPaintTrace};
         let started = std::time::Instant::now();
         let _timing = performance::Timing::new("switch.session_request");
-        let row = key.as_ref().and_then(|key| {
-            self.sessions
-                .all
-                .by_key(key)
-                .or_else(|| self.sessions.visible.by_key(key))
-        });
+        let row = key.as_ref().and_then(|key| self.sessions.row_for_key(key));
         if self.snapshot.selected_session.as_deref() == Some(path.as_path())
             && (key.is_none() || row.is_some_and(|row| self.snapshot.matches_session_row(row)))
             && (self.lifecycle.pending_session_switch.is_none()

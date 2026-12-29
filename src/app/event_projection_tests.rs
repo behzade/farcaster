@@ -1534,3 +1534,41 @@ fn a_loading_chat_keeps_the_transcript_it_last_showed(cx: &mut gpui::TestAppCont
         },
     );
 }
+
+#[gpui::test]
+fn shared_path_folder_archive_keeps_the_clicked_session(cx: &mut gpui::TestAppContext) {
+    use crate::{runtime::ArchiveTarget, sessions::FolderDestination};
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::shared_path_folder_archive_keeps_the_clicked_session"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    let clicked = family_row(project, 42, Backend::Pi);
+                    let rows = vec![clicked.clone(), family_row(project, 43, Backend::Codex)];
+                    app.sessions.all = rows.clone().into();
+                    app.sessions.visible = rows.into();
+                    app.move_session_to_folder(
+                        clicked.catalog_key(),
+                        FolderDestination::Archived,
+                        window,
+                        cx,
+                    );
+                    assert!(app.sessions.all.by_app_id(42).unwrap().archived);
+                    assert!(!app.sessions.all.by_app_id(43).unwrap().archived);
+                })
+            });
+            let target = std::iter::from_fn(|| runtime.try_recv_command()).find_map(|command| {
+                if let RuntimeCommand::SetSessionArchived { request, .. } = command {
+                    Some(request.target)
+                } else {
+                    None
+                }
+            });
+            assert!(matches!(target, Some(ArchiveTarget::App(id)) if id.get() == 42));
+        },
+    );
+}

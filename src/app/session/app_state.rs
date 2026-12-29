@@ -7,6 +7,7 @@ pub(in crate::app) struct SessionState {
     pub(in crate::app) all: crate::sessions::SessionCatalog,
     pub(in crate::app) order: crate::sessions::SessionOrder,
     pub(in crate::app) folders: session_folders::SessionFolders,
+    pub(in crate::app) folder_moves: HashMap<i64, session_folders::FolderMove>,
     pub(in crate::app) collapsed_projects: HashSet<PathBuf>,
     pub(in crate::app) editing_folder: Option<session_folders::FolderEdit>,
     pub(in crate::app) group_drop_target:
@@ -44,6 +45,15 @@ pub(in crate::app) struct SessionState {
     pub(in crate::app) store_migration_task: Option<Task<()>>,
     pub(in crate::app) archived_expanded: bool,
     pub(in crate::app) _title_subscription: Subscription,
+}
+
+impl SessionState {
+    pub(in crate::app) fn row_for_key(
+        &self,
+        key: &crate::sessions::SessionKey,
+    ) -> Option<&crate::sessions::SessionSummary> {
+        self.all.by_key(key).or_else(|| self.visible.by_key(key))
+    }
 }
 
 pub(in crate::app) struct ActivityState {

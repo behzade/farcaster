@@ -571,7 +571,7 @@ impl SessionRailItem {
                 });
 
             let move_entity = entity.clone();
-            let move_path = path.clone();
+            let folder_key = key.clone();
             let colour_entity = entity.clone();
             menu = menu
                 .separator()
@@ -600,7 +600,7 @@ impl SessionRailItem {
                         folders.destination(app_session_id, kind == SessionRailKind::Archived);
                     for (destination, label) in folders.destinations() {
                         let target_entity = move_entity.clone();
-                        let target_path = move_path.clone();
+                        let target_key = folder_key.clone();
                         menu = menu.item(
                             PopupMenuItem::new(label)
                                 .checked(destination == current)
@@ -612,10 +612,8 @@ impl SessionRailItem {
                                 .on_click(move |_, window, cx| {
                                     let _ = target_entity.update(cx, |this, cx| {
                                         this.move_session_to_folder(
-                                            app_session_id,
-                                            target_path.clone(),
+                                            target_key.clone(),
                                             destination,
-                                            kind == SessionRailKind::Archived,
                                             window,
                                             cx,
                                         );
