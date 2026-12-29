@@ -180,6 +180,26 @@ struct Checkout {
     remote: Option<RemoteIdentity>,
 }
 
+fn worktree_project(
+    conn: &Connection,
+    checkout: &Path,
+    common: &Path,
+    list: &str,
+) -> Result<(PathBuf, Option<RemoteIdentity>), String> {
+    // Registration and directory discovery must agree even when Git stores
+    // the remote in the main worktree's own configuration.
+    let main = worktree_paths(list)
+        .next()
+        .filter(|p| p.is_dir() && p != common)
+        .unwrap_or_else(|| checkout.to_owned());
+    let remote = if repository_allowed(conn, &main) {
+        remote_identity(&main)?
+    } else {
+        None
+    };
+    Ok((main, remote))
+}
+
 fn inspect_checkout(
     conn: &Connection,
     path: &Path,
@@ -191,17 +211,11 @@ fn inspect_checkout(
     } else {
         None
     };
-    let default_path = common
-        .as_ref()
-        .map(|_| git(path, &["worktree", "list", "--porcelain", "-z"]))
-        .transpose()?
-        .and_then(|list| worktree_paths(&list).next())
-        .filter(|p| p.is_dir() && Some(p) != common.as_ref())
-        .unwrap_or_else(|| path.to_owned());
-    let remote = if common.is_some() && repository_allowed(conn, &default_path) {
-        remote_identity(&default_path)?
+    let (default_path, remote) = if let Some(root) = &common {
+        let list = git(path, &["worktree", "list", "--porcelain", "-z"])?;
+        worktree_project(conn, path, root, &list)?
     } else {
-        None
+        (path.to_owned(), None)
     };
     Ok(Checkout {
         allowed,
@@ -686,19 +700,21 @@ impl StateStore {
                     continue;
                 };
                 if !listed.contains(&root) {
-                    // Another clone may have changed origin since registration.
-                    if location.remote
-                        && registered.len() > 1
-                        && !matches!(remote_identity(&checkout), Ok(Some((uid, _))) if uid == location.uid)
-                    {
-                        unavailable.insert(checkout);
-                        continue;
-                    }
                     let Ok(list) = git(&checkout, &["worktree", "list", "--porcelain", "-z"])
                     else {
                         unavailable.insert(checkout);
                         continue;
                     };
+                    if location.remote
+                        && registered.len() > 1
+                        && !matches!(
+                            worktree_project(&self.connection, &checkout, &root, &list),
+                            Ok((_, Some((uid, _)))) if uid == location.uid
+                        )
+                    {
+                        unavailable.insert(checkout);
+                        continue;
+                    }
                     listed.insert(root);
                     discovered.extend(worktree_paths(&list).filter(|path| path.is_dir()));
                 }

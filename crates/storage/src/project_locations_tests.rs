@@ -900,17 +900,21 @@ fn reattached_worktree_follows_the_current_clone_identity() {
             .unwrap()
             .contains(&linked)
     );
-    // Read before a catalog refresh has updated either saved root.
-    git(
-        &other,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "https://example.org/different.git",
-        ],
-    )
-    .unwrap();
+    // Change the main checkout alone without refreshing the saved roots.
+    git(&other, &["remote", "remove", "origin"]).unwrap();
+    git(&other, &["config", "extensions.worktreeConfig", "true"]).unwrap();
+    let set_origin = |url| {
+        git(&other, &["config", "--worktree", "remote.origin.url", url]).unwrap();
+    };
+    set_origin("https://example.org/shared.git");
+    assert!(remote_identity(&linked).unwrap().is_none());
+    assert!(
+        store
+            .available_project_directories(&record)
+            .unwrap()
+            .contains(&linked)
+    );
+    set_origin("https://example.org/different.git");
     let remaining = store.available_project_directories(&record).unwrap();
     assert_eq!(remaining, vec![primary]);
 }
