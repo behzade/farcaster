@@ -18,7 +18,7 @@ pub type Environment = Vec<(OsString, OsString)>;
 
 static SHELL_ENVIRONMENTS: OnceLock<Mutex<HashMap<PathBuf, Environment>>> = OnceLock::new();
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub fn set_test_project_environment(project: &Path, environment: Environment) {
     SHELL_ENVIRONMENTS
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -30,7 +30,6 @@ pub fn set_test_project_environment(project: &Path, environment: Environment) {
         );
 }
 
-#[cfg(not(test))]
 pub(super) fn cached_environment(project: &Path) -> Option<Environment> {
     let key = project.canonicalize().ok()?;
     SHELL_ENVIRONMENTS

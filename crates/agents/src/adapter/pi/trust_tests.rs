@@ -24,16 +24,17 @@ fn unresolved_resources_prompt_unless_settings_or_saved_trust_decide()
         StartupTrust::Ready
     );
 
+    crate::adapter::shell_environment::set_test_project_environment(
+        &project,
+        vec![("PI_CODING_AGENT_DIR".into(), agent.as_os_str().to_owned())],
+    );
     let settings = agent.join("settings.json");
     assert_eq!(
-        decision_with_agent_dir(&project, &agent)?,
+        effective_decision(&project)?,
         Some((settings.clone(), false))
     );
     fs::write(&settings, r#"{"defaultProjectTrust":"always"}"#)?;
-    assert_eq!(
-        decision_with_agent_dir(&project, &agent)?,
-        Some((settings, true))
-    );
+    assert_eq!(effective_decision(&project)?, Some((settings, true)));
 
     update_trust_file(&agent.join("trust.json"), &[(project.clone(), Some(false))])?;
     assert_eq!(

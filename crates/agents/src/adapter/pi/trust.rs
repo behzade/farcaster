@@ -40,7 +40,18 @@ fn startup_trust_with_agent_dir(project: &Path, agent_dir: &Path) -> Result<Star
 }
 
 pub fn effective_decision(project: &Path) -> Result<Option<(PathBuf, bool)>, String> {
-    decision_with_agent_dir(project, &trust_environment(project)?.agent_dir)
+    // Read the same overrides as the launched backend without starting a shell
+    // on the UI thread. Before a project environment exists, use startup trust.
+    let shell = super::super::shell_environment::cached_environment(project);
+    let environment = match shell {
+        Some(vars) => trust_environment_from(project, |name| {
+            vars.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        })?,
+        None => trust_environment(project)?,
+    };
+    decision_with_agent_dir(project, &environment.agent_dir)
 }
 
 fn decision_with_agent_dir(
@@ -118,10 +129,17 @@ struct TrustEnvironment {
 }
 
 fn trust_environment(project: &Path) -> Result<TrustEnvironment, String> {
-    let home = std::env::var_os("HOME")
+    trust_environment_from(project, |name| std::env::var_os(name))
+}
+
+fn trust_environment_from(
+    project: &Path,
+    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<TrustEnvironment, String> {
+    let home = variable("HOME")
         .map(PathBuf::from)
         .and_then(|path| canonical(&path).ok());
-    let root = std::env::var_os("PI_CODING_AGENT_DIR")
+    let root = variable("PI_CODING_AGENT_DIR")
         .map(PathBuf::from)
         .or_else(|| home.as_ref().map(|home| home.join(".pi/agent")))
         .ok_or_else(|| "HOME is not set and PI_CODING_AGENT_DIR is not set".to_owned())?;
