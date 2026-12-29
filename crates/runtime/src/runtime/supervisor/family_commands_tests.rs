@@ -458,6 +458,107 @@ fn shared_path_delete_keeps_sibling_actor_and_queue_and_reports_local_failure() 
     Ok(())
 }
 
+struct StoredFamily {
+    supervisor: Supervisor,
+    events: mpsc::Receiver<RuntimeEvent>,
+    family: Arc<[SessionSummary]>,
+}
+
+fn stored_family(
+    db: &Path,
+    root: SessionSummary,
+    child: SessionSummary,
+) -> Result<StoredFamily, String> {
+    let mut store = StateStore::open_at(db)?;
+    store.replace_sessions(&[root, child])?;
+    store
+        .with_connection(|db| {
+            db.execute(
+                "UPDATE sessions SET parent_id=(SELECT id FROM sessions WHERE backend_id='root')
+                 WHERE backend_id='child'",
+                [],
+            )
+        })
+        .map_err(|e| e.to_string())?;
+    let rows = store.cached_sessions("")?;
+    let key = rows
+        .iter()
+        .find(|row| row.id == "root")
+        .unwrap()
+        .catalog_key();
+    let (mut supervisor, events) = supervisor_for_family(store, rows);
+    supervisor.host = crate::test_support::host_at(db);
+    let family = supervisor.catalog_sessions.checked_family(&key).unwrap();
+    assert_eq!(family.len(), 2);
+    Ok(StoredFamily {
+        supervisor,
+        events,
+        family,
+    })
+}
+
+#[test]
+fn partial_deletion_reports_only_committed_children_before_failure() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let db = dir.path().join("db");
+    let profile = crate::agents::HarnessProfile {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: "Unavailable Codex".into(),
+        backend: Backend::Codex,
+        executable: dir.path().join("missing-executable"),
+        data_directory: None,
+    };
+    let mut root = summary(dir.path(), "root", None);
+    root.archived = true;
+    root.harness = Backend::Codex;
+    root.profile_id = Some(profile.id.clone());
+    root.path = dir
+        .path()
+        .join("profiles")
+        .join(&profile.id)
+        .join("codex-cli/root");
+    let mut child = summary(dir.path(), "child", Some("root"));
+    child.parent_harness = Some(Backend::Codex);
+    write_transcript(&child)?;
+    let StoredFamily {
+        mut supervisor,
+        events,
+        family,
+    } = stored_family(&db, root, child)?;
+    assert_eq!(family[0].profile_id.as_ref(), Some(&profile.id));
+    supervisor.process_command.profiles.replace(vec![profile])?;
+    let pool = lifecycle_pool(dir.path(), Arc::new(LifecycleFactory::default()))?;
+    farcaster_mcp_server::with_test_worker_pool(pool, || {
+        supervisor.handle_session_family_command(&RuntimeCommand::StopAndDeleteSessionFamily {
+            family: family.clone(),
+        })
+    });
+    let results = events
+        .try_iter()
+        .filter(|event| {
+            matches!(
+                event,
+                RuntimeEvent::SessionDeleted { .. } | RuntimeEvent::SessionsFailed { .. }
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(!family[1].path.exists(), "{results:?}");
+    let store = StateStore::open_at(&db)?;
+    assert!(store.cached_session(family[0].app_session_id)?.is_some());
+    assert!(store.cached_session(family[1].app_session_id)?.is_none());
+    let [
+        RuntimeEvent::SessionDeleted {
+            family: removed, ..
+        },
+        RuntimeEvent::SessionsFailed { .. },
+    ] = results.as_slice()
+    else {
+        return Err(format!("Expected deletion before failure, got {results:?}"));
+    };
+    assert_eq!(removed.as_ref(), &family[1..]);
+    Ok(())
+}
+
 #[test]
 fn deletion_after_a_partial_move_checks_each_members_project() -> Result<(), String> {
     let source = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -467,25 +568,15 @@ fn deletion_after_a_partial_move_checks_each_members_project() -> Result<(), Str
     let child = summary(source.path(), "child", Some("root"));
     write_transcript(&root)?;
     write_transcript(&child)?;
-    let mut store = StateStore::open_at(&db)?;
-    store.replace_sessions(&[root.clone(), child.clone()])?;
-    store.with_connection(|db| db.execute(
-        "UPDATE sessions SET parent_id=(SELECT id FROM sessions WHERE backend_id='root') WHERE backend_id='child'", []
-    )).map_err(|e| e.to_string())?;
-    let rows = store.cached_sessions("")?;
-    let key = rows
-        .iter()
-        .find(|row| row.id == "root")
-        .unwrap()
-        .catalog_key();
-    let (mut supervisor, _) = supervisor_for_family(store, rows);
-    supervisor.host = crate::test_support::host_at(&db);
-    let family = supervisor.catalog_sessions.checked_family(&key).unwrap();
-    assert_eq!(family.len(), 2);
+    let StoredFamily {
+        mut supervisor,
+        family,
+        ..
+    } = stored_family(&db, root, child)?;
     let factory = Arc::new(LifecycleFactory::default());
     let pool = lifecycle_pool(source.path(), factory.clone())?;
     pool.allow_project(destination.path())?;
-    let parent = start_worker(&pool, source.path(), "child-worker", &child.path)?;
+    let parent = start_worker(&pool, source.path(), "child-worker", &family[1].path)?;
     parent.bind_execution_for_test(crate::agents::ExecutionBinding {
         session_record: family[1].app_session_id,
         turn_id: "child-turn".into(),
@@ -495,7 +586,7 @@ fn deletion_after_a_partial_move_checks_each_members_project() -> Result<(), Str
         supervisor.change_session_family(&family, None, true, false)
     })?;
     assert_eq!(factory.closes.load(Ordering::SeqCst), 1);
-    assert!(!root.path.exists() && !child.path.exists());
+    assert!(family.iter().all(|row| !row.path.exists()));
     assert!(StateStore::open_at(&db)?.cached_sessions("")?.is_empty());
     Ok(())
 }

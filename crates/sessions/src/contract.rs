@@ -304,7 +304,7 @@ pub struct TransferMember {
     pub parent_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct SessionTransfer {
     pub root: PathBuf,
     pub paths: HashMap<PathBuf, PathBuf>,
@@ -312,6 +312,16 @@ pub struct SessionTransfer {
 }
 
 impl SessionTransfer {
+    /// Backend groups arrive in family order, with the root group first.
+    pub fn append(&mut self, group: Self) {
+        if self.paths.is_empty() {
+            *self = group;
+        } else {
+            self.paths.extend(group.paths);
+            self.ids.extend(group.ids);
+        }
+    }
+
     pub fn unchanged(family: &[SessionSummary]) -> Result<Self, String> {
         let root = family.first().ok_or("session family is empty")?;
         Ok(Self {

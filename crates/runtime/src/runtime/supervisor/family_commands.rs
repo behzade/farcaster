@@ -512,42 +512,36 @@ impl Supervisor {
                 return Err(error);
             }
         };
-        let mut completed = 0;
-        let mut restore = selected;
+        let mut changed = HashSet::new();
         let mut receipt_failed = false;
         let mut record = |targets: &[sessions::SessionTarget],
                           transfer: Option<&sessions::SessionTransfer>| {
-            completed += targets.len();
-            if restore.is_some_and(|row| {
+            changed.extend(
                 targets
                     .iter()
-                    .any(|target| target.harness == row.harness && target.path == row.path)
-            }) {
-                restore = None;
-            }
+                    .map(|target| (target.harness, target.path.clone())),
+            );
             state
                 .with(|store| store.record_session_progress(&operation, targets, transfer))
                 .inspect_err(|_| receipt_failed = true)
         };
+        let mut transfer = sessions::SessionTransfer::default();
         let mut leftovers = Vec::new();
         let result = match destination {
             Some(project) => agents::move_session_family_with_progress(
                 &self.process_command,
                 family,
                 project,
-                |members, transfer| {
+                |members, group| {
                     let targets = members
                         .iter()
                         .map(SessionSummary::target)
                         .collect::<Vec<_>>();
-                    record(&targets, Some(transfer))
+                    record(&targets, Some(&group))?;
+                    transfer.append(group);
+                    Ok(())
                 },
-            )
-            .map(|transfer| RuntimeEvent::SessionMoved {
-                family: family.clone(),
-                target_project: project.to_owned(),
-                transfer: Arc::new(transfer),
-            }),
+            ),
             None => agents::delete_session_family_with_progress(
                 &self.process_command,
                 family,
@@ -555,11 +549,7 @@ impl Supervisor {
                     leftovers.extend_from_slice(remaining);
                     record(deleted, None)
                 },
-            )
-            .map(|_| RuntimeEvent::SessionDeleted {
-                generation: self.generation,
-                family: family.clone(),
-            }),
+            ),
         };
         let cleanup = if leftovers.is_empty() {
             String::new()
@@ -571,19 +561,20 @@ impl Supervisor {
                 .join(", ");
             format!(" Some files remain quarantined: {files}")
         };
-        let event = match result {
-            Ok(event) => {
+        let changed_row = |row: &SessionSummary| changed.contains(&(row.harness, row.path.clone()));
+        let failure = match result {
+            Ok(()) => {
                 state.with(|store| store.finish_session_operation(operation))
                     .map_err(|error| format!("The backend changed the session family, but local changes failed. Recovery is required: {error}{cleanup}"))?;
-                event
+                None
             }
             Err(error) => {
-                let mut message = if completed == 0 {
+                let message = if changed.is_empty() {
                     error
                 } else {
                     format!(
                         "The backend changed {} of {} sessions before the operation failed: {error}{cleanup}",
-                        completed,
+                        changed.len(),
                         family.len()
                     )
                 };
@@ -592,18 +583,45 @@ impl Supervisor {
                         "{message}. Could not record backend progress. Recovery is required."
                     ));
                 }
-                if let Err(record) =
-                    state.with(|store| store.fail_session_operation(operation, &message))
-                {
-                    message.push_str(&format!(". Could not save the partial result: {record}"));
-                }
-                if let Some(row) = restore {
+                state
+                    .with(|store| store.fail_session_operation(operation, &message))
+                    .map_err(|record| {
+                        format!("{message}. Could not save the partial result: {record}")
+                    })?;
+                if let Some(row) = selected.filter(|row| !changed_row(row)) {
                     self.restore_selected_session_after_failed_move(row);
                 }
-                return Err(message);
+                Some(message)
             }
         };
-        let _ = self.event_tx.send(event);
+        // Refresh alone cannot relocate an open composer or clear a deleted selection.
+        // Publish only the part that committed, before reporting any failure.
+        if !changed.is_empty() {
+            let family = if changed.len() == family.len() {
+                family.clone()
+            } else {
+                family
+                    .iter()
+                    .filter(|row| changed_row(row))
+                    .cloned()
+                    .collect()
+            };
+            let event = match destination {
+                Some(project) => RuntimeEvent::SessionMoved {
+                    family,
+                    target_project: project.to_owned(),
+                    transfer: Arc::new(transfer),
+                },
+                None => RuntimeEvent::SessionDeleted {
+                    generation: self.generation,
+                    family,
+                },
+            };
+            let _ = self.event_tx.send(event);
+        }
+        if let Some(message) = failure {
+            return Err(message);
+        }
         if !cleanup.is_empty() {
             return Err(format!("Session deleted.{cleanup}"));
         }

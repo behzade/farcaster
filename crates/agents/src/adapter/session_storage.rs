@@ -196,7 +196,12 @@ pub fn move_session_family_with_config(
     family: &[SessionSummary],
     target_project: &Path,
 ) -> Result<SessionTransfer, String> {
-    move_session_family_with_progress(config, family, target_project, |_, _| Ok(()))
+    let mut transfer = SessionTransfer::default();
+    move_session_family_with_progress(config, family, target_project, |_, group| {
+        transfer.append(group);
+        Ok(())
+    })?;
+    Ok(transfer)
 }
 
 /// Report each completed backend/profile group before attempting the next one.
@@ -204,11 +209,9 @@ pub fn move_session_family_with_progress(
     config: &AgentLaunchConfig,
     family: &[SessionSummary],
     target_project: &Path,
-    mut completed: impl FnMut(&[SessionSummary], &SessionTransfer) -> Result<(), String>,
-) -> Result<SessionTransfer, String> {
+    mut completed: impl FnMut(&[SessionSummary], SessionTransfer) -> Result<(), String>,
+) -> Result<(), String> {
     let plan = plan_move(config, family, target_project)?;
-    let mut paths = HashMap::new();
-    let mut ids = HashMap::new();
     for group in plan.groups {
         // A retry must not fork or rewrite a group already at the destination.
         let mut moved = if SessionSummary::common_project(&group.members).is_some_and(|source| {
@@ -232,15 +235,9 @@ pub fn move_session_family_with_progress(
                 moved.ids.insert(original.to_owned(), id);
             }
         }
-        completed(&group.members, &moved)?;
-        paths.extend(moved.paths);
-        ids.extend(moved.ids);
+        completed(&group.members, moved)?;
     }
-    let root = paths
-        .get(&family[0].path)
-        .cloned()
-        .unwrap_or_else(|| family[0].path.clone());
-    Ok(SessionTransfer { root, paths, ids })
+    Ok(())
 }
 
 struct DeleteMember<'a> {
@@ -314,7 +311,12 @@ pub fn delete_session_family_with_config(
         id: &target.id,
         profile: None,
     });
-    delete_family(config, members, |_, _| Ok(()))
+    let mut leftovers = Vec::new();
+    delete_family(config, members, |_, remaining| {
+        leftovers.extend_from_slice(remaining);
+        Ok(())
+    })?;
+    Ok(leftovers)
 }
 
 /// Report each committed deletion batch, including any files left for cleanup.
@@ -322,7 +324,7 @@ pub fn delete_session_family_with_progress(
     config: &AgentLaunchConfig,
     family: &[SessionSummary],
     completed: impl FnMut(&[SessionTarget], &[(PathBuf, String)]) -> Result<(), String>,
-) -> Result<Vec<(PathBuf, String)>, String> {
+) -> Result<(), String> {
     delete_family(config, delete_members(family), completed)
 }
 
@@ -330,21 +332,16 @@ fn delete_family<'a>(
     config: &AgentLaunchConfig,
     members: impl Iterator<Item = DeleteMember<'a>>,
     mut completed: impl FnMut(&[SessionTarget], &[(PathBuf, String)]) -> Result<(), String>,
-) -> Result<Vec<(PathBuf, String)>, String> {
+) -> Result<(), String> {
     let groups = delete_groups(config, members)?;
-    let mut leftovers = Vec::new();
     for group in groups.into_iter().rev() {
         for_backend(group.harness).delete_family_with_config(
             &group.config,
             &group.members,
-            &mut |deleted, remaining| {
-                completed(deleted, remaining)?;
-                leftovers.extend_from_slice(remaining);
-                Ok(())
-            },
+            &mut completed,
         )?;
     }
-    Ok(leftovers)
+    Ok(())
 }
 
 pub fn load_session_history(
