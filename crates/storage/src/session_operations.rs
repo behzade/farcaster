@@ -200,11 +200,13 @@ struct PendingChange {
     id: i64,
     intent: Intent,
     result: Option<String>,
-    failed: bool,
 }
 
 impl Completion {
-    fn pending_changes(&self, tx: &Transaction<'_>) -> Result<Vec<PendingChange>, String> {
+    fn pending_changes(
+        &self,
+        tx: &Transaction<'_>,
+    ) -> Result<Vec<(PendingChange, Snapshot)>, String> {
         let group = match self {
             Self::Finished(operation) => operation.group,
             Self::Recover(group) => *group,
@@ -214,7 +216,7 @@ impl Completion {
              WHERE state IN ('pending','failed') AND kind IN ('move','delete') AND
                    CASE WHEN json_valid(intent_json) THEN json_extract(intent_json,'$.group') END=?1"
         ).map_err(|e| format!("Prepare session operation: {e}"))?;
-        let entries = query
+        let rows = query
             .query_map([group], |row| {
                 Ok((
                     row.get(0)?,
@@ -222,29 +224,29 @@ impl Completion {
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                     row.get(4)?,
-                    row.get(5)?,
+                    row.get::<_, bool>(5)?,
                 ))
             })
-            .map_err(|e| format!("Read session operation: {e}"))?
-            .map(|row| {
-                let (id, session, kind, json, result, failed) = row.map_err(|e| e.to_string())?;
-                let intent: Intent =
-                    serde_json::from_str(&json).map_err(|e| format!("Read session intent: {e}"))?;
-                if session != intent.member.id || (kind == "move") != intent.destination.is_some() {
-                    return Err(
-                        "The session operation no longer matches its saved intent".to_owned()
-                    );
-                }
-                Ok(PendingChange {
-                    id,
-                    intent,
-                    result,
-                    failed,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+            .map_err(|e| format!("Read session operation: {e}"))?;
+        let mut ids = Vec::new();
+        let mut entries = Vec::new();
+        for row in rows {
+            let (id, session, kind, json, result, failed) = row.map_err(|e| e.to_string())?;
+            // A refused sibling may have merged since the attempt. Its current
+            // ID still belongs to this family, but its intent cannot authorize a change.
+            ids.push(session);
+            if failed {
+                continue;
+            }
+            let intent: Intent =
+                serde_json::from_str(&json).map_err(|e| format!("Read session intent: {e}"))?;
+            if session != intent.member.id || (kind == "move") != intent.destination.is_some() {
+                return Err("The session operation no longer matches its saved intent".into());
+            }
+            entries.push(PendingChange { id, intent, result });
+        }
         if let Self::Finished(operation) = self
-            && operation.members.len() != entries.len()
+            && operation.members.len() != ids.len()
         {
             return Err("Missing record for a session in this family".into());
         }
@@ -255,7 +257,19 @@ impl Completion {
         {
             return Err("Conflicting destinations for a session family".into());
         }
-        Ok(entries)
+        let mut current = read_snapshots(tx, &ids)?
+            .into_iter()
+            .map(|row| (row.member.id, row))
+            .collect::<HashMap<_, _>>();
+        entries
+            .into_iter()
+            .map(|entry| {
+                let row = current
+                    .remove(&entry.intent.member.id)
+                    .ok_or("A session is missing. Refresh the session list.")?;
+                Ok((entry, row))
+            })
+            .collect()
     }
 }
 
@@ -481,22 +495,10 @@ impl StateStore {
 
     fn apply_session_operation(&mut self, completion: Completion) -> Result<(), String> {
         let tx = self.operation_transaction()?;
-        let entries = completion.pending_changes(&tx)?;
-        let ids = entries
-            .iter()
-            .map(|entry| entry.intent.member.id)
-            .collect::<Vec<_>>();
         let mut deleted = Vec::new();
         let mut uncertain = Vec::new();
         let mut destination = None;
-        for (entry, snapshot) in entries.into_iter().zip(snapshots(&tx, &ids)?) {
-            // Retain failed members in the snapshot so they are not mistaken for new children.
-            if entry.failed {
-                continue;
-            }
-            let PendingChange {
-                id, intent, result, ..
-            } = entry;
+        for (PendingChange { id, intent, result }, snapshot) in completion.pending_changes(&tx)? {
             let member = intent.member;
             let Some(result) = result else {
                 match completion {

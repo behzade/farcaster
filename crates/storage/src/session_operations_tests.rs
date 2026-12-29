@@ -173,14 +173,20 @@ fn failed_local_cleanup_preserves_confirmations_and_refusals_after_restart() -> 
     store
         .connection
         .execute("UPDATE sessions SET parent_id=1 WHERE id=3", [])?;
+    store.connection.execute_batch(
+        "INSERT INTO sessions(id,project_id,harness,locator,backend_id,parent_id,modified_ms,created_ms,title)
+         VALUES(4,1,'pi','/refused','four',1,1,1,'sibling'),
+               (5,1,'pi','/canonical','four',NULL,1,1,'canonical');",
+    )?;
     let family = [
         store.cached_session(1)?.unwrap(),
         store.cached_session(3)?.unwrap(),
+        store.cached_session(4)?.unwrap(),
     ];
     let operation = store.begin_session_operation(&family, None, true)?;
     store.record_session_progress(&operation, &[family[1].target()], None)?;
     store.connection.execute_batch(
-        "CREATE TEMP TRIGGER reject_cleanup BEFORE DELETE ON sessions
+        "CREATE TEMP TRIGGER reject_cleanup BEFORE DELETE ON sessions WHEN old.id=3
          BEGIN SELECT RAISE(ABORT,'write failure'); END;",
     )?;
     assert!(
@@ -190,12 +196,17 @@ fn failed_local_cleanup_preserves_confirmations_and_refusals_after_restart() -> 
     );
     assert!(store.cached_session(3)?.is_some());
     assert!(store.queued_prompt(3)?.is_some());
+    // Metadata can merge the refused sibling while local cleanup is pending.
+    let tx = store.connection.transaction()?;
+    identity::merge_session(&tx, 5, 4)?;
+    tx.commit()?;
     drop(store);
     let mut store = StateStore::open_at(&db)?;
     store.recover_session_operations()?;
     store.recover_session_operations()?;
     assert!(store.cached_session(3)?.is_none());
     assert!(store.queued_prompt(3)?.is_none());
+    assert!(store.cached_session(5)?.is_some());
     assert_eq!(store.cached_session(1)?.as_ref(), Some(&family[0]));
     store.begin_prompt(1)?;
     assert!(store.queued_prompt(2)?.is_some());
