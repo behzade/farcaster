@@ -22,15 +22,20 @@ pub(super) struct Quarantined<'a> {
 impl Quarantined<'_> {
     fn still_linked_at_source(&self) -> bool {
         use std::os::unix::fs::MetadataExt;
-        let (Ok(original), Ok(saved)) =
-            (self.source.symlink_metadata(), self.path.symlink_metadata())
-        else {
+        let Ok(file) = fs::File::open(&self.path) else {
             return false;
         };
-        original.is_file()
-            && original.dev() == saved.dev()
-            && original.ino() == saved.ino()
-            && super::session_files::check_session_id(self.source, self.id).is_ok()
+        let Ok(saved) = file.metadata() else {
+            return false;
+        };
+        let mut reader = std::io::BufReader::new(&file);
+        saved.is_file()
+            && super::session_files::read_session_header(&mut reader)
+                .is_some_and(|header| header.get("id").and_then(|id| id.as_str()) == Some(self.id))
+            && [self.source, self.path.as_path()].into_iter().all(|path| {
+                path.symlink_metadata()
+                    .is_ok_and(|entry| entry.dev() == saved.dev() && entry.ino() == saved.ino())
+            })
     }
 }
 
