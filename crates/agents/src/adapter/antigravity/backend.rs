@@ -8,10 +8,7 @@ use crate::{
     SessionTransport, WorkerSessionFactory, contract::AgentBackendDescriptor,
 };
 use farcaster_sessions::{SessionSummary, SessionTransfer};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
 
 pub(in crate::adapter) struct AntigravityAdapter;
 
@@ -205,6 +202,16 @@ impl BackendAdapter for AntigravityAdapter {
             prompt_deliveries: history.prompt_deliveries,
         })
     }
+    fn validate_family_target(&self, config: &AgentLaunchConfig, id: &str) -> Result<(), String> {
+        super::transfer::validate_session_id(id)?;
+        let program = config
+            .selected_profile()?
+            .map_or_else(|| super::PROFILE.program(), |profile| profile.executable);
+        if !super::integrated_cli(&std::process::Command::new(program)) {
+            return Err("Moving or deleting Antigravity sessions requires the agy CLI".into());
+        }
+        Ok(())
+    }
     fn move_family_with_config(
         &self,
         config: &AgentLaunchConfig,
@@ -218,9 +225,8 @@ impl BackendAdapter for AntigravityAdapter {
         config: &AgentLaunchConfig,
         id: &str,
         _path: &Path,
-    ) -> Result<Option<PathBuf>, String> {
-        super::transfer::delete_session(&self.launch_configuration(config), id)?;
-        Ok(None)
+    ) -> Result<(), String> {
+        super::transfer::delete_session(&self.launch_configuration(config), id)
     }
     fn inspect_session_store_migration(
         &self,

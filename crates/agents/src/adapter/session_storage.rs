@@ -1,39 +1,107 @@
-use crate::Backend;
-use std::path::{Path, PathBuf};
+use crate::{AgentLaunchConfig, Backend, contract::CapabilitySupport::Available};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+};
 
 use farcaster_sessions::{LoadedHistory, SessionSummary, SessionTarget, SessionTransfer};
 
-use super::{
-    backend::{BackendAdapter, for_backend},
-    pi,
-};
+use super::backend::{BackendAdapter, for_backend};
 
 pub(super) fn validate_session_locator(harness: Backend, path: &Path) -> Result<(), String> {
-    validated_locator(harness, path).map(|_| ())
+    for_backend(harness).validate_locator(path).map(|_| ())
 }
 
-fn validated_locator(harness: Backend, path: &Path) -> Result<Option<String>, String> {
-    for_backend(harness).validate_locator(path)
-}
-
-pub fn validate_session_target(target: &SessionTarget) -> Result<(), String> {
-    if validated_locator(target.harness, &target.path)?.is_some_and(|id| id != target.id) {
+pub(super) fn validate_native_id(
+    harness: Backend,
+    path: &Path,
+    expected: &str,
+) -> Result<String, String> {
+    let adapter = for_backend(harness);
+    let id = adapter.validate_locator(path)?;
+    if id != expected && !adapter.is_legacy_locator(path, expected) {
         return Err(format!(
-            "session locator does not match its {} identity",
-            target.harness
+            "session locator does not match its {harness} identity"
         ));
     }
-    Ok(())
+    Ok(id)
+}
+
+fn validate_session_target(target: &SessionTarget) -> Result<String, String> {
+    validate_native_id(target.harness, &target.path, &target.id)
+}
+
+pub fn can_restore_session(target: &SessionTarget) -> bool {
+    super::supports_session_resume(target.harness) && validate_session_target(target).is_ok()
+}
+
+fn session_capabilities(harness: Backend) -> crate::contract::SessionCapabilities {
+    for_backend(harness).descriptor().capabilities.sessions
 }
 
 pub fn supports_session_move(harness: Backend) -> bool {
-    super::known_backend_descriptors()
-        .into_iter()
-        .any(|backend| {
-            backend.id == harness
-                && backend.capabilities.sessions.move_project
-                    == crate::contract::CapabilitySupport::Available
-        })
+    session_capabilities(harness).move_project == Available
+}
+
+pub fn supports_session_delete(harness: Backend) -> bool {
+    session_capabilities(harness).delete == Available
+}
+
+pub fn supports_session_rename(harness: Backend) -> bool {
+    session_capabilities(harness).rename == Available
+}
+
+struct FamilyGroup<T> {
+    harness: Backend,
+    config: AgentLaunchConfig,
+    members: Vec<T>,
+}
+
+fn checked_group<'a, T>(
+    groups: &'a mut Vec<FamilyGroup<T>>,
+    config: &AgentLaunchConfig,
+    harness: Backend,
+    path: &Path,
+    id: &str,
+    profile: Option<&str>,
+) -> Result<&'a mut FamilyGroup<T>, String> {
+    let locator_profile = crate::profile_id_from_locator(path);
+    if let (Some(saved), Some(locator)) = (profile, locator_profile.as_deref())
+        && saved != locator
+    {
+        return Err(format!(
+            "session locator does not match its {harness} profile"
+        ));
+    }
+    let profile = profile.or(locator_profile.as_deref());
+    let index = groups.iter().position(|group| {
+        group.harness == harness && group.config.profile_id.as_deref() == profile
+    });
+    let group = match index {
+        Some(index) => &mut groups[index],
+        None => {
+            let mut command = config.clone();
+            command.profile_id = profile.map(str::to_owned);
+            command.validate_profile_backend(harness)?;
+            groups.push_mut(FamilyGroup {
+                harness,
+                config: command,
+                members: Vec::new(),
+            })
+        }
+    };
+    for_backend(harness).validate_family_target(&group.config, id)?;
+    Ok(group)
+}
+
+fn move_target(session: &SessionSummary) -> Result<String, String> {
+    if !supports_session_move(session.harness) {
+        return Err(format!(
+            "Moving {} sessions between projects is not supported",
+            session.harness
+        ));
+    }
+    validate_native_id(session.harness, &session.path, &session.id)
 }
 
 pub fn validate_session_move(family: &[SessionSummary]) -> Result<(), String> {
@@ -41,54 +109,98 @@ pub fn validate_session_move(family: &[SessionSummary]) -> Result<(), String> {
         return Err("session family is empty".into());
     }
     for session in family {
-        if !supports_session_move(session.harness) {
-            return Err(format!(
-                "Moving {} sessions between projects is not supported",
-                session.harness
-            ));
-        }
-        validate_session_target(&session.target())?;
+        move_target(session)?;
     }
     Ok(())
+}
+
+fn move_groups(
+    config: &AgentLaunchConfig,
+    family: &[SessionSummary],
+) -> Result<Vec<FamilyGroup<SessionSummary>>, String> {
+    if family.is_empty() {
+        return Err("session family is empty".into());
+    }
+    let mut groups = Vec::new();
+    let mut paths = HashSet::new();
+    let mut ids = HashSet::new();
+    let mut resolved = HashMap::new();
+    for session in family {
+        let id = move_target(session)?;
+        // SessionTransfer keys span every backend and profile in a family.
+        if !paths.insert(&session.path) || !ids.insert(&session.id) {
+            return Err("The session family has ambiguous move targets".into());
+        }
+        let group = checked_group(
+            &mut groups,
+            config,
+            session.harness,
+            &session.path,
+            &id,
+            session.profile_id.as_deref(),
+        )?;
+        let mut member = session.clone();
+        if member.id != id {
+            resolved.insert(member.id, id.clone());
+            member.id = id;
+        }
+        group.members.push(member);
+    }
+    if !resolved.is_empty() {
+        let mut native_ids = HashSet::new();
+        for member in groups.iter_mut().flat_map(|group| &mut group.members) {
+            if !native_ids.insert(&member.id) {
+                return Err(format!("duplicate session id in move: {}", member.id));
+            }
+            if let Some(parent) = member.parent_session.as_mut()
+                && let Some(native) = resolved.get(parent)
+            {
+                parent.clone_from(native);
+            }
+        }
+    }
+    Ok(groups)
+}
+
+pub fn validate_session_move_with_config(
+    config: &AgentLaunchConfig,
+    family: &[SessionSummary],
+) -> Result<(), String> {
+    move_groups(config, family).map(|_| ())
 }
 
 pub fn move_session_family(
     family: &[SessionSummary],
     target_project: &Path,
 ) -> Result<SessionTransfer, String> {
-    move_session_family_with_config(&crate::AgentLaunchConfig::default(), family, target_project)
+    move_session_family_with_config(&AgentLaunchConfig::default(), family, target_project)
 }
 
 pub fn move_session_family_with_config(
-    config: &crate::AgentLaunchConfig,
+    config: &AgentLaunchConfig,
     family: &[SessionSummary],
     target_project: &Path,
 ) -> Result<SessionTransfer, String> {
-    validate_session_move(family)?;
-    let mut groups: Vec<(Backend, Option<String>, Vec<SessionSummary>)> = Vec::new();
-    for session in family {
-        let profile_id = crate::profile_id_from_locator(&session.path);
-        if let Some((_, _, members)) = groups
-            .iter_mut()
-            .find(|(harness, profile, _)| *harness == session.harness && *profile == profile_id)
-        {
-            members.push(session.clone());
-        } else {
-            groups.push((session.harness, profile_id, vec![session.clone()]));
-        }
-    }
-    let mut commands = Vec::with_capacity(groups.len());
-    for (harness, profile_id, _) in &groups {
-        let mut command = config.clone();
-        command.profile_id = profile_id.clone();
-        command.validate_profile_backend(*harness)?;
-        commands.push(command);
-    }
-    let mut paths = std::collections::HashMap::new();
-    let mut ids = std::collections::HashMap::new();
-    for ((harness, _, members), command) in groups.into_iter().zip(commands) {
-        let moved =
-            for_backend(harness).move_family_with_config(&command, &members, target_project)?;
+    move_session_family_with_progress(config, family, target_project, |_, _| Ok(()))
+}
+
+/// Report each completed backend/profile group before attempting the next one.
+pub fn move_session_family_with_progress(
+    config: &AgentLaunchConfig,
+    family: &[SessionSummary],
+    target_project: &Path,
+    mut completed: impl FnMut(&[SessionSummary], &SessionTransfer) -> Result<(), String>,
+) -> Result<SessionTransfer, String> {
+    let groups = move_groups(config, family)?;
+    let mut paths = HashMap::new();
+    let mut ids = HashMap::new();
+    for group in groups {
+        let moved = for_backend(group.harness).move_family_with_config(
+            &group.config,
+            &group.members,
+            target_project,
+        )?;
+        completed(&group.members, &moved)?;
         paths.extend(moved.paths);
         ids.extend(moved.ids);
     }
@@ -99,52 +211,108 @@ pub fn move_session_family_with_config(
     Ok(SessionTransfer { root, paths, ids })
 }
 
+struct DeleteMember<'a> {
+    harness: Backend,
+    path: &'a Path,
+    id: &'a str,
+    profile: Option<&'a str>,
+}
+
+fn delete_members(family: &[SessionSummary]) -> impl Iterator<Item = DeleteMember<'_>> {
+    family.iter().map(|row| DeleteMember {
+        harness: row.harness,
+        path: &row.path,
+        id: &row.id,
+        profile: row.profile_id.as_deref(),
+    })
+}
+
+fn delete_groups<'a>(
+    config: &AgentLaunchConfig,
+    members: impl Iterator<Item = DeleteMember<'a>>,
+) -> Result<Vec<FamilyGroup<SessionTarget>>, String> {
+    let mut groups = Vec::new();
+    let mut seen = HashSet::new();
+    for DeleteMember {
+        harness,
+        path,
+        id,
+        profile,
+    } in members
+    {
+        if !supports_session_delete(harness) {
+            return Err(format!("Session deletion is not supported for {harness}"));
+        }
+        if !seen.insert((harness, path)) {
+            return Err(format!("duplicate session in deletion: {}", path.display()));
+        }
+        let id = validate_native_id(harness, path, id)?;
+        checked_group(&mut groups, config, harness, path, &id, profile)?
+            .members
+            .push(SessionTarget {
+                harness,
+                path: path.to_owned(),
+                id,
+            });
+    }
+    if groups.is_empty() {
+        return Err("session family is empty".into());
+    }
+    Ok(groups)
+}
+
+pub fn validate_session_delete_with_config(
+    config: &AgentLaunchConfig,
+    family: &[SessionSummary],
+) -> Result<(), String> {
+    delete_groups(config, delete_members(family)).map(|_| ())
+}
+
 pub fn delete_session_family(targets: &[SessionTarget]) -> Result<Vec<(PathBuf, String)>, String> {
-    delete_session_family_with_config(&crate::AgentLaunchConfig::default(), targets)
+    delete_session_family_with_config(&AgentLaunchConfig::default(), targets)
 }
 
 pub fn delete_session_family_with_config(
-    config: &crate::AgentLaunchConfig,
+    config: &AgentLaunchConfig,
     targets: &[SessionTarget],
 ) -> Result<Vec<(PathBuf, String)>, String> {
-    if targets.is_empty() {
-        return Err("session family is empty".into());
+    let members = targets.iter().map(|target| DeleteMember {
+        harness: target.harness,
+        path: &target.path,
+        id: &target.id,
+        profile: None,
+    });
+    delete_family(config, members, |_, _| Ok(()))
+}
+
+/// Report each committed deletion batch, including any files left for cleanup.
+pub fn delete_session_family_with_progress(
+    config: &AgentLaunchConfig,
+    family: &[SessionSummary],
+    completed: impl FnMut(&[SessionTarget], &[(PathBuf, String)]) -> Result<(), String>,
+) -> Result<Vec<(PathBuf, String)>, String> {
+    delete_family(config, delete_members(family), completed)
+}
+
+fn delete_family<'a>(
+    config: &AgentLaunchConfig,
+    members: impl Iterator<Item = DeleteMember<'a>>,
+    mut completed: impl FnMut(&[SessionTarget], &[(PathBuf, String)]) -> Result<(), String>,
+) -> Result<Vec<(PathBuf, String)>, String> {
+    let groups = delete_groups(config, members)?;
+    let mut leftovers = Vec::new();
+    for group in groups.into_iter().rev() {
+        for_backend(group.harness).delete_family_with_config(
+            &group.config,
+            &group.members,
+            &mut |deleted, remaining| {
+                completed(deleted, remaining)?;
+                leftovers.extend_from_slice(remaining);
+                Ok(())
+            },
+        )?;
     }
-    let mut commands = Vec::with_capacity(targets.len());
-    for target in targets {
-        let mut command = config.clone();
-        command.profile_id = crate::profile_id_from_locator(&target.path);
-        command.validate_profile_backend(target.harness)?;
-        validate_session_target(target)?;
-        if for_backend(target.harness)
-            .descriptor()
-            .capabilities
-            .sessions
-            .delete
-            != crate::contract::CapabilitySupport::Available
-        {
-            return Err(format!(
-                "Session deletion is not supported for {}",
-                target.harness
-            ));
-        }
-        commands.push(command);
-    }
-    let mut pi_paths = Vec::new();
-    for (target, command) in targets.iter().zip(commands.iter()).rev() {
-        if let Some(path) = for_backend(target.harness).delete_session_with_config(
-            command,
-            &target.id,
-            &target.path,
-        )? {
-            pi_paths.push(path);
-        }
-    }
-    if pi_paths.is_empty() {
-        Ok(Vec::new())
-    } else {
-        pi::deletion::delete_family(&pi_paths)
-    }
+    Ok(leftovers)
 }
 
 pub fn load_session_history(

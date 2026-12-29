@@ -63,13 +63,14 @@ pub fn move_family(
     })?;
 
     let mut destinations = HashMap::new();
+    let mut file_names = HashSet::new();
     for member in members {
         let file_name = member
             .path
             .file_name()
             .ok_or_else(|| format!("session path has no file name: {}", member.path.display()))?;
         let target = destination.join(file_name);
-        if target.exists() && target != member.path {
+        if !file_names.insert(file_name) || (target.exists() && target != member.path) {
             return Err(format!(
                 "target session already exists: {}",
                 target.display()
@@ -170,16 +171,13 @@ fn validate_family<'a>(
     }
     let mut parents = HashMap::new();
     for member in members {
-        if member.id != root_id {
-            let parent = member.parent_id.as_deref().ok_or_else(|| {
-                format!("descendant session {} has no parent", member.path.display())
-            })?;
-            if !ids.contains(parent) {
-                return Err(format!(
-                    "descendant session {} has a parent outside the moved family",
-                    member.path.display()
-                ));
-            }
+        if let Some(parent) = member.parent_id.as_deref()
+            && !ids.contains(parent)
+        {
+            return Err(format!(
+                "descendant session {} has a parent outside the moved family",
+                member.path.display()
+            ));
         }
         parents.insert(member.id.as_str(), member.parent_id.clone());
     }
@@ -271,7 +269,11 @@ fn quarantine_sources(
                 member.path.display()
             ));
         }
-        quarantines.push((member.path.clone(), quarantine));
+        quarantines.push((member.path.clone(), quarantine.clone()));
+        if let Err(error) = super::session_files::check_session_id(&quarantine, &member.id) {
+            restore_sources(&quarantines);
+            return Err(error);
+        }
     }
     Ok(quarantines)
 }

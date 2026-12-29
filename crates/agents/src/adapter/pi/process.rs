@@ -824,10 +824,12 @@ impl PiRpcProcess {
         command: &AgentLaunchConfig,
         project: &Path,
         session: &Path,
+        expected_id: &str,
         name: &str,
     ) -> Result<(), String> {
         let mut rpc = Self::spawn(command, project, Some(session))?;
         let result = (|| {
+            super::session_files::check_session_id(session, expected_id)?;
             let id = rpc.send_request(SessionCommand::Rename {
                 name: name.to_owned(),
             })?;

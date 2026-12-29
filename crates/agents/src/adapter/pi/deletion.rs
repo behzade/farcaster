@@ -1,16 +1,18 @@
+use farcaster_sessions::SessionTarget;
 use std::{
     fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub fn delete_family(paths: &[PathBuf]) -> Result<Vec<(PathBuf, String)>, String> {
-    if paths.is_empty() {
+pub fn delete_family(targets: &[SessionTarget]) -> Result<Vec<(PathBuf, String)>, String> {
+    if targets.is_empty() {
         return Err("session family is empty".to_owned());
     }
     let nonce = deletion_nonce();
-    let mut quarantines = Vec::with_capacity(paths.len());
-    for (index, path) in paths.iter().enumerate() {
+    let mut quarantines = Vec::with_capacity(targets.len());
+    for (index, target) in targets.iter().enumerate() {
+        let path = &target.path;
         let file_name = path
             .file_name()
             .ok_or_else(|| format!("session path has no file name: {}", path.display()))?;
@@ -25,7 +27,12 @@ pub fn delete_family(paths: &[PathBuf]) -> Result<Vec<(PathBuf, String)>, String
                 path.display()
             ));
         }
-        quarantines.push((path.clone(), quarantine));
+        quarantines.push((path.clone(), quarantine.clone()));
+        // Check the file we actually took before removing any member.
+        if let Err(error) = super::session_files::check_session_id(&quarantine, &target.id) {
+            restore_sources(&quarantines);
+            return Err(error);
+        }
     }
 
     Ok(remove_quarantines(&quarantines, |path| {

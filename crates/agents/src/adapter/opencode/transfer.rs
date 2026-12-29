@@ -7,12 +7,13 @@ use std::{
 use farcaster_sessions::{SessionSummary, SessionTransfer};
 
 use super::{
-    catalog::with_server,
+    catalog::with_profile_server,
     client::OpenCodeClient,
     contract::{OpenCodeHttpTransport, OpenCodeLocation},
 };
 
 pub fn move_family(
+    config: &crate::AgentLaunchConfig,
     family: &[SessionSummary],
     destination: &Path,
 ) -> Result<SessionTransfer, String> {
@@ -25,7 +26,7 @@ pub fn move_family(
     let directory = destination
         .to_str()
         .ok_or("OpenCode move destination must be UTF-8")?;
-    with_server(|server| {
+    with_profile_server(config, |server| {
         move_with_client(
             &mut server.client(),
             family,

@@ -201,3 +201,29 @@ fn malformed_member_leaves_every_source_untouched() -> TestResult {
     assert!(!target.join("root.jsonl").exists());
     Ok(())
 }
+
+#[test]
+fn separate_pi_subtrees_share_one_move_and_reject_a_replaced_source() -> TestResult {
+    let dir = tempdir()?;
+    let destination = dir.path().join("moved");
+    let members = ["first", "second"].map(|id| TransferMember {
+        id: id.into(),
+        path: dir.path().join(format!("{id}.jsonl")),
+        parent_id: None,
+    });
+    let first = &members[0].path;
+    let second = &members[1].path;
+    session(first, "first", dir.path(), None, "first body\n")?;
+    session(second, "replacement", dir.path(), None, "other body\n")?;
+    assert!(move_family(&members, "first", dir.path(), &destination).is_err());
+    assert!(first.exists() && second.exists());
+    assert!(fs::read_to_string(second)?.contains("other body"));
+    assert_eq!(fs::read_dir(&destination)?.count(), 0);
+
+    session(second, "second", dir.path(), None, "second body\n")?;
+    let moved = move_family(&members, "first", dir.path(), &destination)?;
+    assert_eq!(moved.paths.len(), 2);
+    assert!(!first.exists() && !second.exists());
+    assert_eq!(fs::read_dir(&destination)?.count(), 2);
+    Ok(())
+}

@@ -102,13 +102,15 @@ impl BackendAdapter for OpenCodeAdapter {
     }
     fn rename_session(
         &self,
-        _config: &AgentLaunchConfig,
+        config: &AgentLaunchConfig,
         _project: &Path,
         _session: &Path,
         id: &str,
         name: &str,
     ) -> Result<(), String> {
-        super::rename_session(id, name)
+        super::catalog::with_profile_server(config, |server| {
+            server.client().rename_session(id, name)
+        })
     }
     fn discover(&self, root: &Path, query: &str) -> Result<Vec<DiscoveredSession>, String> {
         super::discover(root, query)
@@ -116,14 +118,23 @@ impl BackendAdapter for OpenCodeAdapter {
     fn external_history(&self, path: &Path, _project: &Path) -> Result<DiscoveredHistory, String> {
         super::load_history(path)
     }
-    fn move_family(
+    fn move_family_with_config(
         &self,
+        config: &AgentLaunchConfig,
         family: &[SessionSummary],
         project: &Path,
     ) -> Result<SessionTransfer, String> {
-        super::move_family(family, project)
+        super::move_family(config, family, project)
     }
-    fn delete_session(&self, id: &str, _path: &Path) -> Result<Option<PathBuf>, String> {
-        super::delete_session(id).map(|_| None)
+    fn delete_session_with_config(
+        &self,
+        config: &AgentLaunchConfig,
+        id: &str,
+        _path: &Path,
+    ) -> Result<(), String> {
+        super::catalog::with_profile_server(config, |server| server.client().delete_session(id))
+    }
+    fn delete_session(&self, id: &str, _path: &Path) -> Result<(), String> {
+        super::delete_session(id)
     }
 }

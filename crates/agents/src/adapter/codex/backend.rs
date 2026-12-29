@@ -249,16 +249,16 @@ impl BackendAdapter for CodexAdapter {
     ) -> Result<SessionTransfer, String> {
         super::transfer::move_family_with_config(config, family, project)
     }
-    fn delete_session(&self, id: &str, _path: &Path) -> Result<Option<PathBuf>, String> {
-        super::delete_session(id).map(|_| None)
+    fn delete_session(&self, id: &str, _path: &Path) -> Result<(), String> {
+        super::delete_session(id)
     }
     fn delete_session_with_config(
         &self,
         config: &AgentLaunchConfig,
         id: &str,
         _path: &Path,
-    ) -> Result<Option<PathBuf>, String> {
-        super::catalog::delete_session_with_config(config, id).map(|_| None)
+    ) -> Result<(), String> {
+        super::catalog::delete_session_with_config(config, id)
     }
 }
 

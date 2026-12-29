@@ -32,10 +32,6 @@ pub fn discover(locator_root: &Path, query: &str) -> Result<Vec<DiscoveredSessio
     })
 }
 
-pub fn rename_session(session_id: &str, name: &str) -> Result<(), String> {
-    with_server(|server| server.client().rename_session(session_id, name))
-}
-
 pub fn delete_session(session_id: &str) -> Result<(), String> {
     with_server(|server| server.client().delete_session(session_id))
 }
@@ -154,9 +150,19 @@ fn latest_identity(
 pub(super) fn with_server<T>(
     operation: impl FnOnce(&OpenCodeServerProcess) -> Result<T, String>,
 ) -> Result<T, String> {
-    let program = super::program();
+    with_profile_server(&crate::AgentLaunchConfig::default(), operation)
+}
+
+pub(super) fn with_profile_server<T>(
+    config: &crate::AgentLaunchConfig,
+    operation: impl FnOnce(&OpenCodeServerProcess) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut command = if config.profile_id.is_some() {
+        config.command(&std::env::current_dir().map_err(|error| error.to_string())?)?
+    } else {
+        Command::new(super::program())
+    };
     let password = format!("farcaster-catalog-{}", std::process::id());
-    let mut command = Command::new(program);
     let mut child = command
         .args(["serve", "--stdio", "--print-logs"])
         .env("OPENCODE_SERVER_PASSWORD", &password)

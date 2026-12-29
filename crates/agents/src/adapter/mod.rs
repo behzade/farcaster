@@ -66,13 +66,16 @@ pub fn profile_data_environment_key(backend: Backend) -> Option<&'static str> {
     for_backend(backend).profile_data_environment_key()
 }
 pub use session_storage::{
-    SessionStoreMigrationPreview, SessionStoreMigrationReport, delete_session_family,
-    delete_session_family_with_config, discover_sessions_for, discover_sessions_for_profile,
-    historical_worker_status, inspect_session_store_migration, load_session_history,
-    load_session_history_for_import, load_session_history_for_profile,
-    load_session_history_with_page, load_session_history_with_preview, local_history_revision,
-    move_session_family, move_session_family_with_config, pending_session_store_migrations,
-    run_session_store_migration, session_fork_source, supports_session_move, validate_session_move,
+    SessionStoreMigrationPreview, SessionStoreMigrationReport, can_restore_session,
+    delete_session_family, delete_session_family_with_config, delete_session_family_with_progress,
+    discover_sessions_for, discover_sessions_for_profile, historical_worker_status,
+    inspect_session_store_migration, load_session_history, load_session_history_for_import,
+    load_session_history_for_profile, load_session_history_with_page,
+    load_session_history_with_preview, local_history_revision, move_session_family,
+    move_session_family_with_config, move_session_family_with_progress,
+    pending_session_store_migrations, run_session_store_migration, session_fork_source,
+    supports_session_delete, supports_session_move, supports_session_rename,
+    validate_session_delete_with_config, validate_session_move, validate_session_move_with_config,
     warm_session_history_for_profile,
 };
 mod trust;
@@ -341,13 +344,12 @@ pub fn rename_session(
     session_id: &str,
     name: &str,
 ) -> Result<(), String> {
-    session_storage::validate_session_target(&farcaster_sessions::SessionTarget {
-        harness,
-        id: session_id.into(),
-        path: session.into(),
-    })?;
+    if !supports_session_rename(harness) {
+        return Err(format!("Renaming sessions is not supported for {harness}"));
+    }
+    let native_id = session_storage::validate_native_id(harness, session, session_id)?;
     config.validate_profile_backend(harness)?;
-    for_backend(harness).rename_session(config, project, session, session_id, name)
+    for_backend(harness).rename_session(config, project, session, &native_id, name)
 }
 
 pub fn external_session_identity(path: &std::path::Path) -> Option<(Backend, String)> {
@@ -367,11 +369,8 @@ pub fn external_session_identity(path: &std::path::Path) -> Option<(Backend, Str
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn delete_external_session(path: &std::path::Path) -> Option<Result<(), String>> {
-    external_session_identity(path).map(|(harness, locator)| {
-        for_backend(harness)
-            .delete_session(&locator, path)
-            .map(|_| ())
-    })
+    external_session_identity(path)
+        .map(|(harness, locator)| for_backend(harness).delete_session(&locator, path))
 }
 
 pub fn annotate_history_message(harness: Backend, message: &mut serde_json::Value) {

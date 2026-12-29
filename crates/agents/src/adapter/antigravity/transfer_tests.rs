@@ -216,3 +216,51 @@ fn move_family_rolls_back_created_forks_when_a_later_fork_fails() {
         ["acp-fork root-1", "cli-clean root-moved"]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn move_reports_the_first_profile_before_the_second_profile_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let destination = dir.path().join("destination");
+    std::fs::create_dir(&destination).unwrap();
+    let (agy, log) = fixture_agy(dir.path(), false, true);
+    let config = config_for(agy.clone(), dir.path().join("locators"));
+    let other = config_for(agy, dir.path().join("locators"));
+    let first = config.selected_profile().unwrap().unwrap();
+    let second = other.selected_profile().unwrap().unwrap();
+    config.profiles.replace(vec![first, second]).unwrap();
+    let external = |profile: &AgentLaunchConfig, id: &str| {
+        main_session::external_session_path(
+            &profile.locator_root().unwrap(),
+            Backend::Antigravity,
+            id,
+        )
+    };
+    let family = [
+        summary(external(&config, "root-1"), "root-1", dir.path(), None),
+        summary(
+            external(&other, "child-1"),
+            "child-1",
+            dir.path(),
+            Some("root-1"),
+        ),
+    ];
+    let mut completed = Vec::new();
+    let result = crate::move_session_family_with_progress(
+        &config,
+        &family,
+        &destination,
+        |members, transfer| {
+            assert_eq!(members, &family[..1]);
+            assert_eq!(transfer.root, external(&config, "root-moved"));
+            completed.push(transfer.ids["root-1"].clone());
+            Ok(())
+        },
+    );
+    assert!(result.unwrap_err().contains("fork boom"));
+    assert_eq!(completed, ["root-moved"]);
+    assert_eq!(
+        std::fs::read_to_string(log).unwrap(),
+        "acp-fork root-1\ncli-clean root-1\n"
+    );
+}

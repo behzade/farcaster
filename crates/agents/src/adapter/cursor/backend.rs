@@ -8,10 +8,7 @@ use crate::{
     AgentLaunchConfig, ConfigurationCatalog, DiscoveredHistory, DiscoveredSession, SessionLaunch,
     SessionTransport, WorkerSessionFactory, contract::AgentBackendDescriptor,
 };
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
 
 pub(in crate::adapter) struct CursorAdapter;
 impl BackendAdapter for CursorAdapter {
@@ -190,7 +187,7 @@ impl BackendAdapter for CursorAdapter {
             prompt_deliveries: history.prompt_deliveries,
         })
     }
-    fn delete_session(&self, id: &str, path: &Path) -> Result<Option<PathBuf>, String> {
+    fn delete_session(&self, id: &str, path: &Path) -> Result<(), String> {
         self.delete_session_with_config(&config_for_path(path)?, id, path)
     }
     fn delete_session_with_config(
@@ -198,12 +195,12 @@ impl BackendAdapter for CursorAdapter {
         config: &AgentLaunchConfig,
         id: &str,
         _path: &Path,
-    ) -> Result<Option<PathBuf>, String> {
+    ) -> Result<(), String> {
         let project = std::env::current_dir().map_err(|e| e.to_string())?;
         let bridge = Bridge::start(&self.launch_configuration(config), &project)?;
         bridge
             .agent("DeleteAgent", serde_json::json!({"agentId":id}))
-            .map(|_| None)
+            .map(|_| ())
     }
 }
 fn discover(

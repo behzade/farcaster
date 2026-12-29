@@ -362,3 +362,195 @@ fn local_revision_tracks_the_same_file_as_pi_import() {
     std::fs::remove_file(&path).unwrap();
     assert!(stamp().is_none());
 }
+
+#[test]
+fn pi_replacement_and_missing_file_block_all_native_writes_and_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.jsonl");
+    let original = summary(Backend::Pi, path.clone(), "pi_original");
+    let target = original.target();
+    let config = AgentLaunchConfig::default();
+    let family = std::slice::from_ref(&original);
+    let targets = std::slice::from_ref(&target);
+    std::fs::write(&path, r#"{"type":"session","id":"pi_original"}"#).unwrap();
+    validate_session_move_with_config(&config, family).unwrap();
+    validate_session_delete_with_config(&config, family).unwrap();
+    assert!(can_restore_session(&target));
+
+    let replacement = r#"{"type":"session","id":"pi_replacement"}"#;
+    std::fs::write(&path, replacement).unwrap();
+    for missing in [false, true] {
+        if missing {
+            std::fs::remove_file(&path).unwrap();
+        }
+        assert!(!can_restore_session(&target));
+        let destination = dir.path().join("destination");
+        assert!(move_session_family(family, &destination).is_err());
+        assert!(!destination.exists());
+        assert!(
+            crate::rename_session(&config, Backend::Pi, dir.path(), &path, &target.id, "new")
+                .is_err()
+        );
+        assert!(delete_session_family(targets).is_err());
+        if !missing {
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement);
+        }
+    }
+}
+
+#[test]
+fn pi_locator_only_records_resolve_native_parent_and_child_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root.jsonl");
+    let child = dir.path().join("child.jsonl");
+    std::fs::write(&root, PI_HEADER).unwrap();
+    std::fs::write(&child, r#"{"type":"session","id":"child"}"#).unwrap();
+    let parent = summary(Backend::Pi, root.clone(), root.to_str().unwrap());
+    let mut worker = summary(Backend::Pi, child.clone(), child.to_str().unwrap());
+    worker.parent_session = Some(parent.id.clone());
+    let targets = [parent.target(), worker.target()];
+    let groups = move_groups(&AgentLaunchConfig::default(), &[parent, worker]).unwrap();
+    assert_eq!(groups[0].members[0].id, "root");
+    assert_eq!(groups[0].members[1].id, "child");
+    assert_eq!(groups[0].members[1].parent_session.as_deref(), Some("root"));
+    assert!(can_restore_session(&targets[0]));
+    assert!(
+        validate_session_target(&summary(Backend::Pi, root.clone(), "root.jsonl").target())
+            .is_err()
+    );
+    assert!(delete_session_family(&targets).unwrap().is_empty());
+    assert!(!root.exists() && !child.exists());
+}
+
+#[test]
+fn family_preflight_checks_capabilities_profiles_and_native_ids_before_execution() {
+    let config = AgentLaunchConfig::default();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("root.jsonl");
+    std::fs::write(&path, PI_HEADER).unwrap();
+    let root = summary(Backend::Pi, path.clone(), "root");
+    let profile = uuid::Uuid::new_v4();
+    for invalid in [
+        summary(Backend::Claude, dir.path().join("claude/thread"), "thread"),
+        summary(
+            Backend::Codex,
+            dir.path()
+                .join(format!("profiles/{profile}/codex-cli/thread")),
+            "thread",
+        ),
+        summary(
+            Backend::Antigravity,
+            dir.path().join("antigravity-acp/-thread"),
+            "-thread",
+        ),
+        summary(Backend::Codex, dir.path().join("codex-cli/thread"), "other"),
+    ] {
+        let family = [invalid, root.clone()];
+        assert!(validate_session_delete_with_config(&config, &family).is_err());
+        assert!(
+            delete_session_family_with_progress(&config, &family, |_, _| panic!(
+                "unexpected deletion"
+            ))
+            .is_err()
+        );
+        assert!(validate_session_move_with_config(&config, &family).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), PI_HEADER);
+    }
+    let duplicate = summary(Backend::Codex, dir.path().join("codex-cli/root"), "root");
+    assert!(validate_session_move_with_config(&config, &[root, duplicate]).is_err());
+}
+
+#[test]
+fn deletion_reports_completed_batch_before_later_group_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = crate::HarnessProfile {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: "Separate files".into(),
+        backend: Backend::Pi,
+        executable: "pi".into(),
+        data_directory: None,
+    };
+    let config = AgentLaunchConfig::default();
+    let child = dir.path().join("child.jsonl");
+    let mut child_row = summary(Backend::Pi, child.clone(), "child");
+    child_row.profile_id = Some(profile.id.clone());
+    config.profiles.replace(vec![profile]).unwrap();
+    let root = dir.path().join("root.jsonl");
+    std::fs::write(&root, PI_HEADER).unwrap();
+    std::fs::write(&child, r#"{"type":"session","id":"child"}"#).unwrap();
+    let family = [summary(Backend::Pi, root.clone(), "root"), child_row];
+    validate_session_delete_with_config(&config, &family).unwrap();
+    let replacement = r#"{"type":"session","id":"replacement"}"#;
+    let mut completed = Vec::new();
+    let error = delete_session_family_with_progress(&config, &family, |batch, leftovers| {
+        assert!(leftovers.is_empty());
+        completed.extend_from_slice(batch);
+        assert!(!child.exists());
+        std::fs::write(&root, replacement).unwrap();
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(error.contains("identity changed"));
+    assert_eq!(completed, [family[1].target()]);
+    assert_eq!(std::fs::read_to_string(root).unwrap(), replacement);
+}
+
+#[test]
+fn deletion_rejects_missing_wrong_backend_and_conflicting_saved_profiles_before_any_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = AgentLaunchConfig::default();
+    let profile = |backend| crate::HarnessProfile {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: "Saved profile".into(),
+        backend,
+        executable: "fixture".into(),
+        data_directory: None,
+    };
+    let saved = profile(Backend::Pi);
+    let other = profile(Backend::Pi);
+    let wrong = profile(Backend::Codex);
+    let plain = dir.path().join("plain.jsonl");
+    let profiled = dir
+        .path()
+        .join("profiles")
+        .join(&other.id)
+        .join("pi/profiled.jsonl");
+    let root = dir.path().join("root.jsonl");
+    std::fs::create_dir_all(profiled.parent().unwrap()).unwrap();
+    for path in [&plain, &profiled, &root] {
+        std::fs::write(path, PI_HEADER).unwrap();
+    }
+    config
+        .profiles
+        .replace(vec![saved.clone(), other, wrong.clone()])
+        .unwrap();
+    let mut unaffected = summary(Backend::Pi, root.clone(), "root");
+    unaffected.profile_id = Some(saved.id.clone());
+    for (path, profile, expected) in [
+        (
+            &plain,
+            uuid::Uuid::new_v4().to_string(),
+            "unknown harness profile",
+        ),
+        (&plain, wrong.id, "uses codex-cli"),
+        (&profiled, saved.id, "does not match"),
+    ] {
+        let mut row = summary(Backend::Pi, path.clone(), "root");
+        row.profile_id = Some(profile);
+        let family = [row, unaffected.clone()];
+        let preflight = validate_session_delete_with_config(&config, &family).unwrap_err();
+        assert!(preflight.contains(expected), "{preflight}");
+        assert_eq!(
+            validate_session_move_with_config(&config, &family).unwrap_err(),
+            preflight
+        );
+        let execution = delete_session_family_with_progress(&config, &family, |_, _| {
+            panic!("unexpected deletion")
+        })
+        .unwrap_err();
+        assert_eq!(execution, preflight);
+        assert!(root.exists() && path.exists());
+    }
+    delete_session_family_with_config(&config, &[unaffected.target()]).unwrap();
+    assert!(!root.exists());
+}

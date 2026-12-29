@@ -971,10 +971,15 @@ fn unresolved_parent_id(reference: &Path) -> String {
     format!("unresolved-parent-{hash:016x}")
 }
 
-pub fn validate_session_file(path: &Path) -> Result<(), String> {
-    session_header_id(path)
-        .map(|_| ())
-        .ok_or_else(|| format!("invalid Pi session file: {}", path.display()))
+pub(super) fn check_session_id(path: &Path, expected: &str) -> Result<(), String> {
+    if validate_session_file(path)? != expected {
+        return Err(format!("Pi session identity changed: {}", path.display()));
+    }
+    Ok(())
+}
+
+pub(super) fn validate_session_file(path: &Path) -> Result<String, String> {
+    session_header_id(path).ok_or_else(|| format!("invalid Pi session file: {}", path.display()))
 }
 
 fn session_header_id(path: &Path) -> Option<String> {

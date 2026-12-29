@@ -4,7 +4,7 @@ use std::{
 };
 
 use farcaster_projects::{AppliedTrust, StartupTrust, TrustChoice};
-use farcaster_sessions::{LoadedHistory, SessionSummary, SessionTransfer};
+use farcaster_sessions::{LoadedHistory, SessionSummary, SessionTarget, SessionTransfer};
 
 use super::{
     antigravity::AntigravityAdapter, claude::ClaudeAdapter, codex::CodexAdapter,
@@ -23,6 +23,9 @@ pub(super) static STANDARD_SERVICE_TIER: LazyLock<[String; 1]> =
 #[cfg(test)]
 #[path = "backend_tests.rs"]
 mod tests;
+
+pub(super) type DeleteProgress<'a> =
+    dyn FnMut(&[SessionTarget], &[(PathBuf, String)]) -> Result<(), String> + 'a;
 
 pub(super) trait BackendAdapter: Sync {
     fn cli_command_hint(&self, _name: &str) -> Option<&'static str> {
@@ -320,7 +323,22 @@ pub(super) trait BackendAdapter: Sync {
     ) -> Result<SessionTransfer, String> {
         self.move_family(family, project)
     }
-    fn delete_session(&self, _id: &str, _path: &Path) -> Result<Option<PathBuf>, String> {
+    fn validate_family_target(&self, _config: &AgentLaunchConfig, _id: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn delete_family_with_config(
+        &self,
+        config: &AgentLaunchConfig,
+        targets: &[SessionTarget],
+        deleted: &mut DeleteProgress<'_>,
+    ) -> Result<(), String> {
+        for target in targets.iter().rev() {
+            self.delete_session_with_config(config, &target.id, &target.path)?;
+            deleted(std::slice::from_ref(target), &[])?;
+        }
+        Ok(())
+    }
+    fn delete_session(&self, _id: &str, _path: &Path) -> Result<(), String> {
         Err(format!(
             "Session deletion is not supported for {}",
             self.descriptor().id
@@ -331,7 +349,7 @@ pub(super) trait BackendAdapter: Sync {
         _config: &AgentLaunchConfig,
         id: &str,
         path: &Path,
-    ) -> Result<Option<PathBuf>, String> {
+    ) -> Result<(), String> {
         self.delete_session(id, path)
     }
     fn inspect_session_store_migration(
@@ -349,10 +367,12 @@ pub(super) trait BackendAdapter: Sync {
             self.descriptor().name
         ))
     }
-    fn validate_locator(&self, path: &Path) -> Result<Option<String>, String> {
+    fn is_legacy_locator(&self, _path: &Path, _id: &str) -> bool {
+        false
+    }
+    fn validate_locator(&self, path: &Path) -> Result<String, String> {
         let backend = self.descriptor().id;
         main_session::external_session_locator(backend, path)
-            .map(Some)
             .ok_or_else(|| format!("session locator does not belong to {backend}"))
     }
     fn validate_launch_locator(&self, launch: &SessionLaunch) -> Result<(), String> {

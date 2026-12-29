@@ -170,7 +170,7 @@ fn relocated_external_path(source_path: &Path, new_id: &str) -> PathBuf {
     source_path.with_file_name(encoded)
 }
 
-fn validate_session_id(id: &str) -> Result<(), String> {
+pub(super) fn validate_session_id(id: &str) -> Result<(), String> {
     if id.is_empty()
         || id.starts_with('-')
         || id.starts_with('.')
