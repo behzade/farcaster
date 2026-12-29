@@ -163,11 +163,15 @@ impl SessionFolders {
         }
     }
 
+    pub fn contains_folder(&self, id: u64) -> bool {
+        self.folders.iter().any(|folder| folder.id == id)
+    }
+
     pub fn folder_for(&self, session: i64) -> Option<u64> {
         self.membership
             .get(&session)
             .copied()
-            .filter(|id| self.folders.iter().any(|folder| folder.id == *id))
+            .filter(|id| self.contains_folder(*id))
     }
 
     pub fn separate_project_groups(&mut self) {
@@ -194,7 +198,7 @@ impl SessionFolders {
             return;
         }
         match folder {
-            Some(id) if self.folders.iter().any(|folder| folder.id == id) => {
+            Some(id) if self.contains_folder(id) => {
                 self.membership.insert(session, id);
             }
             None => {

@@ -18,8 +18,8 @@ pub(in crate::app) fn paused_writer() -> (SessionStateWriter, mpsc::Sender<()>) 
 
 fn archived_row(project: &std::path::Path, id: i64) -> crate::sessions::SessionSummary {
     crate::sessions::SessionSummary::from_cached(
-        "saved".into(),
-        project.join("session"),
+        format!("saved-{id}"),
+        project.join(format!("session-{id}")),
         project.into(),
         "saved".into(),
         String::new(),
@@ -54,8 +54,10 @@ fn archived_folder_handoff_restores_only_after_latest_save(cx: &mut gpui::TestAp
                     app.sessions.writer = writer;
                     let row = archived_row(project, 17);
                     let key = row.catalog_key();
-                    app.sessions.all = vec![row.clone()].into();
-                    app.sessions.visible = vec![row].into();
+                    let other = archived_row(project, 18);
+                    let other_key = other.catalog_key();
+                    app.sessions.all = vec![row, other].into();
+                    app.sessions.visible = app.sessions.all.to_vec().into();
                     app.set_session_pinned(17, true, cx);
                     while runtime.try_recv_command().is_some() {}
                     for name in ["First", "Second"] {
@@ -70,7 +72,16 @@ fn archived_folder_handoff_restores_only_after_latest_save(cx: &mut gpui::TestAp
                     }
                     assert!(app.sessions.order.is_pinned(17));
                     assert!(runtime.try_recv_command().is_none());
-                    app.sessions.folders.folders.last().unwrap().id
+                    let folder = app.sessions.folders.folders.last().unwrap().id;
+                    app.move_session_to_folder(
+                        other_key.clone(),
+                        FolderDestination::Folder(folder),
+                        window,
+                        cx,
+                    );
+                    app.request_rail_archive(other_key.clone(), false, window, cx);
+                    app.request_rail_archive(other_key, true, window, cx);
+                    folder
                 })
             });
             release.send(()).unwrap();
@@ -93,13 +104,16 @@ fn archived_folder_handoff_restores_only_after_latest_save(cx: &mut gpui::TestAp
             });
             let requests = std::iter::from_fn(|| runtime.try_recv_command())
                 .filter_map(|command| match command {
-                    RuntimeCommand::SetSessionArchived { request, .. } => Some(request),
+                    RuntimeCommand::SetSessionArchived { request, .. } => {
+                        let ArchiveTarget::App(id) = request.target else {
+                            panic!("expected a saved chat")
+                        };
+                        Some((id.get(), request.archived))
+                    }
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            assert_eq!(requests.len(), 1);
-            assert!(!requests[0].archived);
-            assert!(matches!(requests[0].target, ArchiveTarget::App(id) if id.get() == 17));
+            assert_eq!(requests, [(18, false), (18, true), (17, false)]);
         },
     );
 }
@@ -245,6 +259,11 @@ fn failed_handoffs_restore_drafts_and_folder_membership(cx: &mut gpui::TestAppCo
                     app.finish_archive(request, Err(error), cx);
                     assert_eq!(app.sessions.drafts[0], draft);
 
+                    app.sessions.folders.create("Original".into(), None);
+                    let original = app.sessions.folders.folders.last().unwrap().id;
+                    app.sessions
+                        .folders
+                        .assign(draft.app_session_id, Some(original));
                     app.sessions.folders.create("Folder".into(), None);
                     let folder = app.sessions.folders.folders.last().unwrap().id;
                     let row = archived_row(project, draft.app_session_id);
@@ -256,6 +275,7 @@ fn failed_handoffs_restore_drafts_and_folder_membership(cx: &mut gpui::TestAppCo
                         window,
                         cx,
                     );
+                    app.sessions.folders.remove(original);
                     assert!(futures::executor::block_on(app.sessions.writer.flush()).is_err());
                 })
             });

@@ -123,7 +123,6 @@ impl FarcasterApp {
         };
         let archived_path = row.archived.then(|| row.path.clone());
         let session = id.get();
-        let prior = self.sessions.folder_moves.remove(&session);
         if destination == FolderDestination::Archived {
             self.request_rail_archive(key, true, window, cx);
             return;
@@ -132,6 +131,7 @@ impl FarcasterApp {
             FolderDestination::Folder(id) => Some(id),
             _ => None,
         };
+        let prior = self.sessions.folder_moves.remove(&session);
         let previous =
             prior.map_or_else(|| self.sessions.folders.folder_for(session), |m| m.previous);
         if !self.assign_session_folder(session, folder, cx) {
@@ -146,22 +146,26 @@ impl FarcasterApp {
         let task = cx.spawn_in(window, async move |weak, cx| {
             let result = flush.await;
             let _ = weak.update_in(cx, |app, window, cx| {
-                app.sessions.folder_moves.remove(&session);
+                let Some(pending) = app.sessions.folder_moves.remove(&session) else {
+                    return;
+                };
                 if app.sessions.folders.folder_for(session) != folder {
                     return;
                 }
                 if let Err(error) = result {
                     let mut next = app.sessions.folders.clone();
+                    let previous = pending.previous.filter(|id| next.contains_folder(*id));
                     next.assign(session, previous);
                     app.save_session_folders(next, cx);
                     app.sessions.error = Some(error);
                     app.notify_session_rail(cx);
                     return;
                 }
-                if app
-                    .sessions
-                    .row_for_key(&key)
-                    .is_some_and(|row| row.archived && row.path == path)
+                if let Some(path) = pending.restore_path
+                    && app
+                        .sessions
+                        .row_for_key(&key)
+                        .is_some_and(|row| row.archived && row.path == path)
                     && app.sessions.order.is_pinned(session) == pinned
                 {
                     app.request_rail_archive(key, false, window, cx);
@@ -173,6 +177,7 @@ impl FarcasterApp {
             session,
             FolderMove {
                 previous,
+                restore_path: Some(path),
                 _task: task,
             },
         );
@@ -274,6 +279,7 @@ impl FarcasterApp {
 
 pub(in crate::app) struct FolderMove {
     previous: Option<u64>,
+    pub(in crate::app) restore_path: Option<PathBuf>,
     _task: gpui::Task<()>,
 }
 

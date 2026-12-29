@@ -229,6 +229,11 @@ impl FarcasterApp {
             self.finish_archive(request, Err(message.clone()), cx);
             return Err(message);
         }
+        if let ArchiveTarget::App(id) = &request.target
+            && let Some(pending) = self.sessions.folder_moves.get_mut(&id.get())
+        {
+            pending.restore_path = None;
+        }
         self.show_archive_state(&request.target, archived, cx);
         Ok(request
             .sequence
