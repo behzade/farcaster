@@ -335,6 +335,14 @@ fn transcript_stamp_tracks_same_length_edits_and_prompt_receipts_from_another_co
         .unwrap();
     assert_ne!(original.revision, edited.revision);
     assert_eq!(reader.transcript_stamp(session)?, Some(edited));
+    let before = reader.transcript_event_head(session)?;
+    assert_eq!(
+        reader.transcript_event_head(TranscriptSession {
+            profile_id: Some("other"),
+            ..session
+        })?,
+        None
+    );
     let raw = writer.lock()?;
     let append = |event_type| {
         raw.connection.execute(
@@ -346,6 +354,9 @@ fn transcript_stamp_tracks_same_length_edits_and_prompt_receipts_from_another_co
     assert_eq!(reader.transcript_stamp(session)?, Some(edited));
     append("prompt_delivery_receipt")?;
     let receipt = reader.transcript_stamp(session)?.unwrap();
+    let after = reader.transcript_event_head(session)?;
+    assert_ne!(before, after);
+    assert_eq!(after, Some((edited.session_id, receipt.prompt_event_seq)));
     assert_eq!(receipt.revision, edited.revision);
     assert!(receipt.prompt_event_seq > edited.prompt_event_seq);
     assert_eq!(

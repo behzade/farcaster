@@ -42,6 +42,29 @@ impl StateStore {
     }
 }
 
+impl SharedStateStore {
+    /// Accepted prompts can arrive before a transcript document exists. Read the
+    /// append-only event head via (session_id, seq) without decoding event bodies.
+    pub fn transcript_event_head(
+        &self,
+        session: TranscriptSession<'_>,
+    ) -> Result<Option<(i64, i64)>, String> {
+        self.with_transcript_connection(|store| {
+            let Some(id) = session.find(&store.connection).map_err(|e| e.to_string())? else {
+                return Ok(None);
+            };
+            store
+                .connection
+                .prepare_cached(
+                    "SELECT coalesce(max(seq),0) FROM session_events WHERE session_id=?1",
+                )
+                .and_then(|mut statement| statement.query_row([id], |row| Ok((id, row.get(0)?))))
+                .map(Some)
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
 pub struct ObservedSession<'a> {
     pub harness: Backend,
     pub project: &'a Path,

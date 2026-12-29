@@ -21,65 +21,6 @@ pub(super) fn chat(project: &Path, id: i64, archived: bool) -> SessionSummary {
     row
 }
 
-#[test]
-fn paired_transcript_omits_only_the_pending_mobile_prompt() {
-    let session = chat(Path::new("/project"), 42, false);
-    let cache = SavedDisplay::default();
-    let read = |snapshot: &RuntimeSnapshot, revision: Option<u64>| {
-        transcript(
-            &session,
-            &cache,
-            Some(snapshot),
-            None,
-            crate::runtime::RunStatus::Working,
-            revision.map_or(link::TranscriptQuery::Latest, |revision| {
-                link::TranscriptQuery::Refresh {
-                    revision,
-                    edit_last: false,
-                }
-            }),
-        )
-        .unwrap()
-    };
-    let mut snapshot = RuntimeSnapshot {
-        document_ready: true,
-        ..Default::default()
-    };
-    let conversation = Arc::make_mut(&mut snapshot.conversation);
-    conversation.push_local_user("repeat".into(), 0, false);
-    let pending = conversation.push_local_user("repeat".into(), 0, false);
-    conversation.push_extension_notice("notice".into());
-    conversation.begin_run();
-    snapshot.pending_user = Some(("desktop".into(), pending.clone()));
-    assert!(matches!(read(&snapshot, None), Response::Transcript { page, .. } if page.total == 3));
-    let client = link::submission_key([7; 16]);
-    snapshot.pending_user = Some((client.clone(), pending));
-    let Response::Transcript { revision, page } = read(&snapshot, None) else {
-        panic!("expected initial page")
-    };
-    assert!(page.running);
-    assert_eq!((page.total, page.rows.len()), (2, 2));
-    assert_eq!(page.rows[0].text, "repeat");
-    assert_eq!(page.rows[1].text, "notice");
-
-    // Acknowledgement changes the desktop row but not the phone's page.
-    let conversation = Arc::make_mut(&mut snapshot.conversation);
-    conversation.reduce(&serde_json::json!({
-        "type":"prompt_delivery","submissionId":"receipt","status":"accepted"
-    }));
-    snapshot.pending_user = Some((client, conversation.items[1].clone()));
-    assert!(matches!(read(&snapshot, Some(revision)), Response::Current));
-
-    let mut saved = ConversationState::default();
-    saved.replace_history(&[
-        serde_json::json!({"role":"user","content":"repeat","submissionId":"receipt"}),
-        serde_json::json!({"role":"user","content":"repeat","submissionId":"other"}),
-    ]);
-    assert_eq!(pending_mobile_row(&snapshot, &saved), Some(0));
-    snapshot.pending_user = None;
-    assert_eq!(pending_mobile_row(&snapshot, &saved), None);
-}
-
 #[gpui::test]
 fn incompatible_peer_notices_are_scoped_and_do_not_repeat(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(

@@ -1,6 +1,7 @@
 mod alerts;
 mod checkout;
 mod machines;
+mod projection;
 mod relay;
 mod relay_control;
 pub(in crate::app) mod relay_management;
@@ -22,24 +23,23 @@ use std::{
     io::{self, Write},
     net::SocketAddrV4,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
 use crate::{
     agents::Backend, protocol::Model, sessions::DraftSession, storage::SessionControlSelection,
 };
-use farcaster_conversation::transcript_loading::TranscriptRead;
-use farcaster_conversation::{ConversationState, TranscriptKind};
 use farcaster_pairing::{
     DeviceId, DeviceKey, Error, Peer, RelayUrl,
     sessions::{
         self as link, CATALOG_PAGE_SIZE, Delivery, MAX_PROMPT_BYTES, Rejection, Request, Response,
-        Session, SubmitTarget, TRANSCRIPT_PAGE_SIZE, Transcript, Update, Upload,
+        Session, SubmitTarget, Update, Upload,
     },
 };
 use gpui::{Context, Task};
 use netdev::interface::types::InterfaceType;
+use projection::SavedDisplay;
 use sha2::{Digest as _, Sha256};
 
 use super::project::ProjectState;
@@ -49,7 +49,6 @@ use crate::{
     protocol::PromptMode,
     runtime::{HarnessAccessMode, RuntimeCommand, RuntimeSnapshot, TaskSettings},
     sessions::SessionSummary,
-    storage::{TranscriptSession, TranscriptStamp},
 };
 
 type Reply = async_channel::Sender<Response>;
@@ -68,11 +67,6 @@ fn update_notice(requests: async_channel::Sender<Envelope>) -> impl Fn(DeviceId,
     move |device, update| {
         let _ = requests.try_send(Envelope::Update(device, update));
     }
-}
-#[derive(Default)]
-struct SavedDisplay {
-    document: Mutex<Option<(TranscriptStamp, Arc<ConversationState>)>>,
-    pages: link::TranscriptCache,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -1409,9 +1403,8 @@ impl Work {
                 query,
             } => {
                 let (resident, question) = snapshots.recv().await.unwrap_or_default();
-                match transcript(
+                match saved_display.transcript(
                     &session,
-                    &saved_display,
                     resident.as_deref(),
                     question,
                     status,
@@ -1424,164 +1417,6 @@ impl Work {
         }
     }
 }
-
-fn transcript(
-    session: &SessionSummary,
-    saved_display: &SavedDisplay,
-    resident: Option<&RuntimeSnapshot>,
-    question: Option<link::QuestionRequest>,
-    status: crate::runtime::RunStatus,
-    query: link::TranscriptQuery,
-) -> Result<Response, String> {
-    let before = query.before();
-    let locator = TranscriptSession {
-        path: &session.path,
-        project: &session.project,
-        harness: session.harness,
-        profile_id: session.profile_id.as_deref(),
-    };
-    let live = resident.filter(|snapshot| snapshot.document_ready);
-    let stored;
-    let (prefix, prefix_len, conversation) = if let Some(snapshot) = live.filter(|snapshot| {
-        snapshot.history_coverage() == Some(crate::agents::HistoryCoverage::Complete)
-    }) {
-        (None, 0, snapshot.conversation.as_ref())
-    } else {
-        stored = saved_transcript(saved_display, locator)?;
-        match live.filter(|snapshot| {
-            snapshot.conversation.running && !snapshot.conversation.items.is_empty()
-        }) {
-            Some(snapshot) if stored.items.is_empty() => (None, 0, snapshot.conversation.as_ref()),
-            Some(snapshot) => match saved_prefix(&stored, &snapshot.conversation) {
-                Some(length) => (
-                    Some(stored.as_ref()),
-                    length,
-                    snapshot.conversation.as_ref(),
-                ),
-                None => (None, 0, stored.as_ref()),
-            },
-            None => (None, 0, stored.as_ref()),
-        }
-    };
-    // The phone shows its own pending bubble. Omit the desktop copy before
-    // paging so the phone sees contiguous row indices until delivery.
-    let mut items = conversation.items.clone();
-    if let Some(index) = resident.and_then(|snapshot| pending_mobile_row(snapshot, conversation)) {
-        items.remove(index);
-    }
-    let total = prefix_len + items.len();
-    let end = before.unwrap_or(total).min(total);
-    let start = end.saturating_sub(TRANSCRIPT_PAGE_SIZE);
-    let prefix_range = start.min(prefix_len)..end.min(prefix_len);
-    let live_range = start.saturating_sub(prefix_len)..end.saturating_sub(prefix_len);
-    let queue = resident
-        .map(RuntimeSnapshot::prompt_queue)
-        .unwrap_or(&conversation.queue);
-    let mut page = Transcript {
-        question: if before.is_none() { question } else { None },
-        context_percent: resident.and_then(super::views::usage::context_percent),
-        first: start,
-        total,
-        rows: prefix
-            .into_iter()
-            .flat_map(|saved| saved.items.iter_range(prefix_range.clone()))
-            .chain(items.iter_range(live_range))
-            .cloned()
-            .collect(),
-        running: resident.map_or(session.is_running, |snapshot| snapshot.conversation.running),
-        status: Some(status),
-        steering: queue.steering.len() as u32,
-        queued: queue.follow_up.len() as u32,
-    };
-    let receipts = page
-        .rows
-        .iter()
-        .filter(|item| item.kind == TranscriptKind::User)
-        .filter_map(|item| item.submission_id.as_deref())
-        .collect::<Vec<_>>();
-    if !receipts.is_empty() {
-        let client_ids =
-            persistence::shared()?.transcript_client_submission_ids(locator, &receipts)?;
-        for item in &mut page.rows {
-            if item.kind == TranscriptKind::User
-                && let Some(id) = item
-                    .submission_id
-                    .as_deref()
-                    .and_then(|id| client_ids.get(id))
-                && id.starts_with("mobile-")
-            {
-                Arc::make_mut(item).submission_id = Some(id.clone());
-            }
-        }
-    }
-    saved_display
-        .pages
-        .respond(session.app_session_id, page, query)
-        .map_err(|error| error.to_string())
-}
-
-fn pending_mobile_row(
-    snapshot: &RuntimeSnapshot,
-    conversation: &ConversationState,
-) -> Option<usize> {
-    let (client, pending) = snapshot.pending_user.as_ref()?;
-    if !client.starts_with("mobile-") {
-        return None;
-    }
-    if std::ptr::eq(conversation, snapshot.conversation.as_ref()) {
-        return conversation
-            .items
-            .rposition(|item| Arc::ptr_eq(item, pending));
-    }
-    // A saved copy can only match once the backend has assigned a receipt.
-    let receipt = pending.submission_id.as_ref()?;
-    conversation.items.rposition(|item| {
-        item.kind == TranscriptKind::User && item.submission_id.as_ref() == Some(receipt)
-    })
-}
-
-fn saved_transcript(
-    cache: &SavedDisplay,
-    locator: TranscriptSession<'_>,
-) -> Result<Arc<ConversationState>, String> {
-    let repository = persistence::shared()?;
-    let cached = cache.document.lock().ok().and_then(|cache| cache.clone());
-    let revision = cached.as_ref().map(|(stamp, _)| Some(*stamp));
-    match persistence::read_display(
-        &repository,
-        locator,
-        revision,
-        persistence::TranscriptDisplay::Document,
-    )? {
-        TranscriptRead::Resident(_) => Ok(cached.expect("validated resident").1),
-        TranscriptRead::Missing => Ok(Arc::default()),
-        TranscriptRead::Page(_, page) => {
-            let stamp = page.stamp;
-            let conversation = Arc::new(page.content);
-            if let Ok(mut cache) = cache.document.lock() {
-                *cache = Some((stamp, conversation.clone()));
-            }
-            Ok(conversation)
-        }
-    }
-}
-
-fn saved_prefix(saved: &ConversationState, live: &ConversationState) -> Option<usize> {
-    // A suffix and the saved document have different row offsets. Only join them
-    // when their rows agree where the live suffix begins.
-    let tail = saved.items.len().saturating_sub(TRANSCRIPT_PAGE_SIZE);
-    (tail..saved.items.len()).find(|&start| {
-        let overlap = (saved.items.len() - start).min(live.items.len());
-        let matching = saved
-            .items
-            .iter_range(start..start + overlap)
-            .zip(live.items.iter_range(0..overlap))
-            .take_while(|(stored, current)| stored == current)
-            .count();
-        matching == overlap || (matching >= 2 && matching + 1 == overlap)
-    })
-}
-
 fn reject(message: &str) -> Response {
     Response::Rejected(message.into())
 }

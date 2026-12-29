@@ -412,3 +412,37 @@ fn metadata_changes_arrive_without_resending_messages() {
         revision = Some(next);
     }
 }
+
+#[test]
+fn mobile_receipt_projection_reuses_the_row_until_its_mapping_changes() {
+    let cache = TranscriptCache::default();
+    let mut source = history_page(0, &["sent"]);
+    let item = Arc::make_mut(&mut source.rows[0]);
+    item.kind = TranscriptKind::User;
+    item.submission_id = Some("receipt".into());
+    let original = source.rows[0].clone();
+    let read = |client: &str, revision| {
+        let mut page = history_page(0, &[]);
+        page.total = 1;
+        page.rows.push(original.clone());
+        let clients = HashMap::from([("receipt".to_owned(), client.to_owned())]);
+        let (revision, Response::Transcript { page, .. }) = cache
+            .respond_with_receipts(7, page, query(revision), &clients)
+            .unwrap()
+        else {
+            panic!("expected page")
+        };
+        (revision, page.rows[0].clone())
+    };
+    let (revision, first) = read("mobile-a", None);
+    assert_eq!(first.submission_id.as_deref(), Some("mobile-a"));
+    assert!(Arc::ptr_eq(&first, &read("mobile-a", None).1));
+    let (next, changed) = read("mobile-b", Some(revision));
+    assert_ne!(revision, next);
+    assert_eq!(changed.submission_id.as_deref(), Some("mobile-b"));
+    assert_eq!(
+        read("desktop", Some(next)).1.submission_id.as_deref(),
+        Some("receipt")
+    );
+    assert_eq!(original.submission_id.as_deref(), Some("receipt"));
+}

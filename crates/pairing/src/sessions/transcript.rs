@@ -1,10 +1,10 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Mutex, Weak},
 };
 
-use farcaster_conversation::{RunStatus, TranscriptItem, display::Row};
+use farcaster_conversation::{RunStatus, TranscriptItem, TranscriptKind, display::Row};
 use minicbor::{Decode, Encode};
 
 use super::{Error, MAX_RESPONSE_BYTES, QuestionRequest, Response, fingerprint};
@@ -251,7 +251,11 @@ struct CachedRow {
 }
 
 impl CachedRow {
-    fn project(index: usize, item: &Arc<TranscriptItem>) -> Result<Self, Error> {
+    fn project(
+        index: usize,
+        item: &Arc<TranscriptItem>,
+        client: Option<&String>,
+    ) -> Result<Self, Error> {
         // Avoid parsing megabytes of Markdown when the plain text alone
         // already exceeds the wire limit.
         let text_len = item.text.len() + item.stream_chunks.iter().map(|s| s.len()).sum::<usize>();
@@ -261,10 +265,17 @@ impl CachedRow {
         } else {
             Row::from_item(index, item)
         };
-        Self::new(Arc::downgrade(item), row)
+        Self::new(Arc::downgrade(item), row, client)
     }
 
-    fn new(source: Weak<TranscriptItem>, row: Row) -> Result<Self, Error> {
+    fn new(
+        source: Weak<TranscriptItem>,
+        mut row: Row,
+        client: Option<&String>,
+    ) -> Result<Self, Error> {
+        if let Some(client) = client {
+            row.submission_id = Some(client.clone());
+        }
         let (bytes, fingerprint) = measure_row(&row)?;
         Ok(Self {
             source,
@@ -293,6 +304,7 @@ impl Tail {
         session: i64,
         source: Transcript<TranscriptItem>,
         previous: Option<&Self>,
+        clients: &HashMap<String, String>,
     ) -> Result<(Self, Transcript), Error> {
         let mut page = Transcript {
             first: source.first,
@@ -326,14 +338,29 @@ impl Tail {
         let mut prepared = Vec::with_capacity(source.rows.len());
         for (offset, item) in source.rows.iter().enumerate().rev() {
             let index = page.first + offset;
+            // Keep the original item as the cache key even for a mobile receipt.
+            let client = item
+                .submission_id
+                .as_ref()
+                .filter(|_| item.kind == TranscriptKind::User)
+                .and_then(|id| clients.get(id))
+                .filter(|id| id.starts_with("mobile-") && id.len() <= 128);
             let row = match previous.and_then(|old| old.cached(index, item)) {
-                Some(row) => row.clone(),
-                None => CachedRow::project(index, item)?,
+                Some(row)
+                    if row.row.submission_id.as_ref() == client.or(item.submission_id.as_ref()) =>
+                {
+                    row.clone()
+                }
+                _ => CachedRow::project(index, item, client)?,
             };
             let Some(left) = remaining.checked_sub(row.bytes + 1) else {
                 if prepared.is_empty() {
                     // This placeholder only applies to the current page budget.
-                    prepared.push(CachedRow::new(Weak::new(), Row::oversized(index, item))?);
+                    prepared.push(CachedRow::new(
+                        Weak::new(),
+                        Row::oversized(index, item),
+                        client,
+                    )?);
                 }
                 break;
             };
@@ -392,6 +419,17 @@ impl TranscriptCache {
         source: Transcript<TranscriptItem>,
         query: TranscriptQuery,
     ) -> Result<Response, Error> {
+        self.respond_with_receipts(session, source, query, &HashMap::new())
+            .map(|(_, response)| response)
+    }
+
+    pub fn respond_with_receipts(
+        &self,
+        session: i64,
+        source: Transcript<TranscriptItem>,
+        query: TranscriptQuery,
+        clients: &HashMap<String, String>,
+    ) -> Result<(u64, Response), Error> {
         let (revision, edit_last) = match query {
             TranscriptQuery::Refresh {
                 revision,
@@ -405,7 +443,7 @@ impl TranscriptCache {
             .ok()
             .and_then(|cache| cache.iter().find(|entry| entry.session == session).cloned());
         let latest = source.first + source.rows.len() == source.total;
-        let (tail, mut page) = Tail::project(session, source, previous.as_deref())?;
+        let (tail, mut page) = Tail::project(session, source, previous.as_deref(), clients)?;
         let current = tail.revision;
         let response = if revision == Some(current) {
             Response::Current
@@ -438,7 +476,7 @@ impl TranscriptCache {
             cache.push_front(Arc::new(tail));
             cache.truncate(4);
         }
-        Ok(response)
+        Ok((current, response))
     }
 }
 
