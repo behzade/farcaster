@@ -58,10 +58,11 @@ pub(in crate::app) fn session_has_live_work(
 }
 
 impl super::FarcasterApp {
-    pub(super) fn session_family_has_active_work(&self, path: &Path) -> bool {
-        session_family_has_active_work(
+    pub(super) fn session_family_has_active_work(&self, row: &SessionSummary) -> bool {
+        session_row_family_has_active_work(
             &self.sessions.all,
-            path,
+            Some(row),
+            &row.path,
             &self.activity.run_statuses,
             &self.activity.agents,
             &self.snapshot,
@@ -70,6 +71,7 @@ impl super::FarcasterApp {
     }
 }
 
+#[cfg(test)]
 pub(in crate::app) fn session_family_has_active_work(
     sessions: &SessionCatalog,
     path: &Path,

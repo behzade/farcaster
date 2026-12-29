@@ -110,9 +110,9 @@ fn move_and_model_access_dialogs_block_workspace_surface_cycle(cx: &mut gpui::Te
             );
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
-                    app.sessions.all.push(session);
+                    app.sessions.all.push(session.clone());
                     app.set_surface(AppSurface::Terminal, cx);
-                    app.move_session(source, project.join("target"), window, cx);
+                    app.move_session([session].into(), project.join("target"), window, cx);
                     assert!(app.sessions.pending_move.is_some());
                     app.cycle_workspace_surface(true, window, cx);
                     assert_eq!(app.workspace.surface, AppSurface::Terminal);

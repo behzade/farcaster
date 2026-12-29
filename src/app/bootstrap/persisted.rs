@@ -54,6 +54,15 @@ pub(super) fn load(
     };
     drop(registry_timing);
 
+    // Finish confirmed backend changes before restoring selections, folders or
+    // pending messages. An unknown outcome must never replay a native action.
+    if let Err(message) =
+        crate::app::persistence::open().and_then(|mut store| store.recover_session_operations())
+    {
+        zlog::error!("Recover session changes: {message}");
+        error.get_or_insert(message);
+    }
+
     projects::select(
         &mut projects.projects,
         &projects.excluded_projects,

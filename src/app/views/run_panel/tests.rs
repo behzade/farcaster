@@ -627,14 +627,18 @@ fn incremental_events_only_rebuild_affected_worker_families(cx: &mut gpui::TestA
                 let focus = app.read(cx).activity.row_focus[&worker_key].clone();
                 assert_eq!(publish(cx, RuntimeEvent::SessionUpdated(other.clone())), 1);
                 let moved = |row: &crate::sessions::SessionSummary| RuntimeEvent::SessionMoved {
-                    target: row.target(),
+                    family: [row.clone()].into(),
                     target_project: project.clone(),
-                    paths: Arc::new([(row.path.clone(), project.join("moved"))].into()),
+                    transfer: Arc::new(crate::sessions::SessionTransfer {
+                        root: project.join("moved"),
+                        paths: [(row.path.clone(), project.join("moved"))].into(),
+                        ids: Default::default(),
+                    }),
                 };
                 let deleted =
                     |row: &crate::sessions::SessionSummary| RuntimeEvent::SessionDeleted {
                         generation,
-                        paths: Arc::new([row.path.clone()].into()),
+                        family: [row.clone()].into(),
                     };
                 assert_eq!(publish(cx, moved(&other)), 1);
                 assert_eq!(publish(cx, deleted(&other)), 1);

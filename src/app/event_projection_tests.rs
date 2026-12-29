@@ -1266,6 +1266,140 @@ fn one_live_update_keeps_archived_rows_and_does_not_duplicate_the_session() {
     );
 }
 
+fn family_row(project: &Path, id: i64, harness: Backend) -> SessionSummary {
+    let mut row = SessionSummary::from_cached(
+        id.to_string(),
+        project.join("shared.jsonl"),
+        project.to_owned(),
+        "shared".into(),
+        String::new(),
+        String::new(),
+        None,
+        std::time::SystemTime::UNIX_EPOCH,
+        0,
+        Default::default(),
+        false,
+        false,
+        String::new(),
+    )
+    .with_app_session_id(id);
+    row.harness = harness;
+    row
+}
+
+#[gpui::test]
+fn shared_path_family_receipts_reject_new_children_before_dispatch(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::shared_path_family_receipts_reject_new_children_before_dispatch"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            let mut selected = family_row(project, 42, Backend::Pi);
+            selected.archived = true;
+            let sibling = family_row(project, 43, Backend::Codex);
+            let mut child = family_row(project, 44, Backend::Pi);
+            child.path = project.join("child");
+            child.parent_app_session_id = Some(42);
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.sessions.all = vec![sibling, selected.clone()].into();
+                    app.request_session_delete(&selected.catalog_key(), window, cx);
+                    assert!(app.sessions.pending_delete.is_some());
+                    app.sessions.all.push(child);
+                    app.stop_and_delete_pending_session(window, cx);
+                    assert!(app.sessions.error.is_some());
+                });
+            });
+            assert!(
+                !std::iter::from_fn(|| runtime.try_recv_command()).any(|command| matches!(
+                    command,
+                    RuntimeCommand::StopAndDeleteSessionFamily { .. }
+                        | RuntimeCommand::DeleteSessionFamily { .. }
+                ))
+            );
+        },
+    );
+}
+
+#[gpui::test]
+fn shared_path_family_receipts_keep_other_composer_and_selection(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::shared_path_family_receipts_keep_other_composer_and_selection"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            let first = family_row(project, 42, Backend::Pi);
+            let second = family_row(project, 43, Backend::Codex);
+            let path = &first.path;
+            let source = sessions::session_buffer(first.harness, path);
+            let sibling = sessions::session_buffer(second.harness, path);
+            let destination = project.join("moved.jsonl");
+            let moved = sessions::session_buffer(first.harness, &destination);
+            cx.update(|_, cx| {
+                app.update(cx, |app, _| {
+                    app.sessions.all = vec![first.clone(), second.clone()].into();
+                    app.sessions.selected_draft = None;
+                    app.runtime
+                        .session_targets
+                        .insert(path.clone(), second.target());
+                    let snapshot = Arc::make_mut(&mut app.snapshot);
+                    snapshot.harness = Some(second.harness);
+                    snapshot.project = project.to_owned();
+                    snapshot.selected_session = Some(path.clone());
+                    app.composer.sessions.append_to_draft(&source, "first");
+                    app.composer.sessions.append_to_draft(&sibling, "keep");
+                });
+            });
+            runtime.send_event(RuntimeEvent::SessionMoved {
+                family: [first.clone()].into(),
+                target_project: project.join("destination"),
+                transfer: Arc::new(sessions::SessionTransfer {
+                    root: destination.clone(),
+                    paths: [(path.clone(), destination)].into(),
+                    ids: HashMap::new(),
+                }),
+            });
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.drain_runtime(cx);
+                    assert_eq!(app.composer.sessions.text_for(&moved), "first");
+                    assert_eq!(app.composer.sessions.text_for(&sibling), "keep");
+                    app.composer.sessions.append_to_draft(&source, "delete me");
+                });
+            });
+            runtime.send_event(RuntimeEvent::SessionDeleted {
+                generation: u64::MAX,
+                family: [first.clone()].into(),
+            });
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.drain_runtime(cx);
+                    assert_eq!(app.composer.sessions.text_for(&source), "");
+                    assert_eq!(app.composer.sessions.text_for(&sibling), "keep");
+                    assert_eq!(app.snapshot.selected_session.as_ref(), Some(path));
+                    assert_eq!(
+                        app.runtime.session_targets.get(path),
+                        Some(&second.target())
+                    );
+                });
+            });
+            assert!(
+                !std::iter::from_fn(|| runtime.try_recv_command()).any(|command| matches!(
+                    command,
+                    RuntimeCommand::SelectSession {
+                        harness: Backend::Pi,
+                        ..
+                    }
+                ))
+            );
+        },
+    );
+}
+
 #[gpui::test]
 fn folder_removal_waits_for_all_delete_receipts_and_keeps_failures(cx: &mut gpui::TestAppContext) {
     crate::app::test_support::with_offline_app(
@@ -1275,21 +1409,22 @@ fn folder_removal_waits_for_all_delete_receipts_and_keeps_failures(cx: &mut gpui
         ),
         cx,
         |cx, app, runtime, project| {
-            let first = project.join("first.jsonl");
-            let second = project.join("second.jsonl");
+            let first = family_row(project, 42, Backend::Pi);
+            let second = family_row(project, 43, Backend::Codex);
             let folder = cx.update(|_, cx| {
                 app.update(cx, |app, _| {
                     app.sessions.folders.create("Later".into(), Some(42));
                     let folder = app.sessions.folders.folder_for(42).expect("folder");
-                    app.sessions
-                        .deleting_folders
-                        .insert(folder, HashSet::from([first.clone(), second.clone()]));
+                    app.sessions.deleting_folders.insert(
+                        folder,
+                        HashSet::from([first.catalog_key(), second.catalog_key()]),
+                    );
                     folder
                 })
             });
             runtime.send_event(RuntimeEvent::SessionDeleted {
                 generation: 0,
-                paths: Arc::new(HashSet::from([first])),
+                family: [first].into(),
             });
             cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
@@ -1297,7 +1432,7 @@ fn folder_removal_waits_for_all_delete_receipts_and_keeps_failures(cx: &mut gpui
                     assert_eq!(app.sessions.folders.folder_for(42), Some(folder));
                     assert_eq!(
                         app.sessions.deleting_folders[&folder],
-                        HashSet::from([second.clone()])
+                        HashSet::from([second.catalog_key()])
                     );
                 })
             });
@@ -1312,12 +1447,12 @@ fn folder_removal_waits_for_all_delete_receipts_and_keeps_failures(cx: &mut gpui
                     assert_eq!(app.sessions.folders.folder_for(42), Some(folder));
                     app.sessions
                         .deleting_folders
-                        .insert(folder, HashSet::from([second.clone()]));
+                        .insert(folder, HashSet::from([second.catalog_key()]));
                 })
             });
             runtime.send_event(RuntimeEvent::SessionDeleted {
                 generation: 0,
-                paths: Arc::new(HashSet::from([second])),
+                family: [second].into(),
             });
             cx.update(|_, cx| {
                 app.update(cx, |app, cx| {

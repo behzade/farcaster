@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    sync::Arc,
 };
 
 use gpui::{Context, Window};
@@ -10,7 +11,7 @@ use crate::sessions::DraftSession;
 #[cfg(test)]
 pub(crate) use crate::sessions::SessionFolder;
 pub(crate) use crate::sessions::{FolderDestination, SessionFolders};
-use crate::sessions::{SessionSummary, session_family_for_path};
+use crate::sessions::{SessionCatalog, SessionKey, SessionSummary};
 
 #[derive(Clone, Copy)]
 pub(in crate::app) struct FolderEdit {
@@ -18,10 +19,10 @@ pub(in crate::app) struct FolderEdit {
     pub(in crate::app) session: Option<i64>,
 }
 
-#[derive(Debug, Default, Eq, PartialEq)]
-pub(in crate::app) struct FolderDeletion {
-    pub(in crate::app) roots: Vec<PathBuf>,
-    pub(in crate::app) family_paths: HashSet<PathBuf>,
+#[derive(Default)]
+pub(in crate::app) struct DeleteSelection {
+    pub(in crate::app) families: Vec<Arc<[SessionSummary]>>,
+    pub(in crate::app) family_keys: HashSet<SessionKey>,
     pub(in crate::app) drafts: Vec<String>,
 }
 
@@ -41,34 +42,30 @@ pub(in crate::app) fn draft_folder(
 }
 
 pub(in crate::app) fn folder_deletion(
-    sessions: &[SessionSummary],
+    sessions: &SessionCatalog,
     drafts: &[DraftSession],
     folders: &SessionFolders,
     pending: &HashMap<String, u64>,
     order: &crate::sessions::SessionOrder,
     folder: u64,
-) -> FolderDeletion {
-    let mut deletion = FolderDeletion::default();
+) -> Option<DeleteSelection> {
+    let mut deletion = DeleteSelection::default();
     for session in sessions.iter().filter(|session| !session.archived) {
         if folders.folder_for(session.app_session_id) != Some(folder) {
             continue;
         }
-        let Some(family) = session_family_for_path(sessions, &session.path) else {
-            continue;
-        };
-        let Some(root) = family.first() else {
-            continue;
-        };
+        let root = sessions.root_for_row(session)?;
         // A pin keeps its old folder for unpinning, but no longer appears in it.
-        if order.is_pinned(root.app_session_id) {
+        if order.is_pinned(root.app_session_id)
+            || deletion.family_keys.contains(&root.catalog_key())
+        {
             continue;
         }
-        if !deletion.roots.contains(&root.path) {
-            deletion.roots.push(root.path.clone());
-        }
+        let family = sessions.checked_family(&root.catalog_key())?;
         deletion
-            .family_paths
-            .extend(family.into_iter().map(|session| session.path.clone()));
+            .family_keys
+            .extend(family.iter().map(SessionSummary::catalog_key));
+        deletion.families.push(family);
     }
     deletion.drafts = drafts
         .iter()
@@ -78,7 +75,7 @@ pub(in crate::app) fn folder_deletion(
         })
         .map(|draft| draft.id.clone())
         .collect();
-    deletion
+    Some(deletion)
 }
 
 impl FarcasterApp {

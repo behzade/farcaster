@@ -96,14 +96,14 @@ pub enum RuntimeCommand {
         identity: DraftArchiveIdentity,
     },
     StopAndDeleteSessionFamily {
-        path: PathBuf,
+        family: Arc<[SessionSummary]>,
     },
     StopAndMoveSession {
-        path: PathBuf,
+        family: Arc<[SessionSummary]>,
         target_project: PathBuf,
     },
     DeleteSessionFamily {
-        path: PathBuf,
+        family: Arc<[SessionSummary]>,
     },
     Reload,
     LoadConfiguration {
@@ -118,7 +118,7 @@ pub enum RuntimeCommand {
     },
     RenameSession(RenameRequest),
     MoveSession {
-        path: PathBuf,
+        family: Arc<[SessionSummary]>,
         target_project: PathBuf,
     },
     NewSession {
@@ -300,13 +300,13 @@ pub enum RuntimeEvent {
         message: String,
     },
     SessionMoved {
-        target: crate::sessions::SessionTarget,
+        family: Arc<[SessionSummary]>,
         target_project: PathBuf,
-        paths: Arc<HashMap<PathBuf, PathBuf>>,
+        transfer: Arc<crate::sessions::SessionTransfer>,
     },
     SessionDeleted {
         generation: u64,
-        paths: Arc<HashSet<PathBuf>>,
+        family: Arc<[SessionSummary]>,
     },
     RefreshCatalog,
     SessionMetadata(agents::SessionMetadata),

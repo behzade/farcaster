@@ -1,12 +1,10 @@
-use std::{collections::HashSet, path::PathBuf};
-
 use gpui::{Context, FocusHandle, Window};
 
 use super::FarcasterApp;
 use crate::{
-    app::session_folders::folder_deletion,
+    app::session_folders::{DeleteSelection, folder_deletion},
     runtime::RuntimeCommand,
-    sessions::{draft_target, session_family_for_path},
+    sessions::{SessionKey, draft_target},
 };
 
 const SESSION_MESSAGE: &str =
@@ -15,16 +13,14 @@ const FOLDER_MESSAGE: &str = "This permanently deletes every chat in the folder 
 
 pub(in crate::app) struct PendingDelete {
     pub(in crate::app) focus: FocusHandle,
-    roots: Vec<PathBuf>,
-    family_paths: HashSet<PathBuf>,
-    drafts: Vec<String>,
+    selection: DeleteSelection,
     folder: Option<u64>,
     return_focus: Option<FocusHandle>,
 }
 
 impl PendingDelete {
     pub(in crate::app) fn is_draft(&self) -> bool {
-        self.folder.is_none() && !self.drafts.is_empty()
+        self.folder.is_none() && !self.selection.drafts.is_empty()
     }
 
     pub(in crate::app) fn title(&self) -> &'static str {
@@ -72,9 +68,10 @@ impl FarcasterApp {
                 .is_some_and(|files| !files.is_empty());
         if has_text || has_attachments {
             self.open_delete_confirmation(
-                Vec::new(),
-                HashSet::new(),
-                vec![id.to_owned()],
+                DeleteSelection {
+                    drafts: vec![id.to_owned()],
+                    ..Default::default()
+                },
                 None,
                 window,
                 cx,
@@ -86,20 +83,30 @@ impl FarcasterApp {
 
     pub(in crate::app) fn request_session_delete(
         &mut self,
-        path: PathBuf,
+        key: &SessionKey,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(family) = session_family_for_path(&self.sessions.all, &path) else {
-            self.sessions.error = Some("The session is no longer available to delete".to_owned());
+        let Some(family) = self
+            .sessions
+            .all
+            .checked_family(key)
+            .filter(|family| family[0].archived)
+        else {
+            self.sessions.error =
+                Some("The archived session is no longer available to delete".to_owned());
             self.notify_session_rail(cx);
             return;
         };
-        let family_paths = family
-            .into_iter()
-            .map(|session| session.path.clone())
-            .collect();
-        self.open_delete_confirmation(vec![path], family_paths, Vec::new(), None, window, cx);
+        self.open_delete_confirmation(
+            DeleteSelection {
+                families: vec![family],
+                ..Default::default()
+            },
+            None,
+            window,
+            cx,
+        );
     }
 
     pub(in crate::app) fn request_folder_delete(
@@ -111,15 +118,26 @@ impl FarcasterApp {
         if self.sessions.deleting_folders.contains_key(&folder) {
             return;
         }
-        let deletion = folder_deletion(
+        match self.folder_delete_selection(folder) {
+            Ok(selection) => self.open_delete_confirmation(selection, Some(folder), window, cx),
+            Err(error) => {
+                self.sessions.error = Some(error.into());
+                self.notify_session_rail(cx);
+            }
+        }
+    }
+
+    fn folder_delete_selection(&self, folder: u64) -> Result<DeleteSelection, &'static str> {
+        let selection = folder_deletion(
             &self.sessions.all,
             &self.sessions.drafts,
             &self.sessions.folders,
             &self.sessions.pending_folder_drafts,
             &self.sessions.order,
             folder,
-        );
-        if deletion.drafts.iter().any(|id| {
+        )
+        .ok_or("The folder contains an ambiguous session family")?;
+        if selection.drafts.iter().any(|id| {
             self.sessions
                 .drafts
                 .iter()
@@ -129,26 +147,14 @@ impl FarcasterApp {
                     &draft_target(id),
                 )
         }) {
-            self.sessions.error =
-                Some("Wait for pending chat submissions before deleting this folder".into());
-            self.notify_session_rail(cx);
-            return;
+            return Err("Wait for pending chat submissions before deleting this folder");
         }
-        self.open_delete_confirmation(
-            deletion.roots,
-            deletion.family_paths,
-            deletion.drafts,
-            Some(folder),
-            window,
-            cx,
-        );
+        Ok(selection)
     }
 
     fn open_delete_confirmation(
         &mut self,
-        roots: Vec<PathBuf>,
-        family_paths: HashSet<PathBuf>,
-        drafts: Vec<String>,
+        selection: DeleteSelection,
         folder: Option<u64>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -156,9 +162,7 @@ impl FarcasterApp {
         self.cover_native_workspace_surface(cx);
         let pending = PendingDelete {
             focus: cx.focus_handle(),
-            roots,
-            family_paths,
-            drafts,
+            selection,
             folder,
             return_focus: window.focused(cx),
         };
@@ -177,30 +181,64 @@ impl FarcasterApp {
                 .sessions
                 .pending_delete
                 .as_ref()
-                .is_some_and(|pending| !pending.drafts.is_empty())
+                .is_some_and(|pending| !pending.selection.drafts.is_empty())
         {
             return;
         }
         let Some(pending) = self.close_delete_confirmation(window, cx) else {
             return;
         };
-        for draft in &pending.drafts {
+        let selection = pending.selection;
+        let folder_changed = pending.folder.is_some_and(|folder| {
+            !self.folder_delete_selection(folder).is_ok_and(|current| {
+                current.family_keys == selection.family_keys && current.drafts == selection.drafts
+            })
+        });
+        if folder_changed
+            || selection
+                .families
+                .iter()
+                .any(|family| self.sessions.all.recheck_family(family).is_none())
+        {
+            self.sessions.error = Some("The sessions changed. Review them before deleting.".into());
+            self.notify_session_rail(cx);
+            return;
+        }
+        if let Some(row) = selection
+            .families
+            .iter()
+            .flat_map(|family| family.iter())
+            .find(|row| !crate::agents::supports_session_delete(row.harness))
+        {
+            self.sessions.error = Some(format!(
+                "Session deletion is not supported for {}",
+                row.harness
+            ));
+            self.notify_session_rail(cx);
+            return;
+        }
+        for draft in &selection.drafts {
             self.discard_confirmed_draft(draft, window, cx);
         }
         if let Some(folder) = pending.folder {
-            if pending.roots.is_empty() {
+            if selection.families.is_empty() {
                 let mut next = self.sessions.folders.clone();
                 next.remove(folder);
                 self.save_session_folders(next, cx);
             } else {
                 self.sessions
                     .deleting_folders
-                    .insert(folder, pending.family_paths);
+                    .insert(folder, selection.family_keys);
             }
         }
         self.notify_session_rail(cx);
-        for root in pending.roots {
-            self.send(RuntimeCommand::DeleteSessionFamily { path: root }, cx);
+        for family in selection.families {
+            let command = if pending.folder.is_some() {
+                RuntimeCommand::DeleteSessionFamily { family }
+            } else {
+                RuntimeCommand::StopAndDeleteSessionFamily { family }
+            };
+            self.send(command, cx);
         }
     }
 

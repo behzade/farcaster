@@ -80,19 +80,6 @@ fn back_restores_search_selection_scroll_and_parent_history(cx: &mut gpui::TestA
 }
 
 #[test]
-fn move_project_choices_exclude_the_source_project() {
-    let source = PathBuf::from("/work/source");
-    let target = PathBuf::from("/work/target");
-    let intent = ProjectPickerIntent::MoveSession {
-        path: PathBuf::from("/sessions/session.jsonl"),
-        source_project: source.clone(),
-    };
-
-    assert!(!project_is_available_for_intent(&intent, &source));
-    assert!(project_is_available_for_intent(&intent, &target));
-}
-
-#[test]
 fn projects_with_recent_sessions_lead_then_registry_order_breaks_ties() {
     let alpha = PathBuf::from("/work/alpha");
     let beta = PathBuf::from("/work/beta");
@@ -390,7 +377,8 @@ fn move_session_uses_the_project_catalog_and_excludes_the_source_project(
                 crate::app::project::trust::apply(path, crate::projects::TrustChoice::TrustProject)
                     .unwrap();
             }
-            let session_path = crate::sessions::normalize_session_path(&source.join("session.jsonl"));
+            let session_path =
+                crate::sessions::normalize_session_path(&source.join("session.jsonl"));
             let mut session = SessionSummary::from_cached(
                 "session-1".into(),
                 session_path.clone(),
@@ -409,19 +397,45 @@ fn move_session_uses_the_project_catalog_and_excludes_the_source_project(
             .with_app_session_id(42);
             session.harness = Backend::Codex;
 
-            let scope = PickerScope::Projects(ProjectPickerIntent::MoveSession {
-                path: session_path.clone(),
-                source_project: source.clone(),
-            });
+            let (session, sibling) = {
+                let mut sibling = session.clone();
+                sibling.id = "sibling".into();
+                sibling.harness = Backend::Pi;
+                let mut store = crate::app::persistence::open().unwrap();
+                store.index_sessions(&[session, sibling], false).unwrap();
+                let rows = store.cached_sessions("").unwrap();
+                let row = |harness| {
+                    rows.iter()
+                        .find(|row| row.path == session_path && row.harness == harness)
+                        .unwrap()
+                        .clone()
+                };
+                let sibling = row(Backend::Pi);
+                store
+                    .enqueue_prompt(
+                        &crate::sessions::session_buffer(sibling.harness, &session_path),
+                        sibling.harness,
+                        &source,
+                        Some(&session_path),
+                        crate::protocol::PromptMode::Normal,
+                        "Unrelated queued message",
+                        &[],
+                    )
+                    .unwrap();
+                (row(Backend::Codex), sibling)
+            };
+            let scope = PickerScope::Projects(ProjectPickerIntent::MoveSession(Arc::from([
+                session.clone(),
+            ])));
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
-                    app.sessions.all = vec![session.clone()].into();
-                    app.sessions.visible = vec![session].into();
+                    app.sessions.all = vec![sibling.clone(), session.clone()].into();
+                    app.sessions.visible = vec![sibling, session.clone()].into();
                     app.add_project(source.clone(), cx).unwrap();
                     app.add_project(target.clone(), cx).unwrap();
                     app.project.registered.push(missing.clone());
                     app.project.registered.push(PathBuf::from("unknown"));
-                    app.open_picker(scope.clone(), window, cx);
+                    app.open_session_move_picker(&session.catalog_key(), window, cx);
                 });
             });
             cx.run_until_parked();
@@ -444,7 +458,7 @@ fn move_session_uses_the_project_catalog_and_excludes_the_source_project(
                     assert_eq!(
                         commands.get(&target_id),
                         Some(&PickerCommand::MoveSession {
-                            path: session_path.clone(),
+                            family: Arc::from([session.clone()]),
                             project: ProjectId(target_uid),
                         })
                     );
@@ -461,16 +475,17 @@ fn move_session_uses_the_project_catalog_and_excludes_the_source_project(
             });
             cx.run_until_parked();
 
-            let moved = std::iter::from_fn(|| runtime.try_recv_command()).find_map(|command| {
-                match command {
-                    RuntimeCommand::MoveSession {
-                        path,
-                        target_project,
-                    } => Some((path, target_project)),
-                    _ => None,
-                }
-            });
-            assert_eq!(moved, Some((session_path, target)));
+            let moved =
+                std::iter::from_fn(|| runtime.try_recv_command()).find_map(
+                    |command| match command {
+                        RuntimeCommand::MoveSession {
+                            family,
+                            target_project,
+                        } => Some((family[0].catalog_key(), target_project)),
+                        _ => None,
+                    },
+                );
+            assert_eq!(moved, Some((session.catalog_key(), target)));
         },
     );
 }

@@ -44,8 +44,8 @@ impl FarcasterApp {
                         this.change_draft_project(project, window, cx);
                         this.composer.focus.focus(window, cx);
                     }
-                    Some(ProjectPickerIntent::MoveSession { path, .. }) => {
-                        this.move_session(path, project, window, cx);
+                    Some(ProjectPickerIntent::MoveSession(family)) => {
+                        this.move_session(family, project, window, cx);
                     }
                     None if this.overlays.view.projects => {
                         this.refresh_project_catalog(window, cx);

@@ -301,7 +301,12 @@ fn archive_intent_resolves_a_draft_bound_and_promoted_before_command_execution()
         .catalog_state
         .as_ref()
         .expect("store")
-        .with(|store| store.delete_session_state(std::slice::from_ref(&path)))?;
+        .with(|store| {
+            let row = &supervisor.catalog_sessions[0];
+            let operation = store.begin_session_operation(std::slice::from_ref(row), None, true)?;
+            store.record_session_progress(&operation, &[row.target()], None)?;
+            store.finish_session_operation(operation)
+        })?;
     supervisor.actors[&supervisor.catalog_key].send(command);
     receive_archive_result(&mut supervisor)?;
     assert!(matches!(
@@ -332,64 +337,187 @@ fn wait_for(counter: &AtomicUsize, expected: usize) {
     panic!("counter did not reach {expected}");
 }
 
-#[test]
-fn stopping_for_move_keeps_family_unarchived_and_discards_only_its_queue() -> Result<(), String> {
-    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let database = temp.path().join("state.sqlite3");
-    let root = summary(temp.path(), "root", None);
-    let unrelated = summary(temp.path(), "unrelated", None);
-    let mut state = StateStore::open_at(&database)?;
-    state.replace_sessions(&[root.clone(), unrelated.clone()])?;
-    let pool = lifecycle_pool(temp.path(), Arc::new(LifecycleFactory::default()))?;
-    let (mut supervisor, _) = supervisor_for_family(state, vec![root.clone(), unrelated.clone()]);
-    let host_state = supervisor.host.state_store()?;
-    let (root_prompt, unrelated_prompt) = host_state.with(|store| {
-        store.replace_sessions(&[root.clone(), unrelated.clone()])?;
-        let root_prompt = store.enqueue_prompt(
-            &format!("session:{}", root.path.display()),
-            Backend::Pi,
-            temp.path(),
-            Some(&root.path),
-            crate::protocol::PromptMode::Normal,
-            "move me",
-            &[],
-        )?;
-        let unrelated_prompt = store.enqueue_prompt(
-            &format!("session:{}", unrelated.path.display()),
-            Backend::Pi,
-            temp.path(),
-            Some(&unrelated.path),
-            crate::protocol::PromptMode::Normal,
-            "keep me",
-            &[],
-        )?;
-        Ok((root_prompt, unrelated_prompt))
-    })?;
-
-    farcaster_mcp_server::with_test_worker_pool(pool, || {
-        supervisor.stop_session_family_work(&root.path, None, false)?;
-        supervisor.discard_family_queue(&root.path)?;
-        assert!(!archived(&database, &root.path)?);
-        let remaining = host_state.with(|store| store.queued_prompts())?;
-        assert_eq!(remaining.len(), 1, "{remaining:?}");
-        assert_eq!(remaining[0].id, unrelated_prompt);
-        assert_ne!(remaining[0].id, root_prompt);
-        Ok(())
-    })
-}
-
-#[test]
-fn failed_move_restores_selected_actor_and_command_route() -> Result<(), String> {
-    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
-    let root = summary(temp.path(), "root", None);
+fn write_transcript(root: &SessionSummary) -> Result<(), String> {
     fs::write(
         &root.path,
         format!(
             "{}\n",
-            json!({"type":"session","version":3,"id":"root","cwd":temp.path()})
+            json!({
+                "type":"session","version":3,"id":root.id,"cwd":root.project
+            })
         ),
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| error.to_string())
+}
+
+#[test]
+fn shared_path_delete_keeps_sibling_actor_and_queue_and_reports_local_failure() -> Result<(), String>
+{
+    for failure in [None, Some("commit"), Some("receipt")] {
+        let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+        let database = temp.path().join("state.sqlite3");
+        let mut root = summary(temp.path(), "root", None);
+        root.archived = true;
+        write_transcript(&root)?;
+        let mut other = summary(temp.path(), "other", None);
+        other.harness = Backend::Codex;
+        other.path = root.path.clone();
+        let mut store = StateStore::open_at(&database)?;
+        store.replace_sessions(&[root, other])?;
+        let rows = store.cached_sessions("")?;
+        let root = rows
+            .iter()
+            .find(|r| r.harness == Backend::Pi)
+            .unwrap()
+            .clone();
+        let other = rows
+            .iter()
+            .find(|r| r.harness == Backend::Codex)
+            .unwrap()
+            .clone();
+        let mut ids = Vec::new();
+        for row in &rows {
+            ids.push(store.enqueue_prompt(
+                &sessions::session_buffer(row.harness, &row.path),
+                row.harness,
+                &row.project,
+                Some(&row.path),
+                crate::protocol::PromptMode::Normal,
+                &row.id,
+                &[],
+            )?);
+        }
+        if let Some(mode) = failure {
+            let trigger = if mode == "commit" {
+                "CREATE TRIGGER reject_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT,'local delete failed'); END;"
+            } else {
+                "CREATE TRIGGER reject_progress BEFORE UPDATE OF result_json ON session_ops BEGIN SELECT RAISE(ABORT,'local delete failed'); END;"
+            };
+            store
+                .with_connection(|db| db.execute_batch(trigger))
+                .map_err(|e| e.to_string())?;
+        }
+        let pool = lifecycle_pool(temp.path(), Arc::new(LifecycleFactory::default()))?;
+        let (mut supervisor, events) = supervisor_for_family(store, rows);
+        supervisor.host = crate::test_support::host_at(&database);
+        let sibling = sessions::session_target(&other.path);
+        supervisor
+            .actor_paths
+            .insert(other.path.clone(), other.harness, sibling.clone());
+        supervisor.selected = sibling.clone();
+        supervisor.selected_session = Some(other.path.clone());
+        farcaster_mcp_server::with_test_worker_pool(pool, || {
+            assert!(supervisor.handle_session_family_command(
+                &RuntimeCommand::StopAndDeleteSessionFamily {
+                    family: [root.clone()].into(),
+                }
+            ));
+        });
+        let result = events.try_iter().collect::<Vec<_>>();
+        assert!(!root.path.exists(), "{result:?}");
+        assert_eq!(supervisor.selected, sibling);
+        assert_eq!(
+            supervisor.actor_paths.get(&other.path, other.harness),
+            Some(&sibling)
+        );
+        let state = StateStore::open_at(&database)?;
+        let pending = state.queued_prompts()?;
+        assert!(pending.iter().any(|prompt| prompt.message == "other"));
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            state.pending_outbox_ids(&ids)?.len(),
+            if failure.is_some() { 2 } else { 1 }
+        );
+        assert_eq!(
+            state.cached_session(other.app_session_id)?.unwrap().title,
+            other.title
+        );
+        assert_eq!(
+            state.cached_session(root.app_session_id)?.is_some(),
+            failure.is_some()
+        );
+        let deleted = result.iter().find_map(|event| match event {
+            RuntimeEvent::SessionDeleted { family, .. } => Some(family.as_ref()),
+            _ => None,
+        });
+        assert_eq!(
+            deleted,
+            failure.is_none().then_some(std::slice::from_ref(&root)),
+            "{result:?}"
+        );
+        if failure.is_some() {
+            assert!(
+                result.iter().any(
+                    |event| matches!(event, RuntimeEvent::SessionsFailed { message, .. }
+                if message.contains("local delete failed"))
+                ),
+                "{result:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn preflight_rejects_changed_or_unsupported_family_before_stopping_workers() -> Result<(), String> {
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let database = temp.path().join("state.sqlite3");
+    let mut root = summary(temp.path(), "root", None);
+    root.archived = true;
+    write_transcript(&root)?;
+    let mut child = summary(temp.path(), "child", Some("root"));
+    child.harness = Backend::Claude;
+    child.parent_harness = Some(root.harness);
+    let mut state = StateStore::open_at(&database)?;
+    state.replace_sessions(&[root.clone(), child.clone()])?;
+    state.enqueue_prompt(
+        &sessions::session_target(&root.path),
+        root.harness,
+        &root.project,
+        Some(&root.path),
+        crate::protocol::PromptMode::Normal,
+        "keep",
+        &[],
+    )?;
+    let factory = Arc::new(LifecycleFactory::default());
+    let pool = lifecycle_pool(temp.path(), factory.clone())?;
+    let _parent = start_worker(&pool, temp.path(), "family-child", &root.path)?;
+    let (mut supervisor, events) = supervisor_for_family(state, vec![root.clone(), child.clone()]);
+    supervisor.host = crate::test_support::host_at(&database);
+    farcaster_mcp_server::with_test_worker_pool(pool, || {
+        for (family, reason) in [
+            (vec![root.clone()], "family changed"),
+            (vec![root.clone(), child], "not supported"),
+        ] {
+            assert!(supervisor.handle_session_family_command(
+                &RuntimeCommand::StopAndDeleteSessionFamily {
+                    family: family.into()
+                }
+            ));
+            let result = events.try_iter().collect::<Vec<_>>();
+            assert!(
+                result.iter().any(|event| matches!(event,
+                RuntimeEvent::SessionsFailed { message, .. } if message.contains(reason))),
+                "{result:?}"
+            );
+            assert!(
+                result
+                    .iter()
+                    .all(|event| !matches!(event, RuntimeEvent::SessionDeleted { .. }))
+            );
+        }
+        assert_eq!(factory.aborts.load(Ordering::SeqCst), 0);
+    });
+    assert!(root.path.is_file());
+    assert_eq!(StateStore::open_at(&database)?.queued_prompts()?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn rejected_move_preserves_selected_actor_queue_and_command_route() -> Result<(), String> {
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = summary(temp.path(), "root", None);
+    write_transcript(&root)?;
     let mut state = StateStore::open_at(&temp.path().join("state.sqlite3"))?;
     state.replace_sessions(std::slice::from_ref(&root))?;
     let pool = lifecycle_pool(temp.path(), Arc::new(LifecycleFactory::default()))?;
@@ -438,7 +566,7 @@ fn failed_move_restores_selected_actor_and_command_route() -> Result<(), String>
     farcaster_mcp_server::with_test_worker_pool(pool, || {
         assert!(
             supervisor.handle_session_family_command(&RuntimeCommand::StopAndMoveSession {
-                path: root.path.clone(),
+                family: [root.clone()].into(),
                 target_project: temp.path().join("missing-project"),
             },)
         );
@@ -449,7 +577,7 @@ fn failed_move_restores_selected_actor_and_command_route() -> Result<(), String>
         );
         assert!(supervisor.actors.contains_key(&key));
         assert!(root.path.is_file());
-        assert!(host_state.with(|store| store.queued_prompts())?.is_empty());
+        assert_eq!(host_state.with(|store| store.queued_prompts())?.len(), 1);
         let failure_events = events.try_iter().collect::<Vec<_>>();
         assert!(
             failure_events.iter().any(|event| matches!(
@@ -465,42 +593,12 @@ fn failed_move_restores_selected_actor_and_command_route() -> Result<(), String>
                 .all(|event| !matches!(event, RuntimeEvent::SessionMoved { .. }))
         );
 
-        let (commands, command_rx) = mpsc::channel();
-        supervisor.command_rx = command_rx;
-        commands
-            .send(RuntimeCommand::SelectSession {
-                display_stamp: None,
-                path: root.path.clone(),
-                harness: root.harness,
-                session_id: root.id.clone(),
-                project: root.project.clone(),
-                key: None,
-                request: None,
-            })
-            .map_err(|error| error.to_string())?;
-        assert!(supervisor.process_next_command());
-        assert_eq!(supervisor.selected, key);
-        assert!(supervisor.actors.contains_key(&key));
-        let mut selected_snapshot = false;
-        for _ in 0..100 {
-            supervisor.drain_actor_events();
-            selected_snapshot |= events.try_iter().any(|event| {
-                matches!(
-                    event,
-                    RuntimeEvent::Snapshot { snapshot, .. }
-                        if snapshot.harness == Some(root.harness)
-                            && snapshot.selected_session.as_deref() == Some(root.path.as_path())
-                )
-            });
-            if selected_snapshot {
-                break;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert!(
-            selected_snapshot,
-            "the restored actor must load the selected chat"
-        );
+        assert_eq!(supervisor.generation, 0);
+        supervisor
+            .actors
+            .remove(&key)
+            .unwrap()
+            .send(RuntimeCommand::Shutdown);
         Ok(())
     })
 }
@@ -511,6 +609,7 @@ fn failed_stop_keeps_an_archived_session_and_its_pending_message() -> Result<(),
     let database = temp.path().join("state.sqlite3");
     let mut root = summary(temp.path(), "root", None);
     root.archived = true;
+    write_transcript(&root)?;
     let mut state = StateStore::open_at(&database)?;
     state.replace_sessions(std::slice::from_ref(&root))?;
     let factory = Arc::new(LifecycleFactory::default());
@@ -535,7 +634,7 @@ fn failed_stop_keeps_an_archived_session_and_its_pending_message() -> Result<(),
     farcaster_mcp_server::with_test_worker_pool(pool, || {
         assert!(supervisor.handle_session_family_command(
             &RuntimeCommand::StopAndDeleteSessionFamily {
-                path: root.path.clone(),
+                family: [root.clone()].into(),
             },
         ));
         assert!(
@@ -565,7 +664,8 @@ fn direct_delete_preserves_files_and_queue_when_a_worker_cannot_stop() -> Result
     let database = temp.path().join("state.sqlite3");
     let mut root = summary(temp.path(), "root", None);
     root.archived = true;
-    std::fs::write(&root.path, "keep this transcript").map_err(|error| error.to_string())?;
+    write_transcript(&root)?;
+    let original = fs::read_to_string(&root.path).unwrap();
     let mut state = StateStore::open_at(&database)?;
     state.replace_sessions(std::slice::from_ref(&root))?;
     let factory = Arc::new(LifecycleFactory::default());
@@ -590,7 +690,7 @@ fn direct_delete_preserves_files_and_queue_when_a_worker_cannot_stop() -> Result
     farcaster_mcp_server::with_test_worker_pool(pool, || {
         assert!(
             supervisor.handle_session_family_command(&RuntimeCommand::DeleteSessionFamily {
-                path: root.path.clone(),
+                family: [root.clone()].into(),
             },)
         );
         assert!(
@@ -602,7 +702,7 @@ fn direct_delete_preserves_files_and_queue_when_a_worker_cannot_stop() -> Result
         assert!(archived(&database, &root.path)?);
         assert_eq!(
             std::fs::read_to_string(&root.path).map_err(|error| error.to_string())?,
-            "keep this transcript"
+            original
         );
         assert!(
             host_state

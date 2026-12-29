@@ -26,12 +26,12 @@ use super::{
     hover::{session_hover_details, session_tooltip_content},
 };
 use crate::{
+    app::FarcasterApp,
     app::ui::assets::AppIcon,
     app::ui::primitives::{
         AppIconSize, AppTooltip as _, ContextMenuTrigger, ReorderPosition, app_icon, line_indicator,
     },
     app::ui::theme::theme,
-    app::{FarcasterApp, PickerScope, ProjectPickerIntent},
 };
 
 #[derive(Default)]
@@ -135,8 +135,7 @@ impl RenderOnce for SessionRow {
         let edit_key = open_key.clone();
         let can_rename = crate::agents::supports_session_rename(session.harness);
         let edit_title = session.title.clone();
-        let move_path = session.path.clone();
-        let move_project = session.project.clone();
+        let move_key = open_key.clone();
         let move_entity = entity.clone();
         let label = crate::app::views::project_label(entity.upgrade(), &project, cx);
         let drag = DraggedSession {
@@ -239,15 +238,8 @@ impl RenderOnce for SessionRow {
                                         .on_click(move |_, window, cx| {
                                             cx.stop_propagation();
                                             let _ = move_entity.update(cx, |this, cx| {
-                                                this.open_picker(
-                                                    PickerScope::Projects(
-                                                        ProjectPickerIntent::MoveSession {
-                                                            path: move_path.clone(),
-                                                            source_project: move_project.clone(),
-                                                        },
-                                                    ),
-                                                    window,
-                                                    cx,
+                                                this.open_session_move_picker(
+                                                    &move_key, window, cx,
                                                 );
                                             });
                                         })
@@ -519,6 +511,7 @@ impl SessionRailItem {
         let key = session.catalog_key();
         let can_rename = crate::agents::supports_session_rename(session.harness);
         let can_fork = crate::agents::supports_session_fork(session.harness);
+        let can_delete = crate::agents::supports_session_delete(session.harness);
         let can_move = crate::agents::supports_session_move(session.harness);
         let app_session_id = session.app_session_id;
         move |menu, window, cx| {
@@ -547,20 +540,12 @@ impl SessionRailItem {
                     }))
                 })
                 .when(can_move, |menu| {
-                    let move_path = path.clone();
-                    let move_project = project.clone();
+                    let move_key = key.clone();
                     let move_entity = entity.clone();
                     menu.item(PopupMenuItem::new("Move to project…").on_click(
                         move |_, window, cx| {
                             let _ = move_entity.update(cx, |this, cx| {
-                                this.open_picker(
-                                    PickerScope::Projects(ProjectPickerIntent::MoveSession {
-                                        path: move_path.clone(),
-                                        source_project: move_project.clone(),
-                                    }),
-                                    window,
-                                    cx,
-                                );
+                                this.open_session_move_picker(&move_key, window, cx);
                             });
                         },
                     ))
@@ -642,15 +627,15 @@ impl SessionRailItem {
                 });
             }
 
-            if kind == SessionRailKind::Archived {
-                let delete_path = path.clone();
+            if can_delete && kind == SessionRailKind::Archived {
+                let delete_key = key.clone();
                 let delete_entity = entity.clone();
                 menu = menu.separator().item(
                     PopupMenuItem::new("Delete permanently")
                         .icon(AppIcon::Trash)
                         .on_click(move |_, window, cx| {
                             let _ = delete_entity.update(cx, |this, cx| {
-                                this.request_session_delete(delete_path.clone(), window, cx);
+                                this.request_session_delete(&delete_key, window, cx);
                             });
                         }),
                 );

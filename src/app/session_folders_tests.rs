@@ -150,13 +150,13 @@ fn folder_deletion_takes_its_chats_drafts_and_subagent_families() {
         folders.assign(id, Some(work_folder));
     }
 
-    let sessions = vec![
+    let sessions = SessionCatalog::from(vec![
         summary("root", 10, "/work", None, false),
         summary("sub", 11, "/work", Some("root"), false),
         summary("archived", 12, "/work", None, true),
         summary("other", 13, "/other", None, false),
         summary("filed", 14, "/elsewhere", None, false),
-    ];
+    ]);
     let drafts = vec![
         draft("work-draft", 20, "/work"),
         draft("other-draft", 21, "/other"),
@@ -169,11 +169,16 @@ fn folder_deletion_takes_its_chats_drafts_and_subagent_families() {
         &Default::default(),
         &Default::default(),
         work_folder,
-    );
+    )
+    .unwrap();
 
     assert_eq!(
-        deletion.roots,
-        vec![PathBuf::from("/root.jsonl"), PathBuf::from("/filed.jsonl")]
+        deletion
+            .families
+            .iter()
+            .map(|family| family[0].app_session_id)
+            .collect::<Vec<_>>(),
+        vec![10, 14]
     );
     assert_eq!(deletion.drafts, vec!["work-draft".to_owned()]);
     let mut order = crate::sessions::SessionOrder::default();
@@ -186,19 +191,15 @@ fn folder_deletion_takes_its_chats_drafts_and_subagent_families() {
         &Default::default(),
         &order,
         work_folder,
-    );
-    assert_eq!(unpinned.roots, [PathBuf::from("/filed.jsonl")]);
+    )
+    .unwrap();
+    assert_eq!(unpinned.families.len(), 1);
+    assert_eq!(unpinned.families[0][0].app_session_id, 14);
     assert!(unpinned.drafts.is_empty());
-    assert_eq!(unpinned.family_paths.len(), 1);
-    let mut family_paths = deletion.family_paths.into_iter().collect::<Vec<_>>();
-    family_paths.sort();
+    assert_eq!(unpinned.family_keys.len(), 1);
     assert_eq!(
-        family_paths,
-        vec![
-            PathBuf::from("/filed.jsonl"),
-            PathBuf::from("/root.jsonl"),
-            PathBuf::from("/sub.jsonl"),
-        ]
+        deletion.family_keys,
+        [0, 1, 4].map(|i| sessions[i].catalog_key()).into()
     );
 }
 

@@ -735,69 +735,102 @@ impl FarcasterApp {
             || previous_workgraph_session != self.active_workgraph_session();
         dirty.active_rows_changed(self.reconcile_submitted_drafts(cx));
     }
+
+    fn affected_drafts(&self, row: &SessionSummary) -> HashSet<String> {
+        let mut ids = HashSet::new();
+        if let Some(id) = &row.draft_id {
+            ids.insert(id.clone());
+        }
+        for draft in &self.sessions.drafts {
+            if draft.app_session_id > 0 && row.app_session_id > 0 {
+                if draft.app_session_id == row.app_session_id {
+                    ids.insert(draft.id.clone());
+                }
+            } else if draft.harness == Some(row.harness)
+                && draft.profile_id == row.profile_id
+                && draft.project == row.project
+                && draft.session_path.as_ref() == Some(&row.path)
+            {
+                ids.insert(draft.id.clone());
+            }
+        }
+        for (id, path) in &self.sessions.submitted_drafts {
+            if path.as_ref() == Some(&row.path)
+                && self
+                    .sessions
+                    .draft_session_ids
+                    .get(id)
+                    .is_some_and(|&app_id| app_id > 0 && app_id == row.app_session_id)
+            {
+                ids.insert(id.clone());
+            }
+        }
+        ids
+    }
+
     fn project_session_deleted(
         &mut self,
         generation: u64,
-        paths: Arc<HashSet<PathBuf>>,
+        family: &[SessionSummary],
         cx: &mut Context<Self>,
     ) {
-        self.runtime
-            .session_targets
-            .retain(|path, _| !paths.contains(path));
-        let selected_was_deleted = self
-            .snapshot
-            .selected_session
-            .as_ref()
-            .or(self.snapshot.live_session.as_ref())
-            .is_some_and(|path| paths.contains(path));
-        let deleted_draft_ids = self
-            .sessions
-            .drafts
-            .iter()
-            .filter(|draft| {
-                draft
-                    .session_path
-                    .as_ref()
-                    .is_some_and(|path| paths.contains(path))
-            })
-            .map(|draft| draft.id.clone())
-            .chain(
-                self.sessions
-                    .submitted_drafts
+        let deleted_selection = self
+            .sidebar_catalog_row(&self.sessions.all)
+            .and_then(|selected| {
+                family
                     .iter()
-                    .filter_map(|(id, path)| {
-                        path.as_ref()
-                            .is_some_and(|path| paths.contains(path))
-                            .then_some(id.clone())
-                    }),
-            )
-            .collect::<HashSet<_>>();
-        for path in paths.iter() {
-            let target = session_target(path);
-            self.workspace.editor.session_tabs.remove(&target);
-            self.workspace.session_surfaces.remove(&target);
-            for buffer in self.composer.sessions.buffers_for_target(&target) {
-                self.composer.sessions.remove(&buffer);
-                self.composer.files.remove(&buffer);
-            }
-            self.composer.pending_submissions.retain(|_, pending| {
-                sessions::composer_command_target(&pending.submitted_target) != target
+                    .find(|row| row.catalog_key() == selected.catalog_key())
             });
-            self.clear_run_status(&target);
+        let mut deleted_draft_ids = HashSet::new();
+        let mut deleted_targets = HashSet::new();
+        let mut paths = HashSet::new();
+        for row in family {
+            deleted_draft_ids.extend(self.affected_drafts(row));
+            let record = crate::agent_activity::SessionStatusRecord::for_row(row).status_key();
+            self.clear_run_status(&record);
+            self.activity.agents.remove(&row.activity_key());
+            self.activity.row_focus.remove(&row.activity_key());
+            let other = |candidate: &SessionSummary| candidate.catalog_key() != row.catalog_key();
+            if self
+                .sessions
+                .all
+                .at_path(&row.path)
+                .any(|r| other(r) && r.harness == row.harness)
+            {
+                continue;
+            }
+            if self.runtime.session_targets.get(&row.path) == Some(&row.target()) {
+                self.runtime.session_targets.remove(&row.path);
+            }
+            let buffer = sessions::session_buffer(row.harness, &row.path);
+            self.composer.sessions.remove(&buffer);
+            self.composer.files.remove(&buffer);
+            deleted_targets.extend([buffer, record]);
+            // These older UI maps have no backend discriminator.
+            if !self.sessions.all.at_path(&row.path).any(other) {
+                paths.insert(row.path.clone());
+            }
         }
-        for id in &deleted_draft_ids {
-            let target = draft_target(id);
+        for target in paths
+            .iter()
+            .map(|path| session_target(path))
+            .chain(deleted_draft_ids.iter().map(|id| draft_target(id)))
+        {
             self.workspace.editor.session_tabs.remove(&target);
-            self.composer.sessions.remove(&target);
             self.workspace.session_surfaces.remove(&target);
+            self.composer.sessions.remove(&target);
             self.composer.files.remove(&target);
-            self.composer
-                .pending_submissions
-                .retain(|_, pending| pending.submitted_target != target);
+            self.clear_run_status(&target);
+            deleted_targets.insert(target);
+        }
+        self.composer
+            .pending_submissions
+            .retain(|_, pending| !deleted_targets.contains(&pending.submitted_target));
+        for id in &deleted_draft_ids {
             self.sessions.submitted_drafts.remove(id);
             self.sessions.draft_session_ids.remove(id);
             self.sessions.pending_draft_saves.remove(id);
-            self.clear_run_status(&target);
+            self.remove_session_draft(id);
         }
         if !deleted_draft_ids.is_empty() {
             self.sessions
@@ -811,9 +844,6 @@ impl FarcasterApp {
             {
                 self.sessions.selected_draft = None;
             }
-            for id in &deleted_draft_ids {
-                self.remove_session_draft(id);
-            }
         }
         self.activity
             .system_notification_targets
@@ -822,12 +852,15 @@ impl FarcasterApp {
             .lifecycle
             .pending_session_switch
             .as_ref()
-            .is_some_and(|(path, _)| paths.contains(path))
+            .is_some_and(|(path, _)| paths.contains(path) || deleted_selection.is_some())
         {
             self.cancel_pending_session_switch();
         }
-        if selected_was_deleted && generation >= self.runtime_generation {
-            let current_target = self.composer.sessions.current_buffer().to_owned();
+        if let Some(selected) = deleted_selection
+            && generation >= self.runtime_generation
+        {
+            // The composer may already belong to a newer selection.
+            let deleted_buffer = sessions::session_buffer(selected.harness, &selected.path);
             let project = self.project.default_for(&self.project.path).to_owned();
             self.select_project_for_navigation(project.clone(), cx);
             let draft = session::draft_store::new(
@@ -839,7 +872,7 @@ impl FarcasterApp {
             let composer = self
                 .composer
                 .sessions
-                .discard_and_switch(&current_target, next_target.clone());
+                .discard_and_switch(&deleted_buffer, next_target.clone());
             self.hide_native_workspace_surfaces(cx);
             if self.workspace.surface != AppSurface::Work {
                 self.set_surface(AppSurface::Chat, cx);
@@ -873,36 +906,80 @@ impl FarcasterApp {
             .question_sessions
             .retain(|path, _| !paths.contains(path));
     }
+
     fn project_session_moved(
         &mut self,
-        target: crate::sessions::SessionTarget,
+        family: &[SessionSummary],
         target_project: PathBuf,
-        paths: Arc<HashMap<PathBuf, PathBuf>>,
+        transfer: &sessions::SessionTransfer,
         cx: &mut Context<Self>,
     ) {
+        let selected = self
+            .sidebar_catalog_row(&self.sessions.all)
+            .map(SessionSummary::catalog_key);
+        let mut moved_selection = None;
         let mut changed_drafts = Vec::new();
-        for (source, target) in paths.iter() {
-            if let Some(mut identity) = self.runtime.session_targets.remove(source) {
-                identity.path = target.clone();
-                if let Some((_, new_id)) = crate::agents::external_session_identity(target) {
-                    identity.id = new_id;
-                }
+        for row in family {
+            let source = &row.path;
+            let target = transfer.paths.get(source).unwrap_or(source);
+            let mut identity = row.target();
+            identity.path = target.clone();
+            if let Some(id) = transfer.ids.get(&row.id) {
+                identity.id.clone_from(id);
+            }
+            if selected.as_ref() == Some(&row.catalog_key()) {
+                let mut moved = row.clone();
+                moved.path = target.clone();
+                moved_selection = Some((identity.clone(), moved.catalog_key()));
+            }
+            if self.runtime.session_targets.get(source) == Some(&row.target()) {
+                self.runtime.session_targets.remove(source);
                 self.runtime
                     .session_targets
-                    .insert(target.clone(), identity);
+                    .entry(target.clone())
+                    .or_insert(identity);
+            }
+            let drafts = self.affected_drafts(row);
+            for draft in &mut self.sessions.drafts {
+                if drafts.contains(&draft.id) {
+                    draft.session_path = Some(target.clone());
+                    draft.project = target_project.clone();
+                    changed_drafts.push(draft.id.clone());
+                }
+            }
+            for id in drafts {
+                if let Some(path) = self.sessions.submitted_drafts.get_mut(&id) {
+                    *path = Some(target.clone());
+                }
+            }
+            if source == target {
+                continue;
+            }
+            let old = sessions::session_buffer(row.harness, source);
+            let new = sessions::session_buffer(row.harness, target);
+            self.composer.sessions.promote(&old, new.clone());
+            self.promote_composer_files(&old, &new);
+            // Do not move path-only aliases belonging to another backend.
+            if [source, target].into_iter().any(|path| {
+                self.sessions
+                    .all
+                    .at_path(path)
+                    .any(|candidate| candidate.catalog_key() != row.catalog_key())
+            }) {
+                continue;
+            }
+            for (session, project) in self.activity.system_notification_targets.values_mut() {
+                if session == source {
+                    *session = target.clone();
+                    *project = target_project.clone();
+                }
             }
             let source_target = session_target(source);
             let target_target = session_target(target);
-            if source_target != target_target {
-                for old in self.composer.sessions.buffers_for_target(&source_target) {
-                    let new = sessions::composer_buffer_parts(&old).map_or_else(
-                        || target_target.clone(),
-                        |(harness, _)| sessions::session_buffer(harness, target),
-                    );
-                    self.composer.sessions.promote(&old, new.clone());
-                    self.promote_composer_files(&old, &new);
-                }
-            }
+            self.composer
+                .sessions
+                .promote(&source_target, target_target.clone());
+            self.promote_composer_files(&source_target, &target_target);
             self.promote_center_surface(&source_target, &target_target);
             if let Some(status) = self.activity.run_statuses.remove(&source_target) {
                 self.activity
@@ -928,35 +1005,11 @@ impl FarcasterApp {
                     .recent_completion_expiries
                     .insert(target_target.clone(), expiry);
             }
-            for draft in &mut self.sessions.drafts {
-                if draft.session_path.as_deref() == Some(source.as_path()) {
-                    draft.session_path = Some(target.clone());
-                    draft.project = target_project.clone();
-                    changed_drafts.push(draft.id.clone());
-                }
-            }
-            for session_path in self.sessions.submitted_drafts.values_mut().flatten() {
-                if session_path == source {
-                    *session_path = target.clone();
-                }
-            }
         }
         for id in changed_drafts {
             self.save_session_draft(&id);
         }
-        for (session, project) in self.activity.system_notification_targets.values_mut() {
-            if let Some(target) = paths.get(session) {
-                *session = target.clone();
-                *project = target_project.clone();
-            }
-        }
-        let selected_was_moved = self
-            .snapshot
-            .selected_session
-            .as_ref()
-            .or(self.snapshot.live_session.as_ref())
-            .is_some_and(|path| paths.contains_key(path));
-        if selected_was_moved {
+        if let Some((target, key)) = moved_selection {
             self.select_project(target_project.clone(), cx);
             self.send(
                 RuntimeCommand::SelectSession {
@@ -965,7 +1018,7 @@ impl FarcasterApp {
                     path: target.path,
                     harness: target.harness,
                     project: target_project,
-                    key: None,
+                    key: Some(key),
                     request: None,
                 },
                 cx,
@@ -1233,17 +1286,21 @@ impl FarcasterApp {
                     .entry(activity_key)
                     .or_insert_with(|| cx.focus_handle());
             }
-            RuntimeEvent::SessionDeleted { generation, paths } => {
-                for path in paths.iter() {
-                    dirty.worker_changed(self, path, cx);
+            RuntimeEvent::SessionDeleted { generation, family } => {
+                let keys = family
+                    .iter()
+                    .map(SessionSummary::catalog_key)
+                    .collect::<HashSet<_>>();
+                for row in family.iter() {
+                    dirty.worker_changed(self, &row.path, cx);
                 }
                 dirty.run |= self
-                    .sidebar_session_path()
-                    .is_some_and(|path| paths.contains(path));
-                self.project_session_deleted(generation, paths.clone(), cx);
+                    .sidebar_catalog_row(&self.sessions.all)
+                    .is_some_and(|row| keys.contains(&row.catalog_key()));
+                self.project_session_deleted(generation, &family, cx);
                 let mut completed = Vec::new();
                 for (folder, remaining) in &mut self.sessions.deleting_folders {
-                    remaining.retain(|path| !paths.contains(path));
+                    remaining.retain(|key| !keys.contains(key));
                     if remaining.is_empty() {
                         completed.push(*folder);
                     }
@@ -1258,11 +1315,11 @@ impl FarcasterApp {
                 }
             }
             RuntimeEvent::SessionMoved {
-                target,
+                family,
                 target_project,
-                paths,
+                transfer,
             } => {
-                for (source, destination) in paths.iter() {
+                for (source, destination) in transfer.paths.iter() {
                     dirty.worker_changed(self, source, cx);
                     if destination != source {
                         dirty.worker_changed(self, destination, cx);
@@ -1270,8 +1327,8 @@ impl FarcasterApp {
                 }
                 dirty.run |= self
                     .sidebar_session_path()
-                    .is_some_and(|path| paths.contains_key(path));
-                self.project_session_moved(target, target_project, paths, cx);
+                    .is_some_and(|path| transfer.paths.contains_key(path));
+                self.project_session_moved(&family, target_project, &transfer, cx);
             }
             RuntimeEvent::SessionsFailed {
                 generation,

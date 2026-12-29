@@ -64,7 +64,7 @@ use crate::{
         AgentMode, ExtensionUiRequest, ExtensionUiResponse, Model, PromptImage, PromptMode,
         SessionState, SlashCommand,
     },
-    sessions::{self, LoadedHistory, SessionSummary, session_family_for_path},
+    sessions::{self, LoadedHistory, SessionSummary},
 };
 #[cfg(test)]
 use farcaster_storage::StateStore;

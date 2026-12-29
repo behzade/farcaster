@@ -1,5 +1,4 @@
 use super::*;
-use farcaster_sessions::archived_root_family_for_path;
 use std::path::Path;
 
 impl Supervisor {
@@ -32,9 +31,9 @@ impl Supervisor {
         self.stop_family_work(
             Some(requested.catalog_key()),
             requested.project.clone(),
-            target,
+            archive.then_some(target),
             None,
-            archive,
+            |_| Ok(()),
         )
     }
 
@@ -67,9 +66,9 @@ impl Supervisor {
         self.stop_family_work(
             key,
             project,
-            ArchiveTarget::App(id),
+            Some(ArchiveTarget::App(id)),
             Some((id, sessions::draft_target(draft))),
-            true,
+            |_| Ok(()),
         )
     }
 
@@ -77,9 +76,9 @@ impl Supervisor {
         &mut self,
         key: Option<sessions::SessionKey>,
         project: PathBuf,
-        archive_target: ArchiveTarget,
+        archive_target: Option<ArchiveTarget>,
         draft_actor: Option<(sessions::AppSessionId, String)>,
-        archive: bool,
+        while_stopped: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
         let catalog = &self.catalog_sessions;
         let family = match key.as_ref() {
@@ -267,7 +266,9 @@ impl Supervisor {
                 });
             }
         }
-        if archive && let Ok(snapshots) = self.host.worker_snapshots() {
+        if archive_target.is_some()
+            && let Ok(snapshots) = self.host.worker_snapshots()
+        {
             let stopped = self
                 .catalog_sessions
                 .iter()
@@ -280,15 +281,22 @@ impl Supervisor {
                     .send(RuntimeEvent::AgentActivityUpdated { key, activity });
             }
         }
+        // A worker must not be able to join the family between confirmation
+        // and the local commit, even if a backend takes time to respond.
+        let result = while_stopped(self);
         if let Err(message) = self
             .host
             .finish_session_family_worker_stop(&project, &worker_keys)
         {
+            let context = result
+                .err()
+                .unwrap_or_else(|| "Session family stopped".into());
             return Err(format!(
-                "Session family stopped, but its worker stop fence failed: {message}"
+                "{context}. Could not release the worker stop fence: {message}"
             ));
         }
-        if archive {
+        result?;
+        if let Some(archive_target) = archive_target {
             let catalog = self
                 .actors
                 .get(&self.catalog_key)
@@ -305,8 +313,6 @@ impl Supervisor {
                 .map_err(|message| {
                     format!("Session family stopped, but could not be archived: {message}")
                 })?;
-        } else if let Some(catalog) = self.actors.get(&self.catalog_key) {
-            catalog.send(RuntimeCommand::RefreshSessions);
         }
         Ok(())
     }
@@ -325,55 +331,19 @@ impl Supervisor {
         })
     }
 
-    fn discard_family_queue(&mut self, path: &Path) -> Result<(), String> {
-        let family = session_family_for_path(&self.catalog_sessions, path)
-            .ok_or_else(|| "The session family is no longer available".to_owned())?;
-        let paths = family
-            .iter()
-            .map(|session| crate::sessions::normalize_session_path(&session.path))
-            .collect::<HashSet<_>>();
-        let state = self.host.state_store()?;
-        state.with(|store| {
-            let queued = store.queued_prompts()?;
-            let ids = queued
-                .iter()
-                .filter(|prompt| {
-                    prompt.session.as_ref().is_some_and(|session| {
-                        paths.contains(&crate::sessions::normalize_session_path(session))
-                    })
-                })
-                .map(|prompt| prompt.id)
-                .collect::<Vec<_>>();
-            store.cancel_queued_prompts(&ids)
-        })
-    }
-
-    fn restore_selected_session_after_failed_move(&mut self, root: &Path) {
-        let Some(selected_path) = self.selected_session.as_ref() else {
-            return;
-        };
+    fn restore_selected_session_after_failed_move(&mut self, session: &SessionSummary) {
         if self.selected != self.catalog_key
-            || self.failed_actor_shutdowns.contains_key(selected_path)
+            || self.failed_actor_shutdowns.contains_key(&session.path)
+            || !agents::can_restore_session(&session.target())
         {
             return;
         }
-        let Some(session) = session_family_for_path(&self.catalog_sessions, root)
-            .filter(|family| family[0].path == root)
-            .and_then(|family| {
-                family
-                    .into_iter()
-                    .find(|session| session.path == *selected_path)
-            })
-        else {
-            return;
-        };
-        if session.harness == agents::Backend::Pi && !selected_path.is_file() {
-            return;
-        }
-        let session = session.clone();
-        let key = self
-            .actor_paths
-            .session_key(&session.path, session.harness, &self.latest);
+        let key = documents::catalog_actor_key(
+            session,
+            &self.catalog_sessions,
+            &self.actor_paths,
+            &self.latest,
+        );
         let actor = SessionRuntimeHandle::spawn(
             session.project.clone(),
             self.process_command.clone(),
@@ -387,9 +357,9 @@ impl Supervisor {
                 display_stamp: None,
                 path: session.path.clone(),
                 harness: session.harness,
-                session_id: session.id,
+                session_id: session.id.clone(),
                 project: session.project.clone(),
-                key: None,
+                key: Some(session.catalog_key()),
                 request: None,
             },
             &self.configurations,
@@ -402,9 +372,9 @@ impl Supervisor {
         );
         self.generation = self.generation.saturating_add(1);
         self.selected = key.clone();
-        self.selected_project = session.project;
+        self.selected_project = session.project.clone();
         self.actor_paths
-            .insert(session.path, session.harness, key.clone());
+            .insert(session.path.clone(), session.harness, key.clone());
         self.actors.insert(key, actor);
     }
 
@@ -427,292 +397,236 @@ impl Supervisor {
             }
             return true;
         }
-        if let RuntimeCommand::StopAndDeleteSessionFamily { path } = command {
-            let archived = archived_root_family_for_path(&self.catalog_sessions, path).is_some();
-            let result = if archived {
-                self.stop_session_family_work(path, None, false)
-                    .and_then(|()| self.discard_family_queue(path))
-            } else {
-                Err("Only an archived root session can be deleted".to_owned())
-            };
-            if let Err(message) = result {
-                let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
-                    generation: self.catalog_generation,
-                    message,
-                });
-            } else {
-                self.handle_session_family_command(&RuntimeCommand::DeleteSessionFamily {
-                    path: path.clone(),
-                });
-            }
-            return true;
+        let (family, destination, discard_pending) = match command {
+            RuntimeCommand::StopAndDeleteSessionFamily { family }
+            | RuntimeCommand::DeleteSessionFamily { family } => (family, None, true),
+            RuntimeCommand::MoveSession {
+                family,
+                target_project,
+            } => (family, Some(target_project.as_path()), false),
+            RuntimeCommand::StopAndMoveSession {
+                family,
+                target_project,
+            } => (family, Some(target_project.as_path()), true),
+            _ => return false,
+        };
+        let archived_only = matches!(command, RuntimeCommand::StopAndDeleteSessionFamily { .. });
+        let result =
+            self.change_session_family(family, destination, discard_pending, archived_only);
+        if let Some(catalog) = self.actors.get(&self.catalog_key) {
+            catalog.send(RuntimeCommand::RefreshSessions);
         }
-        if let RuntimeCommand::StopAndMoveSession {
-            path,
-            target_project,
-        } = command
-        {
-            let result = session_family_for_path(&self.catalog_sessions, path)
-                .ok_or_else(|| "The session is no longer available to move".to_owned())
-                .and_then(|family| {
-                    if family[0].path != *path {
-                        return Err("Only a root session can be moved".to_owned());
-                    }
-                    let owned = family
-                        .iter()
-                        .map(|session| (*session).clone())
-                        .collect::<Vec<_>>();
-                    agents::validate_session_move(&owned)
-                })
-                .and_then(|()| self.stop_session_family_work(path, None, false));
-            if let Err(message) = result {
-                zlog::warn!(
-                    "Stop and move session {} to {} failed: {message}",
-                    path.display(),
-                    target_project.display()
-                );
-                let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
-                    generation: self.catalog_generation,
-                    message,
-                });
-            } else if let Err(message) = self.discard_family_queue(path) {
-                zlog::warn!(
-                    "Stop and move session {} to {} failed while clearing queue: {message}",
-                    path.display(),
-                    target_project.display()
-                );
-                self.restore_selected_session_after_failed_move(path);
-                let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
-                    generation: self.catalog_generation,
-                    message,
-                });
-            } else {
-                self.handle_session_family_command(&RuntimeCommand::MoveSession {
-                    path: path.clone(),
-                    target_project: target_project.clone(),
-                });
-            }
-            return true;
+        if let Err(message) = result {
+            zlog::warn!("Session family change failed: {message}");
+            // The refresh can clear the rail error in the same frame.
+            let _ = self.event_tx.send(RuntimeEvent::SystemNotification {
+                kind: NotificationKind::Failed,
+                title: if destination.is_some() {
+                    "Session move".into()
+                } else {
+                    "Session deletion".into()
+                },
+                body: message.clone(),
+                target: None,
+            });
+            let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
+                generation: self.catalog_generation,
+                message,
+            });
         }
-        if let RuntimeCommand::DeleteSessionFamily { path } = &command {
-            let result = (|| {
-                self.stop_session_family_work(path, None, false)?;
-                self.discard_family_queue(path)?;
-                let family = session_family_for_path(&self.catalog_sessions, path)
-                    .ok_or_else(|| "The session is no longer available to delete".to_owned())?;
-                let targets = family
-                    .iter()
-                    .map(|session| session.target())
-                    .collect::<Vec<_>>();
-                let family_paths = family
-                    .iter()
-                    .map(|session| session.path.clone())
-                    .collect::<HashSet<_>>();
-                let family_actor_keys = self
-                    .actor_paths
-                    .iter()
-                    .filter(|(path, key)| family_paths.contains(*path) && *key != &self.catalog_key)
-                    .map(|(_, key)| key.clone())
-                    .collect::<HashSet<_>>();
+        true
+    }
 
-                for key in &family_actor_keys {
-                    if let Some(actor) = self.actors.remove(key) {
-                        actor.send(RuntimeCommand::Shutdown);
-                        let _ = actor.join();
-                    }
-                    self.forget_actor_state(key);
+    fn change_session_family(
+        &mut self,
+        confirmed: &[SessionSummary],
+        destination: Option<&Path>,
+        discard_pending: bool,
+        archived_only: bool,
+    ) -> Result<(), String> {
+        let family = self
+            .catalog_sessions
+            .recheck_family(confirmed)
+            .ok_or("The session family changed. Refresh the session list and try again.")?;
+        let root = &family[0];
+        let mut selected = None;
+        if let Some(project) = destination {
+            if !project.is_dir() {
+                return Err(format!(
+                    "Cannot resolve target project {}",
+                    project.display()
+                ));
+            }
+            if sessions::normalize_session_path(project)
+                == sessions::normalize_session_path(&root.project)
+            {
+                return Err("The session already belongs to this project".into());
+            }
+            for row in family.iter() {
+                let key = documents::catalog_actor_key(
+                    row,
+                    &self.catalog_sessions,
+                    &self.actor_paths,
+                    &self.latest,
+                );
+                if key == self.selected {
+                    selected = Some(row);
                 }
-                self.document_revisions
-                    .retain(|_, (path, _, _)| !family_paths.contains(path));
-                self.actor_paths
-                    .retain(|path, _| !family_paths.contains(path));
-                if family_actor_keys.contains(&self.selected) {
-                    self.selected = self.catalog_key.clone();
-                    self.generation = self.generation.saturating_add(1);
-                }
-                let state = self.host.state_store()?;
-                let paths = family_paths.iter().cloned().collect::<Vec<_>>();
-                let leftovers =
-                    agents::delete_session_family_with_config(&self.process_command, &targets)?;
-                let state_warning = state
-                    .with(|store| sessions::delete_state(store, &paths))
-                    .err();
-                Ok((family_paths, leftovers, state_warning))
-            })();
-            match result {
-                Ok((paths, leftovers, state_warning)) => {
-                    let _ = self.event_tx.send(RuntimeEvent::SessionDeleted {
-                        generation: self.generation,
-                        paths: Arc::new(paths),
-                    });
-                    let mut warnings = Vec::new();
-                    if !leftovers.is_empty() {
-                        warnings.push(format!(
-                        "some session files remain quarantined and must be removed manually: {}",
-                        leftovers
-                            .iter()
-                            .map(|(path, error)| {
-                                format!("{} ({error})", path.display())
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                    }
-                    if let Some(message) = state_warning {
-                        warnings.push(format!(
-                            "its saved UI state could not be removed: {message}"
-                        ));
-                    }
-                    if !warnings.is_empty() {
-                        let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
-                            generation: self.catalog_generation,
-                            message: format!("Session deleted, but {}", warnings.join("; ")),
-                        });
-                    }
-                    if let Some(catalog) = self.actors.get(&self.catalog_key) {
-                        catalog.send(RuntimeCommand::RefreshSessions);
-                    }
-                }
-                Err(message) => {
-                    zlog::warn!("Delete session {} failed: {message}", path.display());
-                    let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
-                        generation: self.catalog_generation,
-                        message,
-                    });
-                    if let Some(catalog) = self.actors.get(&self.catalog_key) {
-                        catalog.send(RuntimeCommand::RefreshSessions);
-                    }
+                if !discard_pending
+                    && (row.is_running
+                        || self.latest.get(&key).is_some_and(|snapshot| {
+                            session_actor_has_active_work(
+                                snapshot,
+                                self.blocking_dialog(&key).is_some(),
+                            )
+                        }))
+                {
+                    return Err(
+                        "Wait for the session family to become idle before moving it".into(),
+                    );
                 }
             }
-            return true;
+            agents::validate_session_move_with_config(&self.process_command, &family, project)?;
+        } else {
+            if archived_only && !root.archived {
+                return Err("Only an archived root session can be deleted".into());
+            }
+            agents::validate_session_delete_with_config(&self.process_command, &family)?;
         }
-        if let RuntimeCommand::MoveSession {
-            path,
-            target_project,
-        } = &command
+        let state = self.host.state_store()?;
+        state.with(|store| store.validate_session_operation(&family, discard_pending))?;
+        let was_selected = self.selected.clone();
+        self.stop_family_work(
+            Some(root.catalog_key()),
+            root.project.clone(),
+            None,
+            None,
+            |this| {
+                if was_selected != this.selected {
+                    this.generation = this.generation.saturating_add(1);
+                }
+                this.execute_session_change(&state, &family, destination, discard_pending, selected)
+            },
+        )
+    }
+
+    fn execute_session_change(
+        &mut self,
+        state: &SharedStateStore,
+        family: &Arc<[SessionSummary]>,
+        destination: Option<&Path>,
+        discard_pending: bool,
+        selected: Option<&SessionSummary>,
+    ) -> Result<(), String> {
+        // Recheck the stored family after worker shutdown. Keep the durable intent
+        // until the backend result and all local changes have been committed.
+        let operation = match state
+            .with(|store| store.begin_session_operation(family, destination, discard_pending))
         {
-            let result = (|| {
-                let family = session_family_for_path(&self.catalog_sessions, path)
-                    .ok_or_else(|| "The session is no longer available to move".to_owned())?;
-                let root = family[0];
-                if root.path != *path {
-                    return Err("Only a root session can be moved".to_owned());
+            Ok(operation) => operation,
+            Err(error) => {
+                if let Some(row) = selected {
+                    self.restore_selected_session_after_failed_move(row);
                 }
-                let owned_family = family
-                    .iter()
-                    .map(|session| (*session).clone())
-                    .collect::<Vec<_>>();
-                agents::validate_session_move(&owned_family)?;
-                if family.iter().any(|session| session.is_running) {
-                    return Err("Wait for the session family to finish before moving it".to_owned());
-                }
-                let family_paths = family
-                    .iter()
-                    .map(|session| session.path.clone())
-                    .collect::<HashSet<_>>();
-                let family_actor_keys = self
-                    .actor_paths
-                    .iter()
-                    .filter(|(path, key)| family_paths.contains(*path) && *key != &self.catalog_key)
-                    .map(|(_, key)| key.clone())
-                    .collect::<HashSet<_>>();
-                if family_actor_keys.iter().any(|key| {
-                    self.latest.get(key).is_some_and(|snapshot| {
-                        session_actor_has_active_work(snapshot, self.blocking_dialog(key).is_some())
-                    })
-                }) {
-                    return Err(
-                        "Wait for the session family to become idle before moving it".to_owned(),
-                    );
-                }
-                let state = self.host.state_store()?;
-                let paths = family_paths.iter().cloned().collect::<Vec<_>>();
-                if state.with(|store| agents::has_queued_prompts_for(store, &paths))? {
-                    return Err(
-                        "Send or remove pending messages before moving this session".to_owned()
-                    );
-                }
-                for key in &family_actor_keys {
-                    if let Some(actor) = self.actors.remove(key) {
-                        actor.send(RuntimeCommand::Shutdown);
-                        let _ = actor.join();
-                    }
-                    self.forget_actor_state(key);
-                }
-                self.document_revisions
-                    .retain(|_, (path, _, _)| !family_paths.contains(path));
-                self.actor_paths
-                    .retain(|path, _| !family_paths.contains(path));
-                let source_was_selected = family_actor_keys.contains(&self.selected);
-                if source_was_selected {
-                    self.selected = self.catalog_key.clone();
-                    self.generation = self.generation.saturating_add(1);
-                }
-                let moved = agents::move_session_family_with_config(
-                    &self.process_command,
-                    &owned_family,
-                    target_project,
-                )?;
-                let path_updates = moved
-                    .paths
-                    .iter()
-                    .map(|(source, target)| (source.clone(), target.clone()))
-                    .collect::<Vec<_>>();
-                let id_updates = moved
-                    .ids
-                    .iter()
-                    .map(|(source, target)| (source.clone(), target.clone()))
-                    .collect::<Vec<_>>();
-                let state_warning = state
-                    .with(|store| {
-                        sessions::relocate_state(store, &path_updates, &id_updates, target_project)
-                    })
-                    .err();
-                let mut target = owned_family[0].target();
-                target.path = moved.root.clone();
-                if let Some(new_id) = moved.ids.get(&target.id) {
-                    target.id = new_id.clone();
-                }
-                Ok((moved, target, state_warning))
-            })();
-            match result {
-                Ok((moved, target, state_warning)) => {
-                    let _ = self.event_tx.send(RuntimeEvent::SessionMoved {
-                        target,
-                        target_project: target_project.clone(),
-                        paths: Arc::new(moved.paths),
-                    });
-                    if let Some(message) = state_warning {
-                        let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
-                        generation: self.catalog_generation,
-                        message: format!(
-                            "Session moved, but its saved UI state could not be migrated: {message}"
-                        ),
-                    });
-                    }
-                    if let Some(catalog) = self.actors.get(&self.catalog_key) {
-                        catalog.send(RuntimeCommand::RefreshSessions);
-                    }
-                }
-                Err(message) => {
-                    zlog::warn!(
-                        "Move session {} to {} failed: {message}",
-                        path.display(),
-                        target_project.display()
-                    );
-                    self.restore_selected_session_after_failed_move(path);
-                    let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
-                        generation: self.catalog_generation,
-                        message,
-                    });
-                    if let Some(catalog) = self.actors.get(&self.catalog_key) {
-                        catalog.send(RuntimeCommand::RefreshSessions);
-                    }
-                }
+                return Err(error);
             }
-            return true;
+        };
+        let mut completed = 0;
+        let mut restore = selected;
+        let mut receipt_failed = false;
+        let mut record = |targets: &[sessions::SessionTarget],
+                          transfer: Option<&sessions::SessionTransfer>| {
+            completed += targets.len();
+            if restore.is_some_and(|row| {
+                targets
+                    .iter()
+                    .any(|target| target.harness == row.harness && target.path == row.path)
+            }) {
+                restore = None;
+            }
+            state
+                .with(|store| store.record_session_progress(&operation, targets, transfer))
+                .inspect_err(|_| receipt_failed = true)
+        };
+        let mut leftovers = Vec::new();
+        let result = match destination {
+            Some(project) => agents::move_session_family_with_progress(
+                &self.process_command,
+                family,
+                project,
+                |members, transfer| {
+                    let targets = members
+                        .iter()
+                        .map(SessionSummary::target)
+                        .collect::<Vec<_>>();
+                    record(&targets, Some(transfer))
+                },
+            )
+            .map(|transfer| RuntimeEvent::SessionMoved {
+                family: family.clone(),
+                target_project: project.to_owned(),
+                transfer: Arc::new(transfer),
+            }),
+            None => agents::delete_session_family_with_progress(
+                &self.process_command,
+                family,
+                |deleted, remaining| {
+                    leftovers.extend_from_slice(remaining);
+                    record(deleted, None)
+                },
+            )
+            .map(|_| RuntimeEvent::SessionDeleted {
+                generation: self.generation,
+                family: family.clone(),
+            }),
+        };
+        let cleanup = if leftovers.is_empty() {
+            String::new()
+        } else {
+            let files = leftovers
+                .iter()
+                .map(|(path, error)| format!("{} ({error})", path.display()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(" Some files remain quarantined: {files}")
+        };
+        let event = match result {
+            Ok(event) => {
+                state.with(|store| store.finish_session_operation(operation))
+                    .map_err(|error| format!("The backend changed the session family, but local changes failed. Recovery is required: {error}{cleanup}"))?;
+                event
+            }
+            Err(error) => {
+                let mut message = if completed == 0 {
+                    error
+                } else {
+                    format!(
+                        "The backend changed {} of {} sessions before the operation failed: {error}{cleanup}",
+                        completed,
+                        family.len()
+                    )
+                };
+                if receipt_failed {
+                    return Err(format!(
+                        "{message}. Could not record backend progress. Recovery is required."
+                    ));
+                }
+                if let Err(record) =
+                    state.with(|store| store.fail_session_operation(operation, &message))
+                {
+                    message.push_str(&format!(". Could not save the partial result: {record}"));
+                }
+                if let Some(row) = restore {
+                    self.restore_selected_session_after_failed_move(row);
+                }
+                return Err(message);
+            }
+        };
+        let _ = self.event_tx.send(event);
+        if !cleanup.is_empty() {
+            return Err(format!("Session deleted.{cleanup}"));
         }
-        false
+        Ok(())
     }
 }
 

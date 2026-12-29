@@ -24,7 +24,7 @@ pub(in crate::app) struct SwitchRecovery {
 
 pub(in crate::app) struct PendingMove {
     pub(in crate::app) focus: FocusHandle,
-    path: PathBuf,
+    family: Arc<[SessionSummary]>,
     target_project: PathBuf,
     return_focus: Option<FocusHandle>,
 }
@@ -822,7 +822,11 @@ impl FarcasterApp {
         self.close_sessions_sheet_after_selection(window, cx);
         if rail_selection_changed || promoted {
             self.reset_run_panel_scroll(cx);
-            self.notify_session_rail_shell(cx);
+            if promoted {
+                self.invalidate_active_rail_rows(cx);
+            } else {
+                self.notify_session_rail_shell(cx);
+            }
             if archive_selection_changed {
                 self.views
                     .archived_session_rail
@@ -1371,7 +1375,7 @@ impl FarcasterApp {
 
     pub(in crate::app) fn move_session(
         &mut self,
-        path: PathBuf,
+        family: Arc<[SessionSummary]>,
         target_project: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1379,16 +1383,13 @@ impl FarcasterApp {
         if self.project.pending_trust_command.is_some() {
             return;
         }
-        let Some(session) = self
-            .sessions
-            .all
-            .iter()
-            .find(|session| session.path == path)
-        else {
-            self.sessions.error = Some("The session is no longer available to move".to_owned());
+        let Some(family) = self.sessions.all.recheck_family(&family) else {
+            self.sessions.error =
+                Some("The session family changed. Reopen the project picker.".into());
             self.notify_session_rail(cx);
             return;
         };
+        let session = &family[0];
         if session.project == target_project {
             return;
         }
@@ -1400,29 +1401,23 @@ impl FarcasterApp {
             self.notify_session_rail(cx);
             return;
         }
-        let family_paths = crate::sessions::session_family_for_path(&self.sessions.all, &path)
-            .map(|family| {
-                family
-                    .iter()
-                    .map(|session| session.path.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_else(|| vec![path.clone()]);
-        let has_pending_messages = match crate::app::persistence::open()
-            .and_then(|store| store.has_queued_prompts_for(&family_paths))
-        {
-            Ok(pending) => pending,
-            Err(error) => {
-                self.sessions.error = Some(format!("Could not check pending messages: {error}"));
-                self.notify_session_rail(cx);
-                return;
-            }
-        };
-        if self.session_family_has_active_work(&path) || has_pending_messages {
+        let needs_confirmation = self.session_family_has_active_work(session)
+            || match crate::app::persistence::open()
+                .and_then(|store| store.session_family_has_pending(&family))
+            {
+                Ok(pending) => pending,
+                Err(error) => {
+                    self.sessions.error =
+                        Some(format!("Could not check pending messages: {error}"));
+                    self.notify_session_rail(cx);
+                    return;
+                }
+            };
+        if needs_confirmation {
             self.cover_native_workspace_surface(cx);
             let pending = PendingMove {
                 focus: cx.focus_handle(),
-                path,
+                family,
                 target_project,
                 return_focus: window.focused(cx),
             };
@@ -1434,7 +1429,7 @@ impl FarcasterApp {
         self.send_project_command(
             &target_project,
             RuntimeCommand::MoveSession {
-                path,
+                family,
                 target_project: target_project.clone(),
             },
             window,
@@ -1462,10 +1457,15 @@ impl FarcasterApp {
         let Some(pending) = self.close_move_confirmation(window, cx) else {
             return;
         };
+        if self.sessions.all.recheck_family(&pending.family).is_none() {
+            self.sessions.error = Some("The sessions changed. Review them before moving.".into());
+            self.notify_session_rail(cx);
+            return;
+        }
         self.send_project_command(
             &pending.target_project,
             RuntimeCommand::StopAndMoveSession {
-                path: pending.path,
+                family: pending.family,
                 target_project: pending.target_project.clone(),
             },
             window,

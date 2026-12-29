@@ -5,6 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -42,10 +43,7 @@ pub(crate) enum ProjectPickerIntent {
     NewSession,
     NewSessionInFolder(u64),
     ChangeDraft,
-    MoveSession {
-        path: PathBuf,
-        source_project: PathBuf,
-    },
+    MoveSession(Arc<[SessionSummary]>),
 }
 
 impl ProjectPickerIntent {
@@ -75,7 +73,7 @@ impl PickerScope {
     fn title(&self) -> String {
         match self {
             Self::Actions => "Actions".into(),
-            Self::Projects(ProjectPickerIntent::MoveSession { .. }) => "Move session".into(),
+            Self::Projects(ProjectPickerIntent::MoveSession(_)) => "Move session".into(),
             Self::Projects(ProjectPickerIntent::Switch) => "Switch project".into(),
             Self::Projects(
                 ProjectPickerIntent::NewSession | ProjectPickerIntent::NewSessionInFolder(_),
@@ -127,7 +125,7 @@ enum PickerCommand {
     SwitchProject(ProjectId),
     ChangeDraftProject(ProjectId),
     MoveSession {
-        path: PathBuf,
+        family: Arc<[SessionSummary]>,
         project: ProjectId,
     },
     SelectSession(SessionKey),
@@ -183,6 +181,24 @@ impl PickerState {
 }
 
 impl FarcasterApp {
+    pub(in crate::app) fn open_session_move_picker(
+        &mut self,
+        key: &SessionKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(family) = self.sessions.all.checked_family(key) else {
+            self.sessions.error = Some("The session family is no longer available to move".into());
+            self.notify_session_rail(cx);
+            return;
+        };
+        self.open_picker(
+            PickerScope::Projects(ProjectPickerIntent::MoveSession(family)),
+            window,
+            cx,
+        );
+    }
+
     pub(in crate::app) fn prompt_to_add_project(
         &mut self,
         window: &mut Window,
@@ -715,10 +731,10 @@ impl FarcasterApp {
                     self.composer.focus.focus(window, cx);
                 }
             }
-            PickerCommand::MoveSession { path, project } => {
+            PickerCommand::MoveSession { family, project } => {
                 if let Some(target) = self.local_checkout_path(project) {
                     self.close_picker(window, cx);
-                    self.move_session(path, target, window, cx);
+                    self.move_session(family, target, window, cx);
                 }
             }
             PickerCommand::ShowMessage(hit) => {
@@ -816,7 +832,13 @@ impl FarcasterApp {
             .opens_session()
             .then(|| self.project_session_counts());
         let current = self.workspace_project();
-        let active = (!matches!(intent, ProjectPickerIntent::MoveSession { .. })
+        let source = match &intent {
+            ProjectPickerIntent::MoveSession(family) => family
+                .first()
+                .map(|root| (root.project.as_path(), root.project.canonicalize().ok())),
+            _ => None,
+        };
+        let active = (source.is_none()
             && (counts.is_some() || self.snapshot.selected_session.is_some()))
         .then_some(current.as_path());
         let order: HashMap<_, _> =
@@ -858,8 +880,10 @@ impl FarcasterApp {
             let uid = project.uid;
             let id = format!("project:{:032x}", u128::from_be_bytes(uid.0));
             let row = if let Some(checkout) = project.local_checkout() {
-                let target = local_checkout_target_path(checkout);
-                if !project_is_available_for_intent(&intent, &target) {
+                if source.as_ref().is_some_and(|(path, canonical)| {
+                    let target = local_checkout_target_path(checkout);
+                    *path == target || canonical.as_ref() == Some(&target)
+                }) {
                     continue;
                 }
                 let command = match &intent {
@@ -873,8 +897,8 @@ impl FarcasterApp {
                         folder: Some(*folder),
                     },
                     ProjectPickerIntent::ChangeDraft => PickerCommand::ChangeDraftProject(uid),
-                    ProjectPickerIntent::MoveSession { path, .. } => PickerCommand::MoveSession {
-                        path: path.clone(),
+                    ProjectPickerIntent::MoveSession(family) => PickerCommand::MoveSession {
+                        family: family.clone(),
                         project: uid,
                     },
                 };
@@ -1112,27 +1136,12 @@ fn sort_projects_by_recency(
     ordered
 }
 
-fn local_checkout_target_path(
-    checkout: &farcaster_pairing::sessions::ProjectCheckouts,
-) -> PathBuf {
+fn local_checkout_target_path(checkout: &farcaster_pairing::sessions::ProjectCheckouts) -> PathBuf {
     std::iter::once(&checkout.default_path)
         .chain(&checkout.paths)
         .map(PathBuf::from)
         .find(|path| path.is_dir())
         .unwrap_or_else(|| PathBuf::from(&checkout.default_path))
-}
-
-fn project_is_available_for_intent(intent: &ProjectPickerIntent, project: &PathBuf) -> bool {
-    !matches!(
-        intent,
-        ProjectPickerIntent::MoveSession { source_project, .. }
-            if source_project == project
-                || source_project
-                    .canonicalize()
-                    .ok()
-                    .as_ref()
-                    .is_some_and(|canonical| canonical == project)
-    )
 }
 
 #[cfg(test)]
