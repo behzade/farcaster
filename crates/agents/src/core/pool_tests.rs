@@ -62,7 +62,7 @@ impl WorkerSessionFactory for FakeFactory {
             .lock()
             .map_err(|_| "fake launches unavailable")?
             .push(launch.clone());
-        if let Some(slot) = launch.slot {
+        if let Some(slot) = launch.slot.clone() {
             self.slots
                 .lock()
                 .map_err(|_| "fake slots unavailable")?
@@ -97,7 +97,8 @@ impl WorkerSessionFactory for FakeFactory {
                     launch.access_mode,
                 )
             })
-            .transpose()?;
+            .transpose()?
+            .map(|caller| caller.with_slot(launch.slot));
         if let (
             Some(identity),
             WorkerContext::Session { session_locator } | WorkerContext::Resume { session_locator },
@@ -1249,6 +1250,39 @@ fn rejected_starts_and_resumes_leave_the_idle_worker_running() -> Result<(), Str
     assert_eq!(factory.creates.load(Ordering::SeqCst), 3);
     assert_eq!(factory.closes.load(Ordering::SeqCst), 1);
     assert!(factory.slots.lock().map_err(|_| "slots")?[2].try_activate());
+    Ok(())
+}
+
+#[test]
+fn retirement_skips_a_child_with_an_inbox_waiting_for_profile_capacity() -> Result<(), String> {
+    let project = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let factory = Arc::new(FakeFactory::default());
+    let (pool, _) = pool(factory.clone(), project.path(), 3)?;
+    pool.set_profile_limits(&WorkerProfiles::default())?;
+    let parent = canonical_parent(project.path(), None);
+    let registry = CallerRegistry::shared();
+    let context = registry.resolve(parent.token())?;
+    let mut child = request(project.path());
+    child.parent_session = context.session;
+    child.parent_worker_id = Some(context.worker_id);
+    let mut limited = assignment();
+    limited.profile = "smartest".into();
+    let first = pool.start_assigned(child.clone(), Some(limited.clone()))?;
+    settle_worker(&pool, &factory, 0, &first.id)?;
+    child.name = "busy".into();
+    let busy = pool.start_assigned(child, Some(limited))?;
+    let spare = pool.start(request(project.path()))?;
+    settle_worker(&pool, &factory, 2, &spare.id)?;
+    registry
+        .send(parent.token(), "implementation", "keep me".into())?
+        .unwrap();
+    pool.start(request(project.path()))?;
+    settle_worker(&pool, &factory, 1, &busy.id)?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while factory.peer_messages.lock().unwrap().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(factory.peer_messages.lock().unwrap()[0].message, "keep me");
     Ok(())
 }
 

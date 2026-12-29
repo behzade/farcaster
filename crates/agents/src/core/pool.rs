@@ -1136,7 +1136,7 @@ fn idle_worker_to_retire(
         .count();
     let mut remaining = live.saturating_add(1).saturating_sub(process_limit);
     let mut first = None;
-    let mut stopping = false;
+    let mut protected = false;
     for (id, record) in &state.records {
         if remaining == 0 {
             break;
@@ -1153,8 +1153,9 @@ fn idle_worker_to_retire(
                 .stopping_families
                 .values()
                 .any(|fence| fence.contains_worker(id))
+                || !super::CallerRegistry::shared().worker_inbox_idle(id)
             {
-                stopping = true;
+                protected = true;
                 continue;
             }
             first.get_or_insert(id);
@@ -1176,8 +1177,8 @@ fn idle_worker_to_retire(
     {
         return Err(error);
     }
-    if remaining > 0 && stopping {
-        return Err("worker capacity is reserved for family shutdown".into());
+    if remaining > 0 && protected {
+        return Err("worker capacity is reserved for pending messages or family shutdown".into());
     }
     Ok(first.cloned())
 }

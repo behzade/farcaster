@@ -194,6 +194,15 @@ impl CallerContext {
 }
 
 impl CallerRegistry {
+    pub(super) fn worker_inbox_idle(&self, id: &str) -> bool {
+        self.callers.lock().is_ok_and(|callers| {
+            callers
+                .values()
+                .find(|caller| caller.worker_id == id)
+                .is_none_or(RegisteredCaller::inbox_idle)
+        })
+    }
+
     // Serialize the last inbox check with send_message. Once retirement starts,
     // a sender must never get a queue acknowledgement for this process.
     pub(super) fn retire_idle(&self, id: &str, slot: &super::WorkerSlot) -> Result<(), String> {
@@ -202,13 +211,7 @@ impl CallerRegistry {
             .lock()
             .map_err(|_| "worker caller registry is unavailable")?;
         let caller = callers.values_mut().find(|caller| caller.worker_id == id);
-        if let Some(caller) = caller.as_ref()
-            && caller
-                .mailbox
-                .lock()
-                .map_err(|_| "worker inbox is unavailable")?
-                .has_pending()
-        {
+        if caller.as_ref().is_some_and(|caller| !caller.inbox_idle()) {
             return Err("idle worker has pending messages".into());
         }
         if !slot.try_retire() {
@@ -225,12 +228,7 @@ impl CallerRegistry {
             callers
                 .values()
                 .filter(|caller| caller.project == project && caller.parent_worker_id.is_some())
-                .all(|caller| {
-                    caller
-                        .mailbox
-                        .lock()
-                        .is_ok_and(|mut inbox| !inbox.has_pending())
-                })
+                .all(RegisteredCaller::inbox_idle)
         })
     }
 
@@ -891,6 +889,12 @@ impl CallerRegistry {
 }
 
 impl RegisteredCaller {
+    fn inbox_idle(&self) -> bool {
+        self.mailbox
+            .lock()
+            .is_ok_and(|mut inbox| !inbox.has_pending())
+    }
+
     fn family_link(&self) -> Option<WorkerFamilyLink> {
         if !self.persist_session {
             return None;
