@@ -11,7 +11,6 @@ use markdown::mdast::Node;
 use crate::{
     app::{
         FarcasterApp,
-        composer::prompt_fragments::invocation_token,
         ui::{
             primitives::AppTooltip as _,
             theme::{FARSI_FONT_FAMILY, theme},
@@ -20,6 +19,10 @@ use crate::{
     },
     conversation::{TranscriptItem, TranscriptKind},
     utility::persistent_vec::PersistentVec,
+};
+
+pub(in crate::app::views::transcript) use farcaster_conversation::invocations::{
+    highlighted_invocation_markdown, is_mixed_invocation_message, resolved_contains_skill,
 };
 
 use super::{
@@ -76,7 +79,7 @@ pub(in crate::app::views::transcript) fn invocation_kind(
         .count();
     if count > 1 {
         "Stack"
-    } else if resolved.contains("<skill name=") {
+    } else if resolved_contains_skill(resolved) {
         "Skill"
     } else if resolved.is_empty() {
         "Invocation"
@@ -111,83 +114,6 @@ fn invocation_tooltip_text(item: &TranscriptItem) -> Option<String> {
         "{} expansion: {preview}",
         invocation_kind(&item.text, resolved)
     ))
-}
-
-pub(super) fn resolved_contains_skill(resolved: &str) -> bool {
-    resolved.contains("<skill name=")
-}
-
-pub(in crate::app::views::transcript) fn is_mixed_invocation_message(
-    display: &str,
-    resolved: &str,
-) -> bool {
-    display.split_whitespace().any(|token| {
-        if resolved_contains_skill(resolved) {
-            !is_invocation_token(token)
-        } else {
-            !is_prompt_invocation_token(token)
-        }
-    })
-}
-
-fn is_invocation_token(token: &str) -> bool {
-    invocation_token(token)
-        .strip_prefix('$')
-        .is_some_and(is_invocation_name)
-}
-
-fn is_prompt_invocation_token(token: &str) -> bool {
-    invocation_token(token)
-        .strip_prefix('$')
-        .is_some_and(|name| {
-            is_invocation_name(name) && name.chars().any(|character| character.is_ascii_lowercase())
-        })
-}
-
-fn is_invocation_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.chars().all(|character| {
-            character.is_ascii_lowercase()
-                || character.is_ascii_digit()
-                || matches!(character, ':' | '_' | '-')
-        })
-}
-
-fn skill_names(resolved: &str) -> Vec<&str> {
-    resolved
-        .match_indices("<skill name=\"")
-        .filter_map(|(start, marker)| {
-            let name = &resolved[start + marker.len()..];
-            name.split_once('"').map(|(name, _)| name)
-        })
-        .collect()
-}
-
-pub(in crate::app::views::transcript) fn highlighted_invocation_markdown(
-    display: &str,
-    resolved: &str,
-) -> String {
-    let skill_names = skill_names(resolved);
-    display
-        .split_inclusive(char::is_whitespace)
-        .map(|chunk| {
-            let token = chunk.trim_end_matches(char::is_whitespace);
-            let invocation = invocation_token(token);
-            let suffix = &chunk[invocation.len()..];
-            let name = invocation.strip_prefix('$').unwrap_or_default();
-            let bare_name = name.strip_prefix("skill:").unwrap_or(name);
-            let recognized = if resolved_contains_skill(resolved) {
-                skill_names.contains(&bare_name)
-            } else {
-                is_prompt_invocation_token(token)
-            };
-            if recognized {
-                format!("`{invocation}`{suffix}")
-            } else {
-                chunk.to_owned()
-            }
-        })
-        .collect()
 }
 
 pub(super) fn render_message(

@@ -164,6 +164,12 @@ impl Row {
             item.tool_output.clone()
         };
         let html = match kind {
+            RowKind::User if let Some(resolved) = &item.invocation => {
+                // Send only the display text with the same emphasis as desktop.
+                markdown_html(&crate::invocations::highlighted_invocation_markdown(
+                    &text, resolved,
+                ))
+            }
             RowKind::Assistant | RowKind::User => markdown_html(&text).filter(|html| {
                 html.strip_prefix("<p>")
                     .and_then(|s| s.strip_suffix("</p>"))

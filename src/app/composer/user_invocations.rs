@@ -1,4 +1,8 @@
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    sync::LazyLock,
+};
 
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
@@ -64,40 +68,34 @@ pub(crate) fn recognized_invocations(
     input: &str,
     commands: &[SlashCommand],
 ) -> impl Iterator<Item = (std::ops::Range<usize>, SlashCommandSource)> {
-    let invocable = invocable_commands(commands);
-    let aliases = invocable
-        .iter()
-        .map(|command| (invocation_alias(command, &invocable), command.source))
-        .collect::<Vec<_>>();
+    let aliases = invocable_commands(commands);
     prompt_fragments::tokens(input).filter_map(move |(start, _, token)| {
         let token = prompt_fragments::invocation_token(token);
         let name = token.strip_prefix('$')?;
-        let (_, source) = aliases.iter().find(|(alias, _)| alias == name)?;
-        Some((start..start + token.len(), *source))
+        let (_, command) = aliases.iter().find(|(alias, _)| alias == name)?;
+        Some((start..start + token.len(), command.source))
     })
 }
 
 pub(crate) fn suggestions(input: &str, commands: &[SlashCommand]) -> Vec<ComposerSuggestion> {
-    let invocable = invocable_commands(commands);
     let Some(query) = invocation_query(input) else {
         return Vec::new();
     };
-    let mut ordered = invocable.iter().collect::<Vec<_>>();
+    let mut ordered = invocable_commands(commands);
     if query.is_empty()
         && !ordered
             .iter()
             .take(8)
-            .any(|command| command.source == SlashCommandSource::Skill)
+            .any(|(_, command)| command.source == SlashCommandSource::Skill)
         && let Some(index) = ordered
             .iter()
-            .position(|command| command.source == SlashCommandSource::Skill)
+            .position(|(_, command)| command.source == SlashCommandSource::Skill)
     {
         let skill = ordered.remove(index);
         let index = 7.min(ordered.len());
         ordered.insert(index, skill);
     }
-    let suggestions = ordered.into_iter().map(|command| {
-        let name = invocation_alias(command, &invocable);
+    let suggestions = ordered.into_iter().map(|(name, command)| {
         let kind = if command.source == SlashCommandSource::Prompt {
             "Prompt"
         } else {
@@ -142,36 +140,36 @@ pub(in crate::app) fn invocation_query(input: &str) -> Option<&str> {
         .then_some(name)
 }
 
-fn invocable_commands(commands: &[SlashCommand]) -> Vec<SlashCommand> {
-    let owned = prompt_fragments::commands();
+pub(in crate::app) fn invocable_commands(
+    commands: &[SlashCommand],
+) -> Vec<(String, &SlashCommand)> {
+    static BUILTINS: LazyLock<Vec<SlashCommand>> = LazyLock::new(prompt_fragments::commands);
     let mut invocable = Vec::new();
-    for command in owned.iter().chain(commands).filter(|command| {
+    let mut seen = HashSet::new();
+    let mut counts = HashMap::new();
+    for command in BUILTINS.iter().chain(commands).filter(|command| {
         matches!(
             command.source,
             SlashCommandSource::Prompt | SlashCommandSource::Skill
         )
     }) {
-        if !invocable.iter().any(|existing: &SlashCommand| {
-            existing.source == command.source && existing.name == command.name
-        }) {
-            invocable.push(command.clone());
+        if seen.insert((invocation_source_name(command.source), &command.name)) {
+            *counts.entry(invocation_name(command)).or_insert(0usize) += 1;
+            invocable.push(command);
         }
     }
     invocable
-}
-
-fn invocation_alias(command: &SlashCommand, commands: &[SlashCommand]) -> String {
-    let bare_name = invocation_name(command);
-    if commands
-        .iter()
-        .filter(|candidate| invocation_name(candidate) == bare_name)
-        .count()
-        == 1
-    {
-        bare_name.to_owned()
-    } else {
-        format!("{}:{bare_name}", invocation_source_name(command.source))
-    }
+        .into_iter()
+        .map(|command| {
+            let bare = invocation_name(command);
+            let alias = if counts[bare] == 1 {
+                bare.to_owned()
+            } else {
+                format!("{}:{bare}", invocation_source_name(command.source))
+            };
+            (alias, command)
+        })
+        .collect()
 }
 
 fn invocation_name(command: &SlashCommand) -> &str {

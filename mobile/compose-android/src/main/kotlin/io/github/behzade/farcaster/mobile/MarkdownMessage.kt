@@ -139,7 +139,7 @@ private fun quoteModifier(section: MessageSection): Modifier {
 }
 
 @Composable
-internal fun MarkdownMessage(section: MessageSection, color: Color, wrap: Boolean) {
+internal fun MarkdownMessage(section: MessageSection, color: Color, wrap: Boolean, skillTokens: Set<String> = emptySet()) {
     val paragraph = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.ContentOrLtr)
     val width = if (wrap) Modifier else Modifier.fillMaxWidth()
     val tint = if (section.quoted) colors.muted else color
@@ -164,7 +164,9 @@ internal fun MarkdownMessage(section: MessageSection, color: Color, wrap: Boolea
                     }) { Glyph(R.drawable.fc_copy, "Copy code", size = 15.dp) }
                 }
             } else {
-                Text(display, width, color = tint, style = paragraph)
+                val style = colors.skillStyle
+                val styled = remember(display, skillTokens, style) { display.withSkills(skillTokens, style) }
+                Text(styled, width, color = tint, style = paragraph)
             }
         }
     }

@@ -163,7 +163,7 @@ internal fun ColumnScope.ProjectDraftSession(
     var harness by remember { mutableStateOf<Harness?>(null) }
     var harnessBackend by rememberSaveable { mutableStateOf(repair?.backend) }
     var harnessProfile by rememberSaveable { mutableStateOf(repair?.profile) }
-    var controls by remember { mutableStateOf<ChatControls?>(null) }
+    var controls by remember(harness, directory) { mutableStateOf<ChatControls?>(null) }
     var chosen by remember { mutableStateOf<ModelOption?>(null) }
     var effort by remember { mutableStateOf<String?>(null) }
     var modelProvider by rememberSaveable { mutableStateOf(repair?.provider) }
@@ -432,6 +432,13 @@ internal fun ColumnScope.ProjectDraftSession(
             ComposerBox(
                 voice = voice,
                 text = text,
+                skills = harness?.takeUnless { missingCheckout }?.let { choice ->
+                    remember(machine.id, project, directory, choice, controls?.skills) {
+                        SkillCatalog(controls?.skills) {
+                            model.call { projectSkills(machine.id, project.id, directory?.id, choice) }
+                        }
+                    }
+                },
                 editable = draftReady,
                 readOnly = submitting || changing || applyingDictation,
                 receiver = attachments.receiver,

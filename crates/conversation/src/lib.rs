@@ -4,6 +4,8 @@ pub use adapter::GitActions;
 pub mod activity;
 #[path = "conversation/display.rs"]
 pub mod display;
+#[path = "conversation/invocations.rs"]
+pub mod invocations;
 pub mod markdown_chunks;
 pub mod markdown_structure;
 pub mod transcript_loading;

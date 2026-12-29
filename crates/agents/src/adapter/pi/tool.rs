@@ -34,6 +34,12 @@ pub(super) fn annotate_pi_value(value: &mut Value) {
 }
 
 pub fn annotate_pi_message(message: &mut Value) {
+    if message["role"] == "user"
+        && message.get("piUserInvocation").is_none()
+        && let Some(invocation) = skill_invocation(&message["content"])
+    {
+        message["piUserInvocation"] = Value::String(invocation);
+    }
     if message.get("role").and_then(Value::as_str) == Some("toolResult") {
         annotate_edit_result(message);
     }
@@ -48,6 +54,36 @@ pub fn annotate_pi_message(message: &mut Value) {
     };
     for block in content {
         annotate_tool_call(block);
+    }
+}
+
+pub(super) fn prompt_parts(content: &Value) -> Option<(&str, &[Value])> {
+    if let Some(text) = content.as_str() {
+        return Some((text, &[]));
+    }
+    let (first, images) = content.as_array()?.split_first()?;
+    if first["type"] != "text" || images.iter().any(|block| block["type"] != "image") {
+        return None;
+    }
+    Some((first["text"].as_str()?, images))
+}
+
+// Pi expands /skill:name before emitting a user message. Recover the command for
+// live events and history while retaining the original content for the session.
+fn skill_invocation(content: &Value) -> Option<String> {
+    let (text, _) = prompt_parts(content)?;
+    let (name, body) = text
+        .strip_prefix("<skill name=\"")?
+        .split_once("\" location=\"")?;
+    if name.is_empty() || name.contains(['"', '<', '>']) || name.contains(char::is_whitespace) {
+        return None;
+    }
+    let (_, body) = body.split_once("\">\nReferences are relative to ")?;
+    let (_, suffix) = body.rsplit_once("\n</skill>")?;
+    if suffix.is_empty() {
+        Some(format!("/skill:{name}"))
+    } else {
+        Some(format!("/skill:{name} {}", suffix.strip_prefix("\n\n")?))
     }
 }
 

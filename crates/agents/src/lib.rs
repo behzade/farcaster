@@ -21,6 +21,7 @@ pub use adapter::{
     sign_in_with_method, supports_sign_in, terminal_sign_in,
 };
 pub use adapter::{account_capabilities, logout_account, read_accounts};
+pub use adapter::{invocation_commands, supports_inline_skills};
 
 pub use adapter::restore_stored_tool_calls;
 pub use adapter::{

@@ -48,6 +48,13 @@ impl BackendAdapter for PiAdapter {
     ) -> Result<ConfigurationCatalog, String> {
         load_configuration(config, project)
     }
+    fn invocation_commands(
+        &self,
+        config: &AgentLaunchConfig,
+        project: &Path,
+    ) -> Result<Vec<crate::extensions::SlashCommand>, String> {
+        super::PiRpcProcess::spawn_catalog(config, project).map(|(_, commands)| commands)
+    }
     fn steering_boundary(&self, _config: &crate::AgentLaunchConfig) -> SteeringBoundary {
         SteeringBoundary::Held
     }
@@ -301,7 +308,7 @@ fn load_configuration(
 ) -> Result<ConfigurationCatalog, String> {
     use crate::SessionTransport as _;
 
-    let mut process = super::PiRpcProcess::spawn_catalog(config, project)?;
+    let (mut process, _) = super::PiRpcProcess::spawn_catalog(config, project)?;
     process.send(crate::SessionCommand::LoadState)?;
     process.send(crate::SessionCommand::ListModels)?;
     process.send(crate::SessionCommand::ListReasoningLevels)?;

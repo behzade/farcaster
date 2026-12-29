@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -59,6 +60,8 @@ internal class Palette(values: Map<String, Color>, val light: Boolean) {
     val panelSelection = if (highlight == panel) accent.copy(alpha = 0.12f).compositeOver(panel) else highlight
     val link = values.getValue("link")
     val code = values.getValue("code")
+    val skill = values.getValue("skill")
+    val skillStyle = SpanStyle(color = skill, fontWeight = FontWeight.SemiBold)
     val file = values.getValue("file")
     val error = values.getValue("error")
     val warning = values.getValue("warning")

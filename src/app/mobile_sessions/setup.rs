@@ -102,6 +102,17 @@ pub(super) fn mobile_launch_config(
     })
 }
 
+pub(super) fn snapshot_matches(
+    snapshot: &RuntimeSnapshot,
+    project: &Path,
+    harness: Backend,
+    profile: Option<&str>,
+) -> bool {
+    snapshot.harness == Some(harness)
+        && snapshot.project == project
+        && snapshot.profile_id.as_deref() == profile
+}
+
 pub(super) fn known_mobile_catalog(
     snapshot: &RuntimeSnapshot,
     project: &Path,
@@ -111,12 +122,9 @@ pub(super) fn known_mobile_catalog(
 ) -> ConfigurationCatalog {
     let cached = config
         .and_then(|config| crate::agents::cached_configuration_catalog(config, harness, project));
-    let matching = snapshot.harness == Some(harness)
-        && snapshot.project == project
-        && snapshot.profile_id.as_deref() == profile;
     if let Some(cached) = cached.filter(|c| !c.models.is_empty()) {
         cached
-    } else if matching && !snapshot.models.is_empty() {
+    } else if !snapshot.models.is_empty() && snapshot_matches(snapshot, project, harness, profile) {
         crate::agents::ConfigurationCatalog {
             default_model: None,
             models: snapshot.models.clone(),
@@ -348,6 +356,7 @@ impl MobileSetup {
         let mut launch_path = location.default_path.clone();
         let directory = match &setup {
             ChatSetup::Models { directory, .. }
+            | ChatSetup::Skills { directory, .. }
             | ChatSetup::Launch {
                 settings: LaunchSettings { directory, .. },
                 ..
@@ -398,6 +407,9 @@ impl MobileSetup {
             ChatSetup::Models {
                 backend, profile, ..
             }
+            | ChatSetup::Skills {
+                backend, profile, ..
+            }
             | ChatSetup::Launch {
                 settings:
                     LaunchSettings {
@@ -426,6 +438,11 @@ impl MobileSetup {
             .unwrap_or_default();
         let mut config = mobile_launch_config(profiles, profile.clone())?;
         config.access_mode = mode;
+        if matches!(setup, ChatSetup::Skills { .. }) {
+            return Ok(SetupAnswer::Ready(skills::discover(
+                &config, harness, &project,
+            )?));
+        }
         let catalog = known_mobile_catalog(
             &snapshot,
             &project,
@@ -433,9 +450,14 @@ impl MobileSetup {
             profile.as_deref(),
             Some(&config),
         );
+        let skills = if new_directory {
+            None
+        } else {
+            skills::known(&snapshot, &project, harness, profile.as_deref())
+        };
         match setup {
-            ChatSetup::Models { refresh, .. } => Ok(SetupAnswer::Ready(
-                ModelRequest {
+            ChatSetup::Models { refresh, .. } => {
+                let mut controls = ModelRequest {
                     config,
                     harness,
                     project,
@@ -443,8 +465,10 @@ impl MobileSetup {
                     defaults,
                     refresh,
                 }
-                .load()?,
-            )),
+                .load()?;
+                controls.skills = skills;
+                Ok(SetupAnswer::Ready(Response::ChatModels(controls)))
+            }
             ChatSetup::Launch {
                 settings:
                     LaunchSettings {
@@ -458,6 +482,7 @@ impl MobileSetup {
                 ..
             } => {
                 let mut controls = link::Controls {
+                    skills,
                     models: model_choices(&catalog, harness, mode, true),
                     ..Default::default()
                 };
@@ -509,13 +534,13 @@ impl MobileSetup {
                     }
                 }
             }
-            ChatSetup::Harnesses | ChatSetup::SetMode { .. } => {
+            ChatSetup::Harnesses | ChatSetup::Skills { .. } | ChatSetup::SetMode { .. } => {
                 unreachable!()
             }
         }
     }
 }
-pub(super) struct ModelRequest {
+struct ModelRequest {
     config: AgentLaunchConfig,
     harness: Backend,
     project: PathBuf,
@@ -525,10 +550,10 @@ pub(super) struct ModelRequest {
 }
 
 impl ModelRequest {
-    pub(super) fn load(self) -> Result<Response, String> {
+    fn load(self) -> Result<link::Controls, String> {
         let cached = self.controls(&self.catalog);
         if !self.refresh && !cached.models.is_empty() && cached.selected.is_some() {
-            return Ok(Response::ChatModels(cached));
+            return Ok(cached);
         }
         // Older caches contain the list but omit the harness default. Keep the
         // list usable if discovering that default fails.
@@ -538,16 +563,14 @@ impl ModelRequest {
             &self.project,
         ) {
             Ok(catalog) => catalog,
-            Err(_) if !self.refresh && !cached.models.is_empty() => {
-                return Ok(Response::ChatModels(cached));
-            }
+            Err(_) if !self.refresh && !cached.models.is_empty() => return Ok(cached),
             Err(error) => return Err(error),
         };
         let controls = self.controls(&catalog);
         if controls.models.is_empty() {
             return Err("No models are available for this harness and access mode.".into());
         }
-        Ok(Response::ChatModels(controls))
+        Ok(controls)
     }
 
     fn controls(&self, catalog: &ConfigurationCatalog) -> link::Controls {

@@ -500,7 +500,7 @@ fn delivered_submission_id(item: &Value) -> Option<&str> {
         .filter(|id| id.starts_with("codex-cli-"))
 }
 
-type CatalogConnection = CodexConnection<BufReader<ChildStdout>, ChildStdin>;
+pub(super) type CatalogConnection = CodexConnection<BufReader<ChildStdout>, ChildStdin>;
 
 fn with_connection<T>(
     operation: impl FnOnce(&mut CatalogConnection) -> Result<T, String>,
@@ -775,10 +775,7 @@ fn turn_item_messages(turn: &Value, item: &Value) -> Vec<Value> {
 
 fn history_messages(item: &Value) -> Vec<Value> {
     match item.get("type").and_then(Value::as_str) {
-        Some("userMessage") => vec![json!({
-            "role": "user",
-            "content": user_content(item.get("content")),
-        })],
+        Some("userMessage") => vec![history_user_message(item)],
         Some("agentMessage") => vec![json!({
             "role": "assistant",
             "content": [{"type": "text", "text": string(item, &["text"]).unwrap_or_default()}],
@@ -819,6 +816,38 @@ fn history_tool_messages(item: &Value, kind: &str) -> Vec<Value> {
         }),
         result,
     ]
+}
+
+fn history_user_message(item: &Value) -> Value {
+    let mut content = user_content(item.get("content"));
+    let mut skills = item["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "skill")
+        .filter_map(|part| part["name"].as_str())
+        .filter(|name| !name.is_empty() && !name.contains(char::is_whitespace))
+        .peekable();
+    if skills.peek().is_none() {
+        return json!({"role":"user", "content":content});
+    }
+    // Codex can echo a selection in both text and structured input. Include
+    // each missing name once, without the local SKILL.md path.
+    let mut shown = content
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .flat_map(str::split_whitespace)
+        .enumerate()
+        .filter_map(|(i, token)| super::skills::invocation(token, i == 0).map(|(name, _)| name))
+        .collect::<HashSet<_>>();
+    let missing: Vec<_> = skills
+        .filter(|name| shown.insert(name))
+        .map(|name| format!("${name}"))
+        .collect();
+    if !missing.is_empty() {
+        content.insert(0, json!({"type":"text", "text":missing.join(" ")}));
+    }
+    json!({"role":"user", "content":content, "farcasterInvocationResolution":""})
 }
 
 pub(super) fn user_content(content: Option<&Value>) -> Vec<Value> {

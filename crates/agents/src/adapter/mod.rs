@@ -230,6 +230,20 @@ pub fn worker_factories(
     (factories, Backend::Pi)
 }
 
+pub fn supports_inline_skills(harness: Backend) -> bool {
+    for_backend(harness).supports_inline_skills()
+}
+
+/// Discover skill and prompt names without creating or resuming a session.
+pub fn invocation_commands(
+    config: &crate::AgentLaunchConfig,
+    harness: Backend,
+    project: &std::path::Path,
+) -> Result<Vec<crate::extensions::SlashCommand>, String> {
+    config.validate_profile_backend(harness)?;
+    for_backend(harness).invocation_commands(config, project)
+}
+
 pub fn load_configuration_catalog(
     config: &crate::AgentLaunchConfig,
     harness: Backend,

@@ -115,6 +115,7 @@ while IFS= read -r line; do
       ;;
     get_commands)
       case "$case_name" in
+        skills) data='{"commands":[{"name":"skill:review","source":"skill","description":"Review code"},{"name":"review","source":"prompt"}]}' ;;
         sandbox-missing) data='{"commands":[]}' ;;
         sandbox-template) data='{"commands":[{"name":"sandbox-mode","source":"prompt"}]}' ;;
         sandbox-no-source) data='{"commands":[{"name":"sandbox-mode","source":"extension"}]}' ;;

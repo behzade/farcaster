@@ -75,6 +75,49 @@ fn resized_screenshot(kind: &str, note: &str) -> Value {
 }
 
 #[test]
+fn expanded_skills_keep_their_delivery_id_and_hide_the_expansion() {
+    let plain = json!({"type":"message_end", "message":{"role":"user",
+        "content":[{"type":"text", "text":"inspect this"}]}});
+    let image = PromptImage::new("b3JpZ2luYWw=".into(), "image/png".into());
+    for (mut event, images) in [
+        (plain, &[][..]),
+        (resized_screenshot("message_end", RESIZE_NOTE), &[image][..]),
+    ] {
+        let mut pending = Deliveries::default();
+        for (id, args) in [("other", "later"), ("skill", " inspect this ")] {
+            pending.submitted(
+                id.into(),
+                PromptMode::Steer,
+                &format!("/skill:review {args}"),
+                images,
+            );
+        }
+        let text = &mut event["message"]["content"][0]["text"];
+        let args = text.as_str().expect("skill arguments").to_owned();
+        *text = format!(
+            "<skill name=\"review\" location=\"/private/SKILL.md\">\nReferences are relative to /private.\n\nSecret instructions\n</skill>\n\n{args}"
+        ).into();
+        super::super::tool::annotate_pi_value(&mut event);
+        let Some(SessionEvent::Activity(receipt)) = pending.observe(&event) else {
+            panic!("missing skill receipt")
+        };
+        let delivery = receipt.prompt_delivery().expect("delivery");
+        assert_eq!(delivery.submission_id, "skill");
+        let mut history = farcaster_conversation::ConversationState::default();
+        history.replace_history(&[delivery.message.as_ref().expect("user message").value()]);
+        let row = farcaster_conversation::display::Row::from_item(0, &history.items[0]);
+        assert_eq!(row.text, format!("/skill:review {args}"));
+        assert!(
+            row.html
+                .expect("skill markup")
+                .contains("<code>/skill:review</code>")
+        );
+        assert!(row.output.is_empty());
+        assert!(pending.observe(&event).is_none());
+    }
+}
+
+#[test]
 fn resized_screenshots_emit_one_receipt_with_the_native_message() {
     for mode in [PromptMode::Normal, PromptMode::Steer, PromptMode::FollowUp] {
         let mut pending = Deliveries::default();

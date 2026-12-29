@@ -6,6 +6,7 @@ mod relay_control;
 pub(in crate::app) mod relay_management;
 mod setup;
 mod sidebar;
+mod skills;
 pub(in crate::app) use machines::{
     cache_machine_data, cached_checkouts, fetch_relay_offer, machines_revision, request_machine,
     save_machine, saved_machines, set_machine_address, verify_relay_offer,
@@ -293,6 +294,7 @@ impl FarcasterApp {
                 self.mobile_composer_draft(session, Some(change), cx)
             }
             Request::SessionInfo { session } => self.mobile_session_info(session),
+            Request::Skills { session } => self.mobile_skills(session),
             Request::Archive { session } => self.set_mobile_archived(session, true, cx),
             Request::Restore { session } => self.set_mobile_archived(session, false, cx),
             Request::SetPinned { session, pinned } => self.pin_mobile_session(session, pinned, cx),
@@ -315,11 +317,7 @@ impl FarcasterApp {
                 };
                 let status = self.rail_row_status(session, false);
                 let session = session.clone();
-                let (reply, snapshots) = async_channel::bounded(1);
-                let _ = self.runtime.send(RuntimeCommand::InspectSession {
-                    session: Box::new(session.clone()),
-                    reply,
-                });
+                let snapshots = self.inspect_mobile_session(&session);
                 Work::Transcript {
                     session: Box::new(session),
                     saved_display: self.mobile_sessions.saved_display.clone(),
@@ -467,15 +465,26 @@ impl FarcasterApp {
         }
     }
 
+    fn inspect_mobile_session(&self, row: &SessionSummary) -> MobileInspection {
+        let (reply, snapshots) = async_channel::bounded(1);
+        let _ = self.runtime.send(RuntimeCommand::InspectSession {
+            session: Box::new(row.clone()),
+            reply,
+        });
+        snapshots
+    }
+
+    fn mobile_session_selected(&self, row: &SessionSummary) -> bool {
+        self.snapshot.selected_session.as_ref() == Some(&row.path)
+            && self.snapshot.matches_catalog_row(&self.sessions.all, row)
+    }
+
     fn mobile_access_mode(
         &self,
         target: &MobileTarget,
         row: Option<&SessionSummary>,
     ) -> HarnessAccessMode {
-        if let Some(row) = row
-            && self.snapshot.selected_session.as_ref() == Some(&row.path)
-            && self.snapshot.matches_catalog_row(&self.sessions.all, row)
-        {
+        if row.is_some_and(|row| self.mobile_session_selected(row)) {
             return self.snapshot.access_mode;
         }
         if let Some(mode) = row.and_then(|row| {
@@ -520,11 +529,17 @@ impl FarcasterApp {
                 .as_ref(),
         );
         let mode = self.mobile_access_mode(&target, row);
+        let selected = row.is_some_and(|row| self.mobile_session_selected(row));
         let mut choices = link::Controls {
             can_stop: row.is_some(),
             composer_drafts: row.is_some(),
             ..Default::default()
         };
+        if selected || row.is_none() {
+            choices.skills = target
+                .known_skills(&self.snapshot)
+                .filter(|_| target.trusted());
+        }
         let Some(app_id) = id
             .checked_abs()
             .and_then(crate::sessions::AppSessionId::new)
@@ -542,10 +557,7 @@ impl FarcasterApp {
             .map(|m| (m.provider.clone(), m.id.clone()))
             .or_else(|| row.and_then(|r| r.model.clone()));
         choices.effort = saved.1;
-        if let Some(row) = row
-            && self.snapshot.selected_session.as_ref() == Some(&row.path)
-            && self.snapshot.matches_catalog_row(&self.sessions.all, row)
-        {
+        if selected {
             let identity = self.snapshot.session_identity();
             if let Some(model) = identity.model {
                 let selected = (model.provider.clone(), model.id.clone());
@@ -593,6 +605,20 @@ impl FarcasterApp {
             {
                 return Work::Ready(reject(&error));
             }
+        }
+        if let Some(row) = row
+            && !selected
+            && target.trusted()
+        {
+            // Inspect the requested session only. Viewing a chat must never launch a backend.
+            let snapshots = self.inspect_mobile_session(row);
+            return Work::Skills(Box::pin(async move {
+                choices.skills = target.session_skills(snapshots).await;
+                Response::SessionInfo {
+                    session: target.info,
+                    controls: choices,
+                }
+            }));
         }
         Work::Ready(Response::SessionInfo {
             session: target.info,
@@ -1222,8 +1248,12 @@ struct PromptDelivery {
     submission_id: String,
 }
 
+type MobileInspection =
+    async_channel::Receiver<(Option<Arc<RuntimeSnapshot>>, Option<link::QuestionRequest>)>;
+
 enum Work {
     Alerts(futures::future::BoxFuture<'static, Response>),
+    Skills(futures::future::BoxFuture<'static, Response>),
     Catalog(sidebar::Catalog),
     SaveOrder(futures::future::BoxFuture<'static, Result<(), String>>),
     Launch(async_channel::Receiver<Response>),
@@ -1242,8 +1272,7 @@ enum Work {
     Transcript {
         session: Box<SessionSummary>,
         saved_display: Arc<SavedDisplay>,
-        snapshots:
-            async_channel::Receiver<(Option<Arc<RuntimeSnapshot>>, Option<link::QuestionRequest>)>,
+        snapshots: MobileInspection,
         status: crate::runtime::RunStatus,
         query: link::TranscriptQuery,
     },
@@ -1263,7 +1292,7 @@ enum Work {
 impl Work {
     async fn finish(self) -> Response {
         match self {
-            Self::Alerts(alerts) => alerts.await,
+            Self::Alerts(response) | Self::Skills(response) => response.await,
             Self::Checkout {
                 project,
                 preference,

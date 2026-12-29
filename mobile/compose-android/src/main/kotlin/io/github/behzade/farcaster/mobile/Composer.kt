@@ -17,6 +17,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -40,6 +42,7 @@ import io.github.behzade.farcaster.mobile.core.ModelOption
 @Composable
 internal fun ComposerBox(
     text: TextFieldState,
+    skills: SkillCatalog?,
     editable: Boolean,
     readOnly: Boolean,
     voice: VoiceRecorder,
@@ -56,6 +59,13 @@ internal fun ComposerBox(
     val body = MaterialTheme.typography.bodyLarge
     val shape = MaterialTheme.shapes.large
     val besideText = file != null && windowSize.width >= 640.dp
+    val requester = remember { FocusRequester() }
+    val query by remember(text) { derivedStateOf { skillQuery(text.text, text.selection) } }
+    var picker by remember(text, skills, voice.meter) { mutableStateOf<SkillQuery?>(null) }
+    var dismissed by remember(skills, query, focused) { mutableStateOf(false) }
+    val canChoose = editable && !readOnly && voice.meter == null && skills != null
+    val skillStyle = colors.skillStyle
+    val highlight = remember(skills, skillStyle) { skills?.highlight(skillStyle) }
 
     @Composable
     fun AttachmentPreview(modifier: Modifier) {
@@ -94,6 +104,13 @@ internal fun ComposerBox(
         // In a chat, reserve space for actions first, even with a landscape keyboard.
         val fieldModifier = Modifier.fillMaxWidth()
             .then(if (scrollableParent) Modifier else Modifier.weight(1f, fill = false))
+        if (canChoose && !dismissed) {
+            val active = picker ?: query?.takeIf { focused }
+            if (active != null) SkillMenu(text, skills, active) {
+                picker = null
+                dismissed = true
+            }
+        }
         if (voice.meter != null) {
             Row(fieldModifier, verticalAlignment = Alignment.CenterVertically) {
                 RecordingStrip(voice.meter, voice.dictation, Modifier.weight(1f))
@@ -103,6 +120,7 @@ internal fun ComposerBox(
             state = text,
             enabled = editable,
             readOnly = readOnly,
+            outputTransformation = highlight,
             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
             cursorBrush = SolidColor(colors.accent),
             textStyle = body.copy(
@@ -110,7 +128,7 @@ internal fun ComposerBox(
                 textDirection = TextDirection.ContentOrLtr,
                 fontFamily = if (rtl) vazirmatn else body.fontFamily,
             ),
-            modifier = fieldModifier.onFocusChanged { focused = it.hasFocus }.then(receiver)
+            modifier = fieldModifier.focusRequester(requester).onFocusChanged { focused = it.hasFocus }.then(receiver)
                 .semantics { contentDescription = "Message" },
             decorator = { field ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -123,6 +141,18 @@ internal fun ComposerBox(
                         field()
                     }
                     if (besideText) AttachmentPreview(Modifier.widthIn(max = 292.dp))
+                    if (canChoose) {
+                        IconButton(
+                            onClick = {
+                                requester.requestFocus()
+                                picker = if (query == null) text.skillPicker() else null
+                                dismissed = false
+                            },
+                            modifier = Modifier.size(44.dp).semantics { contentDescription = "Insert skill" },
+                        ) {
+                            Text("$", fontFamily = lilex, color = colors.skill, fontSize = 18.sp)
+                        }
+                    }
                 }
             },
         )

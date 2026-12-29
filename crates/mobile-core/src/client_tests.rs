@@ -784,6 +784,56 @@ async fn history_uses_the_resident_row_and_reloads_an_unusable_edit_once() {
 }
 
 #[test]
+fn paired_skills_follow_the_checkout_profile_and_session() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    farcaster_pairing::runtime()?.block_on(async {
+        let desktop = Desktop::serve(directory.path(), |request| async move {
+            let name = match request {
+                HostRequest::SetupChat {
+                    project,
+                    setup:
+                        sessions::ChatSetup::Skills {
+                            directory,
+                            backend,
+                            profile,
+                        },
+                } => {
+                    assert_eq!(project, sessions::ProjectId([4; 16]));
+                    assert_eq!(directory, Some(sessions::ProjectId([8; 16])));
+                    assert_eq!(backend, "codex-cli");
+                    assert_eq!(profile.as_deref(), Some("work"));
+                    "review"
+                }
+                HostRequest::Skills { session: 9 } => "commit",
+                _ => panic!("unexpected skill request"),
+            };
+            sessions::Response::Skills(vec![sessions::SkillChoice {
+                alias: Some(name.into()),
+                command: format!("skill:{name}"),
+                description: None,
+            }])
+        })
+        .await;
+        let client = open_client(&directory);
+        desktop.connect(&client).await;
+        let machine = desktop.peer.id().to_string();
+        let harness = Harness {
+            backend: "codex-cli".into(),
+            profile: Some("work".into()),
+            label: "Work".into(),
+        };
+        let project = client
+            .project_skills(machine.clone(), vec![4; 16], Some(vec![8; 16]), harness)
+            .await?;
+        assert_eq!(project[0].command, "skill:review");
+        let session = client.chat_skills(machine, 9).await?;
+        assert_eq!(session[0].alias.as_deref(), Some("commit"));
+        Ok(())
+    })
+}
+
+#[test]
 fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = farcaster_pairing::runtime().unwrap();

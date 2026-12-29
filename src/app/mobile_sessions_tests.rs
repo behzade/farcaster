@@ -278,7 +278,7 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
                 attachments: vec![],
                 id: [nonce; 16],
                 mode: Delivery::Queue,
-                text: "From the phone".into(),
+                text: "From the phone $skill:commit, please".into(),
             };
             let mut jpeg = io::Cursor::new(Vec::new());
             image::DynamicImage::new_rgb8(1, 1)
@@ -340,7 +340,7 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
                 assert!(matches!(result.try_recv(), Ok(Response::Submitted)));
             };
 
-            let text_only = |text: &str| assert_eq!(text, "From the phone");
+            let text_only = |text: &str| assert_eq!(text, "From the phone $skill:commit, please");
             assert_submitted(cx, device, relay.clone(), prompt(1), &text_only, 0);
             let check_photo = |file: &crate::conversation::FileAttachment| {
                 let info = file.metadata.as_ref().expect("photo description");
@@ -501,7 +501,7 @@ async fn paired_device_connects_after_desktop_lan_port_becomes_available() {
         .unwrap();
 }
 
-fn finish_setup(
+pub(super) fn finish_setup(
     app: &mut FarcasterApp,
     device: DeviceId,
     request: Request,

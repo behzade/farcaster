@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{connection::CodexConnection, contract::CodexUserInput};
+use crate::extensions::{SlashCommand, SlashCommandSource};
 
 #[derive(Default)]
 pub(super) struct Skills(Vec<Skill>);
@@ -36,14 +37,18 @@ impl Skills {
         connection: &mut CodexConnection<R, W>,
         project: &Path,
     ) -> Self {
-        let result = (|| {
-            let id = connection.send_request("skills/list", Self::params(project, false))?;
-            Self::parse(connection.wait_response(&id)?, project)
-        })();
-        result.unwrap_or_else(|error| {
+        Self::try_load(connection, project).unwrap_or_else(|error| {
             zlog::warn!("Codex skills could not be loaded: {error}");
             Self::default()
         })
+    }
+
+    pub(super) fn try_load<R: BufRead, W: Write>(
+        connection: &mut CodexConnection<R, W>,
+        project: &Path,
+    ) -> Result<Self, String> {
+        let id = connection.send_request("skills/list", Self::params(project, false))?;
+        Self::parse(connection.wait_response(&id)?, project)
     }
 
     pub(super) fn params(project: &Path, reload: bool) -> Value {
@@ -80,14 +85,19 @@ impl Skills {
         Ok(Self(skills))
     }
 
+    pub(super) fn slash_commands(&self) -> impl Iterator<Item = SlashCommand> {
+        self.0.iter().map(|skill| SlashCommand {
+            name: format!("skill:{}", skill.name),
+            description: Some(skill.description.clone()),
+            source: SlashCommandSource::Skill,
+        })
+    }
+
     pub(super) fn commands(&self) -> Vec<Value> {
-        self.0
-            .iter()
-            .map(|skill| {
+        self.slash_commands()
+            .map(|command| {
                 json!({
-                    "name": format!("skill:{}", skill.name),
-                    "description": skill.description,
-                    "source": "skill",
+                    "name": command.name, "description": command.description, "source": "skill",
                 })
             })
             .collect()
@@ -97,25 +107,12 @@ impl Skills {
         let mut text = String::with_capacity(message.len());
         let mut selected: Vec<&Skill> = Vec::new();
         for part in message.split_inclusive(char::is_whitespace) {
-            let token = part
-                .trim_end_matches(char::is_whitespace)
-                .trim_end_matches(['.', ',', ';', ':', '!', '?']);
-            let name = token
-                .strip_prefix('$')
-                .map(|name| name.strip_prefix("skill:").unwrap_or(name))
-                .or_else(|| {
-                    if text.is_empty() {
-                        token.strip_prefix("/skill:")
-                    } else {
-                        None
-                    }
-                });
-            if let Some(skill) =
-                name.and_then(|name| self.0.iter().find(|skill| skill.name == name))
+            if let Some((name, suffix)) = invocation(part, text.is_empty())
+                && let Some(skill) = self.0.iter().find(|skill| skill.name == name)
             {
                 text.push('$');
                 text.push_str(&skill.name);
-                text.push_str(&part[token.len()..]);
+                text.push_str(suffix);
                 if !selected.iter().any(|other| other.path == skill.path) {
                     selected.push(skill);
                 }
@@ -132,6 +129,20 @@ impl Skills {
         }
         input
     }
+}
+
+pub(super) fn invocation(part: &str, first: bool) -> Option<(&str, &str)> {
+    let token = part
+        .trim_end()
+        .trim_end_matches(['.', ',', ';', ':', '!', '?']);
+    let name = if let Some(name) = token.strip_prefix('$') {
+        name.strip_prefix("skill:").unwrap_or(name)
+    } else if first {
+        token.strip_prefix("/skill:")?
+    } else {
+        return None;
+    };
+    Some((name, &part[token.len()..]))
 }
 
 #[cfg(test)]

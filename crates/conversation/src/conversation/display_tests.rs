@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn mobile_invocation_marks_only_resolved_skills_and_omits_their_bodies() {
+    let mut conversation = crate::ConversationState::default();
+    let display = "Use $skill:review, then $other. Cost $100.";
+    conversation.push_local_invocation(
+        display.into(),
+        0,
+        r#"<skill name="review">private instructions</skill>"#.into(),
+    );
+    let row = Row::from_item(0, &conversation.items[0]);
+    assert_eq!(row.text, display);
+    assert_eq!(
+        row.html.as_deref(),
+        Some("<p>Use <code>$skill:review</code>, then $other. Cost $100.</p>")
+    );
+    assert!(row.output.is_empty());
+}
+
+#[test]
 fn activity_tool_projects_review_state_and_the_presented_path() {
     let mut conversation = crate::ConversationState::default();
     conversation.reduce(&serde_json::json!({

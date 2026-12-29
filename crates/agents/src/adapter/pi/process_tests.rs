@@ -35,6 +35,19 @@ fn fake(case: &str) -> TestResult<(tempfile::TempDir, AgentLaunchConfig)> {
 }
 
 #[test]
+fn pi_catalog_distinguishes_skills_from_prompts() -> TestResult {
+    use crate::extensions::SlashCommandSource;
+    let (project, config) = fake("skills")?;
+    let commands = crate::invocation_commands(&config, Backend::Pi, project.path())?;
+    assert_eq!(commands[0].name, "skill:review");
+    assert_eq!(commands[0].source, SlashCommandSource::Skill);
+    assert_eq!(commands[0].description.as_deref(), Some("Review code"));
+    assert_eq!(commands[1].source, SlashCommandSource::Prompt);
+    assert!(!crate::supports_inline_skills(Backend::Pi));
+    Ok(())
+}
+
+#[test]
 fn first_pi_handshake_registers_the_prompt_draft() -> TestResult {
     let (project, command) = fake("fixed-session")?;
     let registry = crate::core::CallerRegistry::default();

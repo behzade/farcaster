@@ -117,6 +117,34 @@ fn only_complete_unrecognized_operations_request_an_update()
 }
 
 #[test]
+fn skills_are_optional_for_existing_controls() -> Result<(), Box<dyn std::error::Error>> {
+    let old = minicbor::to_vec((
+        Vec::<sessions::ModelChoice>::new(),
+        None::<u8>,
+        None::<u8>,
+        true,
+        false,
+    ))?;
+    let mut controls: sessions::Controls = minicbor::decode(&old)?;
+    assert!(controls.skills.is_none() && controls.can_stop);
+    controls.skills = Some(vec![sessions::SkillChoice {
+        alias: Some("check".into()),
+        command: "skill:check".into(),
+        description: None,
+    }]);
+    let bytes = minicbor::to_vec(&controls)?;
+    let restored: sessions::Controls = minicbor::decode(&bytes)?;
+    assert_eq!(restored.skills, controls.skills);
+    #[derive(Decode)]
+    struct PreviousControls {
+        #[n(3)]
+        can_stop: bool,
+    }
+    assert!(minicbor::decode::<PreviousControls>(&bytes)?.can_stop);
+    Ok(())
+}
+
+#[test]
 fn sidebar_move_checks_both_keys_and_encodes_only_local_ids()
 -> Result<(), Box<dyn std::error::Error>> {
     let owner = DeviceKey::generate().public();

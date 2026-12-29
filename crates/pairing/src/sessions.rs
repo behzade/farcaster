@@ -271,6 +271,15 @@ pub enum ChatSetup {
         #[n(3)]
         refresh: bool,
     },
+    #[n(4)]
+    Skills {
+        #[n(0)]
+        directory: Option<ProjectId>,
+        #[n(1)]
+        backend: String,
+        #[n(2)]
+        profile: Option<String>,
+    },
 }
 
 #[derive(Clone, Encode, Decode)]
@@ -466,6 +475,11 @@ pub enum SessionRequest<I, P> {
         session: I,
         #[n(1)]
         change: DraftEdit,
+    },
+    #[n(26)]
+    Skills {
+        #[n(0)]
+        session: I,
     },
 }
 
@@ -704,6 +718,21 @@ pub struct Controls {
 
     #[n(4)]
     pub composer_drafts: bool,
+
+    /// Available without starting a backend. Otherwise query Skills on demand.
+    #[n(5)]
+    pub skills: Option<Vec<SkillChoice>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
+pub struct SkillChoice {
+    /// Omit the dollar alias for skills that must start the message as a slash command.
+    #[n(0)]
+    pub alias: Option<String>,
+    #[n(1)]
+    pub command: String,
+    #[n(2)]
+    pub description: Option<String>,
 }
 
 #[derive(Clone, Encode, Decode)]
@@ -854,6 +883,8 @@ pub enum SessionResponse<I, P> {
     Rejected(#[n(0)] Rejection),
     #[n(27)]
     ComposerDraft(#[n(0)] DraftEdit),
+    #[n(28)]
+    Skills(#[n(0)] Vec<SkillChoice>),
 }
 
 pub fn submission_id() -> Result<[u8; 16], Error> {

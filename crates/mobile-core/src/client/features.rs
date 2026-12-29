@@ -8,6 +8,22 @@ use farcaster_pairing::sessions::{
 };
 
 use super::*;
+pub use farcaster_pairing::sessions::SkillChoice;
+
+#[cfg(feature = "bindings")]
+#[uniffi::remote(Record)]
+struct SkillChoice {
+    alias: Option<String>,
+    command: String,
+    description: Option<String>,
+}
+
+fn skill_choices(response: Response) -> Result<Vec<SkillChoice>, MobileError> {
+    match response {
+        Response::Skills(skills) => Ok(skills),
+        other => Err(MobileError::from_response(other)),
+    }
+}
 
 #[derive(Clone, Default, Encode, Decode)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
@@ -134,6 +150,7 @@ pub struct ChatControls {
     pub effort: Option<String>,
     pub can_stop: bool,
     pub composer_drafts: bool,
+    pub skills: Option<Vec<SkillChoice>>,
 }
 
 impl From<sessions::Controls> for ChatControls {
@@ -156,6 +173,7 @@ impl From<sessions::Controls> for ChatControls {
             effort: controls.effort,
             can_stop: controls.can_stop,
             composer_drafts: controls.composer_drafts,
+            skills: controls.skills,
         }
     }
 }
@@ -780,6 +798,16 @@ impl MobileClient {
         Ok(details)
     }
 
+    pub async fn chat_skills(
+        &self,
+        machine: String,
+        session: i64,
+    ) -> Result<Vec<SkillChoice>, MobileError> {
+        let client = self.connected(&machine).await?;
+        let session = MachineSessionId::new(client.machine(), session);
+        skill_choices(self.rpc(client, Request::Skills { session }).await?)
+    }
+
     pub async fn set_controls(
         &self,
         machine: String,
@@ -923,6 +951,21 @@ impl MobileClient {
             }),
             other => Err(MobileError::from_response(other)),
         }
+    }
+
+    pub async fn project_skills(
+        &self,
+        machine: String,
+        project: Vec<u8>,
+        directory: Option<Vec<u8>>,
+        harness: Harness,
+    ) -> Result<Vec<SkillChoice>, MobileError> {
+        let setup = ChatSetup::Skills {
+            directory: directory.map(project_id).transpose()?,
+            backend: harness.backend,
+            profile: harness.profile,
+        };
+        skill_choices(self.setup(&machine, project, setup).await?)
     }
 
     pub async fn project_models(

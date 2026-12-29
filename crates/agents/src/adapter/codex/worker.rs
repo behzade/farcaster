@@ -23,6 +23,7 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
+    catalog::CatalogConnection,
     connection::{CodexConnection, read_message},
     contract::{CodexClientInfo, CodexInbound, CodexRequestId, CodexUserInput, TurnResponse},
     notification::{CodexMethod, CodexNotificationTier},
@@ -194,6 +195,16 @@ pub fn load_configuration(
     command: &AgentLaunchConfig,
     project: &std::path::Path,
 ) -> Result<crate::adapter::main_session::MainSessionMetadata, String> {
+    with_catalog_connection(command, project, |connection| {
+        load_main_metadata(connection, project).map(|(metadata, _)| metadata)
+    })
+}
+
+pub(super) fn with_catalog_connection<T>(
+    command: &AgentLaunchConfig,
+    project: &std::path::Path,
+    read: impl FnOnce(&mut CatalogConnection) -> Result<T, String>,
+) -> Result<T, String> {
     let mut prepared = command.command(project)?;
     configure_codex_app_server(&mut prepared, command.access_mode);
     let mut child = prepared
@@ -218,7 +229,7 @@ pub fn load_configuration(
             title: Some("Farcaster".into()),
             version: env!("CARGO_PKG_VERSION").into(),
         })?;
-        load_main_metadata(&mut connection, project).map(|(metadata, _)| metadata)
+        read(&mut connection)
     })();
     let _ = child.kill();
     let _ = child.wait();
@@ -544,7 +555,7 @@ fn setup_main_connection(
 }
 
 fn load_main_metadata(
-    connection: &mut CodexConnection<BufReader<std::process::ChildStdout>, ChildStdin>,
+    connection: &mut CatalogConnection,
     project: &std::path::Path,
 ) -> Result<(crate::adapter::main_session::MainSessionMetadata, Skills), String> {
     let id = connection.send_request("model/list", json!({"limit": 100}))?;

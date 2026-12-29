@@ -104,6 +104,21 @@ impl BackendAdapter for CodexAdapter {
         let command = super::super::configuration_launch(config, Backend::Codex)?;
         super::load_configuration(&command, project).and_then(super::super::configuration_catalog)
     }
+    fn invocation_commands(
+        &self,
+        config: &AgentLaunchConfig,
+        project: &Path,
+    ) -> Result<Vec<crate::extensions::SlashCommand>, String> {
+        let command = super::super::configuration_launch(config, Backend::Codex)?;
+        super::worker::with_catalog_connection(&command, project, |connection| {
+            Ok(super::skills::Skills::try_load(connection, project)?
+                .slash_commands()
+                .collect())
+        })
+    }
+    fn supports_inline_skills(&self) -> bool {
+        true
+    }
     fn steering_boundary(&self, _config: &crate::AgentLaunchConfig) -> SteeringBoundary {
         SteeringBoundary::Native
     }

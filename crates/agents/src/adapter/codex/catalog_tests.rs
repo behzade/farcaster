@@ -327,6 +327,26 @@ fn preview_stops_at_the_first_incomplete_turn_in_descending_order() {
 }
 
 #[test]
+fn restored_native_skills_are_visible_once_without_a_catalog_or_private_paths() {
+    let item = json!({
+        "type":"userMessage", "content":[
+            {"type":"text", "text":"Please $review, now"},
+            {"type":"skill", "name":"review", "path":"/private/review/SKILL.md"},
+            {"type":"skill", "name":"check", "path":"/private/check/SKILL.md"},
+        ]
+    });
+    let messages = history_messages(&item);
+    assert!(!messages[0].to_string().contains("/private"));
+    let mut history = farcaster_conversation::ConversationState::default();
+    history.replace_history(&messages);
+    let row = farcaster_conversation::display::Row::from_item(0, &history.items[0]);
+    assert_eq!(row.text, "$check\nPlease $review, now");
+    let html = row.html.expect("skill markup");
+    assert!(html.contains("<code>$review</code>,"));
+    assert!(html.contains("<code>$check</code>"));
+}
+
+#[test]
 fn translates_thread_messages() {
     assert_eq!(
         history_messages(&json!({

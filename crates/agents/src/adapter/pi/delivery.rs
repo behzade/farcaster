@@ -3,6 +3,7 @@ use std::{borrow::Cow, collections::VecDeque};
 use serde::Deserialize as _;
 use serde_json::{Value, json};
 
+use super::tool::prompt_parts;
 use crate::{
     SessionEvent,
     extensions::{PromptImage, PromptMode},
@@ -59,11 +60,11 @@ impl Deliveries {
                 })
                 .map(|(index, _)| index)
                 .or_else(|| {
-                    // Pi resizes attached images before emitting user-message events, which
-                    // carry no RPC request ID. Never use queue priority for an inexact match.
+                    // Pi expands skills and resizes images before emitting user-message events,
+                    // which carry no RPC ID. Never use queue priority for an inexact match.
                     let mut candidates =
                         self.0.iter().enumerate().filter(|(_, (_, _, pending))| {
-                            matches_resized_images(pending, &content)
+                            matches_rewritten_prompt(pending, message)
                         });
                     let (index, _) = candidates.next()?;
                     candidates.next().is_none().then_some(index)
@@ -90,31 +91,42 @@ impl Deliveries {
     }
 }
 
-fn matches_resized_images(pending: &Value, observed: &Value) -> bool {
-    let (Some(pending), Some(observed)) = (pending.as_array(), observed.as_array()) else {
-        return false;
-    };
-    let (Some((original, originals)), Some((rewritten, images))) =
-        (pending.split_first(), observed.split_first())
+fn matches_rewritten_prompt(pending: &Value, message: &Value) -> bool {
+    let (Some((text, originals)), Some((display, images))) =
+        (prompt_parts(pending), prompt_parts(&message["content"]))
     else {
         return false;
     };
-    if originals.is_empty() || originals.len() != images.len() || rewritten["type"] != "text" {
+    if originals.len() != images.len() {
         return false;
     }
-    let Some(notes) = original["text"].as_str().and_then(|text| {
-        rewritten["text"]
-            .as_str()?
-            .strip_prefix(text)?
-            .strip_prefix("\n\n")
-    }) else {
+    let notes = if text.starts_with("/skill:")
+        && let Some(invocation) = message["piUserInvocation"].as_str()
+    {
+        let (command, args) = text.split_once(' ').unwrap_or((text, ""));
+        let (echo, rest) = invocation.split_once(' ').unwrap_or((invocation, ""));
+        if command != echo {
+            return false;
+        }
+        let args = args.trim();
+        if rest == args {
+            return originals == images;
+        }
+        if args.is_empty() {
+            Some(rest)
+        } else {
+            resize_notes(args, rest)
+        }
+    } else {
+        resize_notes(text, display)
+    };
+    let Some(notes) = notes.filter(|_| !originals.is_empty()) else {
         return false;
     };
     let mut notes = notes.split('\n');
     for (original, image) in originals.iter().zip(images) {
         if original != image
-            && (image["type"] != "image"
-                || !matches!(image["mimeType"].as_str(), Some("image/png" | "image/jpeg"))
+            && (!matches!(image["mimeType"].as_str(), Some("image/png" | "image/jpeg"))
                 || image["data"].as_str().is_none_or(str::is_empty)
                 || !notes.next().is_some_and(is_resize_note))
         {
@@ -122,6 +134,10 @@ fn matches_resized_images(pending: &Value, observed: &Value) -> bool {
         }
     }
     notes.next().is_none()
+}
+
+fn resize_notes<'a>(text: &str, display: &'a str) -> Option<&'a str> {
+    display.strip_prefix(text)?.strip_prefix("\n\n")
 }
 
 // Pi's formatDimensionNote output, not arbitrary text appended to a prompt.

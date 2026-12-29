@@ -105,6 +105,16 @@ pub(super) trait BackendAdapter: Sync {
         config: &AgentLaunchConfig,
         project: &Path,
     ) -> Result<ConfigurationCatalog, String>;
+    fn invocation_commands(
+        &self,
+        _config: &AgentLaunchConfig,
+        _project: &Path,
+    ) -> Result<Vec<crate::extensions::SlashCommand>, String> {
+        Ok(Vec::new())
+    }
+    fn supports_inline_skills(&self) -> bool {
+        false
+    }
     fn spawn(
         &self,
         config: &AgentLaunchConfig,

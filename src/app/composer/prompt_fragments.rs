@@ -1,4 +1,5 @@
 use crate::protocol::{SlashCommand, SlashCommandSource};
+pub(crate) use farcaster_conversation::invocations::invocation_token;
 
 const SOURCES: &[(&str, &str)] = &[
     ("commit", include_str!("../../../prompts/commit.md")),
@@ -88,10 +89,6 @@ fn parse(source: &'static str) -> (Option<String>, String) {
             .map(str::to_owned)
     });
     (description, body.trim().into())
-}
-
-pub(crate) fn invocation_token(token: &str) -> &str {
-    token.trim_end_matches(['.', ',', ';', ':', '!', '?'])
 }
 
 pub(super) fn tokens(input: &str) -> impl Iterator<Item = (usize, usize, &str)> {

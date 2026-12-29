@@ -47,6 +47,9 @@ internal fun ColumnScope.Conversation(
 ) {
     val readOnly = restore != null || awaitingSession
     val details = transcript.details
+    val skills = remember(key, details?.controls?.skills) {
+        SkillCatalog(details?.controls?.skills) { model.call { chatSkills(key.machine, key.id) } }
+    }
     val editor = remember(key) { model.editor(key) }
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -275,7 +278,7 @@ internal fun ColumnScope.Conversation(
                         }
                     }
                     if (staging != null) item(key = "staging") {
-                        PendingBubble(staging.text, staging.attachment, staging.image) {
+                        PendingBubble(staging.text, staging.attachment, staging.image, skills.tokens) {
                             Text("Saving…", Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 color = colors.muted, style = MaterialTheme.typography.bodySmall)
                         }
@@ -298,7 +301,7 @@ internal fun ColumnScope.Conversation(
                     }
                     val waiting = unresolved.asReversed()
                     items(waiting, key = { "pending:${it.key}" }) { message ->
-                        PendingBubble(message.text, message.attachment, editor.pendingImages[message.key], actions(message))
+                        PendingBubble(message.text, message.attachment, editor.pendingImages[message.key], skills.tokens, actions(message))
                     }
                     val hasOutgoing = staging != null || recoveredVoice || waiting.isNotEmpty()
                     itemsIndexed(entries, key = { _, entry -> entry.key }, contentType = { _, entry -> entry.contentType }) { index, entry ->
@@ -329,7 +332,7 @@ internal fun ColumnScope.Conversation(
                                 row.kind == RowKind.USER && nextKind == RowKind.USER -> 0.dp
                                 else -> 12.dp
                             }
-                            Box(Modifier.padding(bottom = gap)) { Message(row, body = entry.body) }
+                            Box(Modifier.padding(bottom = gap)) { Message(row, body = entry.body, skillTokens = skills.tokens) }
                         }
                     }
                     if (first > 0uL) item(key = "earlier") {
@@ -420,7 +423,7 @@ internal fun ColumnScope.Conversation(
             }
         }
     }
-    Composer(model, key, editor, details?.controls, page?.contextPercent, live?.running == true, transcript.missing,
+    Composer(model, key, editor, details?.controls, skills, page?.contextPercent, live?.running == true, transcript.missing,
         connecting || checking, offline, reconnect, { transcript.details = it })
 
     retryCandidate?.let { message ->
@@ -487,6 +490,7 @@ private fun Composer(
     key: ChatKey,
     editor: Editor,
     controls: ChatControls?,
+    skills: SkillCatalog,
     contextPercent: UByte?,
     running: Boolean,
     missing: Boolean,
@@ -521,6 +525,7 @@ private fun Composer(
     val voice = rememberChatRecorder(model, key, enabled && !editor.attachmentBusy, running, onError)
     ComposerBox(
         text = editor.text,
+        skills = skills,
         voice = voice,
         editable = editor.loaded && !missing,
         readOnly = editor.staging,
@@ -690,12 +695,13 @@ private fun PendingBubble(
     message: String,
     attachment: String?,
     image: ByteArray?,
+    skillTokens: Set<String> = emptySet(),
     actions: @Composable RowScope.() -> Unit,
 ) {
     Message(
         TranscriptRow(0uL, RowKind.USER, "", message, listOfNotNull(attachment), "",
             false, null, null, tool = null, submissionId = null),
-        image, actions,
+        image, actions, skillTokens = skillTokens,
     )
 }
 
@@ -705,6 +711,7 @@ private fun Message(
     image: ByteArray? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
     body: List<MessageSection>? = null,
+    skillTokens: Set<String> = emptySet(),
 ) {
     val user = row.kind == RowKind.USER
     val tint = when (row.kind) {
@@ -713,6 +720,11 @@ private fun Message(
         else -> colors.text
     }
     val sections = body ?: remember(row.text) { plainMessage(row.text) }
+    val highlights = when {
+        !user -> emptySet()
+        row.html == null -> skillTokens
+        else -> remember(row.text, skillTokens) { referencedSkills(row.text, skillTokens) }
+    }
     val showLabel = row.label.isNotBlank() && row.label != row.text && when (row.kind) {
         RowKind.ERROR, RowKind.NOTICE, RowKind.ASSISTANT -> true
         RowKind.USER -> row.text.isBlank()
@@ -728,7 +740,7 @@ private fun Message(
             ) {
                 if (index == 0 && showLabel) Text(row.label, color = tint, style = MaterialTheme.typography.labelLarge)
                 if (section.blocks.isNotEmpty() && row.text.isNotBlank()) SelectionContainer {
-                    MarkdownMessage(section, tint, wrap = bubble)
+                    MarkdownMessage(section, tint, wrap = bubble, skillTokens = highlights)
                 }
                 if (index == sections.lastIndex) {
                     if (image != null || row.attachments.isNotEmpty()) MessageAttachments(row.attachments, image)

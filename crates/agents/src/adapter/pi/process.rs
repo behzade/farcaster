@@ -22,7 +22,7 @@ use super::{
 #[cfg(test)]
 use crate::adapter::process_command::resolve_agent_program;
 use crate::{
-    agents::extensions::ExtensionUiResponse,
+    agents::extensions::{ExtensionUiResponse, SlashCommand},
     agents::{
         AgentLaunchConfig, HarnessAccessMode, PeerMessage, SessionActivityKind, SessionCommand,
         SessionEvent, SessionResponse, WorkerActivityState, WorkerSendMode,
@@ -250,9 +250,14 @@ impl PiRpcProcess {
             Some(PiCaller::Main(caller)),
             None,
         )
+        .map(|(process, _)| process)
     }
 
-    pub fn spawn_catalog(command: &AgentLaunchConfig, project: &Path) -> Result<Self, String> {
+    // The sandbox handshake already requests the full command catalog.
+    pub(super) fn spawn_catalog(
+        command: &AgentLaunchConfig,
+        project: &Path,
+    ) -> Result<(Self, Vec<SlashCommand>), String> {
         Self::spawn_inner(command, project, SessionLaunch::Catalog, None, None, None)
     }
 
@@ -262,7 +267,7 @@ impl PiRpcProcess {
         session: Option<&Path>,
     ) -> Result<Self, String> {
         let launch = session.map_or(SessionLaunch::New, SessionLaunch::Resume);
-        Self::spawn_inner(command, project, launch, None, None, None)
+        Self::spawn_inner(command, project, launch, None, None, None).map(|(process, _)| process)
     }
 
     pub(super) fn spawn_worker(
@@ -281,6 +286,7 @@ impl PiRpcProcess {
             Some(PiCaller::Worker(worker_id, worker_name)),
             parent,
         )
+        .map(|(process, _)| process)
     }
 
     fn spawn_inner(
@@ -290,7 +296,7 @@ impl PiRpcProcess {
         wake: Option<thread::Thread>,
         caller: Option<PiCaller>,
         parent: Option<(String, String)>,
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, Vec<SlashCommand>), String> {
         if super::trust::startup_trust(project)? == farcaster_projects::StartupTrust::Prompt {
             return Err("Pi project trust needs a decision before starting this session".into());
         }
@@ -415,14 +421,20 @@ impl PiRpcProcess {
             session_locator: None,
         };
         rpc.readiness_handshake(Duration::from_secs(15))?;
-        rpc.configure_sandbox(command.access_mode)?;
-        Ok(rpc)
+        let commands = rpc.configure_sandbox(command.access_mode)?;
+        Ok((rpc, commands))
     }
 
-    fn configure_sandbox(&mut self, requested: HarnessAccessMode) -> Result<(), String> {
+    fn configure_sandbox(
+        &mut self,
+        requested: HarnessAccessMode,
+    ) -> Result<Vec<SlashCommand>, String> {
         self.sandbox_adapter = None;
         self.sandbox_mode = None;
-        self.request_and_wait(SessionCommand::ListCommands)?;
+        let response = self.request_and_wait(SessionCommand::ListCommands)?;
+        let Ok(crate::SessionResponsePayload::ListCommands(catalog)) = response.result else {
+            return Err("Pi did not return its command list.".into());
+        };
         let commands = std::mem::take(&mut self.commands);
         let effective_mode = if let Some((adapter, control)) = super::sandbox::discover(&commands)?
         {
@@ -437,7 +449,7 @@ impl PiRpcProcess {
             HarnessAccessMode::Full
         };
         self.caller_identity.set_access_mode(effective_mode);
-        Ok(())
+        Ok(catalog)
     }
 
     pub(super) fn retain_session_inbox(
