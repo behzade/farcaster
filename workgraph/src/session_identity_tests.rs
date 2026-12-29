@@ -456,6 +456,27 @@ fn legacy_backfill_and_direct_writes_isolate_malformed_projects() {
 }
 
 #[test]
+fn completing_an_import_reindexes_the_repaired_project() {
+    let db = database();
+    let mut data = StoredProject::new();
+    data.graph.tasks.push(owner_task(1, "old", "/old"));
+    let header = serde_json::json!({"wgV4":[1,0,0,0], "state":data});
+    db.execute(
+        "INSERT INTO wg_plan_store VALUES('/project',?1,1)",
+        [header.to_string()],
+    )
+    .unwrap();
+    delete_session_keys(&db, &["unrelated".into()], 1).unwrap();
+    db.execute(
+        "INSERT INTO wg_plan_parts VALUES('/project','definition',0,'[[],[],[]]')",
+        [],
+    )
+    .unwrap();
+    delete_session_keys(&db, &["old".into()], 2).unwrap();
+    assert!(load(&db).graph.tasks[0].owner.is_none());
+}
+
+#[test]
 fn known_corrupt_project_blocks_only_its_own_session_and_repair_refreshes_lookup() {
     let connection = database();
     store_owner(&connection, "mine", "/old");

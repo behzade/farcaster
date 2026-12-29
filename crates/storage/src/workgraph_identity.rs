@@ -11,7 +11,7 @@ struct IndexedIdentity {
 }
 
 pub(super) fn migrate(connection: &mut Connection) -> Result<(), String> {
-    if migrated(connection)? {
+    if matches!(migration(connection)?, Migration::Current) {
         return Ok(());
     }
     let tx = connection
@@ -22,18 +22,43 @@ pub(super) fn migrate(connection: &mut Connection) -> Result<(), String> {
         .map_err(|error| format!("commit workgraph identity migration: {error}"))
 }
 
-fn migrated(connection: &Connection) -> Result<bool, String> {
-    connection
+enum Migration {
+    Current,
+    All,
+    Retry(HashSet<String>),
+}
+
+fn migration(connection: &Connection) -> Result<Migration, String> {
+    let marker: Option<String> = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM meta WHERE key=?1)",
+            "SELECT value FROM meta WHERE key=?1",
             [MIGRATION_KEY],
             |row| row.get(0),
         )
-        .map_err(|error| format!("read workgraph identity migration: {error}"))
+        .optional()
+        .map_err(|error| format!("read workgraph identity migration: {error}"))?;
+    let Some(marker) = marker else {
+        return Ok(Migration::All);
+    };
+    if marker == "1" {
+        return Ok(Migration::Current);
+    }
+    // A native id can itself look like an app key. Never run the legacy
+    // resolver twice on projects that have already migrated.
+    let pending: HashSet<String> = serde_json::from_str(&marker)
+        .map_err(|error| format!("read deferred workgraph migrations: {error}"))?;
+    let unreadable =
+        workgraph::unreadable_projects(connection).map_err(|error| error.to_string())?;
+    Ok(if pending.is_subset(&unreadable) {
+        Migration::Current
+    } else {
+        Migration::Retry(pending)
+    })
 }
 
 fn migrate_in_transaction(tx: &Transaction<'_>) -> Result<(), String> {
-    if migrated(tx)? {
+    let scope = migration(tx)?;
+    if matches!(scope, Migration::Current) {
         return Ok(());
     }
     let identities = tx.prepare(
@@ -53,6 +78,11 @@ fn migrate_in_transaction(tx: &Transaction<'_>) -> Result<(), String> {
             })
         }).collect::<Result<Vec<_>, String>>()?;
     workgraph::remap_session_keys(tx, |project, native_id, locator| {
+        if let Migration::Retry(pending) = &scope
+            && !pending.contains(project)
+        {
+            return None;
+        }
         let project = crate::sessions::normalize_session_path(Path::new(project));
         let locator = locator.map(|path| crate::sessions::normalize_session_path(Path::new(path)));
         let mut matches = identities.iter().filter(|identity| {
@@ -71,9 +101,19 @@ fn migrate_in_transaction(tx: &Transaction<'_>) -> Result<(), String> {
         }
     })
     .map_err(|error| format!("migrate workgraph session keys: {error}"))?;
+    let mut pending = workgraph::unreadable_projects(tx).map_err(|error| error.to_string())?;
+    if let Migration::Retry(previous) = scope {
+        pending.retain(|project| previous.contains(project));
+    }
+    let marker = if pending.is_empty() {
+        "1".into()
+    } else {
+        serde_json::to_string(&pending).map_err(|error| error.to_string())?
+    };
     tx.execute(
-        "INSERT INTO meta(key,value) VALUES(?1,'1')",
-        [MIGRATION_KEY],
+        "INSERT INTO meta(key,value) VALUES(?1,?2)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![MIGRATION_KEY, marker],
     )
     .map_err(|error| format!("record workgraph identity migration: {error}"))?;
     Ok(())

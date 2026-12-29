@@ -31,14 +31,14 @@ WHEN CASE WHEN json_valid(NEW.data_json) THEN
   json_type(NEW.data_json,'$.graph')='object' AND json_type(NEW.data_json,'$.wgV4') IS NULL END
 BEGIN DELETE FROM wg_plan_parts WHERE project=OLD.project OR project=NEW.project; END;
 
--- A direct import or repair can replace a task or link without a header write.
+-- Restoring any missing part can make the project's session links readable.
 CREATE TRIGGER IF NOT EXISTS wg_track_part_insert AFTER INSERT ON wg_plan_parts
-WHEN NEW.kind IN ('tasks','sessions') BEGIN
+BEGIN
   INSERT INTO wg_dirty_projects SELECT NEW.project
   WHERE NOT EXISTS (SELECT 1 FROM wg_dirty_projects WHERE project=NEW.project);
 END;
 CREATE TRIGGER IF NOT EXISTS wg_track_part_update AFTER UPDATE ON wg_plan_parts
-WHEN NEW.kind IN ('tasks','sessions') BEGIN
+BEGIN
   INSERT INTO wg_dirty_projects SELECT NEW.project
   WHERE NOT EXISTS (SELECT 1 FROM wg_dirty_projects WHERE project=NEW.project);
 END;

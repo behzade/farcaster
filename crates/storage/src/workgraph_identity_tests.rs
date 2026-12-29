@@ -65,6 +65,64 @@ fn legacy(store: &StateStore) {
 }
 
 #[test]
+fn repaired_legacy_owner_migrates_without_remapping_healthy_owners() -> Result<(), String> {
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let path = temp.path().join("state.sqlite3");
+    let store = StateStore::open_at(&path)?;
+    let healthy = session(&store, "/healthy", "old", "/a", Backend::Codex);
+    let damaged = session(&store, "/damaged", "old", "/b", Backend::Codex);
+    graph(
+        &store,
+        "/healthy",
+        ProjectGraph {
+            tasks: vec![task(1, "old", "/a")],
+            ..Default::default()
+        },
+    );
+    store
+        .connection
+        .execute(
+            "INSERT INTO wg_plan_store VALUES('/damaged','broken',1)",
+            [],
+        )
+        .unwrap();
+    legacy(&store);
+    drop(store);
+    let store = StateStore::open_at(&path)?;
+    let owner = |store: &StateStore, project: &str| {
+        store
+            .connection
+            .query_row(
+                "SELECT json_extract(data_json,'$.graph.tasks[0].owner.sessionId')
+             FROM wg_plan_store WHERE project=?1",
+                [project],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    let expected = AppSessionId::try_from(healthy)?.to_key();
+    assert_eq!(owner(&store, "/healthy"), expected);
+    assert!(matches!(migration(&store.connection)?, Migration::Current));
+    let mut repaired = StoredProject::new();
+    repaired.graph.tasks.push(task(1, "old", "/b"));
+    store
+        .connection
+        .execute(
+            "UPDATE wg_plan_store SET data_json=?1 WHERE project='/damaged'",
+            [serde_json::to_string(&repaired).unwrap()],
+        )
+        .unwrap();
+    drop(store);
+    let store = StateStore::open_at(&path)?;
+    assert_eq!(owner(&store, "/healthy"), expected);
+    assert_eq!(
+        owner(&store, "/damaged"),
+        AppSessionId::try_from(damaged)?.to_key()
+    );
+    Ok(())
+}
+
+#[test]
 fn migrates_exact_legacy_paths_without_claiming_ambiguous_owners() -> Result<(), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     let path = temp.path().join("state.sqlite3");
@@ -219,7 +277,7 @@ fn merge_updates_legacy_graph_before_removing_its_session_and_rolls_back_atomica
         );
     }
     assert_eq!(load(&store.connection).sessions[0].session_id, "other");
-    assert!(!migrated(&store.connection)?);
+    assert!(!matches!(migration(&store.connection)?, Migration::Current));
     let tx = store
         .connection
         .transaction()
@@ -575,7 +633,7 @@ fn deletion_migrates_legacy_graph_and_rolls_back_graph_and_rows_on_failure() -> 
         .expect_err("row failure rolls back graph and earlier deletion");
     assert!(error.contains("blocked deletion"), "{error}");
     assert_eq!(load_project(&mut store), before);
-    assert!(!migrated(&store.connection)?);
+    assert!(!matches!(migration(&store.connection)?, Migration::Current));
     assert_eq!(
         store
             .connection
@@ -593,7 +651,7 @@ fn deletion_migrates_legacy_graph_and_rolls_back_graph_and_rows_on_failure() -> 
     assert!(after.tasks.iter().all(|task| task.owner.is_none()));
     assert!(after.sessions.is_empty());
     assert!(after.walks.iter().all(|walk| walk.current_node.is_none()));
-    assert!(migrated(&store.connection)?);
+    assert!(matches!(migration(&store.connection)?, Migration::Current));
     Ok(())
 }
 

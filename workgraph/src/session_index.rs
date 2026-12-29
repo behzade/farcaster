@@ -48,12 +48,35 @@ pub(super) fn refresh(db: &Connection) -> rusqlite::Result<()> {
             Err(rusqlite::Error::FromSqlConversionFailure(..)) => {
                 // Keep any last known associations. A matching operation will fail
                 // when loading this project. A repaired row triggers a fresh lookup.
+                db.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS wg_unreadable_projects(project TEXT PRIMARY KEY);
+                     CREATE TRIGGER IF NOT EXISTS wg_retry_index AFTER INSERT ON wg_dirty_projects BEGIN
+                       DELETE FROM wg_unreadable_projects WHERE project=NEW.project;
+                     END;
+                     CREATE TRIGGER IF NOT EXISTS wg_forget_unreadable AFTER DELETE ON wg_plan_store BEGIN
+                       DELETE FROM wg_unreadable_projects WHERE project=OLD.project;
+                     END;",
+                )?;
+                db.execute(
+                    "INSERT OR IGNORE INTO wg_unreadable_projects VALUES(?1)",
+                    [&project],
+                )?;
                 db.execute("DELETE FROM wg_dirty_projects WHERE project=?1", [&project])?;
             }
             Err(error) => return Err(error),
         }
     }
     Ok(())
+}
+
+/// One-time migrations can defer these projects until a repair changes them.
+pub fn unreadable_projects(db: &Connection) -> rusqlite::Result<HashSet<String>> {
+    if !db.table_exists(None, "wg_unreadable_projects")? {
+        return Ok(HashSet::new());
+    }
+    db.prepare("SELECT project FROM wg_unreadable_projects")?
+        .query_map([], |row| row.get(0))?
+        .collect()
 }
 
 pub(super) fn save(db: &Connection, project: &str, graph: &ProjectGraph) -> rusqlite::Result<()> {
