@@ -115,6 +115,7 @@ impl RuntimeOwner {
         });
         let EnqueuedPrompt {
             outbox_id,
+            replay,
             app_session_id,
             images,
             bound_session,
@@ -125,6 +126,17 @@ impl RuntimeOwner {
                 return;
             }
         };
+        if let Some(outcome) = replay {
+            let _ = self.event_tx.send(RuntimeEvent::PromptResult {
+                submission_id: Some(submission_id),
+                target,
+                outcome,
+                session: bound_session
+                    .map(|session| session.path)
+                    .or_else(|| self.snapshot.selected_session.clone()),
+            });
+            return;
+        }
         if let Some(draft) = crate::sessions::draft_id(&target) {
             let _ = self.event_tx.send(RuntimeEvent::DraftPromptCommitted {
                 draft: draft.to_owned(),
@@ -388,7 +400,7 @@ impl RuntimeOwner {
             .state
             .as_ref()
             .ok_or("State unavailable".to_owned())
-            .and_then(|state| state.with(|store| store.cancel_queued_prompts(&[id])));
+            .and_then(|state| state.with(|store| store.reject_queued_prompt(id)));
         if let Err(error) = result {
             zlog::error!("Could not cancel unsent prompt {id}: {error}");
             self.park_pending_outbox(id);

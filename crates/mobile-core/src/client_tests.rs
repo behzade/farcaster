@@ -848,6 +848,8 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
         let catalog_release = Arc::new(tokio::sync::Notify::new());
         let host_catalog_entered = catalog_entered.clone();
         let host_catalog_release = catalog_release.clone();
+        let phone = load_or_create_identity(&directory.path().join("pairing.key")).unwrap().public();
+        let other = DeviceKey::generate().public();
         let desktop = Desktop::serve(directory.path(), move |request| {
                 let requests = requests.clone();
                 let received = host_received.clone();
@@ -907,6 +909,12 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
                             conversation.reduce(&serde_json::json!({
                                 "type": "peer_message", "from": "worker-1", "message": "**Peer report**",
                             }));
+                            for sender in [phone, other] {
+                                let client = format!("{}{}", sessions::submission_key([7; 16]), sessions::submission_scope(sender, 9));
+                                conversation.reduce(&serde_json::json!({
+                                    "type":"message_end", "message":{"role":"user","content":"Hi","submissionId":client}
+                                }));
+                            }
                             sessions::Response::Transcript {
                                 revision: 31,
                                 page: sessions::Transcript {
@@ -1032,6 +1040,9 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
         assert_eq!(read.targets, ["main.rs"]);
         assert!(page.rows[2].text.is_empty());
         assert_eq!(page.rows[2].output, "Path: main.rs");
+        let key = sessions::submission_key([7; 16]);
+        assert_eq!(page.rows[5].submission_id.as_ref(), Some(&key));
+        assert_ne!(page.rows[6].submission_id.as_ref(), Some(&key));
         for (row, label, content) in [
             (&page.rows[3], "Subagent result", "<strong>Subagent findings</strong>"),
             (&page.rows[4], "Worker · worker-1", "<strong>Peer report</strong>"),
@@ -2287,4 +2298,98 @@ fn attachment_delivery_survives_reopen_and_resets_on_replacement()
     assert!(change(AttachmentChange::ToggleInline).is_err());
     assert!(change(AttachmentChange::Remove)?.is_none());
     Ok(())
+}
+
+#[tokio::test]
+async fn mobile_retry_needs_the_original_draft_promotion_after_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let desktop = Desktop::serve(directory.path(), {
+        let seen = seen.clone();
+        move |request| {
+            let seen = seen.clone();
+            async move {
+                let HostRequest::Submit {
+                    target: sessions::SubmitTarget::Draft(-9),
+                    id,
+                    ..
+                } = request
+                else {
+                    panic!("expected original draft");
+                };
+                let mut seen = seen.lock().unwrap();
+                seen.push(id);
+                match seen.len() {
+                    1 => sessions::Response::Rejected(sessions::Rejection::DeliveryUnknown),
+                    2 => sessions::Response::Submitted,
+                    _ => sessions::Response::ChatStarted {
+                        session: sessions::Session {
+                            sidebar: None,
+                            id: 9,
+                            title: "Test".into(),
+                            project: "Test".into(),
+                            backend: "test".into(),
+                            preview: String::new(),
+                            draft: false,
+                            project_uid: None,
+                            running: false,
+                            status: None,
+                            updated_ms: None,
+                        },
+                    },
+                }
+            }
+        }
+    })
+    .await;
+    let machine = desktop.peer.id().to_string();
+    let stage = open_client(&directory);
+    let key = stage
+        .stage_message(
+            machine.clone(),
+            -9,
+            Draft {
+                text: "once".into(),
+                ..Draft::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    drop(stage);
+    for attempt in 0..3 {
+        let mobile = open_client(&directory);
+        desktop.connect(&mobile).await;
+        if attempt != 0 {
+            assert!(mobile.waiting_messages().unwrap().is_empty());
+            mobile
+                .request_retry(machine.clone(), -9, key.clone())
+                .await
+                .unwrap();
+        }
+        let waiting = mobile.waiting_messages().unwrap().pop().unwrap();
+        assert_eq!(waiting.key, key);
+        let result = mobile
+            .resume_waiting_message(waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        if attempt < 2 {
+            assert!(matches!(result, SendResult::Unconfirmed { .. }));
+            assert_eq!(
+                mobile.pending_messages(machine.clone(), -9).unwrap()[0].key,
+                key
+            );
+        } else {
+            assert!(matches!(result, SendResult::Started { chat } if chat.id == 9));
+            assert!(
+                mobile
+                    .pending_messages(machine.clone(), -9)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+    let ids = seen.lock().unwrap();
+    assert_eq!(ids.as_slice(), [ids[0]; 3]);
 }

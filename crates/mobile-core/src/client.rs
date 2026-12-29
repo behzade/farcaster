@@ -952,7 +952,18 @@ impl MobileClient {
                 self.cache.invalidate(session.machine, Some(session.local));
                 Ok(HistoryUpdate::Missing)
             }
-            Ok(TranscriptRead::Page(revision, page)) => {
+            Ok(TranscriptRead::Page(revision, mut page)) => {
+                // Only this sender's receipts can settle its local outbox.
+                let scope = client.submission_scope(session.local);
+                for row in &mut page.rows {
+                    if row.kind == RowKind::User
+                        && let Some(key) = row.submission_id.as_deref()
+                        && key.starts_with("mobile-")
+                        && let Some(local) = key.strip_suffix(&scope)
+                    {
+                        Arc::make_mut(row).submission_id = Some(local.to_owned());
+                    }
+                }
                 if before.is_none() {
                     self.cache
                         .update(session, generation, previous.as_deref(), revision, &page)?;
@@ -1860,8 +1871,12 @@ impl MobileClient {
             return Ok(SendResult::WaitingForConnection);
         }
         let promoted = match response {
-            Ok(Response::Submitted) => None,
-            Ok(Response::ChatStarted { session }) => Some(session),
+            Ok(Response::Submitted) if local > 0 => None,
+            Ok(Response::ChatStarted { session })
+                if local < 0 && !session.draft && local.checked_neg() == Some(session.id.local) =>
+            {
+                Some(session)
+            }
             Ok(Response::Rejected(_)) if already_submitted => None,
             Ok(Response::ApprovalRequired(reason)) => {
                 return pending.unconfirmed(path, reason, false);

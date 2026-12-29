@@ -95,6 +95,29 @@ fn pending_prompt_reads_defer_unfinished_families_only_at_startup()
     Ok(())
 }
 
+fn submit_client_prompt(
+    repo: &SharedStateStore,
+    project: &Path,
+    session: Option<&Path>,
+    client_submission_id: Option<&str>,
+) -> Result<EnqueuedPrompt, String> {
+    let target = session.map(sessions::session_target);
+    repo.submit_prompt(PromptSubmission {
+        client_submission_id,
+        target: target.as_deref().unwrap_or("draft:chat"),
+        harness: Backend::Codex,
+        project,
+        session,
+        profile_id: None,
+        provisional_title: None,
+        mode: PromptMode::Normal,
+        message: "same transcript",
+        display_message: None,
+        invocation: None,
+        images: &[],
+    })
+}
+
 #[test]
 fn transcript_links_client_ids_by_receipt_after_reopen() -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
@@ -116,20 +139,7 @@ fn transcript_links_client_ids_by_receipt_after_reopen() -> Result<(), Box<dyn s
         (&other_path, "receipt-a", Some("mobile-other")),
     ] {
         let target = sessions::session_target(path);
-        let prompt = repo.submit_prompt(PromptSubmission {
-            client_submission_id: client,
-            target: &target,
-            harness: Backend::Codex,
-            project: root.path(),
-            session: Some(path),
-            profile_id: None,
-            provisional_title: None,
-            mode: PromptMode::Normal,
-            message: "same transcript",
-            display_message: None,
-            invocation: None,
-            images: &[],
-        })?;
+        let prompt = submit_client_prompt(&repo, root.path(), Some(path), client)?;
         receipts.push((prompt.outbox_id, target, path, receipt));
     }
     drop(repo);
@@ -823,5 +833,160 @@ fn transcript_prompt_overlay_scopes_deliveries_and_presentations_to_the_owner()
     let pending = repository.with(|store| store.queued_prompts())?;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].harness, Backend::Codex);
+    Ok(())
+}
+
+#[test]
+fn mobile_retry_survives_reopen_rejection_and_outbox_pruning()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let database = root.path().join("state.sqlite3");
+    let path = root.path().join("session.jsonl");
+    let other = root.path().join("other.jsonl");
+    let submit = |repo: &SharedStateStore, path: &Path, id: &str| {
+        submit_client_prompt(repo, root.path(), Some(path), Some(id))
+    };
+    let id = "mobile-11111111111111111111111111111111:sender";
+    let repo = SharedStateStore::open_at(&database)?;
+    let first = submit(&repo, &path, id)?;
+    assert_eq!(first.replay, None);
+    let target = sessions::session_target(&path);
+    repo.with(|s| {
+        s.record_prompt_acceptance(first.outbox_id, &target, Some(&path), "admitted", true)
+    })?;
+    repo.with(|s| s.reject_queued_prompt(first.outbox_id))?;
+    drop(repo);
+
+    let repo = SharedStateStore::open_at(&database)?;
+    let next = submit(&repo, &path, id)?;
+    assert_ne!(first.outbox_id, next.outbox_id);
+    assert_eq!(next.replay, None);
+    repo.with(|s| s.record_prompt_acceptance(next.outbox_id, &target, Some(&path), "r", true))?;
+    drop(repo);
+
+    let repo = SharedStateStore::open_at(&database)?;
+    let pending = submit(&repo, &path, id)?;
+    assert_eq!(pending.outbox_id, next.outbox_id);
+    assert_eq!(pending.replay, Some(PromptOutcome::DeliveryUnknown));
+    repo.with(|s| s.complete_delivered_prompt(next.outbox_id, &target, Some(&path), "r", true))?;
+    drop(repo);
+
+    for prune in [false, true] {
+        let repo = SharedStateStore::open_at(&database)?;
+        if prune {
+            repo.with(|s| {
+                s.connection
+                    .execute("DELETE FROM outbox WHERE state='acked'", [])
+                    .map_err(|e| e.to_string())?;
+                Ok(())
+            })?;
+        }
+        let replay = submit(&repo, &path, id)?;
+        assert_eq!(replay.outbox_id, next.outbox_id);
+        assert_eq!(replay.replay, Some(PromptOutcome::Accepted));
+        assert!(repo.with(|s| s.queued_prompts())?.is_empty());
+    }
+    let repo = SharedStateStore::open_at(&database)?;
+    assert_eq!(submit(&repo, &other, id)?.replay, None);
+    let second = "mobile-11111111111111111111111111111111:another";
+    let unknown = submit(&repo, &path, second)?;
+    assert_eq!(unknown.replay, None);
+    repo.with(|s| {
+        s.record_prompt_acceptance(unknown.outbox_id, &target, Some(&path), "dismissed", true)
+    })?;
+    repo.with(|s| s.cancel_queued_prompts(&[unknown.outbox_id]))?;
+    assert_eq!(
+        submit(&repo, &path, second)?.replay,
+        Some(PromptOutcome::DeliveryUnknown)
+    );
+    let locator = TranscriptSession {
+        harness: Backend::Codex,
+        path: &path,
+        project: root.path(),
+        profile_id: None,
+    };
+    assert_eq!(
+        repo.transcript_client_submission_ids(locator, &["admitted", "dismissed", "r"])?,
+        HashMap::from([("r".to_owned(), id.to_owned())])
+    );
+    repo.with(|s| s.record_prompt_receipt_delivered("dismissed", Some(unknown.outbox_id)))?;
+    assert_eq!(
+        submit(&repo, &path, second)?.replay,
+        Some(PromptOutcome::Accepted)
+    );
+    // A late receipt can contradict a rejection even if admission was never recorded.
+    for receipt in ["late", "history"] {
+        let late = format!("mobile-{receipt}:sender");
+        let attempt = submit(&repo, &path, &late)?;
+        repo.with(|s| {
+            s.record_prompt_dispatch(attempt.outbox_id, receipt)?;
+            s.reject_queued_prompt(attempt.outbox_id)?;
+            if receipt == "history" {
+                s.reconcile_prompt_deliveries(
+                    &path,
+                    &sessions::PromptDeliveryReconciliation {
+                        delivered: vec![receipt.into()],
+                        pending: Vec::new(),
+                        absence_is_not_delivered: false,
+                    },
+                )
+            } else {
+                s.record_prompt_receipt_delivered(receipt, None)
+            }
+        })?;
+        assert_eq!(
+            submit(&repo, &path, &late)?.replay,
+            Some(PromptOutcome::Accepted)
+        );
+    }
+    // Older desktops saved only the nonce. Don't repeat an acknowledged send on upgrade.
+    let legacy = "mobile-22222222222222222222222222222222";
+    let first = submit(&repo, &path, legacy)?;
+    repo.with(|s| s.complete_delivered_prompt(first.outbox_id, &target, Some(&path), "old", true))?;
+    drop(repo);
+    let repo = SharedStateStore::open_at(&database)?;
+    for key in [legacy.to_owned(), format!("{legacy}:sender")] {
+        let replay = submit(&repo, &path, &key)?;
+        assert_eq!(replay.outbox_id, first.outbox_id);
+        assert_eq!(replay.replay, Some(PromptOutcome::Accepted));
+    }
+    Ok(())
+}
+
+#[test]
+fn mobile_retry_race_and_bound_draft_rejection() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let database = root.path().join("state.sqlite3");
+    let repo = SharedStateStore::open_at(&database)?;
+    let other = SharedStateStore::open_at(&database)?;
+    let client = "mobile-first:phone";
+    let submit =
+        |repo: &SharedStateStore| submit_client_prompt(repo, root.path(), None, Some(client));
+    let barrier = std::sync::Barrier::new(2);
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            barrier.wait();
+            submit(&repo)
+        });
+        barrier.wait();
+        let b = submit(&other);
+        (a.join().unwrap(), b)
+    });
+    let (a, b) = (a?, b?);
+    assert_eq!(a.outbox_id, b.outbox_id);
+    assert_ne!(a.replay.is_none(), b.replay.is_none());
+    let path = sessions::normalize_session_path(&root.path().join("bound"));
+    let mut draft = repo.with(|s| s.load_drafts())?.remove(0);
+    draft.session_path = Some(path.clone());
+    repo.with(|s| s.save_draft_with_identity(draft))?;
+    assert!(!repo.rejected_draft_prompt("chat", client, &path)?);
+    repo.with(|s| s.reject_queued_prompt(a.outbox_id))?;
+    assert!(other.rejected_draft_prompt("chat", client, &path)?);
+    assert!(!other.rejected_draft_prompt("chat", client, root.path())?);
+    assert!(!other.rejected_draft_prompt("chat", "mobile-first:other", &path)?);
+    let retry = submit(&other)?;
+    assert_eq!(retry.replay, None);
+    assert_eq!(retry.bound_session.unwrap().path, path);
+    assert!(!repo.rejected_draft_prompt("chat", client, &path)?);
     Ok(())
 }

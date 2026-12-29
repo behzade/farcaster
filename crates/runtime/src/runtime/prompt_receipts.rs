@@ -120,7 +120,7 @@ impl RuntimeOwner {
         if let Some(outbox_id) = outbox_id {
             let cancelled = !recover
                 && self.state.as_ref().is_some_and(|state| {
-                    match state.with(|store| store.cancel_queued_prompts(&[outbox_id])) {
+                    match state.with(|store| store.reject_queued_prompt(outbox_id)) {
                         Ok(()) => true,
                         Err(error) => {
                             zlog::error!("Cancel rejected prompt {outbox_id}: {error}");

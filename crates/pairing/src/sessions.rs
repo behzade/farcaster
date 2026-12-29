@@ -905,6 +905,15 @@ pub fn submission_key(id: [u8; 16]) -> String {
     )
 }
 
+/// Keep two phones' nonces distinct without publishing their device IDs in history.
+/// Drafts and their promoted chats share the same positive app session ID.
+pub fn submission_scope(device: DeviceId, session: i64) -> String {
+    let mut hash = blake3::Hasher::new();
+    hash.update(device.as_bytes());
+    hash.update(&session.unsigned_abs().to_le_bytes());
+    format!(":{}", hash.finalize().to_hex())
+}
+
 type ConnectionSlot = tokio::sync::Mutex<Option<Connection>>;
 
 pub struct Client {
@@ -1053,6 +1062,10 @@ impl Client {
 
     pub fn machine(&self) -> DeviceId {
         self.machine
+    }
+
+    pub fn submission_scope(&self, session: i64) -> String {
+        submission_scope(self.endpoint.id(), session)
     }
 
     async fn reconnect(&self) -> Result<Connection, Error> {

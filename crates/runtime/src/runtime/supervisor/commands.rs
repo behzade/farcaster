@@ -263,10 +263,26 @@ impl Supervisor {
                 snapshot.harness == settings.harness
                     && snapshot.profile_id == profile
                     && snapshot.project == settings.project
-                    && snapshot.selected_session.is_none()
-                    && snapshot.live_session.is_none()
                     && !snapshot.conversation.running
-                    && snapshot.conversation.items.is_empty()
+                    && snapshot.pending_user.is_none()
+                    && match snapshot
+                        .live_session
+                        .as_ref()
+                        .or(snapshot.selected_session.as_ref())
+                    {
+                        // Failed startup can leave an error in an otherwise empty draft.
+                        None => snapshot
+                            .conversation
+                            .items
+                            .iter()
+                            .all(|item| item.kind == crate::conversation::TranscriptKind::Error),
+                        // A backend can bind the draft before rejecting its first prompt.
+                        Some(path) => self.catalog_state.as_ref().is_some_and(|state| {
+                            state
+                                .rejected_draft_prompt(&id, &submission_id, path)
+                                .unwrap_or(false)
+                        }),
+                    }
             })
         {
             let _ = self.event_tx.send(RuntimeEvent::PromptResult {

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::agents::Backend;
+use crate::agents::{Backend, PromptOutcome};
 
 #[cfg(test)]
 #[path = "prompts_tests.rs"]
@@ -24,12 +24,52 @@ pub struct PromptSubmission<'a> {
 
 pub struct EnqueuedPrompt {
     pub outbox_id: i64,
+    /// An existing submission owns this ID. Never dispatch it again.
+    pub replay: Option<PromptOutcome>,
     pub app_session_id: sessions::AppSessionId,
     pub images: Vec<PromptImage>,
     pub bound_session: Option<sessions::SessionTarget>,
 }
 
 impl SharedStateStore {
+    pub fn rejected_draft_prompt(
+        &self,
+        draft: &str,
+        client_id: &str,
+        session: &Path,
+    ) -> Result<bool, String> {
+        self.with_transcript_connection(|store| {
+            let db = &store.connection;
+            let id = db
+                .query_row(
+                    "SELECT id FROM sessions WHERE client_key=?1 AND locator=?2",
+                    params![
+                        draft,
+                        sessions::normalize_session_path(session).to_string_lossy()
+                    ],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?;
+            let Some(id) = id else { return Ok(false) };
+            Ok(matches!(
+                prior_submission(db, id, client_id)?,
+                Some((_, PromptOutcome::RejectedBeforeAcceptance))
+            ))
+        })
+    }
+
+    pub fn prompt_submission_outcome(
+        &self,
+        session_id: i64,
+        client_id: &str,
+    ) -> Result<Option<PromptOutcome>, String> {
+        self.with_transcript_connection(|store| {
+            prior_submission(&store.connection, session_id, client_id)
+                .map(|prior| prior.map(|(_, outcome)| outcome))
+        })
+    }
+
     pub fn transcript_client_submission_ids(
         &self,
         session: TranscriptSession<'_>,
@@ -46,13 +86,18 @@ impl SharedStateStore {
             let mut statement = store
                 .connection
                 .prepare_cached(
-                    "SELECT CAST(json_extract(body,'$.submissionId') AS TEXT),
-                        json_extract(body,'$.clientSubmissionId')
-                   FROM session_events
-                  WHERE session_id=?1 AND json_extract(body,'$.type')='accepted_prompt'
-                    AND typeof(json_extract(body,'$.clientSubmissionId'))='text'
-                    AND CAST(json_extract(body,'$.submissionId') AS TEXT) IN
-                        (SELECT value FROM json_each(?2))",
+                    "SELECT CAST(json_extract(a.body,'$.submissionId') AS TEXT),
+                        json_extract(a.body,'$.clientSubmissionId')
+                   FROM session_events a
+                  WHERE a.session_id=?1 AND json_extract(a.body,'$.type')='accepted_prompt'
+                    AND typeof(json_extract(a.body,'$.clientSubmissionId'))='text'
+                    AND CAST(json_extract(a.body,'$.submissionId') AS TEXT) IN
+                        (SELECT value FROM json_each(?2))
+                    AND EXISTS(SELECT 1 FROM session_events r
+                                WHERE r.session_id=a.session_id
+                                  AND json_extract(r.body,'$.type') IN ('prompt_delivery_receipt','prompt_delivery_resolution')
+                                  AND json_extract(r.body,'$.type')='prompt_delivery_receipt'
+                                  AND json_extract(r.body,'$.submissionId')=json_extract(a.body,'$.submissionId'))",
                 )
                 .map_err(|error| format!("prepare transcript submission IDs: {error}"))?;
             statement
@@ -64,6 +109,53 @@ impl SharedStateStore {
                 .map_err(|error| format!("read transcript submission IDs: {error}"))
         })
     }
+}
+
+// Admission alone isn't delivery. A receipt survives pruning of acked rows.
+// Prefer positive delivery evidence if a pre-upgrade client already duplicated an ID.
+// CROSS JOIN makes SQLite look up the client ID before visiting the outbox.
+fn prior_submission(
+    db: &Connection,
+    session_id: i64,
+    client_id: &str,
+) -> Result<Option<(i64, PromptOutcome)>, String> {
+    let legacy = client_id.split_once(':').map(|(key, _)| key);
+    db.query_row(
+        "SELECT o.id, o.state='acked' AS delivered,
+                o.state='cancelled' AND o.error IS 'rejected_before_acceptance' AS rejected
+           FROM session_events e CROSS JOIN outbox o
+             ON e.session_id=o.session_id AND e.seq=o.submission_event_seq
+          WHERE e.session_id=?1 AND json_extract(e.body,'$.type')='prompt_submission'
+            AND json_extract(e.body,'$.clientSubmissionId') IS NOT NULL
+            AND json_extract(e.body,'$.clientSubmissionId') IN (?2,?3)
+          UNION ALL
+         SELECT json_extract(a.body,'$.outboxId'),
+                EXISTS(SELECT 1 FROM session_events r
+                        WHERE r.session_id=a.session_id
+                          AND json_extract(r.body,'$.type') IN ('prompt_delivery_receipt','prompt_delivery_resolution')
+                          AND json_extract(r.body,'$.type')='prompt_delivery_receipt'
+                          AND json_extract(r.body,'$.submissionId')=json_extract(a.body,'$.submissionId')),
+                o.state IS 'cancelled' AND o.error IS 'rejected_before_acceptance'
+           FROM session_events a
+           LEFT JOIN outbox o ON o.session_id=a.session_id AND o.id=json_extract(a.body,'$.outboxId')
+          WHERE a.session_id=?1 AND json_extract(a.body,'$.type')='accepted_prompt'
+            AND json_extract(a.body,'$.clientSubmissionId') IS NOT NULL
+            AND json_extract(a.body,'$.clientSubmissionId') IN (?2,?3)
+          ORDER BY delivered DESC, rejected ASC, 1 DESC LIMIT 1",
+        params![session_id, client_id, legacy],
+        |row| {
+            let outcome = if row.get::<_, bool>(1)? {
+                PromptOutcome::Accepted
+            } else if row.get::<_, bool>(2)? {
+                PromptOutcome::RejectedBeforeAcceptance
+            } else {
+                PromptOutcome::DeliveryUnknown
+            };
+            Ok((row.get(0)?, outcome))
+        },
+    )
+    .optional()
+    .map_err(|error| format!("look up prompt submission: {error}"))
 }
 
 #[derive(Default)]
@@ -229,6 +321,20 @@ impl StateStore {
         let (session_id, bound_session) = self.resolve_prompt_session(&transaction, &submission)?;
         super::session_operations::require_idle(&transaction, session_id)?;
         let app_session_id = sessions::AppSessionId::try_from(session_id)?;
+        if let Some(client_id) = client_submission_id.filter(|id| id.starts_with("mobile-"))
+            && let Some((outbox_id, outcome)) =
+                prior_submission(&transaction, session_id, client_id)?
+            && outcome != PromptOutcome::RejectedBeforeAcceptance
+        {
+            // Drop the transaction to undo any draft updates made during resolution.
+            return Ok(EnqueuedPrompt {
+                outbox_id,
+                replay: Some(outcome),
+                app_session_id,
+                images: Vec::new(),
+                bound_session,
+            });
+        }
         let created_ms = now_ms();
         let submission_event_seq = client_submission_id
             .map(|client_id| {
@@ -277,6 +383,7 @@ impl StateStore {
             .map_err(|error| format!("commit prompt enqueue: {error}"))?;
         Ok(EnqueuedPrompt {
             outbox_id: id,
+            replay: None,
             app_session_id,
             images,
             bound_session,
@@ -439,6 +546,23 @@ impl StateStore {
                FROM outbox o WHERE o.id=?1 AND o.state='pending'",
             params![outbox_id, receipt_id, now_ms()],
         ).map_err(|error| format!("save prompt dispatch {outbox_id}: {error}"))?;
+        Ok(())
+    }
+
+    // Dismissing an uncertain send is not proof that the backend rejected it.
+    pub fn reject_queued_prompt(&self, id: i64) -> Result<(), String> {
+        self.connection
+            .execute(
+                "UPDATE outbox SET state='cancelled', error=CASE WHEN EXISTS(
+                    SELECT 1 FROM session_events e
+                     WHERE e.session_id=outbox.session_id AND e.seq=outbox.submission_event_seq
+                       AND json_extract(e.body,'$.type')='prompt_submission'
+                       AND json_extract(e.body,'$.clientSubmissionId') GLOB 'mobile-*'
+                 ) THEN 'rejected_before_acceptance' END
+                  WHERE id=?1 AND state='pending'",
+                [id],
+            )
+            .map_err(|error| format!("mark rejected prompt {id}: {error}"))?;
         Ok(())
     }
 
@@ -806,28 +930,28 @@ impl StateStore {
             .iter()
             .map(String::as_str)
             .collect::<HashSet<_>>();
-        for submission_id in &delivered {
-            let outbox_ids = {
-                let mut statement = transaction
-                    .prepare(
-                        "SELECT id FROM outbox
-                          WHERE session_id=?1 AND state='pending' AND id IN (
-                            SELECT json_extract(body,'$.outboxId') FROM session_events
-                             WHERE session_id=?1 AND json_extract(body,'$.type')='prompt_dispatch'
-                               AND json_extract(body,'$.submissionId')=?2
-                          )",
-                    )
-                    .map_err(|error| format!("find native prompt delivery: {error}"))?;
-                statement
-                    .query_map(params![session_id, submission_id], |row| {
-                        row.get::<_, i64>(0)
-                    })
-                    .map_err(|error| format!("query native prompt delivery: {error}"))?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(|error| format!("decode native prompt delivery: {error}"))?
-            };
-            for id in outbox_ids {
-                record_prompt_delivery(&transaction, id, submission_id, true, true)?;
+        if !delivered.is_empty() {
+            // Resolve all dispatches from this history page in one indexed lookup.
+            let ids = serde_json::to_string(&evidence.delivered).map_err(|e| e.to_string())?;
+            let mut query = transaction
+                .prepare_cached(
+                    "SELECT o.id,json_extract(e.body,'$.submissionId')
+                   FROM session_events e CROSS JOIN outbox o
+                     ON o.id=json_extract(e.body,'$.outboxId') AND o.session_id=e.session_id
+                  WHERE e.session_id=?1 AND json_extract(e.body,'$.type')='prompt_dispatch'
+                    AND json_extract(e.body,'$.submissionId') IN (SELECT value FROM json_each(?2))
+                    AND (o.state='pending' OR
+                         (o.state='cancelled' AND o.error='rejected_before_acceptance'))",
+                )
+                .map_err(|e| format!("find native prompt deliveries: {e}"))?;
+            let matches = query
+                .query_map(params![session_id, ids], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })
+                .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
+                .map_err(|e| format!("read native prompt deliveries: {e}"))?;
+            for (id, receipt) in matches {
+                apply_prompt_delivery(&transaction, id, None, &receipt, true, true)?;
             }
         }
         for submission_id in unresolved {
@@ -899,29 +1023,14 @@ impl StateStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| format!("start prompt delivery record {id}: {error}"))?;
-        let draft_id = transaction
-            .query_row(
-                "SELECT s.client_key FROM outbox o JOIN sessions s ON s.id=o.session_id
-              WHERE o.id=?1 AND o.state='pending'",
-                [id],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()
-            .map_err(|error| format!("identify queued prompt {id}: {error}"))?;
-        let Some(draft_id) = draft_id else {
-            return transaction
-                .commit()
-                .map_err(|error| format!("finish duplicate prompt delivery: {error}"));
-        };
-        if let Some(draft_id) = draft_id
-            && let Some(session) = session
-        {
-            let session = crate::sessions::normalize_session_path(session);
-            bind_locator(&transaction, &draft_id, &session).map_err(|error| {
-                format!("associate queued prompt {id} with its session: {error}")
-            })?;
-        }
-        record_prompt_delivery(&transaction, id, receipt_id, delivery_tracked, delivered)?;
+        apply_prompt_delivery(
+            &transaction,
+            id,
+            session,
+            receipt_id,
+            delivery_tracked,
+            delivered,
+        )?;
         transaction
             .commit()
             .map_err(|error| format!("commit prompt delivery record {id}: {error}"))
@@ -956,6 +1065,14 @@ impl StateStore {
                     format!("find outbox for delivery receipt {receipt_id}: {error}")
                 })?,
         };
+        if let Some(id) = outbox_id
+            && apply_prompt_delivery(&transaction, id, None, receipt_id, true, true)?
+        {
+            return transaction
+                .commit()
+                .map_err(|error| format!("commit prompt delivery receipt {receipt_id}: {error}"));
+        }
+        // Receipts can arrive after dismissal or outbox pruning.
         let session_id = transaction
             .query_row(
                 "SELECT session_id FROM outbox WHERE id=?2
@@ -975,31 +1092,12 @@ impl StateStore {
                 .commit()
                 .map_err(|error| format!("finish unmatched prompt delivery receipt: {error}"));
         };
-        if let Some(outbox_id) = outbox_id {
-            record_prompt_delivery(&transaction, outbox_id, receipt_id, true, true)?;
-        }
-        transaction
-            .execute(
-                "INSERT INTO session_events(session_id, seq, t, schema_version, body)
-                 SELECT ?1,
-                        (SELECT COALESCE(MAX(seq),0)+1 FROM session_events WHERE session_id=?1),
-                        ?2, 1,
-                        json_object('type','prompt_delivery_receipt','submissionId',?3)
-                  WHERE NOT EXISTS (
-                      SELECT 1 FROM session_events
-                       WHERE session_id=?1
-                         AND json_extract(body,'$.type')='prompt_delivery_receipt'
-                         AND json_extract(body,'$.submissionId')=?3
-                  )",
-                rusqlite::params![session_id, now_ms(), receipt_id],
-            )
-            .map_err(|error| format!("save prompt delivery receipt {receipt_id}: {error}"))?;
+        save_delivery_receipt(&transaction, session_id, receipt_id)?;
         transaction
             .commit()
             .map_err(|error| format!("commit prompt delivery receipt {receipt_id}: {error}"))
     }
-}
-impl StateStore {
+
     pub fn begin_prompt(&self, id: i64) -> Result<(), String> {
         let pending = self
             .connection
@@ -1019,27 +1117,65 @@ impl StateStore {
     }
 }
 
-fn record_prompt_delivery(
+fn save_delivery_receipt(
+    transaction: &Transaction<'_>,
+    session_id: i64,
+    receipt_id: &str,
+) -> Result<(), String> {
+    transaction.execute(
+        "INSERT INTO session_events(session_id, seq, t, schema_version, body)
+         SELECT ?1,
+                (SELECT COALESCE(MAX(seq),0)+1 FROM session_events WHERE session_id=?1),
+                ?2, 1,
+                json_object('type','prompt_delivery_receipt','submissionId',?3)
+          WHERE NOT EXISTS (
+              SELECT 1 FROM session_events
+               WHERE session_id=?1
+                 AND json_extract(body,'$.type') IN ('prompt_delivery_receipt','prompt_delivery_resolution')
+                 AND json_extract(body,'$.type')='prompt_delivery_receipt'
+                 AND json_extract(body,'$.submissionId')=?3
+          )",
+        params![session_id, now_ms(), receipt_id],
+    ).map_err(|error| format!("save prompt delivery receipt {receipt_id}: {error}"))?;
+    Ok(())
+}
+
+// Returns whether this transaction applied the change to a live outbox row.
+fn apply_prompt_delivery(
     transaction: &Transaction<'_>,
     id: i64,
+    session: Option<&Path>,
     receipt_id: &str,
     delivery_tracked: bool,
     delivered: bool,
-) -> Result<(), String> {
-    let pending = transaction
+) -> Result<bool, String> {
+    // A real delivery receipt overrides a mobile rejection, even if the
+    // backend skipped admission. Leave manual cancellations alone.
+    let draft_id = transaction
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM outbox WHERE id=?1 AND state='pending')",
-            [id],
-            |row| row.get::<_, bool>(0),
+            "SELECT s.client_key FROM outbox o JOIN sessions s ON s.id=o.session_id
+              WHERE o.id=?1 AND (o.state='pending' OR
+                     (?2 AND o.state='cancelled' AND o.error='rejected_before_acceptance'))",
+            params![id, delivered],
+            |row| row.get::<_, Option<String>>(0),
         )
-        .map_err(|error| format!("check prompt delivery {id}: {error}"))?;
-    if !pending {
-        return Ok(());
+        .optional()
+        .map_err(|error| format!("identify queued prompt {id}: {error}"))?;
+    let Some(draft_id) = draft_id else {
+        return Ok(false);
+    };
+    if let Some(draft_id) = draft_id
+        && let Some(session) = session
+    {
+        let session = crate::sessions::normalize_session_path(session);
+        bind_locator(transaction, &draft_id, &session)
+            .map_err(|error| format!("associate queued prompt {id} with its session: {error}"))?;
     }
-    transaction
-        .execute(
-            "UPDATE sessions SET submitted=1 WHERE id=(SELECT session_id FROM outbox WHERE id=?1)",
+    let session_id = transaction
+        .query_row(
+            "UPDATE sessions SET submitted=1 WHERE id=(SELECT session_id FROM outbox WHERE id=?1) RETURNING id",
             [id],
+            |row| row.get::<_, i64>(0),
         )
         .map_err(|error| format!("record prompt acceptance: {error}"))?;
     transaction.execute(
@@ -1077,26 +1213,13 @@ fn record_prompt_delivery(
                   WHERE o.id=?1 AND o.display_message IS NOT NULL AND o.invocation IS NOT NULL",
                 params![id, receipt_id],
             ).map_err(|error| format!("save prompt presentation {id}: {error}"))?;
-        transaction.execute(
-                "INSERT INTO session_events(session_id, seq, t, schema_version, body)
-                 SELECT o.session_id,
-                        (SELECT COALESCE(MAX(seq),0)+1 FROM session_events WHERE session_id=o.session_id),
-                        ?3, 1,
-                        json_object('type','prompt_delivery_receipt','submissionId',?2)
-                   FROM outbox o WHERE o.id=?1
-                    AND NOT EXISTS (
-                        SELECT 1 FROM session_events e WHERE e.session_id=o.session_id
-                         AND json_extract(e.body,'$.type')='prompt_delivery_receipt'
-                         AND json_extract(e.body,'$.submissionId')=?2
-                    )",
-                rusqlite::params![id, receipt_id, now_ms()],
-            ).map_err(|error| format!("save delivered prompt {id}: {error}"))?;
+        save_delivery_receipt(transaction, session_id, receipt_id)?;
         transaction
             .execute(
-                "UPDATE outbox SET state='acked', error=NULL WHERE id=?1 AND state='pending'",
+                "UPDATE outbox SET state='acked', error=NULL WHERE id=?1",
                 [id],
             )
             .map_err(|error| format!("complete delivered prompt {id}: {error}"))?;
     }
-    Ok(())
+    Ok(true)
 }

@@ -1183,3 +1183,68 @@ fn escape_signals_on_a_disconnected_session_do_not_report_errors() {
     assert!(owner.snapshot.conversation.items.is_empty());
     assert_eq!(events.try_iter().count(), 0);
 }
+
+#[test]
+fn mobile_retry_dispatches_again_only_after_proven_rejection() -> Result<(), String> {
+    use crate::agents::{PromptRejection, RejectionReason};
+    let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let (mut owner, events, commands) = held_acks_runtime(temp.path())?;
+    let submit = |owner: &mut RuntimeOwner| {
+        owner.send_prompt_for_submission(
+            "mobile-retry:phone".into(),
+            "session:held".into(),
+            PromptMode::FollowUp,
+            "once".into(),
+            vec![],
+            true,
+        );
+    };
+    let outcomes = |events: &mpsc::Receiver<RuntimeEvent>| {
+        events
+            .try_iter()
+            .filter_map(|event| match event {
+                RuntimeEvent::PromptResult {
+                    submission_id: Some(id),
+                    outcome,
+                    ..
+                } if id == "mobile-retry:phone" => Some(outcome),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    submit(&mut owner);
+    owner.apply_response(SessionResponse::prompt_rejected(
+        "held-1".into(),
+        PromptMode::FollowUp,
+        PromptRejection::new(RejectionReason::Permission, "access denied"),
+    ));
+    assert_eq!(outcomes(&events), [PromptOutcome::RejectedBeforeAcceptance]);
+    submit(&mut owner);
+    assert_eq!(commands.borrow().len(), 2);
+    owner.apply_response(SessionResponse::prompt_delivery_unknown(
+        "held-2".into(),
+        PromptMode::FollowUp,
+        "disconnected".into(),
+    ));
+    assert_eq!(outcomes(&events), [PromptOutcome::DeliveryUnknown]);
+    drop(owner);
+
+    let (mut restarted, events, commands) = held_acks_runtime(temp.path())?;
+    submit(&mut restarted);
+    assert_eq!(outcomes(&events), [PromptOutcome::DeliveryUnknown]);
+    assert!(commands.borrow().is_empty());
+    restarted
+        .state
+        .as_ref()
+        .unwrap()
+        .with(|store| store.record_prompt_receipt_delivered("held-2", None))?;
+    drop(restarted);
+
+    let (mut reopened, events, commands) = held_acks_runtime(temp.path())?;
+    submit(&mut reopened);
+    assert_eq!(outcomes(&events), [PromptOutcome::Accepted]);
+    assert!(commands.borrow().is_empty());
+    assert!(reopened.pending_prompt.is_none());
+    assert!(reopened.queued_prompts.is_empty());
+    Ok(())
+}
