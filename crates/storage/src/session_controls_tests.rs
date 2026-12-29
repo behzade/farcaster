@@ -6,12 +6,12 @@ fn unsent_session_selections_survive_reopen_and_keep_sessions_separate() -> Resu
     let database = temp.path().join("state.sqlite3");
     let first = temp.path().join("first");
     let second = temp.path().join("second");
-    let model = SessionControlSelection::Model(
-        serde_json::from_value(serde_json::json!({
-            "id":"chosen", "name":"Chosen", "provider":"openai"
-        }))
-        .map_err(|error| error.to_string())?,
-    );
+    let model: SessionControlSelection = serde_json::from_value(serde_json::json!({
+        "type": "session_control_selection",
+        "control": "model",
+        "value": {"id": "chosen", "name": "Chosen", "provider": "openai"}
+    }))
+    .map_err(|error| error.to_string())?;
     let mut store = StateStore::open_at(&database)?;
     for selection in [
         model.clone(),

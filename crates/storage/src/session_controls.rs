@@ -3,7 +3,7 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "control", content = "value", rename_all = "snake_case")]
 pub enum SessionControlSelection {
-    Model(crate::protocol::Model),
+    Model(Box<crate::protocol::Model>),
     Effort(Option<String>),
     ServiceTier(Option<String>),
 }
@@ -131,7 +131,12 @@ fn append_controls(
     effort: Option<String>,
 ) -> Result<(), String> {
     let now = u64_to_i64(now_ms());
-    append_selection(tx, id, now, &SessionControlSelection::Model(model.clone()))?;
+    append_selection(
+        tx,
+        id,
+        now,
+        &SessionControlSelection::Model(Box::new(model.clone())),
+    )?;
     append_selection(tx, id, now, &SessionControlSelection::Effort(effort))
 }
 

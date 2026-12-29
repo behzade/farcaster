@@ -82,7 +82,7 @@ fn chat_voice_arms_and_sends_without_editor_context(cx: &mut gpui::TestAppContex
                     let target = app.composer.sessions.current_target().to_owned();
                     app.workspace.voice.input = Some(Input {
                         transcript: Some("  What changed?  ".into()),
-                        ..input(&project, &target)
+                        ..input(project, &target)
                     });
                     app.submit_voice_if_ready(window, cx);
                     assert!(app.workspace.voice.input.is_none());
@@ -362,7 +362,7 @@ fn editor_voice_waits_for_capture_before_submitting(cx: &mut gpui::TestAppContex
                     app.workspace.voice.input = Some(Input {
                         capturing_context: true,
                         transcript: Some("Explain this".into()),
-                        ..input(&project, app.composer.sessions.current_target())
+                        ..input(project, app.composer.sessions.current_target())
                     });
                     app.submit_voice_if_ready(window, cx);
                     assert!(runtime.try_recv_command().is_none());
@@ -494,7 +494,7 @@ fn holding_shortcut_shows_confirmed_recording_in_every_navbar(cx: &mut gpui::Tes
                         Gesture::Pressed { .. }
                     ));
                     assert!(app.navigation.chat.activation.hint().is_none());
-                    app.workspace.voice.input = Some(input(&project, "current"));
+                    app.workspace.voice.input = Some(input(project, "current"));
                     cx.notify();
                 });
                 window.draw(cx).clear(cx);
@@ -629,7 +629,7 @@ fn finishing_voice_discards_unstarted_and_short_captures(cx: &mut gpui::TestAppC
                         app.workspace.voice.input = Some(Input {
                             recorder,
                             capture,
-                            ..input(&project, "current")
+                            ..input(project, "current")
                         });
                         app.finish_voice(cx);
                         assert_eq!(
@@ -679,7 +679,7 @@ fn double_tap_locks_until_the_next_shortcut_press(cx: &mut gpui::TestAppContext)
                     assert!(app.workspace.voice.key_down.is_none());
                     app.workspace.voice.input = Some(Input {
                         capture: recording_for(MIN_RECORDING, cx),
-                        ..input(&project, "current")
+                        ..input(project, "current")
                     });
                     assert!(app.workspace.voice.recording().is_some());
                 })
@@ -754,7 +754,7 @@ fn unrelated_keys_cancel_without_consuming_typing(cx: &mut gpui::TestAppContext)
                         app.workspace.voice.gesture = gesture;
                         app.workspace.voice.input = Some(Input {
                             capture: recording_for(MIN_RECORDING, cx),
-                            ..input(&project, "current")
+                            ..input(project, "current")
                         });
                         assert!(!app.voice_key_down(
                             &gpui::Keystroke::parse(key).unwrap(),
@@ -804,7 +804,7 @@ fn escape_still_steers_and_aborts_during_recording(cx: &mut gpui::TestAppContext
                     app.workspace.voice.gesture = Gesture::Locked;
                     app.workspace.voice.input = Some(Input {
                         capture: recording_for(MIN_RECORDING, cx),
-                        ..input(&project, "current")
+                        ..input(project, "current")
                     });
                     app.chat_composer_focus(cx).focus(window, cx);
                 });
@@ -939,7 +939,7 @@ fn modifier_shortcuts_finish_and_rearm_on_either_key(cx: &mut gpui::TestAppConte
                                 app.workspace.voice.input = Some(Input {
                                     recorder,
                                     capture: recording_for(MIN_RECORDING, cx),
-                                    ..input(&project, "current")
+                                    ..input(project, "current")
                                 });
                             })
                         });
@@ -1055,7 +1055,7 @@ fn modifier_shortcut_tracks_current_modifiers_and_cancels_on_focus_loss(
                     app.workspace.voice.gesture = Gesture::Holding;
                     app.workspace.voice.input = Some(Input {
                         recorder,
-                        ..input(&project, "current")
+                        ..input(project, "current")
                     });
                 })
             });

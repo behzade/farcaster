@@ -121,9 +121,12 @@ impl MobileTheme {
 
     pub(crate) fn text_view_style(&self) -> gpui::component::text::TextViewStyle {
         let colors = self.colors;
-        let mut code_block = StyleRefinement::default();
-        code_block.background = Some(colors.panel.into());
-        code_block.border_color = Some(colors.border.alpha(0.55).into());
+        let mut code_block = StyleRefinement {
+            background: Some(colors.panel.into()),
+            border_color: Some(colors.border.alpha(0.55).into()),
+            restrict_scroll_to_axis: Some(true),
+            ..Default::default()
+        };
         code_block.border_widths.top = Some(px(1.0).into());
         code_block.border_widths.right = Some(px(1.0).into());
         code_block.border_widths.bottom = Some(px(1.0).into());
@@ -137,7 +140,6 @@ impl MobileTheme {
         code_block.padding.left = Some(px(12.0).into());
         code_block.padding.right = Some(px(56.0).into());
         code_block.overflow.x = Some(Overflow::Scroll);
-        code_block.restrict_scroll_to_axis = Some(true);
         code_block.text.font_family = Some(MONO_FONT_FAMILY.into());
         code_block.text.font_size = Some(px(13.0).into());
         code_block.text.line_height = Some(px(20.0).into());

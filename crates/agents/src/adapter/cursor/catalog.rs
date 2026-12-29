@@ -214,13 +214,12 @@ fn listed_session(
 }
 
 fn decode_hex(value: &str) -> Option<Vec<u8>> {
-    let bytes = value.as_bytes();
-    if !bytes.len().is_multiple_of(2) {
+    let (pairs, []) = value.as_bytes().as_chunks::<2>() else {
         return None;
-    }
-    bytes
-        .chunks_exact(2)
-        .map(|pair| Some((hex(pair[0])? << 4) | hex(pair[1])?))
+    };
+    pairs
+        .iter()
+        .map(|&[high, low]| Some((hex(high)? << 4) | hex(low)?))
         .collect()
 }
 

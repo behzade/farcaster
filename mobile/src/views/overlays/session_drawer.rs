@@ -260,21 +260,33 @@ fn row_metadata(
 #[path = "session_drawer_tests.rs"]
 mod tests;
 
+pub(crate) struct SessionDrawer<'a> {
+    pub(crate) action_error: Option<String>,
+    pub(crate) groups: Vec<MachineGroup>,
+    pub(crate) grouped: bool,
+    pub(crate) selected: Option<MachineSessionId>,
+    pub(crate) closing: bool,
+    pub(crate) search: &'a Entity<TextareaState>,
+    pub(crate) pairing: &'a PairingStatus,
+}
+
 pub(crate) fn render_session_drawer(
-    action_error: Option<String>,
-    groups: Vec<MachineGroup>,
-    grouped: bool,
-    selected: Option<MachineSessionId>,
-    can_create: bool,
-    closing: bool,
+    drawer: SessionDrawer<'_>,
     width: Pixels,
-    search: &Entity<TextareaState>,
-    pairing: &PairingStatus,
     theme: &'static MobileTheme,
     insets: Edges<Pixels>,
     screen: WeakEntity<SessionScreen>,
     cx: &App,
 ) -> AnyElement {
+    let SessionDrawer {
+        action_error,
+        groups,
+        grouped,
+        selected,
+        closing,
+        search,
+        pairing,
+    } = drawer;
     let colors = theme.colors;
     let dismiss = screen.clone();
     let dismiss_back = screen.clone();
@@ -410,7 +422,7 @@ pub(crate) fn render_session_drawer(
                                 .ghost()
                                 .with_size(px(44.))
                                 .size(px(44.))
-                                .disabled(!can_create)
+                                .disabled(!pairing.is_paired())
                                 .accessibility_label("New chat")
                                 .child(icon(MobileIcon::Plus, px(17.)))
                                 .on_click(move |_, window, cx| {

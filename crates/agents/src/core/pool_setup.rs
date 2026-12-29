@@ -278,11 +278,13 @@ impl super::WorkerPool {
             let (commands, handle) = match run::spawn(
                 &reserved.id,
                 session,
-                shared,
-                slot.clone(),
-                reserved.parent,
-                self.inner.updates.clone(),
-                cleanup_confirmed,
+                run::RunState {
+                    snapshot: shared,
+                    slot: slot.clone(),
+                    parent: reserved.parent,
+                    updates: self.inner.updates.clone(),
+                    cleanup_confirmed,
+                },
                 save_status,
             ) {
                 Ok(spawned) => spawned,

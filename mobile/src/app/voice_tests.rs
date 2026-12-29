@@ -29,7 +29,7 @@ fn a_saved_recording_keeps_its_metadata_and_the_right_action_after_restart() {
         Some(VoiceAction::Send)
     ));
     message.delivery = DeliveryState::Sending;
-    let data = minicbor::to_vec(&vec![message]).unwrap();
+    let data = minicbor::to_vec([message]).unwrap();
     let voice = VoiceMessages::restore(minicbor::decode(&data).unwrap());
     let row = voice.row(&voice.messages[0]);
     assert_eq!(row.id, [42; 16]);

@@ -1139,12 +1139,11 @@ impl WorkerSession for CodexWorkerSession {
                 self.retrying = false;
             }
             match &event {
-                WorkerEvent::Activity(WorkerActivity::InputDelivered { submission_id, .. })
-                    if submission_id
-                        .as_deref()
-                        .is_some_and(|id| id.starts_with(QUESTION_SUBMISSION_PREFIX)) =>
-                {
-                    self.resolve_question_submission(submission_id.as_deref().unwrap());
+                WorkerEvent::Activity(WorkerActivity::InputDelivered {
+                    submission_id: Some(id),
+                    ..
+                }) if id.starts_with(QUESTION_SUBMISSION_PREFIX) => {
+                    self.resolve_question_submission(id);
                 }
                 WorkerEvent::PromptCancelled { submission_id }
                     if submission_id.starts_with(QUESTION_SUBMISSION_PREFIX) =>
@@ -1200,15 +1199,14 @@ impl CodexWorkerSession {
         if generation == self.account_generation
             && let Some(source) = self.account_source.clone()
         {
-            crate::accounts::publish_account_event(crate::accounts::AccountEvent::Observed {
-                observation: super::accounts::observation(
+            crate::accounts::publish_account_observation(
+                super::accounts::observation(
                     source,
                     &result["account"],
                     crate::accounts::account_now(),
                 ),
-                run_id: Some(format!("codex:{}", self.thread_id)),
-                evidence: crate::accounts::AccountBindingEvidence::ObservedAtStartup,
-            });
+                Some(format!("codex:{}", self.thread_id)),
+            );
             if !result["account"].is_null()
                 && let Ok(id) = self.request("account/rateLimits/read", Value::Null)
             {
@@ -1262,10 +1260,9 @@ impl CodexWorkerSession {
             && !self.peer_messages.is_empty()
             && self.caller_identity.try_activate()
             && let Some(message) = self.peer_messages.pop_front()
+            && let Err(error) = self.send_peer_message(&message, mode)
         {
-            if let Err(error) = self.send_peer_message(&message, mode) {
-                return Some(WorkerEvent::Failed(error));
-            }
+            return Some(WorkerEvent::Failed(error));
         }
         loop {
             let inbound = self

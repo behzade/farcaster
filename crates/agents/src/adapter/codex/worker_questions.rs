@@ -40,7 +40,9 @@ impl CodexWorkerSession {
         if !self.caller_identity.try_activate() {
             return Ok(());
         }
-        let response = self.async_answers.pop_front().unwrap();
+        let Some(response) = self.async_answers.pop_front() else {
+            return Ok(());
+        };
         let text = self.pending_questions[&response.id].async_reply(&response)?;
         let submission_id = format!("{QUESTION_SUBMISSION_PREFIX}{}", uuid::Uuid::new_v4());
         let delivery = NativeInputDelivery {

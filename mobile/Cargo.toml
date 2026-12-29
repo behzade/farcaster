@@ -12,6 +12,9 @@ license = "GPL-3.0-or-later"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[lints.clippy]
+unwrap_used = "deny"
+
 [dependencies]
 farcaster-chat-ui = { path = "../crates/chat-ui" }
 farcaster-contracts = { path = "../crates/contracts" }

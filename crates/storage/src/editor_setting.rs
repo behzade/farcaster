@@ -39,8 +39,9 @@ impl StateStore {
             .map_err(|error| format!("load editor setting: {error}"))?;
         match value.as_deref() {
             None => Ok(EditorChoice::Neovim),
-            Some(value) => EditorChoice::from_str(value)
-                .ok_or_else(|| format!("unknown saved editor: {value}")),
+            Some(value) => {
+                EditorChoice::parse(value).ok_or_else(|| format!("unknown saved editor: {value}"))
+            }
         }
     }
 

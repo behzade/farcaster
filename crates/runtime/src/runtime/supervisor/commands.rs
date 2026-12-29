@@ -66,29 +66,28 @@ impl Supervisor {
             session_id,
             ..
         } = command
+            && self.catalog_sessions.has_shared_path(path)
         {
-            if self.catalog_sessions.has_shared_path(path) {
-                let matches = |row: &SessionSummary| {
-                    row.path == *path
-                        && row.harness == *harness
-                        && row.project == *project
-                        && row.id == *session_id
-                };
-                let row = match key {
-                    Some(key) => self.catalog_sessions.by_key(key).filter(|row| matches(row)),
-                    None => self.catalog_sessions.at_path(path).find(|row| matches(row)),
-                };
-                if let Some(row) = row {
-                    return documents::catalog_actor_key(
-                        row,
-                        &self.catalog_sessions,
-                        &self.actor_paths,
-                        &self.latest,
-                    );
-                }
-                if let Some(key) = key {
-                    return documents::record_actor_key(key);
-                }
+            let matches = |row: &SessionSummary| {
+                row.path == *path
+                    && row.harness == *harness
+                    && row.project == *project
+                    && row.id == *session_id
+            };
+            let row = match key {
+                Some(key) => self.catalog_sessions.by_key(key).filter(|row| matches(row)),
+                None => self.catalog_sessions.at_path(path).find(|row| matches(row)),
+            };
+            if let Some(row) = row {
+                return documents::catalog_actor_key(
+                    row,
+                    &self.catalog_sessions,
+                    &self.actor_paths,
+                    &self.latest,
+                );
+            }
+            if let Some(key) = key {
+                return documents::record_actor_key(key);
             }
         }
         actor_key_for_command(command, requested, &self.actor_paths, &self.latest)

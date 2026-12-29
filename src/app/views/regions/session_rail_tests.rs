@@ -19,7 +19,7 @@ impl Render for ArchiveListHarness {
                         if Some(index) == selected {
                             "archive-selected-row".into()
                         } else {
-                            format!("archive-row-{index}").into()
+                            format!("archive-row-{index}")
                         }
                     })
                 })

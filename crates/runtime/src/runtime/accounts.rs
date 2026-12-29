@@ -243,7 +243,7 @@ impl AccountService {
                 } => {
                     let source = observation.source.clone();
                     let at = observation.observed_at;
-                    self.observe(observation);
+                    self.observe(*observation);
                     if let Some(run_id) = run_id {
                         self.snapshot.bind(run_id, &source, at, evidence);
                     }

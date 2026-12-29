@@ -702,10 +702,10 @@ impl AcpWorkerSession {
     }
 
     fn sync_caller_selection(&self) {
-        if let Some(identity) = &self.caller_identity {
-            if let Some(model) = self.config_ids.selected_model.as_deref() {
-                identity.select_model(self.profile.backend.as_str(), model);
-            }
+        if let Some(identity) = &self.caller_identity
+            && let Some(model) = self.config_ids.selected_model.as_deref()
+        {
+            identity.select_model(self.profile.backend.as_str(), model);
         }
     }
 
@@ -1870,14 +1870,12 @@ impl WorkerSession for AcpWorkerSession {
         if let Some(handoff) = self.handoff.take() {
             self.reject_inputs(handoff.inputs, "Prompt cancelled before delivery".into());
         }
-        if self.current_prompt.is_some() {
-            if self.cancel_deadline.is_none() {
-                let deadline = Instant::now() + CANCEL_TIMEOUT;
-                self.cancel_deadline = self.current_prompt.clone().map(|id| (id, deadline));
-                self.cancel_overdue_frames = 0;
-                self.wake_at(deadline, "acp-cancel-deadline")
-                    .map_err(|error| format!("schedule ACP cancel deadline: {error}"))?;
-            }
+        if self.current_prompt.is_some() && self.cancel_deadline.is_none() {
+            let deadline = Instant::now() + CANCEL_TIMEOUT;
+            self.cancel_deadline = self.current_prompt.clone().map(|id| (id, deadline));
+            self.cancel_overdue_frames = 0;
+            self.wake_at(deadline, "acp-cancel-deadline")
+                .map_err(|error| format!("schedule ACP cancel deadline: {error}"))?;
         }
         if self.current_prompt.is_some()
             || matches!(self.background_turn, BackgroundTurn::Running(_))
@@ -2041,10 +2039,9 @@ impl WorkerSession for AcpWorkerSession {
                 .as_ref()
                 .is_none_or(|identity| identity.try_activate())
             && let Some(message) = self.peer_messages.pop_front()
+            && let Err(error) = self.send_peer_message(&message, WorkerSendMode::Prompt)
         {
-            if let Err(error) = self.send_peer_message(&message, WorkerSendMode::Prompt) {
-                return Some(WorkerEvent::Failed(error));
-            }
+            return Some(WorkerEvent::Failed(error));
         }
         loop {
             if let Some(event) = self.events.pop_front() {

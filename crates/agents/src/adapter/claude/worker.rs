@@ -6,7 +6,7 @@ use super::super::prompt_batch::PromptBatch;
 use super::{
     BACKEND,
     events::{Events, string},
-    process::{Process, decode, permission_mode},
+    process::{Process, SessionOptions, decode, permission_mode},
 };
 use crate::core::CallerIdentity;
 use crate::{
@@ -63,11 +63,13 @@ impl WorkerSessionFactory for ClaudeWorkerFactory {
             &command,
             &launch.project,
             &id,
-            resume,
+            SessionOptions {
+                resume,
+                ephemeral: launch.ephemeral,
+                service_tier: launch.service_tier.as_deref(),
+                ..Default::default()
+            },
             None,
-            None,
-            !launch.ephemeral,
-            launch.service_tier.as_deref(),
         )?;
         let (mut worker, _) = attach(
             process,
@@ -98,16 +100,7 @@ pub fn load_configuration(
     command: &AgentLaunchConfig,
     project: &Path,
 ) -> Result<MainSessionMetadata, String> {
-    let mut process = Process::spawn(
-        command,
-        project,
-        &uuid::Uuid::new_v4().to_string(),
-        false,
-        None,
-        None,
-        false,
-        None,
-    )?;
+    let mut process = Process::probe(command, project)?;
     initialize(&mut process, command.access_mode)
 }
 
@@ -130,11 +123,13 @@ pub fn spawn_main(
         command,
         &launch.project,
         &id,
-        resume,
-        Some(caller.token()),
+        SessionOptions {
+            resume,
+            service_tier: launch.service_tier.as_deref(),
+            caller: Some(caller.token()),
+            ..Default::default()
+        },
         launch.wake.clone(),
-        true,
-        launch.service_tier.as_deref(),
     )?;
     let path = main_session::caller_session_path(command, BACKEND, &id);
     let (worker, mut metadata) = attach(
@@ -251,8 +246,8 @@ fn attach(
         if let Some(identity) = &mut identity {
             identity.authority = source.provider.clone();
         }
-        crate::accounts::publish_account_event(crate::accounts::AccountEvent::Observed {
-            observation: crate::accounts::AccountObservation {
+        crate::accounts::publish_account_observation(
+            crate::accounts::AccountObservation {
                 source,
                 auth: if identity.as_ref().is_some_and(|id| id.email.is_some()) {
                     crate::accounts::AccountAuthState::SignedIn
@@ -266,9 +261,8 @@ fn attach(
                 observed_at: crate::accounts::account_now(),
                 capabilities: super::accounts::capabilities(),
             },
-            run_id: Some(format!("claude:{id}")),
-            evidence: crate::accounts::AccountBindingEvidence::ObservedAtStartup,
-        });
+            Some(format!("claude:{id}")),
+        );
     }
     let worker = ClaudeSession {
         account_source,

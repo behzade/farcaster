@@ -10,6 +10,7 @@ use crate::{
     app::ui::{assets::AppIcon, theme::theme},
 };
 use std::{
+    io::Write as _,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -441,10 +442,12 @@ fn catalog_generation_renders_while_the_store_is_busy(cx: &mut gpui::TestAppCont
                     holder.join().unwrap(),
                     "run panel waited for the state store"
                 );
-                eprintln!(
+                writeln!(
+                    std::io::stderr().lock(),
                     "500 workers, store held: first panel render {cold:?}, 50 cached renders p50 {:?}, p95 {:?}",
                     warm[24], warm[47]
-                );
+                )
+                .expect("write test diagnostics");
             });
         },
     );

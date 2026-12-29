@@ -81,7 +81,7 @@ impl ReaderSender {
 }
 
 enum ReaderItem {
-    Wire(Box<Result<PiWireMessage, String>>),
+    Wire(Result<PiWireMessage, String>),
     Stderr(String),
     StderrEof,
     Eof,
@@ -1069,12 +1069,13 @@ impl PiRpcProcess {
     fn route(&mut self, item: ReaderItem) -> SessionEvent {
         self.retry_parent_stamp();
         match item {
-            ReaderItem::Wire(wire) => match *wire {
+            ReaderItem::Wire(wire) => match wire {
                 Ok(PiWireMessage::Response {
-                    mut response,
+                    response,
                     command,
                     commands,
                 }) => {
+                    let mut response = *response;
                     let Some(id) = response.id.clone() else {
                         return SessionEvent::Failure(format!(
                             "uncorrelated response for {command}"
@@ -1399,24 +1400,20 @@ fn spawn_stdout_reader(mut stdout: impl std::io::Read + Send + 'static, sender: 
                     Ok(0) => break,
                     Ok(count) => {
                         for frame in framer.push(&buffer[..count]) {
-                            if sender
-                                .send(ReaderItem::Wire(Box::new(parse_frame(&frame))))
-                                .is_err()
-                            {
+                            if sender.send(ReaderItem::Wire(parse_frame(&frame))).is_err() {
                                 return;
                             }
                         }
                     }
                     Err(error) => {
-                        let _ = sender.send(ReaderItem::Wire(Box::new(Err(format!(
-                            "read Pi stdout: {error}"
-                        )))));
+                        let _ =
+                            sender.send(ReaderItem::Wire(Err(format!("read Pi stdout: {error}"))));
                         return;
                     }
                 }
             }
             if let Some(frame) = framer.finish() {
-                let _ = sender.send(ReaderItem::Wire(Box::new(parse_frame(&frame))));
+                let _ = sender.send(ReaderItem::Wire(parse_frame(&frame)));
             }
             let _ = sender.send(ReaderItem::Eof);
         })

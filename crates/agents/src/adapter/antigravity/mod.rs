@@ -223,8 +223,8 @@ pub(super) fn observe_account(
     };
     cache_identity(&source, &identity);
     let capabilities = auth::capabilities(command);
-    publish_account_event(AccountEvent::Observed {
-        observation: AccountObservation {
+    publish_account_observation(
+        AccountObservation {
             source,
             identity: Some(identity),
             auth: AccountAuthState::SignedIn,
@@ -234,9 +234,8 @@ pub(super) fn observe_account(
             observed_at: account_now(),
             capabilities,
         },
-        run_id: None,
-        evidence: AccountBindingEvidence::ObservedAtStartup,
-    });
+        None,
+    );
 }
 
 fn account_source(

@@ -1559,13 +1559,13 @@ fn sandbox_mode_drift_revokes_confirmation_and_blocks_further_prompts() -> TestR
     command.access_mode = HarnessAccessMode::Sandboxed;
     let mut process = PiRpcProcess::spawn(&command, temp.path(), None)?;
     let report = serde_json::json!({"version":1,"requestId":"external","files":"full","network":"full","success":true});
-    let event = process.route(ReaderItem::Wire(Box::new(Ok(PiWireMessage::ExtensionUi(
+    let event = process.route(ReaderItem::Wire(Ok(PiWireMessage::ExtensionUi(
         crate::extensions::ExtensionUiRequest::SetStatus {
             id: "mode-change".into(),
             key: "\u{1f}pi-gpui-sandbox-mode\u{1f}".into(),
             text: Some(report.to_string()),
         },
-    )))));
+    ))));
     assert!(matches!(event, SessionEvent::Failure(_)));
     assert_eq!(process.confirmed_sandbox_mode(), None);
     assert_eq!(crate::SessionTransport::sandbox_mode(&process), None);

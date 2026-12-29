@@ -136,7 +136,7 @@ pub(super) fn sdk_command(
     let node = super::super::process_command::resolve_agent_program(
         Path::new("node"),
         project,
-        self::environment(&environment, "PATH").as_deref(),
+        self::environment(environment, "PATH").as_deref(),
     )?;
     let mut command = Command::new(node);
     command.current_dir(project).env_clear();

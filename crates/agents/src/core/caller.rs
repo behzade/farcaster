@@ -71,7 +71,7 @@ pub struct CallerRegistry {
     expired_inputs: Arc<Mutex<Vec<inputs::ExpiredInput>>>,
     session_sink: Arc<Mutex<Option<SessionRecordSink>>>,
     execution_sink: Arc<Mutex<Option<ExecutionSink>>>,
-    bindings: Arc<Mutex<Vec<std::sync::Weak<Mutex<Option<CallerSession>>>>>>,
+    bindings: Arc<Mutex<Vec<WeakSessionBinding>>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -129,6 +129,7 @@ struct RegisteredCaller {
 }
 
 pub(super) type SessionBinding = Arc<Mutex<Option<CallerSession>>>;
+type WeakSessionBinding = Weak<Mutex<Option<CallerSession>>>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct CallerSession {
@@ -922,13 +923,12 @@ impl RegisteredCaller {
         parent: &RegisteredCaller,
         callers: &HashMap<String, RegisteredCaller>,
     ) -> bool {
-        if let Some(parent_id) = &self.parent_worker_id {
-            if callers
+        if let Some(parent_id) = &self.parent_worker_id
+            && callers
                 .values()
                 .any(|caller| &caller.worker_id == parent_id)
-            {
-                return parent_id == &parent.worker_id;
-            }
+        {
+            return parent_id == &parent.worker_id;
         }
         self.parent_session
             .as_ref()

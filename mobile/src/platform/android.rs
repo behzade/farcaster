@@ -22,10 +22,9 @@ pub(crate) fn refresh_ime_context() {
     jni::refresh_ime_context();
 }
 
-static WINDOW_INSETS: LazyLock<(
-    async_channel::Sender<Edges<i32>>,
-    async_channel::Receiver<Edges<i32>>,
-)> = LazyLock::new(async_channel::unbounded);
+type Channel<T> = (async_channel::Sender<T>, async_channel::Receiver<T>);
+
+static WINDOW_INSETS: LazyLock<Channel<Edges<i32>>> = LazyLock::new(async_channel::unbounded);
 
 enum ActivityEvent {
     OverlayBack,
@@ -33,10 +32,7 @@ enum ActivityEvent {
     FlushDrafts(mpsc::SyncSender<()>),
 }
 
-static ACTIVITY_EVENTS: LazyLock<(
-    async_channel::Sender<ActivityEvent>,
-    async_channel::Receiver<ActivityEvent>,
-)> = LazyLock::new(async_channel::unbounded);
+static ACTIVITY_EVENTS: LazyLock<Channel<ActivityEvent>> = LazyLock::new(async_channel::unbounded);
 
 pub(crate) fn set_checkout_back(enabled: bool) {
     set_overlay_back(enabled);
@@ -239,10 +235,7 @@ pub(crate) fn with_content_insets(mut insets: Edges<Pixels>) -> Edges<Pixels> {
 type ScanResult = Result<Option<String>, String>;
 pub(crate) type AttachmentResult = Result<Option<(Option<String>, Vec<u8>)>, String>;
 
-type AttachmentChannel = (
-    async_channel::Sender<(i64, AttachmentResult)>,
-    async_channel::Receiver<(i64, AttachmentResult)>,
-);
+type AttachmentChannel = Channel<(i64, AttachmentResult)>;
 
 static PICKED_ATTACHMENTS: LazyLock<AttachmentChannel> =
     LazyLock::new(|| async_channel::bounded(4));
@@ -447,10 +440,7 @@ extern "system" fn Java_io_github_behzade_farcaster_mobile_FarcasterActivity_nat
     .resolve::<::jni::errors::LogErrorAndDefault>();
 }
 
-static SCANS: LazyLock<(
-    async_channel::Sender<(i64, ScanResult)>,
-    async_channel::Receiver<(i64, ScanResult)>,
-)> = LazyLock::new(|| async_channel::bounded(4));
+static SCANS: LazyLock<Channel<(i64, ScanResult)>> = LazyLock::new(|| async_channel::bounded(4));
 
 pub(crate) async fn scan_pairing_qr() -> ScanResult {
     use std::sync::atomic::{AtomicI64, Ordering};

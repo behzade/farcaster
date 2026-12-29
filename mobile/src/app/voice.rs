@@ -671,14 +671,11 @@ impl SessionScreen {
                 };
                 let begin = weak.update(cx, |screen, cx| {
                     let same_peer = screen.machine_id() == Some(message.session.machine);
-                    let Some(entry) = screen
+                    let entry = screen
                         .voice
                         .messages
                         .iter_mut()
-                        .find(|entry| entry.id == id)
-                    else {
-                        return None;
-                    };
+                        .find(|entry| entry.id == id)?;
                     entry.text = Some(text.clone());
                     if text.len() > sessions::MAX_FILE_BYTES {
                         log::warn!("Voice transcript exceeds the attachment limit.");
@@ -746,10 +743,9 @@ impl SessionScreen {
                         .messages
                         .iter_mut()
                         .find(|entry| entry.id == id)
+                        && entry.delivery != DeliveryState::Sent
                     {
-                        if entry.delivery != DeliveryState::Sent {
-                            entry.delivery = delivery;
-                        }
+                        entry.delivery = delivery;
                     }
                     if let Some(started) = started {
                         if same_peer {

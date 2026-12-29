@@ -86,7 +86,7 @@ impl TranscriptRows {
     ) -> Option<usize> {
         let rows = Arc::make_mut(&mut self.0);
         let boundary = previous_first - first;
-        let joins = rows.first().is_some()
+        let joins = !rows.is_empty()
             && is_groupable_activity(&items[boundary - 1])
             && is_groupable_activity(&items[boundary]);
         let replaced = usize::from(joins);

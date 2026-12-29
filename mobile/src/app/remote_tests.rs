@@ -11,7 +11,7 @@ fn interrupted_send_restores_a_visible_prompt_without_resending_it() {
         attachment: None,
         error: None,
     };
-    let bytes = minicbor::to_vec(&vec![saved]).unwrap();
+    let bytes = minicbor::to_vec([saved]).unwrap();
     let restored = Remote::new(Some(machine), Some(key), minicbor::decode(&bytes).unwrap());
     let prompt = &restored.pending[0];
     assert_eq!(prompt.session, key);
@@ -35,7 +35,7 @@ fn saved_outbox_refuses_a_different_owner_with_the_same_session_number() {
         attachment: None,
         error: None,
     };
-    let data = minicbor::to_vec(&vec![saved]).unwrap();
+    let data = minicbor::to_vec([saved]).unwrap();
     let restore = |owner| Remote::new(Some(owner), Some(key), minicbor::decode(&data).unwrap());
     let wrong_owner = restore(b);
     assert!(wrong_owner.restore_id.is_none());

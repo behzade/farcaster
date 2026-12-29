@@ -9,7 +9,7 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub enum PiWireMessage {
     Response {
-        response: SessionResponse,
+        response: Box<SessionResponse>,
         command: String,
         commands: Vec<PiCommand>,
     },
@@ -94,7 +94,7 @@ pub fn parse_frame(frame: &[u8]) -> Result<PiWireMessage, String> {
             };
             Ok(PiWireMessage::Response {
                 command: response.command,
-                response: decoded,
+                response: Box::new(decoded),
                 commands,
             })
         }

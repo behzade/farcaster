@@ -814,12 +814,11 @@ impl WorkerSession for Worker {
                     self.cancel_queue();
                     self.events.push_back(WorkerEvent::Failed(error));
                 }
-            } else if let Some(message) = self.identity.as_ref().and_then(|i| i.try_recv()) {
+            } else {
+                let message = self.identity.as_ref().and_then(|i| i.try_recv())?;
                 if let Err(error) = self.send_peer_message(&message, WorkerSendMode::Prompt) {
                     self.events.push_back(WorkerEvent::Failed(error));
                 }
-            } else {
-                return None;
             }
         }
     }

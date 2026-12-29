@@ -58,16 +58,7 @@ fn source_from_command(
 pub(super) fn read(config: &AgentLaunchConfig, project: &Path) -> Result<AccountDiscovery, String> {
     let launch = super::super::configuration_launch(config, Backend::Claude)?;
     let source = source(config, project)?;
-    let mut process = super::process::Process::spawn(
-        &launch,
-        project,
-        &uuid::Uuid::new_v4().to_string(),
-        false,
-        None,
-        None,
-        false,
-        None,
-    )?;
+    let mut process = super::process::Process::probe(&launch, project)?;
     let response = process.wait(json!({"subtype":"initialize", "supportedDialogKinds":[]}))?;
     let mut observation = observation(source, &response["account"], account_now());
     // Pinned SDK 0.3.257 exposes this explicitly experimental control. Older CLIs may reject it.

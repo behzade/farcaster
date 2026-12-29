@@ -88,6 +88,8 @@ impl RenderOnce for CopyCodeButton {
 pub(crate) struct TranscriptTarget {
     pub(crate) screen: WeakEntity<SessionScreen>,
     pub(crate) session: farcaster_pairing::sessions::MachineSessionId,
+    pub(crate) viewport_width: f32,
+    pub(crate) theme: &'static MobileTheme,
 }
 
 impl TranscriptTarget {
@@ -111,14 +113,13 @@ pub(crate) fn render_transcript_row(
     is_last: bool,
     status: Option<RunStatus>,
     expanded: &HashSet<Disclosure>,
-    viewport_width: f32,
-    theme: &'static MobileTheme,
     screen: TranscriptTarget,
 ) -> AnyElement {
+    let theme = screen.theme;
     let row = if items.len() == 1 {
-        render_item(index, &items[0], expanded, viewport_width, theme, screen)
+        render_item(index, &items[0], expanded, screen)
     } else {
-        render_activity_group(index, items, expanded, viewport_width, theme, screen)
+        render_activity_group(index, items, expanded, screen)
     };
     div()
         .w_full()
@@ -134,22 +135,21 @@ fn render_item(
     index: usize,
     item: &TranscriptItem,
     expanded: &HashSet<Disclosure>,
-    viewport_width: f32,
-    theme: &'static MobileTheme,
     screen: TranscriptTarget,
 ) -> AnyElement {
+    let theme = screen.theme;
+    let viewport_width = screen.viewport_width;
     let open = expanded.contains(&Disclosure::Item(index));
     match item.kind {
         TranscriptKind::User => render_user_row(index, item, viewport_width, theme),
-        TranscriptKind::Assistant => render_assistant_row(index, item, viewport_width, theme),
+        TranscriptKind::Assistant | TranscriptKind::AgentResult | TranscriptKind::PeerMessage => {
+            render_assistant_row(index, item, viewport_width, theme)
+        }
         TranscriptKind::Thinking => render_thinking_row(index, item, open, theme, screen),
         TranscriptKind::Tool => render_tool_row(index, item, open, theme, screen),
         TranscriptKind::Error => render_error_row(index, item, theme),
         TranscriptKind::Notice | TranscriptKind::Custom => render_notice_row(index, item, theme),
         TranscriptKind::Compaction(state) => render_compaction_row(index, state, item, theme),
-        TranscriptKind::AgentResult | TranscriptKind::PeerMessage => {
-            render_assistant_row(index, item, viewport_width, theme)
-        }
     }
 }
 
@@ -157,11 +157,9 @@ fn render_activity_group(
     start: usize,
     items: &[Arc<TranscriptItem>],
     expanded: &HashSet<Disclosure>,
-    viewport_width: f32,
-    theme: &'static MobileTheme,
     screen: TranscriptTarget,
 ) -> AnyElement {
-    let style = theme.activity;
+    let style = screen.theme.activity;
     let disclosure = Disclosure::Activity(start);
     let open = expanded.contains(&disclosure);
     let toggle = screen.clone();
@@ -183,18 +181,11 @@ fn render_activity_group(
             UI_FONT_FAMILY,
         ))
         .when(open, |group| {
-            group.child(style.group_detail().children(items.iter().enumerate().map(
-                |(offset, item)| {
-                    render_item(
-                        start + offset,
-                        item,
-                        expanded,
-                        viewport_width,
-                        theme,
-                        screen.clone(),
-                    )
-                },
-            )))
+            group.child(style.group_detail().children(
+                items.iter().enumerate().map(|(offset, item)| {
+                    render_item(start + offset, item, expanded, screen.clone())
+                }),
+            ))
         })
         .into_any_element()
 }
@@ -256,10 +247,10 @@ pub(crate) fn render_pending_prompt(
     index: usize,
     prompt: &PendingPrompt,
     swipe_offset: Pixels,
-    viewport_width: f32,
-    theme: &'static MobileTheme,
     screen: TranscriptTarget,
 ) -> AnyElement {
+    let theme = screen.theme;
+    let viewport_width = screen.viewport_width;
     let id = prompt.id;
     div()
         .id(SharedString::from(
@@ -314,12 +305,12 @@ fn user_bubble(theme: &MobileTheme) -> Div {
 
 pub(crate) fn render_voice_row(
     voice: &VoiceRow,
-    viewport_width: f32,
-    theme: &'static MobileTheme,
     screen: TranscriptTarget,
     connected: bool,
     status: Option<RunStatus>,
 ) -> AnyElement {
+    let theme = screen.theme;
+    let viewport_width = screen.viewport_width;
     let colors = theme.colors;
     let id = voice.id;
     let key = farcaster_pairing::sessions::submission_key(id);

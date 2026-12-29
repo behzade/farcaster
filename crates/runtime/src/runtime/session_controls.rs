@@ -433,7 +433,8 @@ impl RuntimeOwner {
     }
 
     fn remember_requested_model(&mut self, model: &Model, effort: Option<&str>) -> bool {
-        if !self.persist_session_selection(SessionControlSelection::Model(model.clone())) {
+        if !self.persist_session_selection(SessionControlSelection::Model(Box::new(model.clone())))
+        {
             return false;
         }
         if let Some(effort) = effort
@@ -502,9 +503,11 @@ impl RuntimeOwner {
                 SessionControlSelection::Model(model)
                     if !self.pending_session_controls.model_pending() =>
                 {
-                    self.snapshot.prefill_model = Some(model.clone());
-                    self.pending_session_controls
-                        .set(SessionControl::Model(model.provider, model.id));
+                    self.pending_session_controls.set(SessionControl::Model(
+                        model.provider.clone(),
+                        model.id.clone(),
+                    ));
+                    self.snapshot.prefill_model = Some(*model);
                 }
                 SessionControlSelection::Effort(level)
                     if !self.pending_session_controls.thinking_pending() =>

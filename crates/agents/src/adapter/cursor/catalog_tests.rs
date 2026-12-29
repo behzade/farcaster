@@ -116,6 +116,12 @@ fn rename_updates_database_and_sidecar_without_losing_fields() {
             .expect("test operation should succeed");
     assert_eq!(stored["name"], "Renamed");
     assert_eq!(stored["blobEncryptionKey"], "preserve-me");
+
+    db.execute("UPDATE meta SET value = value || '0' WHERE key = '0'", [])
+        .unwrap();
+    assert!(rename_at(&dir, "Incomplete byte").is_err());
+    assert_eq!(metadata(&dir).unwrap().title, meta.title);
+
     let draft = fixture(root.path(), "draft", false);
     rename_at(&draft, "Draft title").expect("test operation should succeed");
     assert!(

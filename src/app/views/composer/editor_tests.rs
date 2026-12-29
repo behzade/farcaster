@@ -47,8 +47,10 @@ fn composer_remains_plain_text_and_restores_highlights_after_draft_replacement(
         view.update(cx, |view, cx| {
             assert_eq!(view.input.read(cx).value().as_ref(), "  /skill فارسی\n(");
             assert_eq!(view.submissions, 0);
+            let skill = 2..8;
+            let expected = std::slice::from_ref(&skill);
             let decorations = vec![TextDecoration::new(
-                2..8,
+                skill.clone(),
                 gpui::HighlightStyle {
                     color: Some(theme().colors.skill.into()),
                     ..Default::default()
@@ -57,12 +59,12 @@ fn composer_remains_plain_text_and_restores_highlights_after_draft_replacement(
             let value = view.input.read(cx).value();
             view.presentation
                 .update_highlights(&view.decorations, &value, decorations.clone(), cx);
-            assert_eq!(view.decorations.get_ranges(cx), [2..8]);
+            assert_eq!(view.decorations.get_ranges(cx), expected);
             view.input
                 .update(cx, |input, cx| input.set_value(value.clone(), window, cx));
             view.presentation
                 .update_highlights(&view.decorations, &value, decorations.clone(), cx);
-            assert_eq!(view.decorations.get_ranges(cx), [2..8]);
+            assert_eq!(view.decorations.get_ranges(cx), expected);
             ComposerPresentation::default().update_highlights(
                 &view.decorations,
                 &value,
@@ -72,9 +74,9 @@ fn composer_remains_plain_text_and_restores_highlights_after_draft_replacement(
             assert!(view.decorations.get_ranges(cx).is_empty());
             view.presentation
                 .update_highlights(&view.decorations, &value, decorations, cx);
-            assert_eq!(view.decorations.get_ranges(cx), [2..8]);
+            assert_eq!(view.decorations.get_ranges(cx), expected);
             view.input.update(cx, |input, cx| {
-                input.set_selected_range(2..8, cx);
+                input.set_selected_range(skill, cx);
                 input.replace_text_in_range(None, "سلام", window, cx);
             });
             assert_eq!(view.input.read(cx).value().as_ref(), "  سلام فارسی\n(");

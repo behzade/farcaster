@@ -463,7 +463,7 @@ impl AccountsSnapshot {
 #[derive(Clone, Debug)]
 pub enum AccountEvent {
     Observed {
-        observation: AccountObservation,
+        observation: Box<AccountObservation>,
         run_id: Option<String>,
         evidence: AccountBindingEvidence,
     },
@@ -500,6 +500,14 @@ pub fn subscribe_accounts(wake: Thread) -> mpsc::Receiver<AccountEvent> {
         .unwrap_or_else(|e| e.into_inner())
         .push((tx, wake));
     rx
+}
+
+pub(crate) fn publish_account_observation(observation: AccountObservation, run_id: Option<String>) {
+    publish_account_event(AccountEvent::Observed {
+        observation: Box::new(observation),
+        run_id,
+        evidence: AccountBindingEvidence::ObservedAtStartup,
+    });
 }
 
 pub(crate) fn publish_account_event(event: AccountEvent) {

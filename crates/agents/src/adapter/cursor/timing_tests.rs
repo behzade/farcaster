@@ -35,7 +35,7 @@ catch (error) { if (error !== failure) throw error; }
         .map(|line| serde_json::from_str(line.strip_prefix("cursor-sdk-timing ").unwrap()).unwrap())
         .collect();
     assert_eq!(events.len(), 8);
-    for pair in events.chunks_exact(2) {
+    for pair in events.as_chunks::<2>().0 {
         assert_eq!(pair[0]["phase"], "start");
         assert_eq!(pair[0]["id"], pair[1]["id"]);
         assert_eq!(pair[0]["pid"], pair[1]["pid"]);

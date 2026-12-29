@@ -33,6 +33,9 @@ const STAGES: [&str; 9] = [
 ];
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+type FrameGeometry = Vec<(gpui::Pixels, gpui::Pixels)>;
+
 pub(in crate::app) struct SwitchPaintTrace {
     buffer: String,
     id: u64,
@@ -41,7 +44,7 @@ pub(in crate::app) struct SwitchPaintTrace {
     times: [OnceLock<Duration>; STAGES.len()],
     result: OnceLock<(Duration, bool)>,
     #[cfg(test)]
-    frame_geometry: OnceLock<std::sync::Mutex<Vec<Vec<(gpui::Pixels, gpui::Pixels)>>>>,
+    frame_geometry: OnceLock<std::sync::Mutex<Vec<FrameGeometry>>>,
 }
 
 impl SwitchPaintTrace {
@@ -114,7 +117,7 @@ impl SwitchPaintTrace {
     }
 
     #[cfg(test)]
-    pub(in crate::app) fn record_frame(&self, bounds: Vec<(gpui::Pixels, gpui::Pixels)>) {
+    pub(in crate::app) fn record_frame(&self, bounds: FrameGeometry) {
         if let Some(frames) = self.frame_geometry.get() {
             frames.lock().unwrap().push(bounds);
         }

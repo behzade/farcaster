@@ -89,8 +89,8 @@ impl BackendAdapter for AntigravityAdapter {
         }
         super::auth::request(command, None, &false.into())?;
         super::clear_cached_identity(source);
-        publish_account_event(AccountEvent::Observed {
-            observation: AccountObservation {
+        publish_account_observation(
+            AccountObservation {
                 source: source.clone(),
                 identity: None,
                 auth: AccountAuthState::SignedOut,
@@ -100,9 +100,8 @@ impl BackendAdapter for AntigravityAdapter {
                 observed_at: account_now(),
                 capabilities: self.account_capabilities(),
             },
-            run_id: None,
-            evidence: AccountBindingEvidence::ObservedAtStartup,
-        });
+            None,
+        );
         Ok(())
     }
     fn descriptor(&self) -> AgentBackendDescriptor {

@@ -45,29 +45,20 @@ pub(super) struct Process {
     closing: Arc<AtomicBool>,
 }
 
-#[cfg(test)]
+#[derive(Default)]
+pub(super) struct SessionOptions<'a> {
+    pub(super) resume: bool,
+    pub(super) ephemeral: bool,
+    pub(super) service_tier: Option<&'a str>,
+    pub(super) caller: Option<&'a str>,
+}
+
 pub(super) fn configure(
     command: &mut std::process::Command,
     access: HarnessAccessMode,
     session_id: &str,
-    resume: bool,
-    caller: Option<&str>,
-    persist: bool,
-) {
-    configure_with_boundary(
-        command, access, session_id, resume, caller, persist, None, None,
-    );
-}
-
-fn configure_with_boundary(
-    command: &mut std::process::Command,
-    access: HarnessAccessMode,
-    session_id: &str,
-    resume: bool,
-    caller: Option<&str>,
-    persist: bool,
+    session: SessionOptions<'_>,
     boundary: Option<&str>,
-    service_tier: Option<&str>,
 ) {
     command.args([
         "-p",
@@ -84,7 +75,11 @@ fn configure_with_boundary(
     ]);
     command.arg(format!(
         "--{}={session_id}",
-        if resume { "resume" } else { "session-id" }
+        if session.resume {
+            "resume"
+        } else {
+            "session-id"
+        }
     ));
     command.arg(format!("--permission-mode={}", permission_mode(access)));
     let sandboxed = access != HarnessAccessMode::Full;
@@ -95,17 +90,17 @@ fn configure_with_boundary(
     if let Some(url) = boundary {
         settings["hooks"] = json!({"PostToolBatch": [{"hooks": [{"type":"http", "url":url}]}]});
     }
-    if let Some(tier) = service_tier {
+    if let Some(tier) = session.service_tier {
         settings["fastMode"] = json!(tier == "fast");
     }
     command.arg("--settings").arg(settings.to_string());
     if access == HarnessAccessMode::Full {
         command.arg("--allow-dangerously-skip-permissions");
     }
-    if !persist {
+    if session.ephemeral {
         command.arg("--no-session-persistence");
     }
-    if let Some(token) = caller.filter(|_| farcaster_mcp::enabled()) {
+    if let Some(token) = session.caller.filter(|_| farcaster_mcp::enabled()) {
         command.arg("--mcp-config").arg(
             json!({"mcpServers": {"farcaster": {
                 "type": "http", "url": farcaster_mcp::url(),
@@ -125,31 +120,38 @@ pub(super) fn permission_mode(access: HarnessAccessMode) -> &'static str {
 }
 
 impl Process {
+    pub(super) fn probe(config: &AgentLaunchConfig, project: &Path) -> Result<Self, String> {
+        Self::spawn(
+            config,
+            project,
+            &uuid::Uuid::new_v4().to_string(),
+            SessionOptions {
+                ephemeral: true,
+                ..Default::default()
+            },
+            None,
+        )
+    }
+
     pub(super) fn spawn(
         config: &AgentLaunchConfig,
         project: &Path,
         id: &str,
-        resume: bool,
-        caller: Option<&str>,
+        session: SessionOptions<'_>,
         wake: Option<thread::Thread>,
-        persist: bool,
-        service_tier: Option<&str>,
     ) -> Result<Self, String> {
-        if let Some(tier) = service_tier
+        if let Some(tier) = session.service_tier
             && !matches!(tier, "standard" | "fast")
         {
             return Err(format!("Claude service tier {tier} is unavailable"));
         }
         let mut command = config.command(project)?;
-        configure_with_boundary(
+        configure(
             &mut command,
             config.access_mode,
             id,
-            resume,
-            caller,
-            persist,
+            session,
             config.prompt_boundary_url.as_deref(),
-            service_tier,
         );
         let mut child = command
             .stdin(Stdio::piped())

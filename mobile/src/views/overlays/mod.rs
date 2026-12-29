@@ -7,8 +7,8 @@ mod session_drawer;
 mod settings_sheet;
 
 pub(crate) use new_chat::render_new_chat;
-pub(crate) use session_drawer::render_session_drawer;
-pub(crate) use settings_sheet::render_settings_sheet;
+pub(crate) use session_drawer::{SessionDrawer, render_session_drawer};
+pub(crate) use settings_sheet::{ConnectionSettings, render_settings_sheet};
 
 fn theme_swatches(theme: &MobileTheme) -> AnyElement {
     let c = theme.colors;

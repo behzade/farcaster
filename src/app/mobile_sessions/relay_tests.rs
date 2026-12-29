@@ -330,7 +330,7 @@ async fn lan_and_relay_share_a_listener_owner_after_first_pairing() {
             while let Ok(Envelope::Request(device, origin, request, reply)) = incoming.recv().await
             {
                 assert_eq!(device, phone_id);
-                assert!(matches!(request, Request::Identify { .. }));
+                assert!(matches!(*request, Request::Identify { .. }));
                 let route = match origin {
                     RequestOrigin::Lan => "LAN",
                     RequestOrigin::Relay(..) => "relay",

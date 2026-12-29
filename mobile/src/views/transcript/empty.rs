@@ -4,29 +4,27 @@ use gpui::{
 };
 
 use crate::app::{SessionScreen, SettingsTab};
-use crate::views::{assets::brand_mark, theme::MobileTheme};
+use crate::views::{ConnectionStatus, assets::brand_mark, theme::MobileTheme};
 
 pub(crate) fn render_empty_chat(
     theme: &'static MobileTheme,
     screen: WeakEntity<SessionScreen>,
-    paired: bool,
-    connected: bool,
-    connecting: bool,
+    connection: ConnectionStatus<'_>,
     selected: bool,
     ready: bool,
-    error: Option<&str>,
 ) -> AnyElement {
     let colors = theme.colors;
+    let paired = connection.pairing.is_paired();
     let (title, action) = if !paired {
         ("Pair with another Farcaster device", Some("Open pairing"))
-    } else if connecting {
+    } else if connection.connecting {
         ("Connecting to the paired device…", None)
-    } else if !connected {
+    } else if !connection.connected {
         (
             "Paired device unavailable",
             (!selected).then_some("Find machine"),
         )
-    } else if selected && !ready && error.is_none() {
+    } else if selected && !ready && connection.error.is_none() {
         ("Loading history…", None)
     } else if selected && !ready {
         ("Could not load session", None)
@@ -51,7 +49,7 @@ pub(crate) fn render_empty_chat(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
-        .children(error.filter(|_| !selected).map(|message| {
+        .children(connection.error.filter(|_| !selected).map(|message| {
             div()
                 .text_size(px(13.))
                 .text_center()
@@ -69,9 +67,7 @@ pub(crate) fn render_empty_chat(
                 .child(label)
                 .on_click(move |_, window, cx| {
                     let _ = screen.update(cx, |screen, cx| {
-                        if !paired {
-                            screen.open_settings(SettingsTab::Connection, window, cx);
-                        } else if !connected {
+                        if !paired || !connection.connected {
                             screen.open_settings(SettingsTab::Connection, window, cx);
                         } else {
                             screen.open_drawer(window, cx);

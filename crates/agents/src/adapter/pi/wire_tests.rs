@@ -8,10 +8,10 @@ fn parses_response_and_activity_frames() {
         Ok(PiWireMessage::Response {
             commands: Vec::new(),
             command: "abort".into(),
-            response: crate::SessionResponse::success(
+            response: Box::new(crate::SessionResponse::success(
                 Some("1".into()),
                 crate::SessionResponsePayload::Abort
-            ),
+            )),
         })
     );
     assert_eq!(

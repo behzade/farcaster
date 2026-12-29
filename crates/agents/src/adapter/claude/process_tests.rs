@@ -1,27 +1,23 @@
 use super::*;
+use std::process::Command;
+
+fn json_arg(command: &Command, flag: &str) -> Value {
+    let mut args = command.get_args();
+    args.find(|arg| *arg == flag).expect("missing JSON flag");
+    serde_json::from_str(args.next().unwrap().to_str().unwrap()).unwrap()
+}
 
 #[test]
 fn shared_queue_hook_preserves_sandbox_and_waits_for_the_whole_tool_batch() {
-    let mut command = std::process::Command::new("claude");
-    configure_with_boundary(
+    let mut command = Command::new("claude");
+    configure(
         &mut command,
         HarnessAccessMode::Sandboxed,
         "parent",
-        false,
-        None,
-        true,
+        SessionOptions::default(),
         Some("http://127.0.0.1:1234/session-secret"),
-        None,
     );
-    let args = command
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    let settings = args
-        .windows(2)
-        .find(|args| args[0] == "--settings")
-        .expect("settings");
-    let settings: Value = serde_json::from_str(&settings[1]).expect("valid settings");
+    let settings = json_arg(&command, "--settings");
     assert_eq!(settings["sandbox"]["enabled"], true);
     assert_eq!(settings["sandbox"]["failIfUnavailable"], true);
     assert_eq!(
@@ -34,8 +30,8 @@ fn shared_queue_hook_preserves_sandbox_and_waits_for_the_whole_tool_batch() {
     );
     assert!(settings["hooks"].get("PostToolUse").is_none());
     assert!(
-        !args
-            .iter()
+        !command
+            .get_args()
             .any(|arg| arg == "--allow-dangerously-skip-permissions")
     );
 }
@@ -43,24 +39,18 @@ fn shared_queue_hook_preserves_sandbox_and_waits_for_the_whole_tool_batch() {
 #[test]
 fn worker_tier_sets_fast_mode_in_session_settings() {
     for (tier, fast) in [("standard", false), ("fast", true)] {
-        let mut command = std::process::Command::new("claude");
-        configure_with_boundary(
+        let mut command = Command::new("claude");
+        configure(
             &mut command,
             HarnessAccessMode::Sandboxed,
             "worker",
-            false,
+            SessionOptions {
+                service_tier: Some(tier),
+                ..Default::default()
+            },
             None,
-            true,
-            None,
-            Some(tier),
         );
-        let args = command.get_args().collect::<Vec<_>>();
-        let settings = args
-            .windows(2)
-            .find(|args| args[0] == "--settings")
-            .unwrap();
-        let settings: Value = serde_json::from_str(settings[1].to_str().unwrap()).unwrap();
-        assert_eq!(settings["fastMode"], fast);
+        assert_eq!(json_arg(&command, "--settings")["fastMode"], fast);
     }
 }
 
@@ -145,10 +135,7 @@ fn close_allows_the_cli_to_flush_after_stdin_eof() {
         &command,
         directory.path(),
         "00000000-0000-0000-0000-000000000000",
-        false,
-        None,
-        None,
-        true,
+        SessionOptions::default(),
         None,
     )
     .expect("spawn fixture process");
@@ -178,10 +165,7 @@ fn close_reaps_a_cli_that_writes_valid_frames_continuously() {
         &command,
         directory.path(),
         "00000000-0000-0000-0000-000000000000",
-        false,
-        None,
-        None,
-        true,
+        SessionOptions::default(),
         None,
     )
     .expect("spawn fixture process");
@@ -207,22 +191,18 @@ fn close_reaps_a_cli_that_writes_valid_frames_continuously() {
 fn process_mcp_config_uses_the_host_endpoint() {
     let _mcp = crate::builtin_mcp::exclusive_for_test();
     crate::builtin_mcp::with_url_for_test("http://127.0.0.1:32123/mcp", || {
-        let mut command = std::process::Command::new("claude");
+        let mut command = Command::new("claude");
         configure(
             &mut command,
             HarnessAccessMode::Sandboxed,
             "session",
-            false,
-            Some("caller-endpoint"),
-            true,
+            SessionOptions {
+                caller: Some("caller-endpoint"),
+                ..Default::default()
+            },
+            None,
         );
-        let args = command.get_args().collect::<Vec<_>>();
-        let config = args
-            .windows(2)
-            .find(|args| args[0] == "--mcp-config")
-            .expect("MCP config");
-        let config: Value =
-            serde_json::from_str(config[1].to_str().expect("UTF-8 config")).expect("JSON config");
+        let config = json_arg(&command, "--mcp-config");
         assert_eq!(
             config["mcpServers"]["farcaster"]["url"],
             "http://127.0.0.1:32123/mcp"

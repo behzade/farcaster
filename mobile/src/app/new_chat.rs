@@ -639,7 +639,9 @@ impl SessionScreen {
     }
 
     pub(crate) fn open_configured_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(picker) = self.new_chat.as_ref().filter(|p| p.task.is_none()) else {
+        let current_machine = self.machine_id();
+        let machine_busy = self.machine_busy();
+        let Some(picker) = self.new_chat.as_mut().filter(|p| p.task.is_none()) else {
             return;
         };
         let Some(options) = picker.options.as_ref() else {
@@ -656,8 +658,7 @@ impl SessionScreen {
             .and_then(|p| p.launch.as_ref());
         let message = if let Some(pending) = pending {
             if pending.machine != picker.machine {
-                self.new_chat.as_mut().unwrap().error =
-                    Some("Reconnect the original machine to retry this launch.".into());
+                picker.error = Some("Reconnect the original machine to retry this launch.".into());
                 cx.notify();
                 return;
             }
@@ -716,11 +717,9 @@ impl SessionScreen {
         {
             return;
         }
-        if Some(picker.machine) != self.machine_id() && self.machine_busy() {
-            if let Some(p) = &mut self.new_chat {
-                p.error =
-                    Some("Wait for the current send to finish before changing machines.".into());
-            }
+        if Some(picker.machine) != current_machine && machine_busy {
+            picker.error =
+                Some("Wait for the current send to finish before changing machines.".into());
             cx.notify();
             return;
         }
@@ -736,7 +735,7 @@ impl SessionScreen {
         {
             let pref = self.project_preferences.entry(project_key).or_default();
             if pref.upload.is_some() && picker.attachment.is_none() {
-                self.new_chat.as_mut().unwrap().error =
+                picker.error =
                     Some("Restore or remove the missing attachment before sending.".into());
                 cx.notify();
                 return;
@@ -768,10 +767,10 @@ impl SessionScreen {
             let upload = _upload.and_then(|id| self.media_path(id));
             cx.background_executor()
                 .spawn(async move {
-                    if saved.wait().await.is_ok() {
-                        if let Some(p) = upload {
-                            let _ = std::fs::remove_file(p);
-                        }
+                    if saved.wait().await.is_ok()
+                        && let Some(p) = upload
+                    {
+                        let _ = std::fs::remove_file(p);
                     }
                 })
                 .detach();

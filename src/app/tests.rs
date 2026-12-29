@@ -543,7 +543,7 @@ fn binding_identity_refreshes_worker_labels_and_graph_views() {
         Some(&session.path)
     ));
     assert!(session_identities_changed(
-        &[session.clone()],
+        std::slice::from_ref(&session),
         &[bound.clone()]
     ));
     let mut merged = session.clone();

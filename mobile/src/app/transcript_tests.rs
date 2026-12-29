@@ -22,7 +22,8 @@ fn activity_group_extends_live_and_merges_across_history_pages() {
     let message = item(TranscriptKind::Assistant, false);
     let mut items = vec![failed_tool, thinking.clone()];
     rows.reset(&items, 82, &list);
-    assert_eq!(rows.0.as_slice(), &[82..84]);
+    assert_eq!(rows.0.len(), 1);
+    assert_eq!(rows.0[0], 82..84);
     items.extend([tool.clone(), message]);
     rows.update_tail(&items, 82, 84, &list);
     assert_eq!(rows.0.as_slice(), &[82..85, 85..86]);

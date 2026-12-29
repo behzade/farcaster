@@ -54,8 +54,14 @@ use crate::{
 
 type Reply = async_channel::Sender<Response>;
 enum Envelope {
-    Request(DeviceId, RequestOrigin, Request, Reply),
+    Request(DeviceId, RequestOrigin, Box<Request>, Reply),
     Update(DeviceId, Update),
+}
+
+impl Envelope {
+    fn request(device: DeviceId, origin: RequestOrigin, request: Request, reply: Reply) -> Self {
+        Self::Request(device, origin, Box::new(request), reply)
+    }
 }
 
 fn update_notice(requests: async_channel::Sender<Envelope>) -> impl Fn(DeviceId, Update) + Clone {
@@ -110,15 +116,18 @@ impl FarcasterApp {
         self.watch_relay_status(cx);
         self.mobile_sessions.relay_update_task = Some(cx.spawn(async move |entity, cx| {
             loop {
-                if let Some(tag) = relay_management::pending_update_notice().await {
-                    if entity.update(cx, |app, cx| {
+                if let Some(tag) = relay_management::pending_update_notice().await
+                    && entity.update(cx, |app, cx| {
                         app.extensions.active.push_notification(
-                            "relay-update".into(), format!("Relay {tag} is available. Open Settings → Connections to upgrade."),
+                            "relay-update".into(),
+                            format!("Relay {tag} is available. Open Settings → Connections to upgrade."),
                             crate::protocol::NotifyTone::Info,
                         );
                         app.sync_notification_expiries(cx);
                         cx.notify();
-                    }).is_err() { break; }
+                    }).is_err()
+                {
+                    break;
                 }
                 cx.background_executor().timer(Duration::from_secs(24 * 3600)).await;
             }
@@ -190,7 +199,7 @@ impl FarcasterApp {
                         app.mobile_sessions.update_notices.remove(&device);
                         app.clear_session_update(device, cx);
                     }
-                    app.prepare_mobile_request(device, request, cx)
+                    app.prepare_mobile_request(device, *request, cx)
                 }) else {
                     break;
                 };
@@ -855,7 +864,7 @@ async fn dispatch_request(
 ) -> Response {
     let (reply, result) = async_channel::bounded(1);
     if requests
-        .send(Envelope::Request(device, origin, request, reply))
+        .send(Envelope::request(device, origin, request, reply))
         .await
         .is_err()
     {
@@ -1111,7 +1120,7 @@ fn resolve_controls(
     let mut model = None;
     for selection in selections {
         match selection {
-            SessionControlSelection::Model(m) => model = Some(m),
+            SessionControlSelection::Model(m) => model = Some(*m),
             SessionControlSelection::Effort(e) => effort = e,
             _ => {}
         }
@@ -1337,7 +1346,7 @@ impl Work {
             Self::Launch(receipt) => receipt
                 .recv()
                 .await
-                .unwrap_or_else(|_| Response::Rejected(Rejection::DeliveryUnknown)),
+                .unwrap_or(Response::Rejected(Rejection::DeliveryUnknown)),
             Self::Prompt(PromptDelivery {
                 receipt,
                 device,
@@ -1346,7 +1355,7 @@ impl Work {
                 let response = receipt
                     .recv()
                     .await
-                    .unwrap_or_else(|_| Response::Rejected(Rejection::DeliveryUnknown));
+                    .unwrap_or(Response::Rejected(Rejection::DeliveryUnknown));
                 if matches!(response, Response::Submitted | Response::ChatStarted { .. })
                     && let Err(error) = directory().and_then(|base| {
                         let path = base

@@ -102,5 +102,7 @@ fn highlighted_matches_use_utf8_byte_ranges() {
             assert!(ranges.is_empty());
         }
     }
-    assert_eq!(match_ranges("café.rs", "é"), [3..5]);
+    let ranges = match_ranges("café.rs", "é");
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0], 3..5);
 }

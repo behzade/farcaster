@@ -454,7 +454,7 @@ fn passive_question_input(name: &'static str, host: NativeHost, cx: &mut TestApp
             };
             assert!(!ime.accepts_text_input(window, cx));
             assert!(!relay_keystroke(
-                &Keystroke::parse("x").unwrap(),
+                &Keystroke::parse("x").expect("valid test keystroke"),
                 window,
                 cx
             ));

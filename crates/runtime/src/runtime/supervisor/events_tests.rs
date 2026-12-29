@@ -13,7 +13,8 @@ impl SupervisorFixture {
         let (events_tx, events) = mpsc::channel();
         let (wake, _) = async_channel::bounded(1);
         let (_, configuration_rx) = mpsc::channel();
-        let fixture = Self {
+
+        Self {
             supervisor: Supervisor {
                 accounts: super::super::accounts::AccountService::new(None, false),
                 host: crate::test_support::host(),
@@ -61,8 +62,7 @@ impl SupervisorFixture {
             },
             commands,
             events,
-        };
-        fixture
+        }
     }
 
     fn add_actor(&mut self, key: &str) {

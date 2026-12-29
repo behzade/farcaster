@@ -9,7 +9,6 @@ fn group(name: &str, sessions: &[(&str, Option<u64>)]) -> MachineGroup {
     MachineGroup {
         key: machine,
         name: name.to_owned(),
-        status: "Online",
         active: name == "Desk",
         more: name == "Desk",
         sessions: sessions

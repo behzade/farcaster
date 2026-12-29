@@ -154,7 +154,7 @@ fn accounts_run_observation_does_not_replace_the_next_launch_account() {
     let source = running.source.clone();
     events
         .send(AccountEvent::Observed {
-            observation: running,
+            observation: Box::new(running),
             run_id: Some("run".into()),
             evidence: AccountBindingEvidence::ObservedAtStartup,
         })
@@ -376,7 +376,7 @@ fn native_auth_check_changes_no_facts_and_blocks_unattributed_limits_until_ident
     known.limits.clear();
     events
         .send(AccountEvent::Observed {
-            observation: known.clone(),
+            observation: Box::new(known.clone()),
             run_id: None,
             evidence: AccountBindingEvidence::ObservedAtStartup,
         })

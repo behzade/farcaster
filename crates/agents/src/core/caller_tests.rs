@@ -1,5 +1,6 @@
 use super::*;
 use crate::Backend;
+use std::io::Write as _;
 
 fn identity(registry: &CallerRegistry, project: &Path, backend: Backend) -> CallerIdentity {
     registry.issue(
@@ -825,10 +826,12 @@ fn stored_session_presentation_matches_context_lookup_without_rebuilding_context
             identities[499].worker_identity().unwrap().1
         );
     }
-    eprintln!(
+    writeln!(
+        std::io::stderr().lock(),
         "512 callers, 200 lookups: context scan={baseline:?}, presentation scan={:?}",
         started.elapsed()
-    );
+    )
+    .expect("write test diagnostics");
     registry
         .callers
         .lock()

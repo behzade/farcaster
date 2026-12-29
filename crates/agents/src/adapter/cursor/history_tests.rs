@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write as _;
 
 #[test]
 fn unfinished_turn_keeps_the_prompt_without_an_empty_reply() {
@@ -59,10 +60,12 @@ fn live_cursor_sdk_history() -> Result<(), String> {
                     .is_some_and(|content| content.iter().any(|part| part["type"] == "text"
                         && part["text"].as_str().is_some_and(|text| !text.is_empty()))))
     );
-    eprintln!(
+    writeln!(
+        std::io::stderr().lock(),
         "Loaded {} transcript messages from the saved Cursor session",
         history.messages.len()
-    );
+    )
+    .expect("write test diagnostics");
     Ok(())
 }
 

@@ -73,7 +73,7 @@ fn sidebar_prepares_session_lists_once_for_both_panels(cx: &mut gpui::TestAppCon
 fn active_sidebar_counts_archives_without_preparing_their_rows() {
     let alpha = PathBuf::from("/alpha");
     let beta = PathBuf::from("/beta");
-    let sessions = vec![
+    let sessions = [
         session("active-one", 1, &alpha, false),
         session("active-two", 2, &alpha, false),
         session("shadowed", 3, &alpha, true),

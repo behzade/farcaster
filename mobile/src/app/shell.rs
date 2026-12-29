@@ -7,12 +7,17 @@ use gpui::{
     linear_gradient, px,
 };
 
+use crate::views::ConnectionStatus;
 use crate::views::assets::{MobileIcon, icon, ui_font};
 use crate::views::composer::render_composer;
 use crate::views::header::render_header;
-use crate::views::overlays::{render_new_chat, render_session_drawer, render_settings_sheet};
+use crate::views::overlays::{
+    ConnectionSettings, SessionDrawer, render_new_chat, render_session_drawer,
+    render_settings_sheet,
+};
 use crate::views::transcript::{
-    render_empty_chat, render_pending_prompt, render_transcript_row, render_voice_row,
+    TranscriptTarget, render_empty_chat, render_pending_prompt, render_transcript_row,
+    render_voice_row,
 };
 
 use super::{Overlay, SessionScreen, VoiceRow, remote::PendingPrompt};
@@ -89,16 +94,21 @@ impl Render for SessionScreen {
         self.rendered_following_tail = self.rows.is_following_tail();
         let scrolled_away = body == TranscriptBody::Rows && !self.rendered_following_tail;
 
-        let viewport_width = f32::from(viewport.width - insets.left - insets.right);
         let expanded = self.expanded.clone();
         let running = self.remote.running;
         let run_status = self.remote.transcript_status();
-        let connected = self.remote.connected();
-        let list_screen = session.map(|s| crate::views::transcript::TranscriptTarget {
+        let connection = ConnectionStatus {
+            pairing: &self.pairing,
+            connected: self.remote.connected(),
+            connecting: self.remote.connecting,
+            error: self.remote.error.as_deref(),
+        };
+        let list_screen = session.map(|s| TranscriptTarget {
             screen: screen.clone(),
             session: s.id,
+            viewport_width: f32::from(viewport.width - insets.left - insets.right),
+            theme,
         });
-        let empty_screen = screen.clone();
         let edge_opacity = if theme.is_dark() { 0.22 } else { 0.08 };
 
         div()
@@ -142,13 +152,10 @@ impl Render for SessionScreen {
                     } else if let TranscriptBody::Status { ready } = body {
                         render_empty_chat(
                             theme,
-                            empty_screen,
-                            self.pairing.is_paired(),
-                            self.remote.connected(),
-                            self.remote.connecting,
+                            screen.clone(),
+                            connection,
                             session.is_some(),
                             ready,
-                            self.remote.error.as_deref(),
                         )
                     } else {
                         let keys = transcript_rows.clone();
@@ -197,46 +204,37 @@ impl Render for SessionScreen {
                                 let Some(list_screen) = &list_screen else {
                                     return div().into_any_element();
                                 };
-                                let tail_status = run_status.filter(|_| index + 1 == row_count);
+                                let is_last = index + 1 == row_count;
+                                let tail_status = run_status.filter(|_| is_last);
+                                let voice_row = |voice: &VoiceRow| {
+                                    render_voice_row(
+                                        voice,
+                                        list_screen.clone(),
+                                        connection.connected,
+                                        tail_status,
+                                    )
+                                };
                                 if index >= base_count {
                                     return match &tail_keys[index - base_count] {
-                                        LocalRow::Voice(voice) => render_voice_row(
-                                            voice,
-                                            viewport_width,
-                                            theme,
-                                            list_screen.clone(),
-                                            connected,
-                                            tail_status,
-                                        ),
+                                        LocalRow::Voice(voice) => voice_row(voice),
                                         LocalRow::Prompt(prompt) => render_pending_prompt(
                                             tail_start + index - base_count,
                                             prompt,
                                             prompt_swipe.offset(prompt.id),
-                                            viewport_width,
-                                            theme,
                                             list_screen.clone(),
                                         ),
                                     };
                                 }
                                 let range = &transcript_rows[index];
                                 if let Some(voice) = linked_voice.get(&range.start) {
-                                    return render_voice_row(
-                                        voice,
-                                        viewport_width,
-                                        theme,
-                                        list_screen.clone(),
-                                        connected,
-                                        tail_status,
-                                    );
+                                    return voice_row(voice);
                                 }
                                 render_transcript_row(
                                     range.start,
                                     &items[range.start - first..range.end - first],
-                                    index + 1 == row_count,
+                                    is_last,
                                     tail_status,
                                     &expanded,
-                                    viewport_width,
-                                    theme,
                                     list_screen.clone(),
                                 )
                             },
@@ -353,8 +351,8 @@ impl Render for SessionScreen {
                     self.draft_attachment.as_ref(),
                     session.id,
                     composer_focused,
-                    self.remote.connected(),
-                    self.remote.connecting,
+                    connection.connected,
+                    connection.connecting,
                     running,
                     self.remote.saving_controls == Some(session.id)
                         || self.remote.starting_chat(session.id)
@@ -369,7 +367,7 @@ impl Render for SessionScreen {
                         .submission_error
                         .as_ref()
                         .and_then(|(id, error)| (*id == session.id).then_some(error.as_str()))
-                        .or(self.remote.error.as_deref()),
+                        .or(connection.error),
                     theme,
                     insets,
                     cx,
@@ -380,17 +378,19 @@ impl Render for SessionScreen {
                 matches!(self.overlay, Overlay::Drawer | Overlay::DrawerClosing(_)),
                 |root| {
                     root.child(render_session_drawer(
-                        self.drawer_error
-                            .as_ref()
-                            .map(|(_, message)| message.clone()),
-                        self.machine_groups(),
-                        self.group_sessions_by_project,
-                        session.map(|session| session.id),
-                        self.pairing.is_paired(),
-                        matches!(self.overlay, Overlay::DrawerClosing(_)),
+                        SessionDrawer {
+                            action_error: self
+                                .drawer_error
+                                .as_ref()
+                                .map(|(_, message)| message.clone()),
+                            groups: self.machine_groups(),
+                            grouped: self.group_sessions_by_project,
+                            selected: session.map(|session| session.id),
+                            closing: matches!(self.overlay, Overlay::DrawerClosing(_)),
+                            search: &self.sidebar_search,
+                            pairing: &self.pairing,
+                        },
                         (viewport.width * 0.86).min(px(304.)),
-                        &self.sidebar_search,
-                        &self.pairing,
                         theme,
                         insets,
                         screen.clone(),
@@ -427,16 +427,14 @@ impl Render for SessionScreen {
                         tab,
                         theme,
                         self.group_sessions_by_project,
-                        &self.pairing,
-                        &self.pairing_input,
-                        (!self.remote.connected() && self.pairing.is_paired()).then_some((
-                            &self.machine_address,
-                            self.remote.connecting,
-                            self.remote.error.as_deref(),
-                        )),
-                        &self.machine_name,
-                        &self.device_name_input,
-                        self.pairing_error.as_deref(),
+                        ConnectionSettings {
+                            status: connection,
+                            pairing_input: &self.pairing_input,
+                            address: &self.machine_address,
+                            machine_name: &self.machine_name,
+                            device_name: &self.device_name_input,
+                            pairing_error: self.pairing_error.as_deref(),
+                        },
                         insets,
                         viewport.height,
                         screen.clone(),

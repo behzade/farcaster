@@ -318,7 +318,7 @@ impl Drop for NativeInputProbe {
 }
 
 enum NativeInputObservation {
-    Requested(WorkerSnapshot),
+    Requested(Box<WorkerSnapshot>),
     SettledWithoutRequest(String),
 }
 
@@ -659,7 +659,7 @@ impl LiveChildFixture {
             let snapshot = self.snapshot(id)?;
             observed_new_turn |= snapshot.status == WorkerStatus::Running;
             if snapshot.status == WorkerStatus::NeedsInput && snapshot.pending_input.is_some() {
-                return Ok(NativeInputObservation::Requested(snapshot));
+                return Ok(NativeInputObservation::Requested(Box::new(snapshot)));
             }
             if snapshot.status == WorkerStatus::NeedsInput {
                 return Err(format!(

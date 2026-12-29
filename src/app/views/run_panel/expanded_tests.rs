@@ -553,7 +553,7 @@ fn expanded_workers_build_only_visible_cards_and_reveal_selection(cx: &mut gpui:
                     let activity = crate::agent_activity::AgentActivity::limited_fallback(row);
                     runtime.send_event(crate::runtime::RuntimeEvent::AgentActivityUpdated {
                         key: row.activity_key(),
-                        activity: activity,
+                        activity,
                     });
                     app.drain_runtime(cx);
                 });

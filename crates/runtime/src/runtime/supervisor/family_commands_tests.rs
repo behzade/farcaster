@@ -301,7 +301,7 @@ fn archive_intent_resolves_a_draft_bound_and_promoted_before_command_execution()
         .catalog_state
         .as_ref()
         .expect("store")
-        .with(|store| store.delete_session_state(&[path.clone()]))?;
+        .with(|store| store.delete_session_state(std::slice::from_ref(&path)))?;
     supervisor.actors[&supervisor.catalog_key].send(command);
     receive_archive_result(&mut supervisor)?;
     assert!(matches!(

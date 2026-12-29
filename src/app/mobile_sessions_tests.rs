@@ -124,7 +124,7 @@ fn incompatible_peer_notices_are_scoped_and_do_not_repeat(cx: &mut gpui::TestApp
 
             let (reply, result) = async_channel::bounded(1);
             requests
-                .try_send(Envelope::Request(
+                .try_send(Envelope::request(
                     device,
                     RequestOrigin::Lan,
                     Request::Identify {
@@ -207,7 +207,7 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
             let sync = |cx: &mut gpui::VisualTestContext, session, change| {
                 let (reply, result) = async_channel::bounded(1);
                 requests
-                    .try_send(Envelope::Request(
+                    .try_send(Envelope::request(
                         device,
                         relay.clone(),
                         match change {
@@ -311,7 +311,7 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
                                     image_count| {
                 let (reply, result) = async_channel::bounded(1);
                 requests
-                    .try_send(Envelope::Request(device, origin, request, reply))
+                    .try_send(Envelope::request(device, origin, request, reply))
                     .unwrap();
                 cx.run_until_parked();
                 let Some(RuntimeCommand::SendToSession {
@@ -405,7 +405,7 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
                 }
                 let (reply, result) = async_channel::bounded(1);
                 requests
-                    .try_send(Envelope::Request(device, relay.clone(), prompt(3), reply))
+                    .try_send(Envelope::request(device, relay.clone(), prompt(3), reply))
                     .unwrap();
                 cx.run_until_parked();
                 assert!(matches!(result.try_recv(), Ok(Response::Rejected(_))));
@@ -484,7 +484,7 @@ async fn paired_device_connects_after_desktop_lan_port_becomes_available() {
         };
         assert_eq!(device, phone_id);
         assert_eq!(origin, RequestOrigin::Lan);
-        assert!(matches!(request, Request::Identify { name } if name == "Phone"));
+        assert!(matches!(*request, Request::Identify { name } if name == "Phone"));
         reply.send(Response::Identified).await.unwrap();
     };
     let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
@@ -574,7 +574,7 @@ fn model_selection_preserves_session_effort_and_explicit_reset_clears_it() {
         "provider": "test", "id": "model", "name": "Model"
     }))
     .unwrap();
-    let mut selections = vec![SessionControlSelection::Model(model)];
+    let mut selections = vec![SessionControlSelection::Model(Box::new(model))];
     let session_effort = Some("high".to_owned());
     assert_eq!(
         resolve_controls(selections.clone(), session_effort.clone()).1,

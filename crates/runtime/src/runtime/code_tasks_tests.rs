@@ -1,5 +1,5 @@
 use super::*;
-use crate::agents::Backend;
+use crate::agents::{Backend, PromptOutcome};
 
 const PROMPT: &str = "Fix this\n\nCode context: unsaved.rs:2:1\n```\nunsaved code\n```";
 
@@ -37,7 +37,18 @@ fn result(harness: &Harness, id: &str, background: bool) -> (bool, Option<PathBu
 }
 
 fn result_for(harness: &Harness, expected: &str, background: bool) -> (bool, Option<PathBuf>) {
+    let (outcome, session) = wait_for_task(harness, expected, background, None);
+    (outcome == PromptOutcome::Accepted, session)
+}
+
+fn wait_for_task(
+    harness: &Harness,
+    expected: &str,
+    background: bool,
+    mut failure_notice: Option<&str>,
+) -> (PromptOutcome, Option<PathBuf>) {
     let deadline = Instant::now() + WAIT;
+    let mut result = None;
     loop {
         match harness.runtime.try_recv() {
             Ok(RuntimeEvent::SessionReset { .. } | RuntimeEvent::HistoryReset { .. })
@@ -60,41 +71,29 @@ fn result_for(harness: &Harness, expected: &str, background: bool) -> (bool, Opt
             }) => {
                 assert_eq!(target, expected);
                 assert_eq!(submission_id, Some(format!("{expected}:submission")));
-                return (outcome == crate::agents::PromptOutcome::Accepted, session);
+                result = Some((outcome, session));
+            }
+            Ok(RuntimeEvent::SystemNotification {
+                kind: NotificationKind::Failed,
+                title,
+                body,
+                ..
+            }) => {
+                if let Some(message) = failure_notice.take() {
+                    assert_eq!(Some(title.as_ref()), harness.project.file_name());
+                    assert!(body.contains(message), "{body}");
+                }
             }
             _ => {}
         }
-        assert!(Instant::now() < deadline, "no task result");
-        thread::sleep(Duration::from_millis(5));
-    }
-}
-
-fn background_startup_failure_retains_pending_prompt(harness: &Harness) {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        match harness.runtime.try_recv() {
-            Ok(RuntimeEvent::SessionReset { .. } | RuntimeEvent::HistoryReset { .. }) => {
-                panic!("background task changed selection")
-            }
-            Ok(RuntimeEvent::Snapshot { snapshot, .. }) => {
-                assert!(
-                    snapshot.conversation.items.is_empty(),
-                    "task reached original chat"
-                );
-            }
-            Ok(RuntimeEvent::PromptResult { .. }) => {
-                panic!("a backend startup failure must leave the task prompt pending")
-            }
-            Ok(RuntimeEvent::SystemNotification { title, body, .. })
-                if title == "Farcaster: Agent failed" && body.contains("fixture unavailable") =>
-            {
-                return;
-            }
-            _ => {}
+        if failure_notice.is_none()
+            && let Some(result) = result
+        {
+            return result;
         }
         assert!(
             Instant::now() < deadline,
-            "background task failure was not reported"
+            "timed out waiting for {expected}: result={result:?}, pending notice={failure_notice:?}"
         );
         thread::sleep(Duration::from_millis(5));
     }
@@ -277,9 +276,9 @@ fn starts_without_selecting_its_chat() {
 }
 
 #[test]
-fn startup_failure_keeps_background_task_prompt_pending() {
+fn startup_failure_rejects_the_unsent_background_prompt_and_notifies() {
     isolated(
-        "code_tasks_tests::startup_failure_keeps_background_task_prompt_pending",
+        "code_tasks_tests::startup_failure_rejects_the_unsent_background_prompt_and_notifies",
         &["claude"],
         || {
             let harness = ready_original();
@@ -291,7 +290,9 @@ fn startup_failure_keeps_background_task_prompt_pending() {
                 .accept(WAIT)
                 .expect("task starts")
                 .complete_catalog(true);
-            background_startup_failure_retains_pending_prompt(&harness);
+            let (outcome, _) =
+                wait_for_task(&harness, "draft:failed", true, Some("fixture unavailable"));
+            assert_eq!(outcome, PromptOutcome::RejectedBeforeAcceptance);
         },
     );
 }

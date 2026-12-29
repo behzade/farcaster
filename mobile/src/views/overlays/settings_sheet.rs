@@ -10,21 +10,26 @@ use gpui::{
 };
 
 use crate::app::{ConfirmedPeer, PairingStatus, SessionScreen, SettingsTab};
+use crate::views::ConnectionStatus;
 use crate::views::assets::{MONO_FONT_FAMILY, MobileIcon, icon, qr_glyph, ui_font};
 use crate::views::theme::{Colors, MobileTheme, built_in_themes};
 
 use super::theme_swatches;
 
+pub(crate) struct ConnectionSettings<'a> {
+    pub(crate) status: ConnectionStatus<'a>,
+    pub(crate) pairing_input: &'a Entity<TextareaState>,
+    pub(crate) address: &'a Entity<InputState>,
+    pub(crate) machine_name: &'a Entity<InputState>,
+    pub(crate) device_name: &'a Entity<InputState>,
+    pub(crate) pairing_error: Option<&'a str>,
+}
+
 pub(crate) fn render_settings_sheet(
     active_tab: SettingsTab,
     active_theme: &'static MobileTheme,
     grouped: bool,
-    pairing: &PairingStatus,
-    pairing_input: &Entity<TextareaState>,
-    recovery: Option<(&Entity<InputState>, bool, Option<&str>)>,
-    machine_name: &Entity<InputState>,
-    device_name: &Entity<InputState>,
-    pairing_error: Option<&str>,
+    connection: ConnectionSettings<'_>,
     insets: Edges<Pixels>,
     viewport_height: Pixels,
     screen: WeakEntity<SessionScreen>,
@@ -111,16 +116,9 @@ pub(crate) fn render_settings_sheet(
                         .overflow_y_scroll()
                         .px(px(16.))
                         .child(match active_tab {
-                            SettingsTab::Connection => render_connection_tab(
-                                active_theme,
-                                pairing,
-                                pairing_input,
-                                recovery,
-                                machine_name,
-                                device_name,
-                                pairing_error,
-                                screen,
-                            ),
+                            SettingsTab::Connection => {
+                                render_connection_tab(active_theme, connection, screen)
+                            }
                             SettingsTab::Appearance => {
                                 render_appearance_tab(active_theme, grouped, screen)
                             }
@@ -540,14 +538,11 @@ fn address_recovery(
 
 fn render_connection_tab(
     theme: &'static MobileTheme,
-    pairing: &PairingStatus,
-    pairing_input: &Entity<TextareaState>,
-    recovery: Option<(&Entity<InputState>, bool, Option<&str>)>,
-    machine_name: &Entity<InputState>,
-    device_name: &Entity<InputState>,
-    pairing_error: Option<&str>,
+    connection: ConnectionSettings<'_>,
     screen: WeakEntity<SessionScreen>,
 ) -> AnyElement {
+    let status = connection.status;
+    let pairing = status.pairing;
     let colors = theme.colors;
     let open_scan = screen.clone();
     let submit_manual = screen.clone();
@@ -569,10 +564,10 @@ fn render_connection_tab(
         .flex()
         .flex_col()
         .gap(px(14.))
-        .when_some(pairing.confirmed_peer().zip(recovery), |section, (peer, (input, connecting, error))| {
-            section.child(address_recovery(peer, input, connecting, error, colors, screen.clone()))
+        .when_some(pairing.confirmed_peer().filter(|_| !status.connected), |section, peer| {
+            section.child(address_recovery(peer, connection.address, status.connecting, status.error, colors, screen.clone()))
         })
-        .child(settings_field("name-phone", "This device’s name".into(), "Save", false, device_name, move |window, cx| {
+        .child(settings_field("name-phone", "This device’s name".into(), "Save", false, connection.device_name, move |window, cx| {
             let _ = name_phone.update(cx, |screen, cx| {
                 screen.rename_device(cx);
                 screen.dismiss_keyboard(window, cx);
@@ -592,7 +587,7 @@ fn render_connection_tab(
                 .gap(px(8.))
                 .child(PairingStatusHeader { colors, dot: status_dot, title: status_title, action, screen })
                 .when(matches!(pairing, PairingStatus::Paired(_)), |card| {
-                    card.child(settings_field("rename-machine", "Paired machine name".into(), "Save", false, machine_name, move |window, cx| {
+                    card.child(settings_field("rename-machine", "Paired machine name".into(), "Save", false, connection.machine_name, move |window, cx| {
                         let _ = rename.update(cx, |screen, cx| {
                             screen.rename_machine(cx);
                             screen.dismiss_keyboard(window, cx);
@@ -739,7 +734,7 @@ fn render_connection_tab(
                         .px(px(10.))
                         .py(px(8.))
                         .child(
-                            Textarea::new(pairing_input)
+                            Textarea::new(connection.pairing_input)
                                 .appearance(false)
                                 .bordered(false)
                                 .w_full()
@@ -749,7 +744,7 @@ fn render_connection_tab(
                                 .text_color(colors.text),
                         ),
                 )
-                .when_some(pairing_error, |section, error| {
+                .when_some(connection.pairing_error, |section, error| {
                     section.child(
                         div()
                             .flex()

@@ -300,7 +300,11 @@ fn live_cursor_sdk_sandboxed_turn() -> Result<(), String> {
                             "Invalid text stream: {fragments} fragments, indices {text_indices:?}, streamed {streamed:?}, output {output:?}"
                         ));
                     }
-                    eprintln!("Cursor streamed {fragments} fragments into one block: {streamed}");
+                    writeln!(
+                        std::io::stderr().lock(),
+                        "Cursor streamed {fragments} fragments into one block: {streamed}"
+                    )
+                    .expect("write test diagnostics");
                     break 'run Ok(());
                 }
                 WorkerEvent::Failed(error) => break 'run Err(error),

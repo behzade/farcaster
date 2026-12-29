@@ -4,8 +4,10 @@ use std::{cell::RefCell, rc::Rc};
 use super::*;
 use crate::runtime::tests::{notification_kinds, owner_without_process};
 
+type SentCommands = Rc<RefCell<Vec<SessionCommand>>>;
+
 #[derive(Default)]
-struct Recorder(Rc<RefCell<Vec<SessionCommand>>>, Option<String>);
+struct Recorder(SentCommands, Option<String>);
 
 impl SessionTransport for Recorder {
     fn send(&mut self, command: SessionCommand) -> Result<String, String> {
@@ -67,7 +69,7 @@ fn delivered(id: &str, message: &str) -> SessionEvent {
     )
 }
 
-fn sent_messages(sent: &Rc<RefCell<Vec<SessionCommand>>>) -> Vec<String> {
+fn sent_messages(sent: &SentCommands) -> Vec<String> {
     sent.borrow()
         .iter()
         .filter_map(|command| match command {
@@ -91,7 +93,7 @@ fn outbox_rows(database: &std::path::Path) -> Result<Vec<(String, String)>, Stri
 fn ready_owner(
     root: &std::path::Path,
     database: &std::path::Path,
-) -> Result<(RuntimeOwner, Rc<RefCell<Vec<SessionCommand>>>), String> {
+) -> Result<(RuntimeOwner, SentCommands), String> {
     let (mut owner, _) = owner_without_process(root.into());
     let sent = Rc::new(RefCell::new(Vec::new()));
     owner.process = Some(Box::new(Recorder(sent.clone(), None)));
@@ -1015,17 +1017,17 @@ fn current_and_secondary_recovery_uses_rejection_reason_not_wording() -> Result<
             } else {
                 PromptMode::Normal
             };
-            owner.apply_response(if reason.is_none() {
+            owner.apply_response(if let Some(reason) = reason {
+                SessionResponse::prompt_rejected(
+                    request.into(),
+                    mode,
+                    agents::PromptRejection::new(reason, message),
+                )
+            } else {
                 SessionResponse::cancelled(
                     request.into(),
                     SessionOperation::Prompt(mode),
                     "cancelled before delivery".into(),
-                )
-            } else {
-                SessionResponse::prompt_rejected(
-                    request.into(),
-                    mode,
-                    agents::PromptRejection::new(reason.unwrap(), message),
                 )
             });
             let results = events

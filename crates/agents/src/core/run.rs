@@ -20,33 +20,25 @@ pub(super) enum RunCommand {
     Retire,
 }
 
+pub(super) struct RunState {
+    pub(super) snapshot: Arc<Mutex<WorkerSnapshot>>,
+    pub(super) slot: super::WorkerSlot,
+    pub(super) parent: Option<WorkerParent>,
+    pub(super) updates: async_channel::Sender<WorkerPoolUpdate>,
+    pub(super) cleanup_confirmed: Arc<AtomicBool>,
+}
+
 pub(super) fn spawn(
     id: &str,
     session: Box<dyn WorkerSession>,
-    snapshot: Arc<Mutex<WorkerSnapshot>>,
-    slot: super::WorkerSlot,
-    parent: Option<WorkerParent>,
-    updates: async_channel::Sender<WorkerPoolUpdate>,
-    cleanup_confirmed: Arc<AtomicBool>,
+    state: RunState,
     save_status: impl Fn(WorkerStatus) + Send + 'static,
 ) -> Result<(mpsc::Sender<RunCommand>, thread::JoinHandle<()>), String> {
     let (commands, receiver) = mpsc::channel();
     let id = id.to_owned();
     let handle = thread::Builder::new()
         .name(format!("farcaster-worker-{id}"))
-        .spawn(move || {
-            run(
-                session,
-                receiver,
-                snapshot,
-                slot,
-                parent,
-                &updates,
-                &id,
-                &cleanup_confirmed,
-                save_status,
-            )
-        })
+        .spawn(move || run(session, receiver, state, &id, save_status))
         .map_err(|error| format!("start worker thread: {error}"))?;
     Ok((commands, handle))
 }
@@ -54,14 +46,17 @@ pub(super) fn spawn(
 fn run(
     mut session: Box<dyn WorkerSession>,
     commands: mpsc::Receiver<RunCommand>,
-    snapshot: Arc<Mutex<WorkerSnapshot>>,
-    slot: super::WorkerSlot,
-    parent: Option<WorkerParent>,
-    updates: &async_channel::Sender<WorkerPoolUpdate>,
+    state: RunState,
     worker_id: &str,
-    cleanup_confirmed: &AtomicBool,
     save_status: impl Fn(WorkerStatus),
 ) {
+    let RunState {
+        snapshot,
+        slot,
+        parent,
+        ref updates,
+        ref cleanup_confirmed,
+    } = state;
     let (responses, response_rx) = mpsc::channel::<crate::WorkerInputResponse>();
     let mut input_leases = Vec::new();
     let mut questions = std::collections::BTreeMap::<String, bool>::new();

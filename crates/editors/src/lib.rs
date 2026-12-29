@@ -58,19 +58,10 @@ impl EditorChoice {
         }
     }
 
-    pub fn from_str(value: &str) -> Option<Self> {
-        match value {
-            "neovim" => Some(Self::Neovim),
-            "vscode" => Some(Self::VsCode),
-            "zed" => Some(Self::Zed),
-            "helix" => Some(Self::Helix),
-            "vim" => Some(Self::Vim),
-            "micro" => Some(Self::Micro),
-            "emacs" => Some(Self::Emacs),
-            "nano" => Some(Self::Nano),
-            "custom" => Some(Self::Custom),
-            _ => None,
-        }
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|editor| editor.as_str() == value)
     }
 
     pub fn program(self, project: &Path, search_path: Option<&OsStr>) -> PathBuf {

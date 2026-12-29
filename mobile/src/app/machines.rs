@@ -23,7 +23,6 @@ pub(super) struct Machine {
     pub(super) saved: SavedMachine,
     sessions: SessionList,
     drafts: Option<drafts::Drafts>,
-    online: Option<bool>,
     lookup: Option<Task<()>>,
 }
 
@@ -58,7 +57,6 @@ impl SessionList {
 pub(crate) struct MachineGroup {
     pub(crate) key: farcaster_pairing::DeviceId,
     pub(crate) name: String,
-    pub(crate) status: &'static str,
     pub(crate) active: bool,
     pub(crate) more: bool,
     pub(crate) sessions: Arc<Vec<Session>>,
@@ -83,7 +81,6 @@ impl Machine {
             saved,
             sessions: Default::default(),
             drafts: None,
-            online: None,
             lookup: None,
         }
     }
@@ -133,7 +130,6 @@ impl SessionScreen {
                     &mut self.drafts,
                     drafts::open(None, None, None),
                 )),
-                online: Some(self.remote.connected()),
                 lookup: None,
             });
         }
@@ -273,11 +269,6 @@ impl SessionScreen {
                 key: m.saved.peer.peer_id,
                 name: m.saved.peer.label(),
                 active: false,
-                status: match m.online {
-                    Some(true) => "Online",
-                    Some(false) => "Offline",
-                    None => "Checking…",
-                },
                 sessions: m.sessions.rows.clone(),
                 more: m.sessions.next_offset.is_some(),
             })
@@ -286,13 +277,6 @@ impl SessionScreen {
             groups.push(MachineGroup {
                 key: peer.peer_id,
                 name: peer.label(),
-                status: if self.remote.connected() {
-                    "Online"
-                } else if self.remote.connecting {
-                    "Connecting…"
-                } else {
-                    "Offline"
-                },
                 active: true,
                 more: self.remote.sessions.next_offset.is_some(),
                 sessions: self.remote.sessions.rows.clone(),
@@ -354,10 +338,7 @@ impl SessionScreen {
                         }
                         machine.saved.peer.name = machine_name;
                         machine.sessions.update(offset, sessions, counts);
-                        machine.online = Some(true);
                         this.save();
-                    } else {
-                        machine.online = Some(false);
                     }
                     cx.notify();
                 });

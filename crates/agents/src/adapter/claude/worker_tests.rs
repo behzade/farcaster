@@ -283,7 +283,7 @@ fn session(command: &AgentLaunchConfig, project: &Path) -> ClaudeSession {
         None,
     );
     let id = TEST_SESSION_ID;
-    let process = Process::spawn(command, project, id, false, None, None, true, None)
+    let process = Process::spawn(command, project, id, SessionOptions::default(), None)
         .expect("test operation should succeed");
     attach(process, caller, id, command.access_mode, None, None)
         .expect("test operation should succeed")
@@ -526,7 +526,17 @@ fn cli_launch_and_image_envelopes_are_source_typed() {
         ),
     ] {
         let mut command = std::process::Command::new("claude");
-        super::super::process::configure(&mut command, access, "id", true, None, false);
+        super::super::process::configure(
+            &mut command,
+            access,
+            "id",
+            SessionOptions {
+                resume: true,
+                ephemeral: true,
+                ..Default::default()
+            },
+            None,
+        );
         let args = command
             .get_args()
             .map(|arg| arg.to_str().expect("test operation should succeed"))
