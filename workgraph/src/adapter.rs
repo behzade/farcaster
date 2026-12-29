@@ -1,14 +1,16 @@
+use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use crate::{
-    contract::{EditResult, IdempotencyReceipt, StoredProject},
+    contract::{EditAction, EditRequest, EditResult, IdempotencyReceipt, StoredProject},
     core::{Persistence, PersistenceError, TransactionMode, WorkGraphTransaction},
+    project_store,
 };
 
-const SCHEMA_VERSION: &str = "3";
+const SCHEMA_VERSION: &str = "4";
 
 pub struct SqliteAdapter<'a> {
     connection: ConnectionHandle<'a>,
@@ -45,16 +47,10 @@ impl SqliteAdapter<'static> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(error)?;
         }
-        let connection = Connection::open(path).map_err(error)?;
-        connection
-            .busy_timeout(std::time::Duration::from_secs(10))
-            .map_err(error)?;
-        connection
-            .pragma_update(None, "journal_mode", "WAL")
-            .map_err(error)?;
-        connection
-            .pragma_update(None, "foreign_keys", true)
-            .map_err(error)?;
+        let connection = Connection::open(path)?;
+        connection.busy_timeout(std::time::Duration::from_secs(10))?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "foreign_keys", true)?;
         migrate(&connection)?;
         Ok(Self {
             connection: ConnectionHandle::Owned(connection),
@@ -81,19 +77,26 @@ impl Persistence for SqliteAdapter<'_> {
         Self: 'a;
 
     fn begin(&mut self, mode: TransactionMode) -> Result<Self::Transaction<'_>, PersistenceError> {
+        if mode == TransactionMode::Write && !self.connection.table_exists(None, "wg_plan_parts")? {
+            migrate(&self.connection)?;
+        }
         let behavior = match mode {
             TransactionMode::Read => TransactionBehavior::Deferred,
             TransactionMode::Write => TransactionBehavior::Immediate,
         };
         self.connection
             .transaction_with_behavior(behavior)
-            .map(|inner| SqliteTransaction { inner })
+            .map(|inner| SqliteTransaction {
+                inner,
+                loaded: Cell::default(),
+            })
             .map_err(error)
     }
 }
 
 pub struct SqliteTransaction<'a> {
     inner: Transaction<'a>,
+    loaded: Cell<Option<(String, usize)>>,
 }
 
 impl WorkGraphTransaction for SqliteTransaction<'_> {
@@ -108,8 +111,7 @@ impl WorkGraphTransaction for SqliteTransaction<'_> {
                 [key],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )
-            .optional()
-            .map_err(error)?;
+            .optional()?;
         stored
             .map(|(fingerprint, result)| {
                 serde_json::from_str(&result)
@@ -140,18 +142,16 @@ impl WorkGraphTransaction for SqliteTransaction<'_> {
     }
 
     fn project(&self, project: &str) -> Result<Option<StoredProject>, PersistenceError> {
-        let value = self
-            .inner
-            .query_row(
-                "SELECT data_json FROM wg_plan_store WHERE project=?1",
-                [project],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(error)?;
-        value
-            .map(|value| serde_json::from_str(&value).map_err(error))
-            .transpose()
+        let row = project_store::load(&self.inner, project)?;
+        // A legacy projection can populate arbitrary missing task rows during
+        // an edit. Only use the single-chunk path for fully materialized data.
+        self.loaded.set(
+            row.as_ref()
+                .filter(|row| row.split)
+                .filter(|row| row.value.graph.has_explicit_tasks())
+                .map(|row| (project.to_owned(), row.value.graph.steps.len())),
+        );
+        Ok(row.map(|row| row.value))
     }
 
     fn save_project(
@@ -160,15 +160,34 @@ impl WorkGraphTransaction for SqliteTransaction<'_> {
         value: &StoredProject,
         updated_at: i64,
     ) -> Result<(), PersistenceError> {
-        let value = serde_json::to_string(value).map_err(error)?;
-        self.inner
-            .execute(
-                "INSERT INTO wg_plan_store(project, data_json, updated_ms) VALUES(?1, ?2, ?3)
-                 ON CONFLICT(project) DO UPDATE SET data_json=excluded.data_json, updated_ms=excluded.updated_ms",
-                params![project, value, updated_at],
-            )
-            .map(|_| ())
-            .map_err(error)
+        project_store::save(
+            &self.inner,
+            project,
+            value,
+            updated_at,
+            project_store::Write::Full,
+        )
+    }
+
+    fn save_edit(
+        &mut self,
+        request: &EditRequest,
+        value: &StoredProject,
+        updated_at: i64,
+    ) -> Result<(), PersistenceError> {
+        let mode = match (&request.action, self.loaded.get_mut()) {
+            (
+                EditAction::ClaimTask { task, .. }
+                | EditAction::ReleaseTask { task, .. }
+                | EditAction::CompleteTask { task, .. },
+                Some((project, steps)),
+            ) if *project == request.project => project_store::Write::Task {
+                index: value.graph.task_position(*task).map_err(error)?,
+                previous_steps: *steps,
+            },
+            _ => project_store::Write::Full,
+        };
+        project_store::save(&self.inner, &request.project, value, updated_at, mode)
     }
 
     fn commit(self) -> Result<(), PersistenceError> {
@@ -177,61 +196,41 @@ impl WorkGraphTransaction for SqliteTransaction<'_> {
 }
 
 fn migrate(connection: &Connection) -> Result<(), PersistenceError> {
-    let has_meta = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(error)?;
+    let tx = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
+    let has_meta = tx.table_exists(None, "meta")?;
     if has_meta {
-        let version = connection
+        let version = tx
             .query_row(
                 "SELECT value FROM meta WHERE key='workgraph_schema_version'",
                 [],
                 |row| row.get::<_, String>(0),
             )
-            .optional()
-            .map_err(error)?;
-        if version
-            .as_deref()
-            .is_some_and(|version| !matches!(version, "1" | "2" | SCHEMA_VERSION))
+            .optional()?;
+        if let Some(version) = version
+            && !matches!(version.as_str(), "1" | "2" | "3" | SCHEMA_VERSION)
         {
             return Err(PersistenceError::new(format!(
-                "work graph schema {} is not supported",
-                version.unwrap_or_default()
+                "work graph schema {version} is not supported"
             )));
         }
     }
 
-    connection.execute_batch("BEGIN IMMEDIATE").map_err(error)?;
-    let migration = (|| {
-        connection
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                 CREATE TABLE IF NOT EXISTS wg_plan_store (
-                   project TEXT PRIMARY KEY,
-                   data_json TEXT NOT NULL,
-                   updated_ms INTEGER NOT NULL
-                 );
-                 CREATE TABLE IF NOT EXISTS wg_plan_receipts (
-                   key TEXT PRIMARY KEY,
-                   fingerprint TEXT NOT NULL,
-                   result_json TEXT NOT NULL,
-                   created_ms INTEGER NOT NULL
-                 );
-                 INSERT INTO meta(key, value) VALUES('workgraph_schema_version', '3')
-                   ON CONFLICT(key) DO UPDATE SET value=excluded.value;",
-            )
-            .map_err(error)?;
-        connection.execute_batch("COMMIT").map_err(error)
-    })();
-    if migration.is_err() {
-        let _rollback = connection.execute_batch("ROLLBACK");
-    }
-    migration
+    tx.execute_batch(include_str!("schema_v4.sql"))?;
+    crate::session_index::refresh(&tx)?;
+    tx.execute(
+        "INSERT INTO meta(key, value) VALUES('workgraph_schema_version', ?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
+        [SCHEMA_VERSION],
+    )?;
+    tx.commit().map_err(error)
 }
 
-fn error(value: impl std::fmt::Display) -> PersistenceError {
+impl From<rusqlite::Error> for PersistenceError {
+    fn from(source: rusqlite::Error) -> Self {
+        Self::new(source.to_string())
+    }
+}
+
+pub(super) fn error(value: impl std::fmt::Display) -> PersistenceError {
     PersistenceError::new(value.to_string())
 }

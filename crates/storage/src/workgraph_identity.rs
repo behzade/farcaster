@@ -83,7 +83,7 @@ pub(super) fn merge(tx: &Transaction<'_>, keep: i64, other: i64) -> Result<(), S
     migrate_in_transaction(tx)?;
     let keep = AppSessionId::try_from(keep)?.to_key();
     let other = AppSessionId::try_from(other)?.to_key();
-    workgraph::remap_session_keys(tx, |_, key, _| (key == other).then(|| keep.clone()))
+    workgraph::merge_session_key(tx, &other, &keep)
         .map_err(|error| format!("merge workgraph session keys: {error}"))
 }
 

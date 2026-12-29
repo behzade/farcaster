@@ -167,7 +167,7 @@ fn version_two_upgrade_retains_legacy_rows_without_reinterpreting_them() {
                 |row| row.get::<_, String>(0),
             )
             .expect("schema version"),
-        "3"
+        "4"
     );
 }
 
@@ -304,4 +304,193 @@ fn sqlite_adapter_persists_plan_walk_and_session_across_instances() {
     assert!(
         matches!(result, SearchResult::Plan(plan) if plan.nodes.len() == 1 && plan.sessions.len() == 1)
     );
+}
+
+#[test]
+fn legacy_rows_migrate_on_edit_and_raw_import_replaces_split_data() {
+    use crate::{StoredProject, project_store};
+    for version in [1, 2, 3] {
+        let mut db = rusqlite::Connection::open_in_memory().expect("database");
+        db.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE wg_plan_store(project TEXT PRIMARY KEY, data_json TEXT NOT NULL, updated_ms INTEGER NOT NULL);").expect("legacy schema");
+        db.execute(
+            "INSERT INTO meta VALUES('workgraph_schema_version',?1)",
+            [version],
+        )
+        .expect("version");
+        let mut old = StoredProject::new();
+        old.next_plan_number = 12;
+        let json = serde_json::to_string(&old).expect("old project");
+        db.execute("INSERT INTO wg_plan_store VALUES('p',?1,1)", [&json])
+            .expect("old row");
+        SqliteAdapter::initialize_connection(&db).expect("upgrade");
+        let load = |db: &rusqlite::Connection| {
+            project_store::load(db, "p")
+                .expect("read")
+                .expect("project")
+        };
+        assert!(!load(&db).split);
+        let request = EditRequest {
+            project: "p".into(),
+            idempotency_key: "create".into(),
+            action: EditAction::CreatePlan {
+                title: "Plan".into(),
+                root_title: "Root".into(),
+                files: vec![],
+                completion: Default::default(),
+            },
+        };
+        db.execute_batch("CREATE TRIGGER block_definition BEFORE INSERT ON wg_plan_parts BEGIN SELECT RAISE(ABORT,'blocked'); END;").expect("guard");
+        assert!(
+            WorkGraph::new(SqliteAdapter::borrow(&mut db))
+                .edit(&request)
+                .is_err()
+        );
+        assert_eq!(load(&db).value, old);
+        db.execute_batch("DROP TRIGGER block_definition")
+            .expect("retry");
+        WorkGraph::new(SqliteAdapter::borrow(&mut db))
+            .edit(&request)
+            .expect("first edit");
+        let upgraded = load(&db);
+        assert!(upgraded.split);
+        assert_eq!(upgraded.value.graph.plans[0].number, 12);
+        // An older reader must fail instead of treating the header as a whole graph.
+        let header: String = db
+            .query_row("SELECT data_json FROM wg_plan_store", [], |row| row.get(0))
+            .unwrap();
+        assert!(serde_json::from_str::<StoredProject>(&header).is_err());
+        db.execute("UPDATE wg_plan_store SET data_json=?1", [&json])
+            .expect("raw import");
+        assert_eq!(load(&db).value, old);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM wg_plan_parts", [], |row| row
+                .get::<_, usize>(0))
+                .expect("parts"),
+            0
+        );
+    }
+}
+
+#[test]
+fn chunked_history_rolls_back_replays_and_keeps_session_references_current() {
+    use crate::{Evidence, EvidenceKind, NodeDraft, Outcome, project_store};
+    let mut db = rusqlite::Connection::open_in_memory().expect("database");
+    SqliteAdapter::initialize_connection(&db).expect("schema");
+    let edit = |db: &mut rusqlite::Connection, key: String, action| {
+        WorkGraph::new(SqliteAdapter::borrow(db)).edit(&EditRequest {
+            project: "p".into(),
+            idempotency_key: key,
+            action,
+        })
+    };
+    let load = |db: &rusqlite::Connection| {
+        project_store::load(db, "p")
+            .expect("load")
+            .expect("project")
+            .value
+            .graph
+    };
+    edit(
+        &mut db,
+        "create".into(),
+        EditAction::CreateTasks {
+            nodes: (1..=34)
+                .map(|i| NodeDraft {
+                    title: format!("task {i}"),
+                    acceptance: "done".into(),
+                })
+                .collect(),
+            after: None,
+            before: None,
+        },
+    )
+    .expect("tasks");
+    for task in 1..=34 {
+        // By now only the last task chunk can change. Guard the other chunks and definition.
+        if task == 33 {
+            db.execute_batch(
+                "CREATE TRIGGER reject_unrelated_part BEFORE UPDATE ON wg_plan_parts
+                 WHEN OLD.kind='definition' OR (OLD.kind='tasks' AND OLD.ordinal<>2)
+                 BEGIN SELECT RAISE(ABORT,'rewrote unrelated part'); END;",
+            )
+            .expect("guard unrelated parts");
+        }
+        edit(
+            &mut db,
+            format!("claim-{task}"),
+            EditAction::ClaimTask {
+                task,
+                session_id: "owner".into(),
+                session_path: "/owner".into(),
+            },
+        )
+        .expect("claim");
+        let complete = |db: &mut rusqlite::Connection| {
+            edit(
+                db,
+                format!("complete-{task}"),
+                EditAction::CompleteTask {
+                    task,
+                    session_id: "owner".into(),
+                    outcome: Outcome {
+                        note: "done".into(),
+                        evidence: Evidence {
+                            kind: EvidenceKind::Observation,
+                            reference: format!("evidence {task}"),
+                        },
+                    },
+                },
+            )
+        };
+        if task == 33 {
+            let before = load(&db);
+            db.execute_batch(
+                "CREATE TRIGGER reject_step BEFORE INSERT ON wg_plan_parts
+                WHEN NEW.kind='steps' BEGIN SELECT RAISE(IGNORE); END;",
+            )
+            .expect("guard");
+            assert!(complete(&mut db).is_err());
+            assert_eq!(load(&db), before);
+            db.execute_batch("DROP TRIGGER reject_step").expect("allow");
+        }
+        let result = complete(&mut db).expect("complete");
+        assert_eq!(complete(&mut db).expect("replay"), result);
+    }
+    db.execute_batch("DROP TRIGGER reject_unrelated_part")
+        .unwrap();
+    let before = load(&db);
+    assert!(before.tasks.iter().map(|state| state.task).eq(1..=34));
+    assert_eq!(before.steps.len(), 34);
+    let tx = db.transaction().expect("begin");
+    crate::remap_session_keys(&tx, |_, id, _| (id == "owner").then(|| "merged".into()))
+        .expect("remap");
+    crate::delete_session_keys(&tx, &["merged".into()], 777).expect("detach");
+    let after = load(&tx);
+    assert!(after.sessions.is_empty());
+    assert_eq!(after.steps, before.steps);
+    assert!(
+        after
+            .tasks
+            .iter()
+            .all(|task| task.completion.as_ref().expect("done").session_id == "merged")
+    );
+    tx.rollback().expect("rollback");
+    assert_eq!(load(&db), before);
+    // A repair may change a part without touching the project header.
+    db.execute(
+        "UPDATE wg_plan_parts SET data_json=json_set(data_json,'$[0].completion.sessionId','imported')
+         WHERE kind='tasks' AND ordinal=0",
+        [],
+    )
+    .expect("repair attribution");
+    crate::remap_session_keys(&db, |_, id, _| (id == "imported").then(|| "owner".into()))
+        .expect("remap repaired session");
+    assert_eq!(load(&db).tasks[0].completion, before.tasks[0].completion);
+    db.execute(
+        "DELETE FROM wg_plan_parts WHERE kind='steps' AND ordinal=1",
+        [],
+    )
+    .expect("missing chunk");
+    assert!(project_store::load(&db, "p").is_err());
 }

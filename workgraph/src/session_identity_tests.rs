@@ -1,5 +1,5 @@
 use super::*;
-use crate::{SessionLink, TaskCompletion, TaskOwner, TaskState};
+use crate::{SessionLink, StoredProject, TaskCompletion, TaskOwner, TaskState};
 
 fn database() -> Connection {
     let connection = Connection::open_in_memory().expect("open database");
@@ -21,10 +21,10 @@ fn store(connection: &Connection, graph: ProjectGraph) {
 }
 
 fn load(connection: &Connection) -> StoredProject {
-    let json: String = connection
-        .query_row("SELECT data_json FROM wg_plan_store", [], |row| row.get(0))
-        .expect("read graph");
-    serde_json::from_str(&json).expect("decode graph")
+    project_store::load(connection, "/project")
+        .expect("read graph")
+        .expect("stored graph")
+        .value
 }
 
 fn owner_task(task: u64, id: &str, path: &str) -> TaskState {
@@ -413,4 +413,124 @@ fn deletion_preserves_legacy_completion_attribution_and_walk_history() {
     assert_eq!(after.graph.steps, before.graph.steps);
     assert_eq!(after.graph.walks, before.graph.walks);
     assert!(after.graph.sessions.is_empty());
+}
+
+fn store_owner(connection: &Connection, id: &str, path: &str) {
+    store(
+        connection,
+        ProjectGraph {
+            tasks: vec![owner_task(1, id, path)],
+            ..Default::default()
+        },
+    );
+}
+
+#[test]
+fn legacy_backfill_and_direct_writes_isolate_malformed_projects() {
+    let connection = Connection::open_in_memory().expect("open database");
+    connection.execute_batch(
+        "CREATE TABLE wg_plan_store(project TEXT PRIMARY KEY, data_json TEXT NOT NULL, updated_ms INTEGER NOT NULL);
+         INSERT INTO wg_plan_store VALUES('/unrelated-project','bad json',0);"
+    ).expect("legacy schema");
+    store_owner(&connection, "old", "/old");
+    remap_session_keys(&connection, |_, id, _| (id == "old").then(|| "new".into())).expect("remap");
+    let read = || load(&connection).graph.tasks.remove(0).owner;
+    assert_eq!(read().expect("remapped").session_id, "new");
+    delete_session_keys(&connection, &["new".into()], 2).expect("delete");
+    assert_eq!(read(), None);
+    connection
+        .execute(
+            "UPDATE wg_plan_store SET data_json='bad json' WHERE project='/project'",
+            [],
+        )
+        .expect("damage row");
+    delete_session_keys(&connection, &["new".into()], 3).expect("old reference removed");
+    let unmodified: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM wg_plan_store WHERE data_json='bad json'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("untouched");
+    assert_eq!(unmodified, 2);
+}
+
+#[test]
+fn known_corrupt_project_blocks_only_its_own_session_and_repair_refreshes_lookup() {
+    let connection = database();
+    store_owner(&connection, "mine", "/old");
+    delete_session_keys(&connection, &["other".into()], 1).expect("index");
+    let mut repaired = load(&connection);
+    connection
+        .execute("UPDATE wg_plan_store SET data_json='bad json'", [])
+        .expect("damage");
+    remap_session_keys(&connection, |_, id, _| {
+        (id == "other").then(|| "renamed".into())
+    })
+    .expect("unrelated remap");
+    delete_session_keys(&connection, &["other".into()], 2).expect("unrelated deletion");
+    assert!(delete_session_keys(&connection, &["mine".into()], 3).is_err());
+    assert!(
+        remap_session_keys(&connection, |_, id, _| (id == "mine")
+            .then(|| "renamed".into()))
+        .is_err()
+    );
+    repaired.graph.tasks[0] = owner_task(1, "replacement", "/new");
+    connection
+        .execute(
+            "UPDATE wg_plan_store SET data_json=?1",
+            [serde_json::to_string(&repaired).expect("encode")],
+        )
+        .expect("repair");
+    delete_session_keys(&connection, &["replacement".into()], 4).expect("repair visible");
+    assert!(load(&connection).graph.tasks[0].owner.is_none());
+}
+
+#[test]
+fn direct_updates_rename_and_delete_refresh_only_the_named_graph() {
+    let connection = database();
+    store_owner(&connection, "old", "/old");
+    crate::SqliteAdapter::initialize_connection(&connection).expect("backfill");
+    connection
+        .execute_batch(
+            "UPDATE wg_plan_store SET project='/renamed';
+         UPDATE wg_plan_store SET data_json=replace(data_json,'old','new');
+         INSERT INTO wg_plan_store VALUES('/unrelated-project','bad json',0);
+         CREATE TRIGGER reject_other BEFORE UPDATE ON wg_plan_store
+         WHEN OLD.project <> '/renamed' BEGIN SELECT RAISE(ABORT,'unrelated write'); END;",
+        )
+        .expect("direct updates");
+    delete_session_keys(&connection, &["new".into()], 2).expect("cleanup");
+    let renamed = project_store::load(&connection, "/renamed")
+        .unwrap()
+        .unwrap();
+    assert!(renamed.value.graph.tasks[0].owner.is_none());
+    remap_session_keys(&connection, |_, _, _| panic!("stale reference")).expect("no stale keys");
+    connection
+        .execute("DELETE FROM wg_plan_store", [])
+        .expect("delete");
+    store_owner(&connection, "old", "/old");
+    crate::SqliteAdapter::initialize_connection(&connection).expect("backfill");
+    connection
+        .execute("DELETE FROM wg_plan_store", [])
+        .expect("remove indexed row");
+    delete_session_keys(&connection, &["old".into()], 4).expect("removed project");
+    remap_session_keys(&connection, |_, _, _| panic!("deleted reference"))
+        .expect("no deleted keys");
+}
+
+#[test]
+fn ignored_graph_update_does_not_commit_a_false_index_change() {
+    let connection = database();
+    store_owner(&connection, "active", "/session");
+    connection.execute_batch(
+        "CREATE TRIGGER skip_write BEFORE UPDATE ON wg_plan_store BEGIN SELECT RAISE(IGNORE); END;"
+    ).expect("ignore writes");
+    assert!(delete_session_keys(&connection, &["active".into()], 2).is_err());
+    assert!(load(&connection).graph.tasks[0].owner.is_some());
+    connection
+        .execute_batch("DROP TRIGGER skip_write")
+        .expect("allow writes");
+    delete_session_keys(&connection, &["active".into()], 3).expect("retry");
+    assert!(load(&connection).graph.tasks[0].owner.is_none());
 }

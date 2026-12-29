@@ -283,6 +283,17 @@ fn pathless_completion_requires_a_unique_native_session() -> Result<(), String> 
     Ok(())
 }
 
+fn load_project(store: &mut StateStore) -> ProjectGraph {
+    use workgraph::{Persistence, TransactionMode, WorkGraphTransaction};
+    workgraph::SqliteAdapter::borrow(&mut store.connection)
+        .begin(TransactionMode::Read)
+        .expect("read transaction")
+        .project("/project")
+        .expect("read whole project")
+        .expect("stored project")
+        .graph
+}
+
 #[test]
 fn binding_a_draft_moves_graph_ownership_to_the_retained_application_id() -> Result<(), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
@@ -338,7 +349,7 @@ fn binding_a_draft_moves_graph_ownership_to_the_retained_application_id() -> Res
         .map_err(|error| error.to_string())?;
     crate::identity::bind_locator(&tx, &draft.id, Path::new("/bound"))?;
     tx.commit().map_err(|error| error.to_string())?;
-    let graph = load(&store.connection);
+    let graph = load_project(&mut store);
     assert_eq!(graph.sessions[0].session_id, new_key);
     assert_eq!(
         graph.tasks[0].owner.as_ref().expect("owner").session_id,
@@ -371,7 +382,7 @@ fn binding_a_draft_moves_graph_ownership_to_the_retained_application_id() -> Res
         },
     )?;
     assert_eq!(
-        load(&store.connection).tasks[0]
+        load_project(&mut store).tasks[0]
             .completion
             .as_ref()
             .expect("completion")
@@ -438,7 +449,7 @@ fn deleting_owner_allows_another_session_to_reclaim_after_reopen() -> Result<(),
     store.delete_session_state(&["/deleted".into()])?;
     drop(store);
     let mut store = StateStore::open_at(&database)?;
-    let graph = load(&store.connection);
+    let graph = load_project(&mut store);
     assert!(graph.tasks[0].owner.is_none());
     assert!(graph.sessions.is_empty());
     assert!(graph.walks.iter().all(|walk| walk.current_node.is_none()));
@@ -452,7 +463,7 @@ fn deleting_owner_allows_another_session_to_reclaim_after_reopen() -> Result<(),
         },
     )?;
     assert_eq!(
-        load(&store.connection).tasks[0]
+        load_project(&mut store).tasks[0]
             .owner
             .as_ref()
             .expect("new owner")
@@ -516,9 +527,9 @@ fn family_deletion_cleans_legacy_locator_fallback_and_keeps_other_owners_and_his
     claimed_task(&mut store, 2, &parent_key, "/parent")?;
     claimed_task(&mut store, 3, &child_key, "/child")?;
     claimed_task(&mut store, 4, &other_key, "/other")?;
-    let before = load(&store.connection);
+    let before = load_project(&mut store);
     store.delete_session_state(&["/parent".into(), "/child".into(), "/child".into()])?;
-    let after = load(&store.connection);
+    let after = load_project(&mut store);
     assert_eq!(after.tasks[0], before.tasks[0]);
     assert_eq!(after.steps, before.steps);
     assert!(after.tasks[1..3].iter().all(|task| task.owner.is_none()));
@@ -557,13 +568,13 @@ fn deletion_migrates_legacy_graph_and_rolls_back_graph_and_rows_on_failure() -> 
     claimed_task(&mut store, 1, "parent", "/parent")?;
     claimed_task(&mut store, 2, "child", "/child")?;
     legacy(&store);
-    let before = load(&store.connection);
+    let before = load_project(&mut store);
     store.connection.execute_batch("CREATE TRIGGER reject_child_delete BEFORE DELETE ON sessions WHEN OLD.locator='/child' BEGIN SELECT RAISE(ABORT,'blocked deletion'); END;").map_err(|error| error.to_string())?;
     let error = store
         .delete_session_state(&["/parent".into(), "/child".into()])
         .expect_err("row failure rolls back graph and earlier deletion");
     assert!(error.contains("blocked deletion"), "{error}");
-    assert_eq!(load(&store.connection), before);
+    assert_eq!(load_project(&mut store), before);
     assert!(!migrated(&store.connection)?);
     assert_eq!(
         store
@@ -578,7 +589,7 @@ fn deletion_migrates_legacy_graph_and_rolls_back_graph_and_rows_on_failure() -> 
         .execute_batch("DROP TRIGGER reject_child_delete")
         .map_err(|error| error.to_string())?;
     store.delete_session_state(&["/parent".into(), "/child".into()])?;
-    let after = load(&store.connection);
+    let after = load_project(&mut store);
     assert!(after.tasks.iter().all(|task| task.owner.is_none()));
     assert!(after.sessions.is_empty());
     assert!(after.walks.iter().all(|walk| walk.current_node.is_none()));
@@ -597,13 +608,13 @@ fn graph_write_failure_keeps_deleted_session_indexed() -> Result<(), String> {
         &AppSessionId::try_from(id)?.to_key(),
         "/owner",
     )?;
-    let before = load(&store.connection);
+    let before = load_project(&mut store);
     store.connection.execute_batch("CREATE TRIGGER reject_graph_update BEFORE UPDATE ON wg_plan_store BEGIN SELECT RAISE(ABORT,'blocked graph update'); END;").map_err(|error| error.to_string())?;
     let error = store
         .delete_session_state(&["/owner".into()])
         .expect_err("graph failure aborts deletion");
     assert!(error.contains("blocked graph update"), "{error}");
-    assert_eq!(load(&store.connection), before);
+    assert_eq!(load_project(&mut store), before);
     assert_eq!(
         store
             .connection
