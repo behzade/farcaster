@@ -870,3 +870,47 @@ fn catalog_reads_known_locations_during_wal_write_and_discovers_missing_paths()
     assert!(reader.history_project_locations([&known]).is_err());
     Ok(())
 }
+
+#[test]
+fn reattached_worktree_follows_the_current_clone_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    trust_fixture(&root);
+    let primary = root.join("first");
+    let other = root.join("second");
+    let linked = root.join("branch");
+    let path = linked.to_str().unwrap();
+    let mut store = StateStore::open_at(&root.join("state.sqlite")).unwrap();
+    for repo in [&primary, &other] {
+        repository(repo);
+        git(
+            repo,
+            &["remote", "add", "origin", "https://example.org/shared.git"],
+        )
+        .unwrap();
+        store.project_location(repo).unwrap();
+    }
+    git(&primary, &["worktree", "add", "--detach", path]).unwrap();
+    let record = store.project_location(&linked).unwrap();
+    git(&primary, &["worktree", "remove", path]).unwrap();
+    git(&other, &["worktree", "add", "--detach", path]).unwrap();
+    assert!(
+        store
+            .available_project_directories(&record)
+            .unwrap()
+            .contains(&linked)
+    );
+    // Read before a catalog refresh has updated either saved root.
+    git(
+        &other,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://example.org/different.git",
+        ],
+    )
+    .unwrap();
+    let remaining = store.available_project_directories(&record).unwrap();
+    assert_eq!(remaining, vec![primary]);
+}

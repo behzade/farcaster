@@ -654,14 +654,14 @@ impl StateStore {
         let roots = roots
             .query_map([location.uid], |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
+                    PathBuf::from(row.get::<_, String>(0)?),
                     PathBuf::from(row.get::<_, String>(1)?),
                 ))
             })
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
-        let registered: HashSet<_> = roots.iter().map(|(root, _)| PathBuf::from(root)).collect();
+        let registered: HashSet<_> = roots.iter().map(|(root, _)| root.clone()).collect();
         let mut paths = Vec::new();
         let mut listed = HashSet::new();
         let mut discovered = Vec::new();
@@ -672,16 +672,28 @@ impl StateStore {
             }
             // Plain directories use their own path as the root. A registered
             // Git checkout must still be readable to appear as a launch target.
-            if Path::new(&root) != checkout && repository_allowed(&self.connection, &checkout) {
-                if listed.contains(&root) {
-                    // A linked worktree can move between clones of the same project.
-                    // Check its own .git pointer against all registered roots.
-                    if !matches!(git_common_dir(&checkout, Some(location)), Ok(Some(dir)) if registered.contains(&dir))
+            if root != checkout && repository_allowed(&self.connection, &checkout) {
+                // A linked worktree's own .git file can break or point to another
+                // clone. Discover worktrees once per current, verified root.
+                let root = if checkout.join(".git") == root && root.is_dir() {
+                    root
+                } else if let Ok(Some(dir)) = git_common_dir(&checkout, Some(location))
+                    && registered.contains(&dir)
+                {
+                    dir
+                } else {
+                    unavailable.insert(checkout);
+                    continue;
+                };
+                if !listed.contains(&root) {
+                    // Another clone may have changed origin since registration.
+                    if location.remote
+                        && registered.len() > 1
+                        && !matches!(remote_identity(&checkout), Ok(Some((uid, _))) if uid == location.uid)
                     {
                         unavailable.insert(checkout);
                         continue;
                     }
-                } else {
                     let Ok(list) = git(&checkout, &["worktree", "list", "--porcelain", "-z"])
                     else {
                         unavailable.insert(checkout);
