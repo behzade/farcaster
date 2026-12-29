@@ -5,7 +5,6 @@ use gpui::{
     prelude::FluentBuilder as _,
 };
 
-use super::super::session_rail;
 use crate::app::{
     FarcasterApp, PickerScope, ProjectPickerIntent,
     ui::{
@@ -80,10 +79,10 @@ pub(super) fn render_body(
 }
 
 pub(super) fn render_heading(
+    label: String,
     project: std::path::PathBuf,
     entity: WeakEntity<FarcasterApp>,
 ) -> impl IntoElement {
-    let label = session_rail::project_label(&project);
     div().flex().w_full().items_center().child(
         button(
             "draft-project",

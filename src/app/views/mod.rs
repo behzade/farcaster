@@ -11,7 +11,6 @@ mod regions;
 mod root;
 pub(in crate::app) mod run_panel;
 mod session_rail;
-pub(in crate::app) use session_rail::project_labels;
 pub(crate) mod transcript;
 pub(super) mod usage;
 pub(super) mod workgraph;
@@ -27,6 +26,17 @@ pub(in crate::app) use session_rail::{
 };
 
 use super::FarcasterApp;
+
+fn project_label(
+    app: Option<gpui::Entity<FarcasterApp>>,
+    path: &std::path::Path,
+    cx: &gpui::App,
+) -> String {
+    app.map_or_else(
+        || crate::app::project::directory_label(path),
+        |app| app.read(cx).project.label(path),
+    )
+}
 
 pub(crate) const OVERLAY_KEY_CONTEXT: &str = "FarcasterOverlay";
 

@@ -151,10 +151,7 @@ impl WorkGraphBoardView {
         let narrow_detail = layout == BoardLayoutMode::Narrow && selected.is_some();
         let sort = entity.clone();
         let collapse = entity.clone();
-        let project = self.project.file_name().map_or_else(
-            || self.project.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
+        let project = crate::app::views::project_label(self.app.upgrade(), &self.project, cx);
         let filters = div()
             .flex()
             .flex_wrap()

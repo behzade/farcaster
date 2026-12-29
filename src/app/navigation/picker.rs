@@ -1000,11 +1000,7 @@ impl FarcasterApp {
                             command,
                             icon,
                             &title,
-                            Some(format!(
-                                "{} · {}",
-                                project_label(&project),
-                                project.display()
-                            )),
+                            Some(self.project.detail(&project)),
                             None,
                             &keywords,
                         )
@@ -1125,14 +1121,6 @@ fn project_is_available_for_intent(intent: &ProjectPickerIntent, project: &PathB
                     .as_ref()
                     .is_some_and(|canonical| canonical == project)
     )
-}
-
-fn project_label(project: &std::path::Path) -> String {
-    project
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .map_or_else(|| project.display().to_string(), str::to_owned)
 }
 
 #[cfg(test)]

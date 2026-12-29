@@ -97,7 +97,7 @@ impl FarcasterApp {
     ) -> Option<CatalogRow> {
         let (mut session, status, project, search) = match row {
             Row::Session(row) => (
-                session_summary(row),
+                session_summary(row, &self.project),
                 self.rail_row_status(
                     row,
                     !waiting.is_empty() && waiting.contains(&row.catalog_key()),
@@ -106,7 +106,7 @@ impl FarcasterApp {
                 row.search.clone(),
             ),
             Row::Draft(draft) => (
-                MobileTarget::draft(&draft)?.info,
+                MobileTarget::draft(&draft, &self.project)?.info,
                 self.draft_rail_status(&draft),
                 draft.project,
                 Arc::from(""),
@@ -159,13 +159,13 @@ impl FarcasterApp {
     pub(super) fn mobile_session_info(&self, id: i64) -> Work {
         let (mut session, archived, awaiting_session) =
             if let Some(row) = self.mobile_root(id).filter(|row| row.archived) {
-                (session_summary(row), true, false)
+                (session_summary(row, &self.project), true, false)
             } else if let Some(mut draft) = self.mobile_sidebar_draft(id).cloned() {
                 self.present_rail_draft(&mut draft);
                 if !draft.archived && draft.can_change_project() {
                     return self.mobile_controls(id, None);
                 }
-                let Some(mut target) = MobileTarget::draft(&draft) else {
+                let Some(mut target) = MobileTarget::draft(&draft, &self.project) else {
                     return Work::Ready(Response::Rejected(Rejection::SessionMissing));
                 };
                 target.info.status = Some(self.draft_rail_status(&draft));

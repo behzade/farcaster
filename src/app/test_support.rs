@@ -21,6 +21,21 @@ pub(crate) fn image_attachment() -> super::composer::ComposerFile {
     super::composer::ComposerFile::store("image.png", PNG).expect("test image")
 }
 
+pub(crate) fn trusted_checkout(path: &Path, remote: &str) {
+    std::fs::create_dir(path).unwrap();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .current_dir(path)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", remote]);
+    super::project::trust::apply(path, crate::projects::TrustChoice::TrustProject).unwrap();
+}
+
 pub(crate) fn with_offline_app(
     test_name: &str,
     cx: &mut TestAppContext,

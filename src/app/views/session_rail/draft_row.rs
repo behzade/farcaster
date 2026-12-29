@@ -12,8 +12,8 @@ use super::{
     groups::SessionRailKind,
     hover::{draft_hover_details, session_tooltip_content},
     rows::{
-        RowActions, RowLayout, pin_menu_item, project_badge, project_label, project_metadata,
-        relative_age, row_context_menu, session_row, session_row_content, session_row_height,
+        RowActions, RowLayout, pin_menu_item, project_badge, project_metadata, relative_age,
+        row_context_menu, session_row, session_row_content, session_row_height,
         session_row_trailing, session_title,
     },
 };
@@ -126,6 +126,7 @@ impl RenderOnce for DraftRow {
         let title = draft_title(&draft, text);
         let age = relative_age(SystemTime::UNIX_EPOCH + Duration::from_millis(draft.created_ms));
         let target_app_session_id = draft.app_session_id;
+        let label = crate::app::views::project_label(app, &project, cx);
         let drag = DraggedSession {
             app_session_id: target_app_session_id,
             kind: if archived {
@@ -134,10 +135,10 @@ impl RenderOnce for DraftRow {
                 SessionRailKind::Project
             },
             title: title.clone(),
-            project: project_label(&draft.project),
+            project: label.clone(),
         };
         let actions = RowActions::new(&identity, selected, archived);
-        let hover_details = draft_hover_details(&draft, title.clone(), status_text);
+        let hover_details = draft_hover_details(&draft, &label, title.clone(), status_text);
         let discard_id = id.clone();
         let discard_entity = entity.clone();
         let discard = move |window: &mut Window, cx: &mut App| {
@@ -193,8 +194,7 @@ impl RenderOnce for DraftRow {
                     .debug_selector(|| format!("draft-row:{title}"))
                     .app_tooltip_element(move |_, _| session_tooltip_content(&hover_details))
                     .aria_label(format!(
-                        "Open {status_text} session: {title} in {}. {}{}",
-                        project.display(),
+                        "Open {status_text} session: {title} in {label}. {}{}",
                         if layout.pinned { "Pinned. " } else { "" },
                         layout.detail.as_deref().unwrap_or_default()
                     ))
@@ -213,7 +213,7 @@ impl RenderOnce for DraftRow {
                         session_title(title, selected, archived, question).into_any_element(),
                         pin,
                         project_metadata(
-                            (!layout.grouped).then(|| project_badge(&draft.project)),
+                            (!layout.grouped).then(|| project_badge(&draft.project, label)),
                             age,
                         ),
                         session_row_trailing(layout.status(Some(status)), action, options),

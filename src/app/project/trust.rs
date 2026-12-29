@@ -249,7 +249,7 @@ impl FarcasterApp {
                 if backend.is_none() {
                     if self.project.path == project {
                         self.refresh_project_launch(cx);
-                        self.project.defaults.clear();
+                        self.project.clear_defaults();
                         self.load_project_defaults(cx);
                         self.notify_composer(cx);
                     }

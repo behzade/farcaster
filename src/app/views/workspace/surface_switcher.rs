@@ -17,7 +17,7 @@ use crate::{
             primitives::{AppTooltip as _, icon_control, on_button_press},
             theme::theme,
         },
-        views::session_rail::{draft_title, project_label},
+        views::session_rail::draft_title,
         workspace::editor::effective_editor_choice,
     },
     storage::EditorChoice,
@@ -113,7 +113,7 @@ impl FarcasterApp {
             .when(show_title, |row| {
                 row.child(session_identity(
                     entity.clone(),
-                    project_label(&project),
+                    self.project.label(&project),
                     title,
                     title_size,
                     compact,

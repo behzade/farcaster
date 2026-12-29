@@ -107,7 +107,7 @@ impl SessionRow {
 }
 
 impl RenderOnce for SessionRow {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             item,
             input:
@@ -139,11 +139,12 @@ impl RenderOnce for SessionRow {
         let move_path = session.path.clone();
         let move_project = session.project.clone();
         let move_entity = entity.clone();
+        let label = crate::app::views::project_label(entity.upgrade(), &project, cx);
         let drag = DraggedSession {
             app_session_id: session.app_session_id,
             kind: item.kind,
             title: session.title.clone(),
-            project: project_label(&session.project),
+            project: label.clone(),
         };
         let age = relative_age(session.modified);
         let is_archived = item.kind == SessionRailKind::Archived;
@@ -157,7 +158,8 @@ impl RenderOnce for SessionRow {
             accessible_label.push_str(". ");
             accessible_label.push_str(detail);
         }
-        let hover_details = session_hover_details(session, accessible_state, &age, subagents);
+        let hover_details =
+            session_hover_details(session, &label, accessible_state, &age, subagents);
         let actions = RowActions::new(&identity, selected, is_archived);
         let archive_action = {
             let key = open_key.clone();
@@ -253,14 +255,7 @@ impl RenderOnce for SessionRow {
                                         })
                                 },
                             )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(project_label(&session.project)),
-                            )
+                            .child(project_text(label))
                             .into_any_element()
                     }),
                     age,
@@ -769,7 +764,7 @@ pub(super) fn project_metadata(project: Option<AnyElement>, age: String) -> AnyE
         .into_any_element()
 }
 
-pub(super) fn project_badge(project: &Path) -> AnyElement {
+pub(super) fn project_badge(project: &Path, label: String) -> AnyElement {
     let path = project.display().to_string();
     div()
         .id(format!("project-badge:{path}"))
@@ -779,24 +774,19 @@ pub(super) fn project_badge(project: &Path) -> AnyElement {
         .gap(theme().size(3.0))
         .text_size(theme().type_scale.caption)
         .text_color(theme().colors.subtle)
-        .app_tooltip(path.clone())
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(project_label(project)),
-        )
+        .app_tooltip(path)
+        .child(project_text(label))
         .into_any_element()
 }
 
-pub(in crate::app) fn project_label(project: &Path) -> String {
-    project
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .map_or_else(|| project.display().to_string(), str::to_owned)
+fn project_text(label: String) -> Div {
+    div()
+        .debug_selector(|| format!("session-project-label:{label}"))
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(label)
 }
 
 pub(super) fn relative_age(modified: SystemTime) -> String {

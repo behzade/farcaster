@@ -1125,7 +1125,7 @@ fn project_launch_creates_one_worktree_and_keeps_manual_directory_one_use(
                     },
                 };
             let managed = crate::app::paths::data_dir().unwrap().join("worktrees");
-            let rx = cx.update(|_, cx| {
+            let (rx, label) = cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
                     app.project.registered = vec![project.clone()];
                     configure_launch(app, &project);
@@ -1146,7 +1146,7 @@ fn project_launch_creates_one_worktree_and_keeps_manual_directory_one_use(
                     assert!(!managed.exists());
                     let work = app.prepare_mobile_request(device, launch(uid, None), cx);
                     match work {
-                        Work::Launch(rx) => rx,
+                        Work::Launch(rx) => (rx, projects[0].label.clone()),
                         Work::Ready(Response::Rejected(e)) => panic!("{e}"),
                         _ => panic!("expected worktree creation"),
                     }
@@ -1158,8 +1158,11 @@ fn project_launch_creates_one_worktree_and_keeps_manual_directory_one_use(
                 Response::Rejected(e) => panic!("{e}"),
                 _ => panic!("expected draft"),
             };
+            assert_eq!(session.project, label);
             let (replay, moved) = cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
+                    // A phone can reconnect before the desktop loads the checkout list.
+                    app.project.clear_defaults();
                     let request = launch(uid, None);
                     let Work::Launch(replay) = app.prepare_mobile_request(device, request, cx)
                     else {
@@ -1174,9 +1177,11 @@ fn project_launch_creates_one_worktree_and_keeps_manual_directory_one_use(
                 })
             });
             cx.run_until_parked();
-            assert!(
-                matches!(replay.try_recv().unwrap(),Response::SessionInfo{session:again,..} if again.id == session.id)
-            );
+            let Response::SessionInfo { session: again, .. } = replay.try_recv().unwrap() else {
+                panic!("expected the existing draft")
+            };
+            assert_eq!(again.id, session.id);
+            assert_eq!(again.project, label);
             assert!(matches!(moved.try_recv().unwrap(), Response::Rejected(_)));
             let second = cx.update(|_, cx| {
                 app.update(cx, |app, cx| {
@@ -1222,6 +1227,7 @@ fn project_launch_creates_one_worktree_and_keeps_manual_directory_one_use(
                     else {
                         panic!("manual launch failed")
                     };
+                    assert_eq!(manual.project, session.project);
                     assert_eq!(app.mobile_draft(-manual.id).unwrap().project, linked);
                     assert!(
                         persistence::open()

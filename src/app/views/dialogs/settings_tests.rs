@@ -147,6 +147,7 @@ fn projects_panel_saves_the_chosen_projects_default_checkout(cx: &mut gpui::Test
                     );
                     assert_eq!(app.sessions.selected_draft, draft);
                     assert_eq!(app.project.default_for(&other), checkout);
+                    assert_eq!(app.project.label(&checkout), "project");
                     app.close_sheet(window, cx);
                     app.new_session(other.clone(), window, cx);
                 });

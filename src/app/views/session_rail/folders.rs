@@ -2,7 +2,7 @@ use crate::app::ui::primitives::ContextMenuExt as _;
 use crate::app::ui::primitives::DropdownMenu as _;
 use crate::app::ui::primitives::Input;
 use crate::runtime::RunStatus;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{
     FarcasterApp, ReorderPosition,
@@ -113,6 +113,7 @@ pub(super) fn project_group_rows(
     collapsed: &std::collections::HashSet<PathBuf>,
     order: &[PathBuf],
     defaults: &std::collections::HashMap<PathBuf, PathBuf>,
+    label: impl Fn(&Path) -> String,
 ) -> Vec<FolderRow> {
     let positions = order
         .iter()
@@ -129,7 +130,9 @@ pub(super) fn project_group_rows(
         },
         |path, _| positions.get(path).copied(),
     );
-    let labels = project_labels(groups.iter().map(|(path, _)| path.clone()).collect());
+    let labels = crate::app::project::distinct_labels(
+        groups.iter().map(|(path, _)| (path.as_path(), label(path))),
+    );
     let mut rows = Vec::new();
     for ((path, items), label) in groups.into_iter().zip(labels) {
         let collapsed = collapsed.contains(&path);
@@ -144,35 +147,6 @@ pub(super) fn project_group_rows(
         }
     }
     rows
-}
-
-pub(in crate::app) fn project_labels(paths: Vec<PathBuf>) -> Vec<String> {
-    let suffixes = paths
-        .iter()
-        .map(|path| {
-            let components = path.components().collect::<Vec<_>>();
-            (0..components.len())
-                .rev()
-                .map(|start| components[start..].iter().collect::<PathBuf>())
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let mut counts = std::collections::HashMap::<&PathBuf, usize>::new();
-    for suffix in suffixes.iter().flatten() {
-        *counts.entry(suffix).or_default() += 1;
-    }
-    suffixes
-        .iter()
-        .zip(&paths)
-        .map(|(suffixes, path)| {
-            suffixes
-                .iter()
-                .find(|suffix| counts[suffix] == 1)
-                .unwrap_or(path)
-                .display()
-                .to_string()
-        })
-        .collect()
 }
 
 pub(super) struct GroupState {

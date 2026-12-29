@@ -7,10 +7,7 @@ use gpui::{
 };
 use gpui_component::menu::PopupMenuItem;
 
-use super::{
-    FarcasterApp, RailActivity,
-    rows::{project_label, run_status_visual},
-};
+use super::{FarcasterApp, RailActivity, rows::run_status_visual};
 use crate::{
     app::ui::{
         assets::AppIcon,
@@ -213,7 +210,7 @@ impl FarcasterApp {
         let selected = self.sessions.project_filter.clone();
         let name = selected
             .as_deref()
-            .map_or_else(|| "All projects".into(), project_label);
+            .map_or_else(|| "All projects".into(), |path| self.project.label(path));
         menu_trigger(
             "session-project-scope",
             format!("Filter sessions by project · {name}"),
@@ -232,10 +229,11 @@ impl FarcasterApp {
                 .app_tooltip(project.display().to_string())
         })
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, cx| {
-            let projects = filter_entity
-                .upgrade()
-                .map(|app| app.read(cx).available_projects())
-                .unwrap_or_default();
+            let Some(app) = filter_entity.upgrade() else {
+                return menu;
+            };
+            let app = app.read(cx);
+            let projects = app.available_projects();
             let all_entity = filter_entity.clone();
             let mut menu = menu
                 .min_w(theme().size(220.0))
@@ -251,7 +249,9 @@ impl FarcasterApp {
                                 .update(cx, |this, cx| this.set_session_project_filter(None, cx));
                         }),
                 );
-            let labels = super::folders::project_labels(projects.clone());
+            let labels = app
+                .project
+                .labels(projects.iter().map(|path| path.as_path()));
             for (target, label) in projects.into_iter().zip(labels) {
                 let target_entity = filter_entity.clone();
                 menu = menu.item(

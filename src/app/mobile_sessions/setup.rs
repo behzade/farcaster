@@ -13,16 +13,11 @@ pub(super) fn projects(paths: Vec<(PathBuf, Option<u64>)>) -> Result<Response, S
             records.push((path, location, updated_ms));
         }
     }
-    let labels = crate::app::views::project_labels(
+    let labels = crate::app::project::distinct_labels(
         records
             .iter()
-            .map(|(_, record, _)| record.default_path.clone())
-            .collect(),
+            .map(|(_, record, _)| (record.default_path.as_path(), record.name.clone())),
     );
-    let mut counts = HashMap::new();
-    for (_, r, _) in &records {
-        *counts.entry(r.name.clone()).or_insert(0) += 1;
-    }
     let mut projects = Vec::new();
     for ((path, record, updated_ms), label) in records.into_iter().zip(labels) {
         let directories = store
@@ -34,11 +29,7 @@ pub(super) fn projects(paths: Vec<(PathBuf, Option<u64>)>) -> Result<Response, S
         projects.push(link::Project {
             id: mobile_project_id(&path),
             updated_ms,
-            label: if counts[&record.name] == 1 {
-                record.name.clone()
-            } else {
-                label
-            },
+            label,
             locations: link::ProjectLocations {
                 previous_ids: store
                     .previous_project_ids(record.uid)?
@@ -190,7 +181,7 @@ impl FarcasterApp {
                         approve_draft(&draft.project),
                     )));
                 }
-                Ok(SetupAnswer::Replay(draft))
+                Ok(SetupAnswer::Replay(draft, actual))
             })
         } else {
             let request = self.mobile_setup_request(device, project, setup)?;
@@ -247,10 +238,11 @@ impl FarcasterApp {
     ) -> Result<Response, String> {
         match answer {
             SetupAnswer::Ready(response) => Ok(response),
-            SetupAnswer::Replay(draft) => {
+            SetupAnswer::Replay(draft, location) => {
                 if !self.sessions.drafts.iter().any(|d| d == &draft) {
                     return Err("The draft changed while reconnecting. Retry the launch.".into());
                 }
+                self.project.cache_location(draft.project, location);
                 match self.mobile_controls(-draft.app_session_id, None) {
                     Work::Ready(answer) => Ok(answer),
                     _ => Err("The draft controls are unavailable.".into()),
@@ -268,13 +260,14 @@ impl FarcasterApp {
                 }
                 Ok(Response::Current)
             }
-            SetupAnswer::Created(draft, id, controls, default_path, needs_approval) => {
+            SetupAnswer::Created(draft, id, controls, location, needs_approval) => {
+                self.project.remember_name(&location);
                 let approval = needs_approval.then(|| approve_draft(&draft.project));
                 if !self.sessions.drafts.iter().any(|d| d.id == draft.id) {
                     let key = draft.id.clone();
                     self.project
                         .defaults
-                        .insert(draft.project.clone(), default_path);
+                        .insert(draft.project.clone(), location.default_path);
                     self.sessions.drafts.insert(0, draft);
                     self.adopt_draft_identity(key, id);
                     self.invalidate_active_rail_rows(cx);
@@ -295,14 +288,14 @@ impl FarcasterApp {
 }
 
 pub(super) enum SetupAnswer {
-    Replay(DraftSession),
+    Replay(DraftSession, crate::storage::ProjectLocation),
     Ready(Response),
     Mode(crate::storage::ProjectLocation),
     Created(
         DraftSession,
         crate::sessions::AppSessionId,
         link::Controls,
-        PathBuf,
+        crate::storage::ProjectLocation,
         bool,
     ),
 }
@@ -502,7 +495,7 @@ impl MobileSetup {
                         draft,
                         id,
                         controls,
-                        location.default_path,
+                        location,
                         needs_approval,
                     )),
                     Err(error) => {

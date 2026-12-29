@@ -251,6 +251,22 @@ async fn remote_checkout_catalog(
     }
 }
 
+impl ProjectState {
+    fn remember_checkout_names(&mut self, catalog: &CheckoutCatalog) -> bool {
+        let mut changed = false;
+        for project in &catalog.projects {
+            for path in &project.paths {
+                let path = Path::new(path);
+                if self.names.get(path) != Some(&project.name) {
+                    self.names.insert(path.to_owned(), project.name.clone());
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+}
+
 impl FarcasterApp {
     pub(in crate::app) fn project_catalog_paths(&self) -> Vec<PathBuf> {
         let mut paths = self.project.registered.clone();
@@ -289,6 +305,11 @@ impl FarcasterApp {
         let load = cx.spawn_in(window, async move |weak, cx| {
             let (local, machines) = load.await;
             let _ = weak.update_in(cx, |app, window, cx| {
+                if let Ok(local) = &local
+                    && app.project.remember_checkout_names(local)
+                {
+                    app.notify_session_rail(cx);
+                }
                 let catalog = &mut app.project.catalog;
                 catalog.loading = None;
                 match local {

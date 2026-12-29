@@ -41,6 +41,7 @@ use gpui::{Context, Task};
 use netdev::interface::types::InterfaceType;
 use sha2::{Digest as _, Sha256};
 
+use super::project::ProjectState;
 use crate::{
     app::{FarcasterApp, persistence, project::trust},
     projects::StartupTrust,
@@ -458,9 +459,11 @@ impl FarcasterApp {
 
     fn mobile_target(&self, id: i64) -> Option<MobileTarget> {
         if id < 0 {
-            MobileTarget::draft(self.mobile_draft(id.checked_neg()?)?)
+            let draft = self.mobile_draft(id.checked_neg()?)?;
+            MobileTarget::draft(draft, &self.project)
         } else {
-            self.mobile_session(id).map(MobileTarget::session)
+            let row = self.mobile_session(id)?;
+            Some(MobileTarget::session(row, &self.project))
         }
     }
 
@@ -628,11 +631,12 @@ impl FarcasterApp {
             ),
             SubmitTarget::Session(id) => (None, self.mobile_session(id).cloned()),
         };
-        let Some(target) = draft
-            .as_ref()
-            .and_then(MobileTarget::draft)
-            .or_else(|| source.as_ref().map(MobileTarget::session))
-        else {
+        let target = match (&draft, &source) {
+            (Some(draft), _) => MobileTarget::draft(draft, &self.project),
+            (_, Some(row)) => Some(MobileTarget::session(row, &self.project)),
+            _ => None,
+        };
+        let Some(target) = target else {
             return Work::Ready(Response::Rejected(Rejection::SessionMissing));
         };
         if !target.trusted() {
@@ -1024,7 +1028,7 @@ struct MobileTarget {
 }
 
 impl MobileTarget {
-    fn draft(draft: &DraftSession) -> Option<Self> {
+    fn draft(draft: &DraftSession, projects: &ProjectState) -> Option<Self> {
         let harness = draft.harness?;
         Some(Self {
             info: Session {
@@ -1041,12 +1045,7 @@ impl MobileTarget {
                 project_uid: None,
                 status: None,
                 updated_ms: Some(draft.created_ms),
-                project: draft
-                    .project
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
+                project: projects.label(&draft.project),
                 backend: harness.to_string(),
                 preview: String::new(),
                 running: false,
@@ -1057,9 +1056,9 @@ impl MobileTarget {
         })
     }
 
-    fn session(row: &SessionSummary) -> Self {
+    fn session(row: &SessionSummary, projects: &ProjectState) -> Self {
         Self {
-            info: session_summary(row),
+            info: session_summary(row, projects),
             project: row.project.clone(),
             harness: row.harness,
             profile: row.profile_id.clone(),
@@ -1094,18 +1093,13 @@ fn resolve_controls(
     (model, effort)
 }
 
-fn session_summary(session: &SessionSummary) -> Session {
+fn session_summary(session: &SessionSummary, projects: &ProjectState) -> Session {
     Session {
         sidebar: None,
         draft: false,
         id: session.app_session_id,
         title: session.title.chars().take(240).collect(),
-        project: session
-            .project
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
+        project: projects.label(&session.project),
         backend: session.harness.to_string(),
         preview: session.first_user_message.chars().take(160).collect(),
         running: session.is_running,

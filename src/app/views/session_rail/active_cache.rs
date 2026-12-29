@@ -204,14 +204,13 @@ impl PreparedActiveRows {
         })
     }
 
-    fn relabel_projects(&mut self, list: &ListState) {
-        let paths = self
-            .project_headers()
-            .map(|(_, path, _)| path.to_owned())
-            .collect();
+    fn relabel_projects(&mut self, app: &FarcasterApp, list: &ListState) {
+        let labels = app
+            .project
+            .labels(self.project_headers().map(|(_, path, _)| path));
         let updates = self
             .project_headers()
-            .zip(super::folders::project_labels(paths))
+            .zip(labels)
             .filter_map(|((index, _, old), new)| (new != old).then_some((index, new)))
             .collect::<Vec<_>>();
         for (index, new) in updates {
@@ -442,7 +441,7 @@ impl PreparedActiveRows {
                 list.remeasure_items(index..index + 1);
             }
             if relabel {
-                self.relabel_projects(list);
+                self.relabel_projects(app, list);
             }
         }
         if header.is_none() {

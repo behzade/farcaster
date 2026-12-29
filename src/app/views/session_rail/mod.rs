@@ -43,7 +43,6 @@ use crate::{
     sessions::{DraftSession, SessionSummary},
 };
 
-pub(in crate::app) use folders::project_labels;
 pub(in crate::app) use group_drag::GroupTarget;
 pub(in crate::app) use groups::SessionRailKind;
 pub(in crate::app) use hover::{session_hover_details, session_tooltip_content};
@@ -52,7 +51,6 @@ pub(in crate::app::views) use inactive_rail::ArchivedItem;
 pub(in crate::app::views) use inactive_rail::{
     ArchivedRow, reconcile_archived_rows, remap_archived_scroll,
 };
-pub(in crate::app) use rows::project_label;
 pub(super) use rows::session_row_height;
 
 pub(super) fn rail_inset() -> Pixels {
@@ -325,6 +323,7 @@ impl FarcasterApp {
                 },
                 &self.sessions.folders.project_order,
                 &self.project.defaults,
+                |path| self.project.label(path),
             )
         } else {
             folders::folder_rows_with_pending(

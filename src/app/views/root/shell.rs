@@ -56,9 +56,10 @@ impl FarcasterApp {
             .flex()
             .flex_col();
         if self.selected_draft_is_empty_and_unsubmitted() {
-            let heading = self
-                .editable_draft_project()
-                .map(|project| draft::render_heading(project, entity).into_any_element());
+            let heading = self.editable_draft_project().map(|project| {
+                draft::render_heading(self.project.label(&project), project, entity)
+                    .into_any_element()
+            });
             return main
                 .child(draft::render_body(
                     column,

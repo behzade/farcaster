@@ -256,7 +256,6 @@ impl FarcasterApp {
                     Ok(launch) => app.apply_project_launch(launch),
                     Err(error) => app.sessions.error = Some(error),
                 }
-                app.invalidate_active_rail_rows(cx);
                 app.notify_session_rail(cx);
                 app.notify_composer(cx);
                 cx.notify();
@@ -270,6 +269,7 @@ impl FarcasterApp {
     ) {
         self.project.launch_task = None;
         let (location, directories) = &launch;
+        self.project.remember_name(location);
         for path in directories
             .iter()
             .chain(std::iter::once(&self.project.path))
@@ -324,23 +324,10 @@ impl FarcasterApp {
                     .retain(|p| !requested.contains(p));
                 if let Ok(rows) = result {
                     for (path, location) in rows {
-                        if location.remote {
-                            app.project
-                                .remote_ids
-                                .entry(path.clone())
-                                .or_insert(location.uid);
-                            app.project
-                                .remote_ids
-                                .entry(location.default_path.clone())
-                                .or_insert(location.uid);
-                        }
-                        app.project
-                            .defaults
-                            .entry(path)
-                            .or_insert(location.default_path);
+                        app.project.cache_location(path, location);
                     }
-                    app.invalidate_active_rail_rows(cx);
                     app.notify_session_rail(cx);
+                    cx.notify();
                 }
             });
         })

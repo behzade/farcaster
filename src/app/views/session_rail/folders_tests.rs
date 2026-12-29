@@ -213,6 +213,7 @@ fn project_groups_include_filed_chats_and_preserve_membership() {
         &Default::default(),
         &[],
         &Default::default(),
+        crate::app::project::directory_label,
     );
     assert!(
         matches!(&rows[0], FolderRow::Project { path, .. } if path == std::path::Path::new("/project"))
@@ -240,6 +241,7 @@ fn project_group_collects_worktrees_without_changing_session_targets() {
         &Default::default(),
         &[],
         &[(linked.clone(), source.clone())].into(),
+        crate::app::project::directory_label,
     );
     assert!(matches!(&rows[0],FolderRow::Project{path,count:2,..} if path==&source));
     assert!(matches!(&rows[1],FolderRow::Session(item) if item.project()==linked));
@@ -299,6 +301,52 @@ fn project_grouping_defaults_to_flat_and_toggles_without_changing_folders(
     );
 }
 
+#[gpui::test]
+fn saved_project_names_survive_archive_and_restore(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::saved_project_names_survive_archive_and_restore"
+        ),
+        cx,
+        |cx, app, _, workspace| {
+            let root = workspace.canonicalize().unwrap();
+            let renamed = root.join("old-folder");
+            let other = root.join("shared");
+            crate::app::test_support::trusted_checkout(&renamed, "https://example.org/shared.git");
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.settings.group_sessions_by_project = true;
+                    app.sessions.drafts = vec![
+                        DraftSession::new(Some(Backend::Codex), "one".into(), 1, renamed, 1),
+                        DraftSession::new(Some(Backend::Codex), "two".into(), 2, other, 2),
+                    ];
+                    app.load_project_defaults(cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    let combined = "shared · old-folder";
+                    for (archived, expected) in
+                        [(false, combined), (true, "shared"), (false, combined)]
+                    {
+                        if app.sessions.drafts[1].archived != archived {
+                            app.sessions.drafts[1].archived = archived;
+                            app.notify_active_archive_change(None, Some("two"), cx);
+                        }
+                        let rows = app.prepared_active_rows(cx);
+                        let FolderRow::Project { label, .. } = rows.rows[0].as_ref() else {
+                            panic!("missing project header")
+                        };
+                        assert_eq!(label, expected);
+                    }
+                })
+            });
+        },
+    );
+}
+
 #[test]
 fn project_labels_use_the_shortest_unique_path_suffix() {
     let paths = [
@@ -309,10 +357,13 @@ fn project_labels_use_the_shortest_unique_path_suffix() {
         "/",
         "/api",
     ]
-    .map(PathBuf::from)
-    .to_vec();
+    .map(Path::new);
     assert_eq!(
-        project_labels(paths),
+        crate::app::project::distinct_labels(
+            paths
+                .into_iter()
+                .map(|path| (path, crate::app::project::directory_label(path)))
+        ),
         [
             "farcaster",
             "work/team/api",

@@ -12,7 +12,7 @@ use crate::app::FarcasterApp;
 use crate::{
     agents,
     app::OVERLAY_KEY_CONTEXT,
-    app::session::import::import_harnesses,
+    app::session::import::{SessionImportDialog, import_harnesses},
     app::ui::{
         assets::AppIcon,
         primitives::{
@@ -41,9 +41,7 @@ pub(in crate::app::views) fn render(
         );
     let loading = dialog.loading;
     let error = dialog.error.clone();
-    let candidates = dialog.candidates.clone();
-    let selected = dialog.selected.clone();
-    let selected_count = selected.len();
+    let selected_count = dialog.selected.len();
     modal(
         "import-sessions",
         "Import sessions",
@@ -79,12 +77,12 @@ pub(in crate::app::views) fn render(
                         div()
                             .text_color(theme().colors.muted)
                             .child(format!("Looking for {harness_name} sessions…"))
-                    } else if candidates.is_empty() {
+                    } else if dialog.candidates.is_empty() {
                         div()
                             .text_color(theme().colors.muted)
                             .child(format!("No new {harness_name} sessions on disk."))
                     } else {
-                        candidate_list(entity.clone(), &candidates, &selected)
+                        candidate_list(entity.clone(), &app.project, dialog)
                     })
                     .child(
                         div()
@@ -163,12 +161,12 @@ fn harness_picker(
 
 fn candidate_list(
     entity: WeakEntity<FarcasterApp>,
-    candidates: &[SessionSummary],
-    selected: &std::collections::HashSet<std::path::PathBuf>,
+    projects: &crate::app::project::ProjectState,
+    dialog: &SessionImportDialog,
 ) -> gpui::Div {
     let all = entity.clone();
     let none = entity.clone();
-    let selected_count = selected.len();
+    let selected_count = dialog.selected.len();
     div()
         .flex()
         .flex_col()
@@ -206,7 +204,7 @@ fn candidate_list(
                         .text_color(theme().colors.subtle)
                         .child(format!(
                             "{selected_count} selected · {} on disk",
-                            candidates.len()
+                            dialog.candidates.len()
                         )),
                 ),
         )
@@ -217,8 +215,13 @@ fn candidate_list(
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .children(candidates.iter().map(|session| {
-                    candidate_row(entity.clone(), session, selected.contains(&session.path))
+                .children(dialog.candidates.iter().map(|session| {
+                    candidate_row(
+                        entity.clone(),
+                        session,
+                        projects.label(&session.project),
+                        dialog.selected.contains(&session.path),
+                    )
                 })),
         )
 }
@@ -226,11 +229,11 @@ fn candidate_list(
 fn candidate_row(
     entity: WeakEntity<FarcasterApp>,
     session: &SessionSummary,
+    project: String,
     checked: bool,
 ) -> Stateful<gpui::Div> {
     let path = session.path.clone();
     let title = collapsed_import_title(&session.title, session.parent_session.is_some());
-    let project = project_name(&session.project);
     let age = relative_age(session.modified);
     let accessible = format!(
         "{} {} · {project}. Updated {age}",
@@ -401,14 +404,6 @@ fn collapsed_import_title(title: &str, nested: bool) -> String {
     } else {
         title
     }
-}
-
-fn project_name(project: &std::path::Path) -> String {
-    project
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .map_or_else(|| project.display().to_string(), str::to_owned)
 }
 
 fn relative_age(modified: std::time::SystemTime) -> String {

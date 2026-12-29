@@ -3,6 +3,8 @@ use super::*;
 
 mod app_state;
 pub(in crate::app) use app_state::ProjectState;
+mod labels;
+pub(in crate::app) use labels::{directory_label, distinct_labels};
 
 mod catalog;
 pub(in crate::app) use catalog::{CatalogProject, ProjectMachineCheckouts, checkout_catalog};

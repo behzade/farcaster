@@ -27,7 +27,9 @@ fn hover_details_include_model_effort_and_counts() {
     session.model = Some(("anthropic".into(), "claude-opus-4-5".into()));
     session.thinking_level = Some("high".into());
 
-    let details = session_hover_details(&session, "Working", "2m", 1);
+    let details = session_hover_details(&session, "shared", "Working", "2m", 1);
+    assert_eq!(details.rows[0], ("Project".into(), "shared".into()));
+    assert_eq!(details.rows[1], ("Directory".into(), "/project".into()));
     assert_eq!(details.title, "Review the rail");
     assert!(
         details

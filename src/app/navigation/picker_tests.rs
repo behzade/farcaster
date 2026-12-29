@@ -197,23 +197,7 @@ fn new_session_uses_the_shared_project_id_and_current_machine_checkout(
             let primary = root.join("first-checkout");
             let second = root.join("second-checkout");
             for path in [&primary, &second] {
-                std::fs::create_dir(path).unwrap();
-                for args in [
-                    &["init", "-q"][..],
-                    &["remote", "add", "origin", "https://example.org/shared.git"][..],
-                ] {
-                    assert!(
-                        std::process::Command::new("git")
-                            .arg("-C")
-                            .arg(path)
-                            .args(args)
-                            .status()
-                            .unwrap()
-                            .success()
-                    );
-                }
-                crate::app::project::trust::apply(path, crate::projects::TrustChoice::TrustProject)
-                    .unwrap();
+                crate::app::test_support::trusted_checkout(path, "https://example.org/shared.git");
             }
             let mut store = crate::app::project::locations::open_store().unwrap();
             let uid = store.project_location(&primary).unwrap().uid;
@@ -258,7 +242,11 @@ fn new_session_uses_the_shared_project_id_and_current_machine_checkout(
                 });
             });
             cx.run_until_parked();
-            cx.update(|_, cx| assert_eq!(app.read(cx).project.path, second));
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                assert_eq!(app.read(cx).project.path, second);
+            });
+            assert!(cx.debug_bounds("session-project-label:shared").is_some());
 
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
@@ -293,9 +281,7 @@ fn project_switch_opens_the_most_recent_unarchived_chat(cx: &mut gpui::TestAppCo
         cx,
         |cx, app, runtime, workspace| {
             let other = workspace.canonicalize().unwrap().join("other");
-            std::fs::create_dir(&other).unwrap();
-            crate::app::project::trust::apply(&other, crate::projects::TrustChoice::TrustProject)
-                .unwrap();
+            crate::app::test_support::trusted_checkout(&other, "https://example.org/renamed.git");
             let session = |name: &str, time, archived| {
                 SessionSummary::from_cached(
                     name.into(),
@@ -333,13 +319,19 @@ fn project_switch_opens_the_most_recent_unarchived_chat(cx: &mut gpui::TestAppCo
             let project = cx.debug_bounds("open-projects").unwrap();
             cx.simulate_click(project.center(), Default::default());
             cx.run_until_parked();
-            cx.simulate_input("other");
+            cx.simulate_input("renamed");
             cx.run_until_parked();
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
-            cx.update(|_, cx| {
-                assert!(app.read(cx).sessions.project_filter.is_none());
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let app = app.read(cx);
+                assert!(app.sessions.project_filter.is_none());
+                let (archived, _) = app.picker_rows(PickerScope::ArchivedSessions);
+                let detail = format!("renamed · {}", other.display());
+                assert_eq!(archived[0].detail.as_deref(), Some(detail.as_str()));
             });
+            assert!(cx.debug_bounds("session-project-label:renamed").is_some());
             let selected =
                 std::iter::from_fn(|| runtime.try_recv_command()).find_map(
                     |command| match command {

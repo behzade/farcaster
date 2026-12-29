@@ -92,6 +92,7 @@ impl FarcasterApp {
             .as_ref()
             .map(|(name, _)| (*name).clone())
             .unwrap_or(role);
+        let tooltip_project = self.project.label(&session.project);
         let tooltip_row = row.clone();
         let tooltip_name = name.clone();
         let tooltip_profile = profile_name.clone();
@@ -199,7 +200,8 @@ impl FarcasterApp {
                     }),
             )
             .app_tooltip_element(move |_, _| {
-                let mut details = session_hover_details(&tooltip_row.session, state, "", 0);
+                let mut details =
+                    session_hover_details(&tooltip_row.session, &tooltip_project, state, "", 0);
                 if let Some(profile) = &tooltip_profile {
                     details.rows.insert(0, ("Profile".into(), profile.clone()));
                 }

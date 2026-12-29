@@ -218,6 +218,7 @@ impl FarcasterApp {
                 catalog: Default::default(),
                 remote_ids: Default::default(),
                 defaults: Default::default(),
+                names: Default::default(),
                 launch: None,
                 launch_task: None,
                 loading_defaults: Default::default(),

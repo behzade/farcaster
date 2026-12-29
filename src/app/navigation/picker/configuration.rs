@@ -280,7 +280,7 @@ impl FarcasterApp {
                             PickerCommand::RestoreSession(session.catalog_key()),
                             AppIcon::ChatCircle,
                             &session.title,
-                            Some(session.project.display().to_string()),
+                            Some(self.project.detail(&session.project)),
                             None,
                             session.search_text(),
                         )

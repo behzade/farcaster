@@ -962,6 +962,7 @@ impl FarcasterApp {
                 }
                 match result {
                     Ok((path, dirs, location)) => {
+                        app.project.remember_name(&location);
                         for dir in dirs {
                             app.project
                                 .defaults
@@ -970,7 +971,7 @@ impl FarcasterApp {
                         app.start_session_at_directory(path, folder, window, cx);
                     }
                     Err(error) => {
-                        app.project.defaults.clear();
+                        app.project.clear_defaults();
                         app.project.remote_ids.clear();
                         app.load_project_defaults(cx);
                         app.refresh_project_launch(cx);

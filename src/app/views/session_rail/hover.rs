@@ -21,12 +21,12 @@ pub(in crate::app) struct SessionHoverDetails {
 
 pub(in crate::app) fn session_hover_details(
     session: &SessionSummary,
+    project: &str,
     status: &str,
     age: &str,
     subagents: usize,
 ) -> SessionHoverDetails {
-    let mut rows = Vec::new();
-    push_row(&mut rows, "Project", project_value(&session.project));
+    let mut rows = project_rows(project, &session.project);
     if let Some((provider, model)) = &session.model {
         push_row(&mut rows, "Model", format!("{provider} / {model}"));
     }
@@ -59,13 +59,12 @@ pub(in crate::app) fn session_hover_details(
 
 pub(super) fn draft_hover_details(
     draft: &DraftSession,
+    project: &str,
     title: String,
     status: &str,
 ) -> SessionHoverDetails {
-    let mut rows = vec![
-        ("Project".into(), project_value(&draft.project)),
-        ("State".into(), status.to_owned()),
-    ];
+    let mut rows = project_rows(project, &draft.project);
+    rows.push(("State".into(), status.to_owned()));
     if draft.submitted {
         rows.push(("Draft".into(), "submitted".into()));
     }
@@ -78,7 +77,8 @@ pub(super) fn draft_hover_details(
 
 #[cfg(test)]
 pub(super) fn session_tooltip_lines(session: &SessionSummary, subagents: usize) -> Vec<String> {
-    flatten_details(&session_hover_details(session, "", "", subagents))
+    let project = crate::app::project::directory_label(&session.project);
+    flatten_details(&session_hover_details(session, &project, "", "", subagents))
 }
 
 #[cfg(test)]
@@ -153,12 +153,12 @@ fn push_row(rows: &mut Vec<(String, String)>, label: &str, value: String) {
     }
 }
 
-fn project_value(project: &std::path::Path) -> String {
-    project
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .map_or_else(|| project.display().to_string(), str::to_owned)
+fn project_rows(label: &str, path: &std::path::Path) -> Vec<(String, String)> {
+    let mut rows = vec![("Project".into(), label.to_owned())];
+    if path.file_name().and_then(|name| name.to_str()) != Some(label) {
+        rows.push(("Directory".into(), path.display().to_string()));
+    }
+    rows
 }
 
 fn preview_text(message: &str) -> Option<String> {

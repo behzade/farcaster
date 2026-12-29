@@ -30,7 +30,7 @@ pub(super) fn configure(delegate: &mut PickerDelegate, app: WeakEntity<Farcaster
                 else {
                     return;
                 };
-                let rows = picker.history_rows(&app.sessions.all, result);
+                let rows = picker.history_rows(&app.sessions.all, &app.project, result);
                 picker.replace_rows(rows, window, cx);
             });
         })
@@ -41,6 +41,7 @@ impl PickerState {
     fn history_rows(
         &mut self,
         catalog: &crate::sessions::SessionCatalog,
+        projects: &crate::app::project::ProjectState,
         result: Result<Vec<MessageHit>, String>,
     ) -> Vec<PickerRow> {
         self.commands.clear();
@@ -63,7 +64,7 @@ impl PickerState {
             .filter_map(|(index, hit)| {
                 let session = catalog.by_app_id(hit.session_id)?;
                 let date = time::OffsetDateTime::from(session.modified).date();
-                let project = project_label(&session.project);
+                let project = projects.label(&session.project);
                 let role = if hit.user { "You" } else { "Assistant" };
                 let excerpt = hit.excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
                 Some(picker_row(
