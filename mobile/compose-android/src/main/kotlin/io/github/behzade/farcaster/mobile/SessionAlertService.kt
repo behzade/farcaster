@@ -198,8 +198,9 @@ class SessionAlertService : Service() {
     private fun post(notice: SessionNotice) {
         val notification = Notification.Builder(this, if (notice.needsInput) ATTENTION else RESULTS)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(notice.label)
-            .setContentText(notice.title)
+            .setContentTitle(notice.title)
+            .setContentText(notice.body)
+            .setStyle(Notification.BigTextStyle().bigText(notice.body))
             .setSubText(notice.source)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(openChatIntent(notice.target))

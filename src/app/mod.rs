@@ -18,6 +18,7 @@ pub(crate) use infrastructure::{launch, paths, persistence, shell_environment};
 pub(crate) mod mcp_server;
 mod mobile_sessions;
 mod navigation;
+mod notification_text;
 mod project;
 pub(crate) use farcaster_runtime::runtime;
 mod runtime_host;

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{runtime::NotificationKind, sessions::SessionCatalog};
+use crate::{app::notification_text, runtime::NotificationKind, sessions::SessionCatalog};
 use link::{AlertKind, SessionAlert};
 use std::time::Instant;
 
@@ -16,6 +16,7 @@ struct Entry {
     created: Instant,
     target: (PathBuf, PathBuf),
     kind: AlertKind,
+    preview: Option<String>,
     input_id: Option<u64>,
 }
 
@@ -31,6 +32,7 @@ impl SessionAlerts {
         target: &(PathBuf, PathBuf),
         kind: NotificationKind,
         viewing_on_desktop: bool,
+        preview: &str,
     ) {
         let input_id = kind.input_id();
         let kind = match kind {
@@ -53,6 +55,7 @@ impl SessionAlerts {
             created: Instant::now(),
             target: target.clone(),
             kind,
+            preview: (!preview.is_empty()).then(|| preview.to_owned()),
             input_id,
         });
         if self.entries.len() > MAX_ALERTS {
@@ -96,7 +99,8 @@ impl SessionAlerts {
                 Some(SessionAlert {
                     id: entry.id,
                     session: row.app_session_id,
-                    title: row.title.chars().take(120).collect(),
+                    title: notification_text::title(&row.title),
+                    preview: entry.preview.clone(),
                     kind: entry.kind,
                 })
             })

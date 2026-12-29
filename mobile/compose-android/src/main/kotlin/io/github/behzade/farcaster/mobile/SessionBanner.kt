@@ -94,10 +94,10 @@ internal fun SessionBanner() {
                     else -> Glyph(R.drawable.fc_warning_circle, tint = colors.warning)
                 }
                 Column(Modifier.weight(1f).padding(10.dp)) {
-                    Text("${notice.label} · ${notice.source}", style = MaterialTheme.typography.bodySmall,
-                        color = colors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(notice.title, style = MaterialTheme.typography.titleMedium,
+                    Text("${notice.title} · ${notice.source}", style = MaterialTheme.typography.titleSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(notice.body, style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = ::dismiss) { Glyph(R.drawable.fc_x, "Dismiss") }
             }

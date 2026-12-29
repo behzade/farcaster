@@ -83,6 +83,17 @@ fn completion_uses_full_reply_from_current_turn() {
 }
 
 #[test]
+fn empty_results_keep_the_project_out_of_the_preview() {
+    let (owner, events) = super::super::tests::owner_without_process("/work/project".into());
+    owner.notify_turn_result();
+    assert!(matches!(
+        events.try_recv(),
+        Ok(RuntimeEvent::SystemNotification { title, body, .. })
+            if title == "project" && body.is_empty()
+    ));
+}
+
+#[test]
 fn input_notifications_keep_the_request_identity_and_omit_private_content() {
     let request = ExtensionUiRequest::Confirm {
         id: "permission".into(),

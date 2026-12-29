@@ -94,11 +94,11 @@ fn session_notices_follow_focus_and_open_the_target_session(cx: &mut gpui::TestA
                 let (title, body) = match kind {
                     NotificationKind::Question(_) => ("Question", "Which branch?"),
                     NotificationKind::Input(_) => ("Input needed", "Allow command?"),
-                    _ => ("Turn completed", "Finished\n  the work"),
+                    _ => ("Project", "Finished\n  the work"),
                 };
                 runtime.send_event(RuntimeEvent::SystemNotification {
                     kind,
-                    title: format!("Farcaster: {title}"),
+                    title: title.into(),
                     body: body.into(),
                     target: Some((path.into(), project.into())),
                 });
@@ -121,7 +121,7 @@ fn session_notices_follow_focus_and_open_the_target_session(cx: &mut gpui::TestA
             cx.update(|_, cx| {
                 let app = app.read(cx);
                 let notice = &app.extensions.active.notifications[0];
-                assert!(notice.message.contains("Which branch?"));
+                assert_eq!(notice.message, "Other session\nWhich branch?");
                 assert_eq!(
                     app.activity.system_notification_targets[&notice.id].0,
                     other
@@ -156,10 +156,11 @@ fn session_notices_follow_focus_and_open_the_target_session(cx: &mut gpui::TestA
             });
 
             cx.deactivate_window();
-            emit(cx, &current, NotificationKind::Completed);
+            emit(cx, &other, NotificationKind::Completed);
             let native = cx.shown_system_notifications();
             assert_eq!(native.len(), 1);
-            assert_eq!(native[0].body.as_ref(), "Finished\n  the work");
+            assert_eq!(native[0].title.as_ref(), "Other session");
+            assert_eq!(native[0].body.as_ref(), "Finished the work");
             emit(cx, &current, NotificationKind::Input(3));
             emit(cx, &current, NotificationKind::Question(4));
             assert_eq!(cx.delivered_system_notifications().len(), 3);

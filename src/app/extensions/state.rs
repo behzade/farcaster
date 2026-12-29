@@ -187,38 +187,42 @@ impl FarcasterApp {
     pub(in crate::app) fn show_attention_notification(
         &mut self,
         kind: NotificationKind,
-        mut title: String,
+        title: String,
         body: String,
         target: Option<(PathBuf, PathBuf)>,
         cx: &mut Context<Self>,
     ) -> bool {
         let in_app = kind != NotificationKind::General && cx.active_window().is_some();
-        if let Some(target) = &target {
-            let viewing = in_app && self.viewing_notification_target(kind, target);
-            self.mobile_sessions.alerts.record(target, kind, viewing);
-            if viewing {
-                return false;
-            }
-        }
-        if in_app && let Some(label) = title.strip_prefix("Farcaster: ") {
-            title = label.to_owned();
-        }
-        if kind != NotificationKind::General
-            && let Some((path, project)) = &target
-            && let Some(row) = self
-                .sessions
-                .all
-                .at_path(path)
-                .find(|row| &row.project == project)
-            && !row.title.trim().is_empty()
-        {
-            let name = row.title.trim();
-            title = if in_app && kind == NotificationKind::Completed {
-                name.to_owned()
+        let (title, body) = if kind == NotificationKind::General {
+            (title, body)
+        } else {
+            let viewing = in_app
+                && target
+                    .as_ref()
+                    .is_some_and(|target| self.viewing_notification_target(kind, target));
+            let preview = if viewing {
+                String::new()
             } else {
-                format!("{title} · {name}")
+                notification_text::preview(kind, &body)
             };
-        }
+            let name = if let Some(target @ (path, project)) = &target {
+                self.mobile_sessions
+                    .alerts
+                    .record(target, kind, viewing, &preview);
+                if viewing {
+                    return false;
+                }
+                self.sessions
+                    .all
+                    .at_path(path)
+                    .find(|row| &row.project == project)
+                    .map(|row| row.title.as_str())
+                    .filter(|name| !name.trim().is_empty())
+            } else {
+                None
+            };
+            notification_text::desktop_lines(kind, name, title, preview)
+        };
         let tag = self.attention_notification_tag(kind, target);
         if !in_app {
             crate::app::infrastructure::system_notifications::show(
@@ -232,15 +236,7 @@ impl FarcasterApp {
             );
             return false;
         }
-        let mut preview = body
-            .split_whitespace()
-            .flat_map(|word| std::iter::once(' ').chain(word.chars()))
-            .skip(1);
-        let mut summary: String = preview.by_ref().take(240).collect();
-        if preview.next().is_some() {
-            summary.push('…');
-        }
-        let message = format!("{}\n{summary}", title.chars().take(80).collect::<String>());
+        let message = format!("{title}\n{body}");
         let tone = if kind == NotificationKind::Failed {
             NotifyTone::Error
         } else {

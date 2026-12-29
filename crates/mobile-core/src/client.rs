@@ -235,6 +235,7 @@ pub struct ChatAlert {
     pub session: i64,
     pub kind: AlertKind,
     pub title: String,
+    pub preview: Option<String>,
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
@@ -837,6 +838,7 @@ impl MobileClient {
                         session: item.session.local,
                         kind: item.kind,
                         title: item.title,
+                        preview: item.preview,
                     })
                     .collect(),
             }),

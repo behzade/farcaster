@@ -44,15 +44,16 @@ fn paired_alerts_follow_desktop_focus_and_keep_unresolved_questions(cx: &mut gpu
             let (revision, items) = alerts(watch(cx, None));
             assert!(items.is_empty());
             let waiting = watch(cx, Some(revision));
-            let emit = |kind| {
+            let emit = |kind, body: &str| {
                 runtime.send_event(crate::runtime::RuntimeEvent::SystemNotification {
                     kind,
                     title: "Test".into(),
-                    body: "private details".into(),
+                    body: body.into(),
                     target: Some(target.clone()),
                 })
             };
-            emit(NotificationKind::Question(1));
+            let prompt = "Allow `rm *.tmp` in [build](out)?";
+            emit(NotificationKind::Question(1), prompt);
             cx.update(|_, cx| app.update(cx, |app, cx| app.drain_runtime(cx)));
             let (_, pending) = alerts(waiting);
             assert_eq!(pending.len(), 1);
@@ -60,6 +61,7 @@ fn paired_alerts_follow_desktop_focus_and_keep_unresolved_questions(cx: &mut gpu
             assert_eq!(question.kind, AlertKind::Question);
             assert_eq!(question.session, 42);
             assert_eq!(question.title, "Thread 42");
+            assert_eq!(question.preview.as_deref(), Some(prompt));
 
             cx.update(|_, cx| {
                 app.update(cx, |app, _| {
@@ -67,14 +69,21 @@ fn paired_alerts_follow_desktop_focus_and_keep_unresolved_questions(cx: &mut gpu
                 });
             });
             cx.deactivate_window();
-            emit(NotificationKind::Completed);
+            emit(
+                NotificationKind::Completed,
+                "**Fixed** [login](/src/login.rs).\n\nTests passed.",
+            );
             let (_, items) = alerts(watch(cx, None));
             assert_eq!(items[0], *question);
             assert_eq!(items[1].kind, AlertKind::Completed);
+            assert_eq!(
+                items[1].preview.as_deref(),
+                Some("Fixed login. Tests passed.")
+            );
 
             cx.update(|window, _| window.activate_window());
-            emit(NotificationKind::Input(2));
-            emit(NotificationKind::Failed);
+            emit(NotificationKind::Input(2), "Select model");
+            emit(NotificationKind::Failed, "Timed out");
             assert_eq!(alerts(watch(cx, None)).1, pending);
 
             runtime.send_event(crate::runtime::RuntimeEvent::SessionInputResolved(1));
@@ -89,7 +98,7 @@ fn alerts_wait_for_a_unique_live_root_and_expire_old_results() {
     let chat = chat(project, 2, false);
     let target = (chat.path.clone(), project.to_owned());
     let mut state = SessionAlerts::default();
-    state.record(&target, NotificationKind::Failed, false);
+    state.record(&target, NotificationKind::Failed, false, "Timed out");
     state.refresh(&SessionCatalog::default());
     assert!(state.current.borrow().1.is_empty());
     let mut archive = chat.clone();

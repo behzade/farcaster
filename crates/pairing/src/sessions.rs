@@ -750,6 +750,8 @@ pub struct SessionAlert<I> {
     pub kind: AlertKind,
     #[n(3)]
     pub title: String,
+    #[n(4)]
+    pub preview: Option<String>,
 }
 
 #[derive(Encode, Decode)]

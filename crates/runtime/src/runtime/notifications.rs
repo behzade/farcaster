@@ -31,21 +31,31 @@ impl RuntimeOwner {
         }
         let failed = snapshot.last_outcome == Some(SessionOutcome::Failed)
             || snapshot.conversation.ended_in_error();
-        let (kind, title) = if failed {
-            (NotificationKind::Failed, "Turn failed")
+        let kind = if failed {
+            NotificationKind::Failed
         } else {
-            (NotificationKind::Completed, "Turn completed")
+            NotificationKind::Completed
         };
-        let body = completion_text(&snapshot.conversation)
-            .or_else(|| snapshot.session.as_ref()?.session_name.clone())
-            .unwrap_or_else(|| snapshot.project.display().to_string());
-        self.notify_attention(kind, title, body);
+        self.notify_turn(
+            kind,
+            completion_text(&snapshot.conversation).unwrap_or_default(),
+        );
     }
 
-    pub(super) fn notify_attention(&self, kind: NotificationKind, title: &str, body: String) {
+    pub(super) fn notify_turn(&self, kind: NotificationKind, body: String) {
+        // The desktop may not have a catalog entry yet. Keep the name out of
+        // the preview, even when the turn ended without a reply.
+        let snapshot = self.active_snapshot();
+        let title = snapshot
+            .session
+            .as_ref()
+            .and_then(|session| session.session_name.as_deref())
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| snapshot.project.file_name()?.to_str())
+            .unwrap_or("Untitled session");
         let _ = self.event_tx.send(RuntimeEvent::SystemNotification {
             kind,
-            title: format!("Farcaster: {title}"),
+            title: title.to_owned(),
             body,
             target: self.attention_target(),
         });
@@ -85,16 +95,16 @@ pub(super) fn interaction_notification(
     request: &ExtensionUiRequest,
     target: Option<(PathBuf, PathBuf)>,
 ) -> Option<RuntimeEvent> {
-    let input = |kind, body| (kind, "Farcaster: Input needed", body);
+    let input = |kind, body| (kind, "Input needed", body);
     let desktop = |id: &str| NotificationKind::Input(input_id(actor, id));
     let question = |id: &str| NotificationKind::Question(input_id(actor, id));
     let (kind, title, body) = match request {
         ExtensionUiRequest::Questions(request) => (
             question(&request.id),
             if request.blocking {
-                "Farcaster: Input needed"
+                "Input needed"
             } else {
-                "Farcaster: Question"
+                "Question"
             },
             request
                 .questions

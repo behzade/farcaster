@@ -652,11 +652,7 @@ impl RuntimeOwner {
     pub(super) fn fail(&mut self, error: String) {
         let details = failure_details(&error);
         if self.active_snapshot().status != "Failed" {
-            self.notify_attention(
-                NotificationKind::Failed,
-                "Agent failed",
-                failure_summary(&details),
-            );
+            self.notify_turn(NotificationKind::Failed, failure_summary(&details));
         }
         let starting = !self.startup_state_loaded || !self.startup_history_loaded;
         let preserve_history = !self.pending_session_controls.is_empty()

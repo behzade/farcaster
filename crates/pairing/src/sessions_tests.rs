@@ -945,6 +945,22 @@ async fn refresh_history(client: &Client) -> Result<RemoteResponse, Error> {
 }
 
 #[test]
+fn alerts_accept_peers_with_and_without_previews() -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(Debug, PartialEq, Encode, Decode)]
+    struct OldAlert(#[n(0)] u64, #[n(1)] i64, #[n(2)] AlertKind, #[n(3)] String);
+
+    let old = OldAlert(21, 9, AlertKind::Completed, "Build".into());
+    let mut current: SessionAlert<i64> = minicbor::decode(&minicbor::to_vec(&old)?)?;
+    assert_eq!(current.preview, None);
+    current.preview = Some("All tests passed.".into());
+    assert_eq!(
+        minicbor::decode::<OldAlert>(&minicbor::to_vec(current)?)?,
+        old
+    );
+    Ok(())
+}
+
+#[test]
 fn alert_wait_respects_bounded_request_deadlines() {
     let request = Request::Alerts(AlertWatch {
         revision: Some(5),
@@ -1000,6 +1016,7 @@ async fn waiting_for_alerts_leaves_chat_and_history_connections_free() {
                     id: 21,
                     session: 9,
                     title: "Build".into(),
+                    preview: Some("Which branch?".into()),
                     kind: AlertKind::Question,
                 }],
             },
@@ -1014,6 +1031,7 @@ async fn waiting_for_alerts_leaves_chat_and_history_connections_free() {
         panic!("missing alert update")
     };
     assert_eq!(items[0].session, MachineSessionId::new(client.machine(), 9));
+    assert_eq!(items[0].preview.as_deref(), Some("Which branch?"));
 }
 
 #[tokio::test]

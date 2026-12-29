@@ -44,15 +44,22 @@ internal class SessionNotice(machine: Machine, item: ChatAlert) {
     val target = AlertTarget(ChatKey(machine.id, item.session), item.id.toString())
     val chat get() = target.chat
     val source = machine.label
-    val title = item.title.ifBlank { "Untitled session" }
     val kind = item.kind
     val desktopOnly = kind == AlertKind.INPUT
     val needsInput = desktopOnly || kind == AlertKind.QUESTION
     val tag = if (desktopOnly) "desktop/${machine.id}/${item.id}" else target.key
-    val label = when (kind) {
+    private val name = item.title.ifBlank { "Untitled session" }
+    private val preview = item.preview?.takeIf { it.isNotBlank() }
+    val title = when {
+        preview == null -> name
+        kind == AlertKind.FAILED -> "Failed · $name"
+        desktopOnly -> "Desktop input · $name"
+        else -> name
+    }
+    val body = preview ?: when (kind) {
         AlertKind.QUESTION -> "Question"
         AlertKind.INPUT -> "Input needed on desktop"
-        AlertKind.COMPLETED -> "Turn finished"
+        AlertKind.COMPLETED -> "Turn completed"
         AlertKind.FAILED -> "Turn failed"
     }
 }
