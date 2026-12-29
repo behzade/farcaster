@@ -246,8 +246,8 @@ impl BackendAdapter for CodexAdapter {
         config: &AgentLaunchConfig,
         family: &[SessionSummary],
         project: &Path,
-    ) -> Result<SessionTransfer, String> {
-        super::transfer::move_family_with_config(config, family, project)
+    ) -> Result<SessionTransfer, crate::SessionChangeError> {
+        super::transfer::move_family_with_config(config, family, project).map_err(Into::into)
     }
     fn delete_session(&self, id: &str, _path: &Path) -> Result<(), String> {
         super::delete_session(id)

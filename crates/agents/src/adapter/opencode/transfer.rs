@@ -16,7 +16,7 @@ pub fn move_family(
     config: &crate::AgentLaunchConfig,
     family: &[SessionSummary],
     destination: &Path,
-) -> Result<SessionTransfer, String> {
+) -> Result<SessionTransfer, crate::SessionChangeError> {
     let destination = destination
         .canonicalize()
         .map_err(|error| format!("OpenCode move destination: {error}"))?;
@@ -27,13 +27,13 @@ pub fn move_family(
         .to_str()
         .ok_or("OpenCode move destination must be UTF-8")?;
     with_profile_server(config, |server| {
-        move_with_client(
+        Ok(move_with_client(
             &mut server.client(),
             family,
             directory,
             Duration::from_secs(10),
-        )
-    })
+        ))
+    })?
 }
 
 fn move_with_client<T: OpenCodeHttpTransport>(
@@ -41,7 +41,7 @@ fn move_with_client<T: OpenCodeHttpTransport>(
     family: &[SessionSummary],
     destination: &str,
     timeout: Duration,
-) -> Result<SessionTransfer, String> {
+) -> Result<SessionTransfer, crate::SessionChangeError> {
     let transfer = SessionTransfer::unchanged(family)?;
     let destination = OpenCodeLocation {
         directory: destination.into(),
@@ -60,27 +60,31 @@ fn move_with_client<T: OpenCodeHttpTransport>(
                     session.id
                 ));
             }
-            Ok(stored)
+            Ok((session, stored.location))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    originals.retain(|session| session.location != destination);
-    for (index, original) in originals.iter().enumerate() {
+    originals.retain(|(_, location)| *location != destination);
+    for (index, (original, _)) in originals.iter().enumerate() {
         if let Err(error) = move_and_wait(client, &original.id, &destination, timeout) {
             let mut failures = Vec::new();
-            for session in originals[..=index].iter().rev() {
-                if let Err(rollback) =
-                    move_and_wait(client, &session.id, &session.location, timeout)
-                {
+            let mut unconfirmed = Vec::new();
+            for (session, location) in originals[..=index].iter().rev() {
+                if let Err(rollback) = move_and_wait(client, &session.id, location, timeout) {
                     failures.push(format!("{}: {rollback}", session.id));
+                    unconfirmed.push(session.target());
                 }
             }
-            return Err(if failures.is_empty() {
+            let message = if failures.is_empty() {
                 format!("OpenCode move failed; original folders restored: {error}")
             } else {
                 format!(
                     "OpenCode move failed: {error}. Could not confirm restored folders for {}. Refresh sessions before retrying.",
                     failures.join("; ")
                 )
+            };
+            return Err(crate::SessionChangeError {
+                message,
+                unconfirmed,
             });
         }
     }

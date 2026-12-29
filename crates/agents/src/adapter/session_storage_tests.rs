@@ -492,7 +492,7 @@ fn deletion_reports_completed_batch_before_later_group_fails() {
         Ok(())
     })
     .unwrap_err();
-    assert!(error.contains("identity changed"));
+    assert!(error.message.contains("identity changed"));
     assert_eq!(completed, [family[1].target()]);
     assert_eq!(std::fs::read_to_string(root).unwrap(), replacement);
 }
@@ -550,7 +550,7 @@ fn deletion_rejects_missing_wrong_backend_and_conflicting_saved_profiles_before_
             panic!("unexpected deletion")
         })
         .unwrap_err();
-        assert_eq!(execution, preflight);
+        assert_eq!(execution.message, preflight);
         assert!(root.exists() && path.exists());
     }
     delete_session_family_with_config(&config, &[unaffected.target()]).unwrap();

@@ -192,7 +192,7 @@ fn rename_target(db: &Connection, row: &SessionSummary) -> Result<i64, String> {
 }
 
 enum Completion {
-    Finished(SessionOperation),
+    Finished(SessionOperation, HashSet<i64>),
     Recover(i64),
 }
 
@@ -208,7 +208,7 @@ impl Completion {
         tx: &Transaction<'_>,
     ) -> Result<Vec<(PendingChange, Snapshot)>, String> {
         let group = match self {
-            Self::Finished(operation) => operation.group,
+            Self::Finished(operation, _) => operation.group,
             Self::Recover(group) => *group,
         };
         let mut query = tx.prepare(
@@ -245,7 +245,7 @@ impl Completion {
             }
             entries.push(PendingChange { id, intent, result });
         }
-        if let Self::Finished(operation) = self
+        if let Self::Finished(operation, _) = self
             && operation.members.len() != ids.len()
         {
             return Err("Missing record for a session in this family".into());
@@ -442,11 +442,25 @@ impl StateStore {
         &mut self,
         operation: SessionOperation,
         error: &str,
+        unconfirmed: &[sessions::SessionTarget],
     ) -> Result<(), String> {
+        let held = unconfirmed
+            .iter()
+            .map(|target| {
+                operation
+                    .members
+                    .get(&(target.harness, target.path.clone()))
+                    .map(|(id, _)| *id)
+                    .ok_or("The backend reported an unexpected session")
+            })
+            .collect::<Result<HashSet<_>, _>>()?;
         // A refusal is a backend result too. Keep it even if applying a
         // different member's confirmed change fails and has to be retried.
         let tx = self.operation_transaction()?;
         for (id, member) in operation.members.values() {
+            if held.contains(id) {
+                continue;
+            }
             tx.execute(
                 "UPDATE session_ops SET state='failed',result_json=json_quote(?3)
                  WHERE id=?1 AND session_id=?2 AND state='pending' AND result_json IS NULL",
@@ -455,11 +469,11 @@ impl StateStore {
             .map_err(|e| format!("Record failed session operation: {e}"))?;
         }
         tx.commit().map_err(|e| e.to_string())?;
-        self.finish_session_operation(operation)
+        self.apply_session_operation(Completion::Finished(operation, held))
     }
 
     pub fn finish_session_operation(&mut self, operation: SessionOperation) -> Result<(), String> {
-        self.apply_session_operation(Completion::Finished(operation))
+        self.apply_session_operation(Completion::Finished(operation, HashSet::new()))
     }
 
     pub fn recover_session_operations(&mut self) -> Result<(), String> {
@@ -498,7 +512,8 @@ impl StateStore {
             let member = intent.member;
             let Some(result) = result else {
                 match completion {
-                    Completion::Finished(_) => {
+                    Completion::Finished(_, ref held) if held.contains(&id) => continue,
+                    Completion::Finished(_, _) => {
                         return Err(
                             "Missing backend confirmation for a session in this family".into()
                         );

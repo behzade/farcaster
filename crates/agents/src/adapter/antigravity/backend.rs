@@ -225,7 +225,7 @@ impl BackendAdapter for AntigravityAdapter {
         config: &AgentLaunchConfig,
         family: &[SessionSummary],
         project: &Path,
-    ) -> Result<SessionTransfer, String> {
+    ) -> Result<SessionTransfer, crate::SessionChangeError> {
         super::transfer::move_family(&self.launch_configuration(config), family, project)
     }
     fn delete_session_with_config(

@@ -30,6 +30,7 @@ fn fixture_agy(
         r#"#!/bin/sh
 if [ "$1" = "conversations" ] && [ "$2" = "clean" ] && [ "$3" = "--yes" ]; then
     printf 'cli-clean %s\n' "$4" >> "{log}"
+    if [ "$4" = root-1 ] && [ -f "{log}.fail" ]; then exit 1; fi
     exit 0
 fi
 if [ "$1" = "acp" ]; then
@@ -184,6 +185,28 @@ fn move_family_forks_to_destination_deletes_sources_and_reports_new_ids() {
 
 #[cfg(unix)]
 #[test]
+fn uncertain_source_deletion_keeps_the_only_known_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (agy, log) = fixture_agy(dir.path(), false, false);
+    std::fs::write(dir.path().join("agy.log.fail"), "").unwrap();
+    let config = config_for(agy, dir.path().join("locators"));
+    let destination = dir.path().join("destination");
+    std::fs::create_dir(&destination).unwrap();
+    let family = [
+        summary("root".into(), "root-1", dir.path(), None),
+        summary("child".into(), "child-1", dir.path(), Some("root-1")),
+    ];
+    let error = move_family(&config, &family, &destination).unwrap_err();
+    assert_eq!(error.unconfirmed, [family[0].target()]);
+    assert!(error.message.contains("root-moved"));
+    assert_eq!(
+        std::fs::read_to_string(log).unwrap(),
+        "acp-fork root-1\nacp-fork child-1\ncli-clean root-1\ncli-clean child-moved\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn move_family_rolls_back_created_forks_when_a_later_fork_fails() {
     let dir = tempfile::tempdir().expect("tempdir");
     let source_project = dir.path().join("proj-a");
@@ -207,7 +230,8 @@ fn move_family_rolls_back_created_forks_when_a_later_fork_fails() {
     ];
 
     let error = move_family(&config, &family, &target_project).expect_err("second fork fails");
-    assert!(error.contains("fork boom"), "{error}");
+    assert!(error.unconfirmed.is_empty());
+    assert!(error.message.contains("fork boom"), "{error}");
 
     let recorded = std::fs::read_to_string(&log).expect("log");
     // Only the newly created fork (root-moved) is deleted; originals are untouched
@@ -259,7 +283,7 @@ fn move_reports_the_first_profile_before_the_second_profile_fails() {
             Ok(())
         },
     );
-    assert!(result.unwrap_err().contains("fork boom"));
+    assert!(result.unwrap_err().message.contains("fork boom"));
     assert_eq!(completed, ["root-moved"]);
     assert_eq!(
         std::fs::read_to_string(log).unwrap(),

@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     io::Read as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -42,8 +41,8 @@ pub(super) fn move_family(
     launch_config: &AgentLaunchConfig,
     family: &[SessionSummary],
     destination: &Path,
-) -> Result<SessionTransfer, String> {
-    let root = family.first().ok_or("session family is empty")?;
+) -> Result<SessionTransfer, crate::SessionChangeError> {
+    let mut transfer = SessionTransfer::unchanged(family)?;
     let destination = destination
         .canonicalize()
         .map_err(|error| format!("Antigravity move destination: {error}"))?;
@@ -58,38 +57,20 @@ pub(super) fn move_family(
         return Err("Moving Antigravity sessions requires the agy CLI".into());
     }
 
-    let mut paths: HashMap<PathBuf, PathBuf> = family
-        .iter()
-        .map(|session| (session.path.clone(), session.path.clone()))
-        .collect();
-    let mut ids: HashMap<String, String> = HashMap::new();
-
     let to_move: Vec<&SessionSummary> = family
         .iter()
         .filter(|session| {
-            session
-                .project
-                .canonicalize()
-                .ok()
-                .as_deref()
-                != Some(destination.as_path())
+            session.project.canonicalize().ok().as_deref() != Some(destination.as_path())
         })
         .collect();
-    if to_move.is_empty() {
-        return Ok(SessionTransfer {
-            root: root.path.clone(),
-            paths,
-            ids,
-        });
-    }
-
     for session in &to_move {
         validate_session_id(&session.id)?;
     }
 
     let mut forked: Vec<(&SessionSummary, String, PathBuf)> = Vec::with_capacity(to_move.len());
     for session in &to_move {
-        match acp::catalog::fork_session(&super::PROFILE, launch_config, &session.id, &destination) {
+        match acp::catalog::fork_session(&super::PROFILE, launch_config, &session.id, &destination)
+        {
             Ok(new_id) => {
                 let new_path = relocated_external_path(&session.path, &new_id);
                 forked.push((session, new_id, new_path));
@@ -103,52 +84,46 @@ pub(super) fn move_family(
                         "Antigravity move failed: {error}. Cleanup of temporary forks also failed: {}",
                         rollback_errors.join("; ")
                     )
-                });
+                }.into());
             }
         }
     }
 
-    let mut cleanup_failures = Vec::new();
     for (index, (session, _, _)) in forked.iter().enumerate() {
         if let Err(error) = delete_session_in(launch_config, &destination, &session.id) {
-            if index == 0 {
-                let rollback_errors = rollback_forks(launch_config, &destination, &forked);
-                return Err(if rollback_errors.is_empty() {
-                    format!(
-                        "Antigravity move failed while removing source session; originals kept intact: {error}"
-                    )
-                } else {
-                    format!(
-                        "Antigravity move failed while removing source session: {error}. Cleanup of new forks also failed: {}",
-                        rollback_errors.join("; ")
-                    )
-                });
+            // A lost reply can mean the source is gone. Keep its new copy.
+            let (attempted, untouched) = forked.split_at(index + 1);
+            let cleanup = rollback_forks(launch_config, &destination, untouched);
+            let retained = attempted
+                .iter()
+                .map(|(_, id, _)| id.as_str())
+                .collect::<Vec<_>>();
+            let mut message = format!(
+                "Could not confirm Antigravity source deletion for {}: {error}. Kept destination sessions: {}",
+                session.id,
+                retained.join(", ")
+            );
+            if !cleanup.is_empty() {
+                message.push_str(&format!(
+                    ". Temporary fork cleanup failed: {}",
+                    cleanup.join("; ")
+                ));
             }
-            cleanup_failures.push(format!("{}: {error}", session.id));
+            return Err(crate::SessionChangeError {
+                message,
+                unconfirmed: attempted.iter().map(|(row, _, _)| row.target()).collect(),
+            });
         }
     }
-    if !cleanup_failures.is_empty() {
-        return Err(format!(
-            "Antigravity sessions were forked to the new folder, but some source sessions could not be removed: {}",
-            cleanup_failures.join("; ")
-        ));
-    }
-
     for (session, new_id, new_path) in forked {
-        paths.insert(session.path.clone(), new_path);
-        ids.insert(session.id.clone(), new_id);
+        if session.path == transfer.root {
+            transfer.root = new_path.clone();
+        }
+        transfer.paths.insert(session.path.clone(), new_path);
+        transfer.ids.insert(session.id.clone(), new_id);
     }
     acp::catalog::invalidate_processes(Backend::Antigravity);
-
-    let new_root = paths
-        .get(&root.path)
-        .cloned()
-        .unwrap_or_else(|| root.path.clone());
-    Ok(SessionTransfer {
-        root: new_root,
-        paths,
-        ids,
-    })
+    Ok(transfer)
 }
 
 fn rollback_forks(

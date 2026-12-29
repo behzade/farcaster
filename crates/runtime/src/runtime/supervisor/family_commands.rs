@@ -568,8 +568,11 @@ impl Supervisor {
                     .map_err(|error| format!("The backend changed the session family, but local changes failed. Recovery is required: {error}{cleanup}"))?;
                 None
             }
-            Err(error) => {
-                let message = if changed.is_empty() {
+            Err(agents::SessionChangeError {
+                message: error,
+                unconfirmed,
+            }) => {
+                let mut message = if changed.is_empty() {
                     error
                 } else {
                     format!(
@@ -583,14 +586,23 @@ impl Supervisor {
                         "{message}. Could not record backend progress. Recovery is required."
                     ));
                 }
-                state
-                    .with(|store| store.fail_session_operation(operation, &message))
-                    .map_err(|record| {
-                        format!("{message}. Could not save the partial result: {record}")
-                    })?;
-                if let Some(row) = selected.filter(|row| !changed_row(row)) {
+                if !unconfirmed.is_empty() {
+                    message.push_str(". Messages for unconfirmed sessions remain on hold.");
+                }
+                let saved = state
+                    .with(|store| store.fail_session_operation(operation, &message, &unconfirmed));
+                // A failed local commit for a sibling does not change a known refusal.
+                if let Some(row) = selected.filter(|row| {
+                    !changed_row(row)
+                        && !unconfirmed
+                            .iter()
+                            .any(|target| target.harness == row.harness && target.path == row.path)
+                }) {
                     self.restore_selected_session_after_failed_move(row);
                 }
+                saved.map_err(|record| {
+                    format!("{message}. Could not save the partial result: {record}")
+                })?;
                 Some(message)
             }
         };

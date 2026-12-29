@@ -323,8 +323,8 @@ pub(super) trait BackendAdapter: Sync {
         _config: &AgentLaunchConfig,
         family: &[SessionSummary],
         project: &Path,
-    ) -> Result<SessionTransfer, String> {
-        self.move_family(family, project)
+    ) -> Result<SessionTransfer, crate::SessionChangeError> {
+        self.move_family(family, project).map_err(Into::into)
     }
     fn validate_family_id(&self, _id: &str) -> Result<(), String> {
         Ok(())

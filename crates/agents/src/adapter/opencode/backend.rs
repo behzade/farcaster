@@ -123,7 +123,7 @@ impl BackendAdapter for OpenCodeAdapter {
         config: &AgentLaunchConfig,
         family: &[SessionSummary],
         project: &Path,
-    ) -> Result<SessionTransfer, String> {
+    ) -> Result<SessionTransfer, crate::SessionChangeError> {
         super::move_family(config, family, project)
     }
     fn delete_session_with_config(

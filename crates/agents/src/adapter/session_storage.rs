@@ -8,6 +8,37 @@ use farcaster_sessions::{LoadedHistory, SessionSummary, SessionTarget, SessionTr
 
 use super::backend::{BackendAdapter, for_backend};
 
+/// Only a confirmed refusal permits replay against the original session.
+/// A transport loss or failed rollback leaves the affected targets on hold.
+#[derive(Debug)]
+pub struct SessionChangeError {
+    pub message: String,
+    pub unconfirmed: Vec<SessionTarget>,
+}
+
+impl From<String> for SessionChangeError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            unconfirmed: Vec::new(),
+        }
+    }
+}
+
+impl From<&str> for SessionChangeError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl std::fmt::Display for SessionChangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SessionChangeError {}
+
 pub(super) fn validate_session_locator(harness: Backend, path: &Path) -> Result<(), String> {
     for_backend(harness).validate_locator(path).map(|_| ())
 }
@@ -200,7 +231,8 @@ pub fn move_session_family_with_config(
     move_session_family_with_progress(config, family, target_project, |_, group| {
         transfer.append(group);
         Ok(())
-    })?;
+    })
+    .map_err(|error| error.message)?;
     Ok(transfer)
 }
 
@@ -210,7 +242,7 @@ pub fn move_session_family_with_progress(
     family: &[SessionSummary],
     target_project: &Path,
     mut completed: impl FnMut(&[SessionSummary], SessionTransfer) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<(), SessionChangeError> {
     let plan = plan_move(config, family, target_project)?;
     for group in plan.groups {
         // A retry must not fork or rewrite a group already at the destination.
@@ -324,8 +356,8 @@ pub fn delete_session_family_with_progress(
     config: &AgentLaunchConfig,
     family: &[SessionSummary],
     completed: impl FnMut(&[SessionTarget], &[(PathBuf, String)]) -> Result<(), String>,
-) -> Result<(), String> {
-    delete_family(config, delete_members(family), completed)
+) -> Result<(), SessionChangeError> {
+    delete_family(config, delete_members(family), completed).map_err(Into::into)
 }
 
 fn delete_family<'a>(

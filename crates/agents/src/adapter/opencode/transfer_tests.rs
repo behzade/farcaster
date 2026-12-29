@@ -117,6 +117,7 @@ fn queued_work_in_last_member_prevents_all_moves() {
     assert!(
         move_with_client(&mut client, &family(), "/destination", Duration::ZERO)
             .expect_err("queued work")
+            .message
             .contains("queued OpenCode work")
     );
     assert!(client.into_transport().writes.is_empty());
@@ -140,11 +141,10 @@ fn lost_response_restores_every_attempted_member_in_reverse_order() {
         Ok(json!([])),
         stored("root", "/source"),
     ]);
-    assert!(
-        move_with_client(&mut client, &family(), "/destination", Duration::ZERO)
-            .expect_err("failed move")
-            .contains("original folders restored")
-    );
+    let error = move_with_client(&mut client, &family(), "/destination", Duration::ZERO)
+        .expect_err("failed move");
+    assert!(error.unconfirmed.is_empty());
+    assert!(error.message.contains("original folders restored"));
     let transport = client.into_transport();
     assert!(transport.replies.is_empty());
     assert_eq!(
@@ -176,8 +176,8 @@ fn timeout_does_not_claim_rollback_while_a_move_is_still_queued() {
     ]);
     let error = move_with_client(&mut client, &family()[..1], "/destination", Duration::ZERO)
         .expect_err("pending move");
-    assert!(error.contains("Could not confirm restored folders"));
-    assert!(!error.contains("original folders restored"));
+    assert_eq!(error.unconfirmed, [family()[0].target()]);
+    assert!(error.message.contains("Could not confirm restored folders"));
 }
 
 #[test]

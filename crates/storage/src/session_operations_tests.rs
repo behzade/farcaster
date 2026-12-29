@@ -140,7 +140,7 @@ fn only_confirmed_backend_changes_survive_partial_failure() -> TestResult {
         ids: HashMap::from([("one".into(), "moved".into())]),
     };
     store.record_session_progress(&operation, &[family[0].target()], Some(&transfer))?;
-    store.fail_session_operation(operation, "second backend refused")?;
+    store.fail_session_operation(operation, "second backend refused", &[])?;
     let moved = store.cached_session(1)?.expect("moved root");
     assert_eq!(
         (moved.path, moved.project, moved.id),
@@ -191,7 +191,7 @@ fn failed_local_cleanup_preserves_confirmations_and_refusals_after_restart() -> 
     )?;
     assert!(
         store
-            .fail_session_operation(operation, "root refused")
+            .fail_session_operation(operation, "root refused", &[])
             .is_err()
     );
     assert!(store.cached_session(3)?.is_some());
@@ -210,6 +210,40 @@ fn failed_local_cleanup_preserves_confirmations_and_refusals_after_restart() -> 
     assert_eq!(store.cached_session(1)?.as_ref(), Some(&family[0]));
     store.begin_prompt(1)?;
     assert!(store.queued_prompt(2)?.is_some());
+    Ok(())
+}
+
+#[test]
+fn failed_rollback_holds_only_uncertain_targets_across_reopen() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("db");
+    let mut store = fixture(&db)?;
+    store
+        .connection
+        .execute("UPDATE sessions SET parent_id=1 WHERE id IN (2,3)", [])?;
+    let family = [1, 2, 3].map(|id| store.cached_session(id).unwrap().unwrap());
+    let operation = store.begin_session_operation(&family, Some(Path::new("/moved")), true)?;
+    let transfer = SessionTransfer::unchanged(&family[..1])?;
+    store.record_session_progress(&operation, &[family[0].target()], Some(&transfer))?;
+    store.fail_session_operation(operation, "rollback not confirmed", &[family[2].target()])?;
+    drop(store);
+    let mut store = StateStore::open_at(&db)?;
+    assert!(store.recover_session_operations().is_err());
+    assert_eq!(
+        store.cached_session(1)?.unwrap().project,
+        Path::new("/moved")
+    );
+    assert!(store.queued_prompt(3)?.is_some());
+    assert!(store.begin_prompt(3).is_err());
+    assert_eq!(
+        store
+            .queued_prompts()?
+            .iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    store.begin_prompt(2)?;
     Ok(())
 }
 
