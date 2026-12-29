@@ -598,8 +598,8 @@ fn changing_one_clones_remote_keeps_each_default_in_its_own_project() {
         ],
     )
     .unwrap();
-    let first = store.project_location(&a).unwrap();
-    let second = store.project_location(&b).unwrap();
+    let catalog = store.catalog_project_locations([&a, &b]).unwrap();
+    let (first, second) = (&catalog[&a], &catalog[&b]);
     assert_ne!(first.uid, second.uid);
     assert_eq!(first.default_path, a);
     assert_eq!(second.default_path, b);
@@ -658,7 +658,7 @@ fn missing_default_recovers_to_a_registered_clone_and_skips_managed_worktrees() 
         [&other, &primary].map(PathBuf::from)
     );
     fs::rename(&primary, root.join("moved")).unwrap();
-    let recovered = store.project_location(&primary).unwrap();
+    let recovered = &store.catalog_project_locations([&other]).unwrap()[&other];
     assert_eq!(recovered.default_path, other);
     assert_eq!(record.uid, recovered.uid);
     assert!(recovered.new_directory);
@@ -711,7 +711,7 @@ fn trusting_a_known_linked_checkout_promotes_its_provisional_id() {
         if index_primary {
             store.project_location(&source).unwrap();
         }
-        let resolved = store.project_location(&linked).unwrap();
+        let resolved = &store.catalog_project_locations([&linked]).unwrap()[&linked];
         assert_ne!(resolved.uid, local.uid);
         assert_eq!(resolved.default_path, source);
         assert!(
@@ -783,7 +783,10 @@ fn catalog_reads_known_locations_during_wal_write_and_discovers_missing_paths()
     // The writer cannot release until the project reader has finished.
     let mut reader = StateStore::open_at(&db)?;
     let alias = known.join("..").join("known");
-    let rows = reader.catalog_project_locations([&known, &second, &known, &alias, &missing])?;
+    let file = root.join("former-checkout");
+    fs::write(&file, "no longer a directory")?;
+    let rows =
+        reader.history_project_locations([&known, &second, &known, &alias, &missing, &file])?;
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[&known].name, location.name);
     assert_eq!(rows[&alias].uid, location.uid);
@@ -794,7 +797,7 @@ fn catalog_reads_known_locations_during_wal_write_and_discovers_missing_paths()
     tx.rollback()?;
 
     fs::create_dir(&missing)?;
-    let rows = reader.catalog_project_locations([&known, &missing])?;
+    let rows = reader.history_project_locations([&known, &missing])?;
     assert_eq!(rows[&known].uid, location.uid);
     assert_eq!(
         rows[&missing].uid,
@@ -806,6 +809,6 @@ fn catalog_reads_known_locations_during_wal_write_and_discovers_missing_paths()
     reader
         .connection
         .execute_batch("DROP TABLE project_locations")?;
-    assert!(reader.catalog_project_locations([&known]).is_err());
+    assert!(reader.history_project_locations([&known]).is_err());
     Ok(())
 }

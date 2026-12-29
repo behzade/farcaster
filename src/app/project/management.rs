@@ -305,7 +305,7 @@ impl FarcasterApp {
         self.project.loading_defaults.extend(paths.iter().cloned());
         let requested = paths.clone();
         let task = cx.background_spawn(async move {
-            super::locations::open_store()?.catalog_project_locations(&paths)
+            super::locations::open_store()?.history_project_locations(&paths)
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;

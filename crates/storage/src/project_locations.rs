@@ -267,11 +267,26 @@ impl StateStore {
         .map_err(|e| format!("read project locations: {e}"))
     }
 
-    /// Only discover unregistered directories here. Launch rechecks the repository
-    /// and its default through project_location.
+    /// A project picker must reflect changes in trust, remotes and default checkouts.
     pub fn catalog_project_locations<'a>(
         &mut self,
         paths: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Result<BTreeMap<PathBuf, ProjectLocation>, String> {
+        self.project_locations_for(paths, true)
+    }
+
+    /// History can outlive a checkout. Reuse its saved labels without running Git.
+    pub fn history_project_locations<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Result<BTreeMap<PathBuf, ProjectLocation>, String> {
+        self.project_locations_for(paths, false)
+    }
+
+    fn project_locations_for<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a PathBuf>,
+        refresh: bool,
     ) -> Result<BTreeMap<PathBuf, ProjectLocation>, String> {
         let paths = paths.into_iter().collect::<std::collections::BTreeSet<_>>();
         let normalized = paths
@@ -279,23 +294,16 @@ impl StateStore {
             .map(|p| sessions::normalize_session_path(p))
             .collect::<Vec<_>>();
         let mut known = self.known_project_locations(&normalized)?;
-        let mut discovered = false;
-        for path in &normalized {
-            if !known.contains_key(path) {
-                if !path
-                    .try_exists()
-                    .map_err(|e| format!("inspect {}: {e}", path.display()))?
-                {
-                    // History can outlive a checkout. Keep those rows under their saved label.
-                    log::warn!("Missing project directory: {}", path.display());
-                    continue;
-                }
-                let location = self.resolve_project_location(path.clone(), None)?;
-                known.insert(path.clone(), location);
-                discovered = true;
+        let before = self.connection.total_changes();
+        for path in normalized.iter().collect::<std::collections::BTreeSet<_>>() {
+            if !refresh && known.contains_key(path) {
+                continue;
+            }
+            if path.is_dir() {
+                self.resolve_project_location(path.clone(), known.get(path).cloned())?;
             }
         }
-        if discovered {
+        if self.connection.total_changes() != before {
             // Discovering a worktree can also relink a previously known checkout.
             known = self.known_project_locations(&normalized)?;
         }

@@ -319,7 +319,7 @@ impl Catalog {
             .flatten()
             .map(|row| &row.project);
         let locations = match crate::app::project::locations::open_store()
-            .and_then(|mut store| store.catalog_project_locations(paths))
+            .and_then(|mut store| store.history_project_locations(paths))
         {
             Ok(locations) => locations,
             Err(error) => return reject(&format!("Could not load project locations: {error}")),

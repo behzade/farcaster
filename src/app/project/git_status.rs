@@ -92,12 +92,9 @@ struct LocalStatus {
 fn read_status(project: &ProjectCheckouts, refresh: bool) -> Result<LocalStatus, String> {
     let mut store = locations::open_store()?;
     let path = std::path::Path::new(&project.default_path);
-    let location = match store.known_project_location(path)? {
-        Some(location) => location,
-        None => store.project_location(path)?,
-    };
-    if location.uid != project.uid.0 {
-        return Err("The checkout now belongs to another project.".into());
+    let location = store.project_location(path)?;
+    if location.uid != project.uid.0 || location.default_path != path {
+        return Err("The default checkout changed. Refresh the project list.".into());
     }
     let mut paths = project.paths.clone();
     paths.extend(
@@ -506,10 +503,8 @@ impl FarcasterApp {
                 .background_spawn(async move {
                     let path = std::path::Path::new(&path);
                     let result = (|| {
-                        let store = locations::open_store()?;
-                        let location = store
-                            .known_project_location(path)?
-                            .ok_or("Checkout no longer available")?;
+                        let mut store = locations::open_store()?;
+                        let location = store.project_location(path)?;
                         if location.uid != uid.0 || location.default_path != path {
                             return Err(
                                 "The default checkout changed. Review the current status.".into()
