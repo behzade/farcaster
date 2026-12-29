@@ -89,20 +89,58 @@ fn dir_remote_name(remote: &str) -> Option<String> {
     Some(path.strip_suffix(".git").unwrap_or(path).to_owned())
 }
 
-fn remote_identity(dir: &Path) -> Option<([u8; 16], String)> {
-    let remote = git(dir, &["remote", "get-url", "origin"])
-        .or_else(|_| {
+type RemoteIdentity = ([u8; 16], String);
+
+fn remote_identity(dir: &Path) -> Result<Option<RemoteIdentity>, String> {
+    let remote = match git(dir, &["remote", "get-url", "origin"]) {
+        Ok(url) => url,
+        Err(error) => {
             let names = git(dir, &["remote"])?;
-            if names.lines().count() == 1 {
-                git(dir, &["remote", "get-url", &names])
-            } else {
-                Err("Ambiguous remote".into())
+            if names.lines().any(|name| name == "origin") {
+                return Err(error);
             }
-        })
-        .ok()?;
-    let key = remote_key(&remote)?;
+            if names.lines().count() != 1 {
+                return Ok(None);
+            }
+            git(dir, &["remote", "get-url", &names])?
+        }
+    };
+    let Some(key) = remote_key(&remote) else {
+        return Ok(None);
+    };
     let hash = Sha256::digest(format!("farcaster/project/remote/v1\0{key}").as_bytes());
-    Some((hash[..16].try_into().ok()?, dir_remote_name(&key)?))
+    Ok(hash[..16].try_into().ok().zip(dir_remote_name(&key)))
+}
+
+fn git_common_dir(path: &Path, known: Option<&ProjectLocation>) -> Result<Option<PathBuf>, String> {
+    let output = match git(
+        path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "--is-inside-work-tree",
+        ],
+    ) {
+        Ok(output) => output,
+        // Plain directories are valid projects. A failed Git check on a saved
+        // checkout must not replace its identity or discard worktree settings.
+        Err(error)
+            if known.is_some_and(|p| p.remote || p.supports_worktrees)
+                || path.join(".git").exists() =>
+        {
+            return Err(error);
+        }
+        Err(_) => return Ok(None),
+    };
+    output
+        .strip_suffix("\ntrue")
+        .map(|dir| {
+            Path::new(dir)
+                .canonicalize()
+                .map_err(|error| error.to_string())
+        })
+        .transpose()
 }
 
 fn location(
@@ -140,12 +178,12 @@ fn valid_default(
     path: &Path,
     record: &ProjectLocation,
     candidate: &Path,
-) -> bool {
-    candidate.is_dir()
+) -> Result<bool, String> {
+    Ok(candidate.is_dir()
         && (!record.remote
             || candidate == path
             || !repository_allowed(conn, candidate)
-            || remote_identity(candidate).is_some_and(|(uid, _)| uid == record.uid))
+            || remote_identity(candidate)?.is_some_and(|(uid, _)| uid == record.uid)))
 }
 
 fn repair_missing_default(
@@ -153,7 +191,7 @@ fn repair_missing_default(
     path: &Path,
     mut record: ProjectLocation,
 ) -> Result<ProjectLocation, String> {
-    if valid_default(conn, path, &record, &record.default_path) {
+    if valid_default(conn, path, &record, &record.default_path)? {
         return Ok(record);
     }
     let mut candidates = conn.prepare(
@@ -167,7 +205,7 @@ fn repair_missing_default(
         .map_err(|e| e.to_string())?
     {
         let candidate = PathBuf::from(candidate.map_err(|e| e.to_string())?);
-        if valid_default(conn, path, &record, &candidate) {
+        if valid_default(conn, path, &record, &candidate)? {
             conn.execute(
                 "UPDATE project_identities SET default_path=?2 WHERE uid=?1",
                 params![record.uid, candidate.to_string_lossy()],
@@ -350,41 +388,29 @@ impl StateStore {
                 path.display()
             ));
         }
-        let common = allowed
-            .then(|| {
-                git(
-                    &path,
-                    &[
-                        "rev-parse",
-                        "--path-format=absolute",
-                        "--git-common-dir",
-                        "--is-inside-work-tree",
-                    ],
-                )
-                .ok()
-            })
-            .flatten()
-            .and_then(|output| {
-                Path::new(output.strip_suffix("\ntrue")?)
-                    .canonicalize()
-                    .ok()
-            });
+        let common = if allowed {
+            git_common_dir(&path, known.as_ref())?
+        } else {
+            None
+        };
         let root = common.as_deref().unwrap_or(&path);
         let default_path = common
             .as_ref()
-            .and_then(|_| git(&path, &["worktree", "list", "--porcelain", "-z"]).ok())
+            .map(|_| git(&path, &["worktree", "list", "--porcelain", "-z"]))
+            .transpose()?
             .and_then(|list| worktree_paths(&list).next())
             .filter(|p| p.is_dir() && p != root)
             .unwrap_or_else(|| path.clone());
-        let candidate = common
-            .as_ref()
-            .filter(|_| repository_allowed(&self.connection, &default_path))
-            .and_then(|_| remote_identity(&default_path));
+        let candidate = if common.is_some() && repository_allowed(&self.connection, &default_path) {
+            remote_identity(&default_path)?
+        } else {
+            None
+        };
         // A launch must recheck Git even for a known directory. Only reserve the
         // writer if the checkout, its main worktree or the saved default needs repair.
         if let Some(record) = &known
             && candidate.as_ref().map(|(uid, _)| *uid) == record.remote.then_some(record.uid)
-            && valid_default(&self.connection, &path, record, &record.default_path)
+            && valid_default(&self.connection, &path, record, &record.default_path)?
             && self
                 .connection
                 .query_row(

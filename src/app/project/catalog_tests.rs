@@ -37,11 +37,18 @@ fn groups_checkouts_by_project_across_local_and_cached_machines(cx: &mut gpui::T
             cache_machine(laptop.id(), &catalog).unwrap();
             cx.update(|_, cx| {
                 app.update(cx, |app, _| {
-                    let settings = &mut app.project.catalog;
-                    settings.local = Some(CheckoutCatalog {
+                    let local = CheckoutCatalog {
                         machine_name: "Desk".into(),
                         projects: vec![project(1, "Shared", "/desk/shared")],
-                    });
+                    };
+                    let path = Path::new("/desk/shared");
+                    app.project
+                        .defaults
+                        .insert(path.into(), "/desk/former".into());
+                    app.project.remember_local_checkouts(&local);
+                    assert_eq!(app.project.default_for(path), path);
+                    let settings = &mut app.project.catalog;
+                    settings.local = Some(local);
                     settings.machines = cached_machines();
                     settings.machines.push(MachineCatalog {
                         device: studio.id(),

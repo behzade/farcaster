@@ -572,6 +572,36 @@ fn revoked_trust_retains_the_tree_and_a_replaced_checkout_cannot_resume() {
 }
 
 #[test]
+fn failed_git_inspection_preserves_checkout_identity_and_mode()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    trust_fixture(&root);
+    let mut store = StateStore::open_at(&root.join("state.sqlite"))?;
+    let checkout = root.join("repo");
+    repository(&checkout);
+    git(
+        &checkout,
+        &["remote", "add", "origin", "https://example.org/shared.git"],
+    )?;
+    let original = store.project_location(&checkout)?;
+    store.set_project_mode(original.uid, true, 12)?;
+    let config = checkout.join(".git/config");
+    let saved = fs::read(&config)?;
+    fs::write(&config, "[broken")?;
+    let failed = store.catalog_project_locations([&checkout]);
+    let retained = store.known_project_location(&checkout)?.unwrap();
+    assert_eq!(retained.uid, original.uid);
+    assert!(failed.is_err());
+    fs::write(config, saved)?;
+    let restored = store.project_location(&checkout)?;
+    assert_eq!(restored.uid, original.uid);
+    assert!(restored.new_directory);
+    assert_eq!(restored.mode_revision, 12);
+    Ok(())
+}
+
+#[test]
 fn changing_one_clones_remote_keeps_each_default_in_its_own_project() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
