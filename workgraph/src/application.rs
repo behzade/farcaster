@@ -104,76 +104,52 @@ pub fn load_selected_plan(
     plan: Option<u64>,
 ) -> Result<ProjectSelection, String> {
     let project_key = canonical_project(&project)?;
-    let adapter = SqliteAdapter::borrow(connection);
-    let mut graph = WorkGraph::new(adapter);
-    let project_graph = match graph
+    let mut store = WorkGraph::new(SqliteAdapter::borrow(connection));
+    let SearchResult::Project(graph) = store
         .search(&SearchRequest::Project {
-            project: project_key.clone(),
+            project: project_key,
         })
         .map_err(|error| error.to_string())?
-    {
-        SearchResult::Project(graph) => graph,
-        _ => return Err("work graph returned an unexpected project result".into()),
+    else {
+        return Err("work graph returned an unexpected project result".into());
     };
-    let session_link = session_id
-        .map(|session_id| {
-            graph
-                .search(&SearchRequest::Session {
-                    project: project_key.clone(),
-                    session_id: session_id.to_owned(),
-                })
-                .map_err(|error| error.to_string())
-        })
-        .transpose()?
-        .and_then(|result| match result {
-            SearchResult::Session(link) => link,
-            _ => None,
-        });
-    let selected = plan
-        .or_else(|| session_link.as_ref().map(|link| link.plan_number))
-        .or_else(|| {
-            project_graph
-                .plans
+    let mut selection = ProjectSelection {
+        plans: graph.plans.clone(),
+        graph,
+        ..ProjectSelection::default()
+    };
+    selection.select_plan(session_id, plan)?;
+    Ok(selection)
+}
+
+impl ProjectSelection {
+    /// Resolve both the session link and the snapshot from the same project read.
+    pub fn select_plan(
+        &mut self,
+        session_id: Option<&str>,
+        plan: Option<u64>,
+    ) -> Result<(), String> {
+        let session_link = session_id.and_then(|id| {
+            self.graph
+                .sessions
                 .iter()
-                .max_by_key(|plan| plan.number)
-                .map(|plan| plan.number)
-        })
-        .map(|number| {
-            let walk = session_link
-                .as_ref()
-                .filter(|link| link.plan_number == number)
-                .map(|link| link.walk_number)
-                .or_else(|| {
-                    project_graph
-                        .walks
-                        .iter()
-                        .filter(|walk| walk.plan_number == number)
-                        .max_by_key(|walk| walk.number)
-                        .map(|walk| walk.number)
-                });
-            (number, walk)
+                .find(|link| link.session_id == id)
         });
-    let snapshot = selected
-        .map(|(plan, walk)| {
-            graph
-                .search(&SearchRequest::Plan {
-                    project: project_key,
-                    plan,
-                    walk,
-                })
-                .map_err(|error| error.to_string())
-        })
-        .transpose()?
-        .and_then(|result| match result {
-            SearchResult::Plan(snapshot) => Some(snapshot),
-            _ => None,
-        });
-    Ok(ProjectSelection {
-        plans: project_graph.plans.clone(),
-        graph: project_graph,
-        snapshot,
-        session_link,
-    })
+        let selected = plan
+            .or_else(|| session_link.map(|link| link.plan_number))
+            .or_else(|| self.graph.plans.iter().map(|plan| plan.number).max());
+        self.snapshot = selected
+            .map(|number| {
+                let walk = session_link
+                    .filter(|link| link.plan_number == number)
+                    .map(|link| link.walk_number);
+                crate::core::snapshot(&self.graph, number, walk)
+            })
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        self.session_link = session_link.cloned();
+        Ok(())
+    }
 }
 
 fn operation_id() -> Result<u128, String> {

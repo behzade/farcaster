@@ -121,4 +121,37 @@ fn legacy_outcomes_count_even_with_uncompleted_task_state() {
     assert_eq!(graph.work_status(2), WorkStatus::Ready);
     assert_eq!(graph.plan_overviews()[0].done, 1);
     assert_eq!(graph.plan_overviews()[0].updated_at, 90);
+
+    graph.tasks.clear();
+    complete(&mut graph, 1);
+    graph.steps[0].completed_at = 900;
+    assert_eq!(
+        graph.plan_overviews()[0].updated_at,
+        101,
+        "explicit completion wins"
+    );
+}
+
+#[test]
+fn cross_plan_blocker_takes_precedence_over_the_active_walk() {
+    let mut graph = graph();
+    graph.plans.push(Plan {
+        number: 2,
+        root_node: 3,
+        ..graph.plans[0].clone()
+    });
+    graph.nodes[2].plan_number = 2;
+    graph.walks.push(crate::Walk {
+        plan_number: 2,
+        number: 2,
+        current_node: Some(3),
+        head_step: Some(1),
+        version: 1,
+        created_at: 20,
+        updated_at: 60,
+    });
+    let row = &graph.plan_overviews()[1];
+    assert_eq!((row.status, row.updated_at), (WorkStatus::Blocked, 60));
+    complete(&mut graph, 2);
+    assert_eq!(graph.plan_overviews()[1].status, WorkStatus::Active);
 }

@@ -67,7 +67,7 @@ impl WorkGraphSidebarView {
             PlanLoadState::Ready(data) => data
                 .snapshot
                 .as_ref()
-                .map(|snapshot| plan_rows(snapshot, &data.graph, ""))
+                .map(|snapshot| plan_rows(snapshot, &data.graph, "").0)
                 .unwrap_or_default(),
             PlanLoadState::Failed(_) => Vec::new(),
         };

@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     app::ui::assets::AppIcon,
-    app::ui::primitives::{AppIconSize, ButtonTone, app_icon, button},
+    app::ui::primitives::{AppIconSize, ButtonTone, ListRows, app_icon, button},
     app::ui::theme::theme,
 };
 
@@ -95,7 +95,7 @@ fn goal_usage_label(goal: &crate::agents::SessionGoal) -> Option<String> {
 }
 
 pub(super) fn render_plan_list(
-    rows: Vec<PlanRow>,
+    rows: std::rc::Rc<ListRows<PlanRow, String>>,
     selected: Option<u64>,
     entity: Entity<WorkGraphBoardView>,
 ) -> impl IntoElement {
@@ -104,25 +104,19 @@ pub(super) fn render_plan_list(
         .flex_1()
         .min_w_0()
         .h_full()
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
         .p(theme().space.md)
-        .gap(theme().space.xs)
-        .when(rows.is_empty(), |list| {
-            list.child(detail_empty("No matching nodes"))
+        .child(if rows.items.is_empty() {
+            detail_empty("No matching nodes")
+        } else {
+            rows.render(move |row| render_plan_row(row, selected, entity.clone()))
         })
-        .children(
-            rows.into_iter()
-                .map(|row| render_plan_row(row, selected, entity.clone())),
-        )
 }
 
 fn render_plan_row(
-    row: PlanRow,
+    row: &PlanRow,
     selected: Option<u64>,
     entity: Entity<WorkGraphBoardView>,
-) -> impl IntoElement {
+) -> gpui::Stateful<Div> {
     let number = row.node.number;
     let is_selected = selected == Some(number);
     let title_color = if row.detached || row.reached {
@@ -132,6 +126,7 @@ fn render_plan_row(
     };
     div()
         .id(format!("workgraph-node-{number}"))
+        .debug_selector(move || format!("workgraph-node-{number}"))
         .role(Role::Button)
         .aria_label(format!("Open plan node {}", row.node.title))
         .tab_index(0)
@@ -200,7 +195,7 @@ fn render_plan_row(
                             FontWeight::NORMAL
                         })
                         .text_color(title_color)
-                        .child(row.node.title),
+                        .child(row.node.title.clone()),
                 )
                 .child(
                     div()

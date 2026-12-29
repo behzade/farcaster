@@ -42,6 +42,14 @@ fn browsing_other_plans_preserves_the_session_plan() {
         Some(second.plan.number),
     )
     .expect("browse second plan");
+    let mut cached = browse.clone();
+    cached
+        .select_plan(Some("session"), None)
+        .expect("return to linked plan");
+    assert_eq!(
+        cached.snapshot.expect("linked plan").plan.number,
+        first.plan.number
+    );
     let browsed = browse.snapshot.expect("browsed plan snapshot");
     assert_eq!(browse.plans.len(), 2);
     assert_eq!(browsed.plan.number, second.plan.number);

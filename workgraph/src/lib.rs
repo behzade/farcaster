@@ -5,7 +5,7 @@ mod core;
 mod overview;
 mod session_identity;
 
-pub use overview::{PlanOverview, WorkStatus};
+pub use overview::{PlanOverview, TaskIndex, WorkStatus};
 pub use session_identity::{delete_session_keys, remap_session_keys};
 
 pub use adapter::{SqliteAdapter, SqliteTransaction};

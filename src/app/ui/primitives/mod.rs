@@ -22,6 +22,7 @@ mod stack;
 mod surface;
 mod textarea;
 mod tooltip;
+mod virtual_list;
 
 pub(crate) use button::{
     ButtonPressExt, ButtonTone, activates_button, button, dropdown_button, dropdown_content_button,
@@ -54,3 +55,4 @@ pub(crate) use surface::{
 };
 pub(crate) use textarea::{create_submit_textarea, submit_textarea};
 pub(crate) use tooltip::{AppTooltip, AppTooltips, init_tooltips, tooltip_overlay};
+pub(crate) use virtual_list::{ListRows, VirtualList, reveal_item};

@@ -5,18 +5,20 @@ mod detail;
 
 pub(super) use create::CreateStage;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, rc::Rc};
 
 use super::{
     components::{render_create_form, render_plan_list, render_session_goal},
-    contract::{PlanData, PlanLoadState},
-    core::{adjacent_node_number, create_form_valid, node_matches, plan_rows},
+    contract::{PlanData, PlanLoadState, PlanRow},
+    core::{create_form_valid, plan_rows},
     layout::{BoardLayoutMode, board_layout},
 };
 use crate::{
     app::FarcasterApp,
     app::ui::assets::AppIcon,
-    app::ui::primitives::{ButtonTone, FeedbackTone, SearchField, button, feedback, icon_button},
+    app::ui::primitives::{
+        ButtonTone, FeedbackTone, ListRows, SearchField, VirtualList, button, feedback, icon_button,
+    },
     app::ui::theme::theme,
 };
 use gpui::{
@@ -33,7 +35,8 @@ pub(crate) struct WorkGraphBoardView {
     app: WeakEntity<FarcasterApp>,
     store: Result<crate::app::persistence::SharedStateStore, String>,
     project: PathBuf,
-    pub(super) state: PlanLoadState,
+    state: PlanLoadState,
+    nodes: VirtualList<(Option<u64>, String), PlanRow, String>,
     focus: FocusHandle,
     pub(super) selected: Option<u64>,
     plan: Option<u64>,
@@ -58,10 +61,7 @@ impl WorkGraphBoardView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let state = match &store {
-            Ok(store) => read_plan(store, &project, None, None),
-            Err(error) => PlanLoadState::Failed(error.clone()),
-        };
+        let state = read_plan(&store, &project, None, None);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let create_title =
             cx.new(|cx| InputState::new(window, cx).placeholder("What should be true?"));
@@ -96,6 +96,7 @@ impl WorkGraphBoardView {
             store,
             project,
             state,
+            nodes: VirtualList::default(),
             focus: cx.focus_handle(),
             selected: None,
             plan: None,
@@ -113,6 +114,26 @@ impl WorkGraphBoardView {
         }
     }
 
+    fn set_state(&mut self, state: PlanLoadState) {
+        self.catalog.invalidate();
+        self.nodes.invalidate();
+        self.state = state;
+    }
+
+    fn select_snapshot(&mut self) {
+        let session = self.active_session.as_ref().map(|(id, _)| id.as_str());
+        self.nodes = VirtualList::default();
+        if let PlanLoadState::Ready(data) = &mut self.state
+            && let Err(error) = data.select_plan(session, self.plan)
+        {
+            self.set_state(PlanLoadState::Failed(error));
+        }
+    }
+
+    fn session_id(&self) -> Option<&str> {
+        self.active_session.as_ref().map(|(id, _)| id.as_str())
+    }
+
     pub(crate) fn refresh_for(
         &mut self,
         project: PathBuf,
@@ -127,19 +148,16 @@ impl WorkGraphBoardView {
             self.catalog = catalog::CatalogState::default();
             self.refresh = None;
             self.editing = false;
-            self.state = match &self.store {
-                Ok(store) => read_plan(
-                    store,
-                    &project,
-                    active_session.as_ref().map(|(id, _)| id.as_str()),
-                    None,
-                ),
-                Err(error) => PlanLoadState::Failed(error.clone()),
-            };
+            self.active_session = active_session;
+            if self.project == project && matches!(self.state, PlanLoadState::Ready(_)) {
+                self.select_snapshot();
+            } else {
+                self.nodes = VirtualList::default();
+                self.state = read_plan(&self.store, &project, self.session_id(), None);
+            }
             self.session_goal = None;
         }
         self.project = project;
-        self.active_session = active_session;
         if let Some(goal) = session_goal {
             self.session_goal = goal;
         }
@@ -171,22 +189,20 @@ impl WorkGraphBoardView {
         }
         let store = self.store.clone();
         let project = self.project.clone();
-        let session_id = self.active_session.as_ref().map(|(id, _)| id.clone());
+        let session_id = self.session_id().map(str::to_owned);
         let plan = self.plan;
-        let load = cx.background_spawn(async move {
-            store?.with(|store| {
-                store.with_connection(|connection| {
-                    load_selected_plan(connection, project, session_id.as_deref(), plan)
-                })
-            })
-        });
+        let load =
+            cx.background_spawn(
+                async move { read_plan(&store, &project, session_id.as_deref(), plan) },
+            );
         self.refresh = Some(cx.spawn(async move |weak, cx| {
-            let state = match load.await {
-                Ok(data) => PlanLoadState::Ready(Box::new(data)),
-                Err(error) => PlanLoadState::Failed(error),
-            };
+            let state = load.await;
             let _ = weak.update(cx, |this, cx| {
-                this.state = state;
+                this.set_state(state);
+                if this.plan != plan {
+                    // The user returned to the catalog while this read was in flight.
+                    this.select_snapshot();
+                }
                 if let PlanLoadState::Ready(data) = &this.state
                     && let Some(selected) = this.selected
                     && !data.snapshot.as_ref().is_some_and(|snapshot| {
@@ -220,9 +236,10 @@ impl WorkGraphBoardView {
     }
 
     pub(crate) fn prepare_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.plan = None;
+        if self.plan.take().is_some() || self.all_plans {
+            self.select_snapshot();
+        }
         self.all_plans = false;
-        self.refresh(cx);
         self.reset_navigation(window, cx);
     }
 
@@ -253,17 +270,28 @@ impl WorkGraphBoardView {
         self.plan = Some(plan);
         self.all_plans = false;
         self.reset_navigation(window, cx);
-        self.refresh = None;
-        self.state = match &self.store {
-            Ok(store) => read_plan(
-                store,
-                &self.project,
-                self.active_session.as_ref().map(|(id, _)| id.as_str()),
-                self.plan,
-            ),
-            Err(error) => PlanLoadState::Failed(error.clone()),
-        };
-        cx.notify();
+        self.select_snapshot();
+        self.refresh(cx);
+    }
+
+    fn search_query(&self, cx: &gpui::App) -> String {
+        self.search.read(cx).value().trim().to_lowercase()
+    }
+
+    fn node_rows(&self, data: &PlanData, cx: &Context<Self>) -> Rc<ListRows<PlanRow, String>> {
+        let snapshot = data.snapshot.as_ref();
+        let plan = snapshot.map(|snapshot| snapshot.plan.number);
+        self.nodes
+            .prepare((plan, self.search_query(cx)), |(_, query)| {
+                let Some(snapshot) = snapshot else {
+                    return Default::default();
+                };
+                let (rows, done) = plan_rows(snapshot, &data.graph, query);
+                (
+                    rows,
+                    format!("{done} of {} completed", snapshot.nodes.len()),
+                )
+            })
     }
 
     pub(crate) fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -278,13 +306,9 @@ impl WorkGraphBoardView {
             self.move_catalog_selection(delta, cx);
             return;
         }
-        let Some(snapshot) = &data.snapshot else {
-            return;
-        };
-        let search = self.search.read(cx).value().to_string();
-        let rows = plan_rows(snapshot, &data.graph, &search);
-        if let Some(number) = adjacent_node_number(&rows, self.selected, delta) {
-            self.select_node(number, cx);
+        let rows = self.node_rows(data, cx);
+        if let Some(row) = rows.adjacent(|row| Some(row.node.number) == self.selected, delta) {
+            self.select_node(row.node.number, cx);
         }
     }
 
@@ -338,7 +362,7 @@ impl WorkGraphBoardView {
             };
             let _ = weak.update(cx, |this, cx| {
                 this.editing = false;
-                this.state = state;
+                this.set_state(state);
                 if changed {
                     this.refresh_sidebar_after_edit(cx);
                 }
@@ -387,23 +411,11 @@ impl WorkGraphBoardView {
             .into_any_element();
         }
 
-        let search = self.search.read(cx).value().to_string();
         if self.showing_plans(data) {
             return self.render_catalog(data, layout, cx);
         }
-        let mut rows = data
-            .snapshot
-            .as_ref()
-            .map(|snapshot| plan_rows(snapshot, &data.graph, ""))
-            .unwrap_or_default();
-        let progress = has_plan.then(|| {
-            format!(
-                "{} of {} completed",
-                rows.iter().filter(|row| row.reached).count(),
-                rows.len()
-            )
-        });
-        rows.retain(|row| node_matches(&row.node, &search));
+        let rows = self.node_rows(data, cx);
+        let progress = has_plan.then(|| rows.summary.clone());
         let plan_title = data
             .snapshot
             .as_ref()
@@ -431,7 +443,7 @@ impl WorkGraphBoardView {
     fn render_board_body(
         &self,
         data: &PlanData,
-        rows: Vec<super::contract::PlanRow>,
+        rows: Rc<ListRows<PlanRow, String>>,
         has_plan: bool,
         entity: Entity<Self>,
         layout: BoardLayoutMode,
@@ -621,11 +633,15 @@ impl Render for WorkGraphBoardView {
 }
 
 fn read_plan(
-    store: &crate::app::persistence::SharedStateStore,
+    store: &Result<crate::app::persistence::SharedStateStore, String>,
     project: &std::path::Path,
     session: Option<&str>,
     plan: Option<u64>,
 ) -> PlanLoadState {
+    let store = match store {
+        Ok(store) => store,
+        Err(error) => return PlanLoadState::Failed(error.clone()),
+    };
     match store.with(|store| {
         store.with_connection(|connection| {
             load_selected_plan(connection, project.to_path_buf(), session, plan)

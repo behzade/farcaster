@@ -98,7 +98,7 @@ fn global_completion_is_visible_without_a_step_on_the_selected_walk() {
         }],
         ..workgraph::ProjectGraph::default()
     };
-    let rows = plan_rows(&snapshot, &graph, "Git");
+    let (rows, _) = plan_rows(&snapshot, &graph, "Git");
     assert_eq!(rows.len(), 1);
     assert!(rows[0].reached);
     assert!(!rows[0].current);
@@ -106,7 +106,9 @@ fn global_completion_is_visible_without_a_step_on_the_selected_walk() {
 
 #[test]
 fn projection_is_stable_and_marks_reached_and_current_nodes() {
-    let rows = plan_rows(&snapshot(), &workgraph::ProjectGraph::default(), "");
+    let mut snapshot = snapshot();
+    snapshot.nodes.reverse();
+    let (rows, _) = plan_rows(&snapshot, &workgraph::ProjectGraph::default(), "");
     assert_eq!(
         rows.iter().map(|row| row.node.number).collect::<Vec<_>>(),
         vec![1, 2, 3, 4]
@@ -122,13 +124,13 @@ fn projection_is_stable_and_marks_reached_and_current_nodes() {
 }
 
 #[test]
-fn search_and_keyboard_navigation_use_visible_rows() {
-    let rows = plan_rows(&snapshot(), &workgraph::ProjectGraph::default(), "jj");
+fn search_preserves_context_for_matching_rows() {
+    let (rows, completed) = plan_rows(&snapshot(), &workgraph::ProjectGraph::default(), "jj");
+    assert_eq!(completed, 1, "progress includes hidden tasks");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].node.number, 3);
     assert!(!rows[0].root);
     assert_eq!(rows[0].prerequisites, vec![1]);
-    assert_eq!(adjacent_node_number(&rows, None, 1), Some(3));
 }
 
 #[test]

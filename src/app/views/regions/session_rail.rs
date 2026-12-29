@@ -389,16 +389,7 @@ fn reveal_session_row(
     else {
         return;
     };
-    // After leaving a filter, the newly expanded rows have no measured height.
-    // GPUI's nearest-edge calculation would otherwise leave the target offscreen.
-    if list.bounds_for_item(index).is_none() {
-        list.scroll_to(gpui::ListOffset {
-            item_ix: index,
-            offset_in_item: gpui::px(0.0),
-        });
-    } else {
-        list.scroll_to_reveal_item(index);
-    }
+    crate::app::ui::primitives::reveal_item(list, index);
 }
 
 #[cfg(test)]

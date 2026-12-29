@@ -3,7 +3,7 @@ use gpui::{
     Div, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
-use workgraph::{PlanOverview, ProjectGraph, WorkStatus};
+use workgraph::{ProjectGraph, TaskIndex, WorkStatus};
 
 use super::{WorkGraphBoardView, caption, status_label};
 use crate::app::views::workgraph::components::{detail_action, detail_section};
@@ -19,21 +19,37 @@ use crate::app::{
     },
 };
 
+pub(super) struct TaskRow {
+    number: u64,
+    title: String,
+    status: WorkStatus,
+}
+
 impl WorkGraphBoardView {
     pub(super) fn render_catalog_detail(
         &self,
         data: &PlanData,
-        row: &PlanOverview,
+        plan: &super::CatalogRow,
         layout: BoardLayoutMode,
         entity: Entity<Self>,
     ) -> impl IntoElement {
         let graph = &data.graph;
+        let row = &plan.summary;
         let number = row.number;
-        let plan = data
-            .plans
-            .iter()
-            .find(|plan| plan.number == number)
-            .expect("overview plan");
+        let index = &self.catalog.index(data).tasks;
+        let tasks = self.catalog.tasks.prepare(number, |_| {
+            let items = graph
+                .nodes
+                .iter()
+                .filter(|node| node.plan_number == number)
+                .map(|node| TaskRow {
+                    number: node.number,
+                    title: node.title.clone(),
+                    status: index.work_status(node.number),
+                })
+                .collect();
+            (items, ())
+        });
         let open = entity.clone();
         let back = entity.clone();
         let task = self
@@ -46,6 +62,8 @@ impl WorkGraphBoardView {
                     .find(|node| node.number == task && node.plan_number == number)
             })
             .or_else(|| graph.nodes.iter().find(|node| node.plan_number == number));
+        let selected = task.map(|task| task.number);
+        let owner = entity.clone();
         let narrow = layout == BoardLayoutMode::Narrow;
         div()
             .id("plan-overview-detail")
@@ -125,54 +143,13 @@ impl WorkGraphBoardView {
                     )))),
             )
             .child(
-                detail_section("Tasks").child(
-                    div()
-                        .id("catalog-detail-tasks")
-                        .max_h(theme().size(240.0))
-                        .overflow_y_scroll()
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .gap(theme().space.xs)
-                        .children(
-                            graph
-                                .nodes
-                                .iter()
-                                .filter(|node| node.plan_number == number)
-                                .map(|node| {
-                                    let is_selected =
-                                        task.is_some_and(|task| task.number == node.number);
-                                    let task = node.number;
-                                    let entity = entity.clone();
-                                    div()
-                                        .id(format!("catalog-task-{task}"))
-                                        .role(gpui::Role::Button)
-                                        .aria_label(format!("Inspect task {}", node.title))
-                                        .flex_none()
-                                        .cursor_pointer()
-                                        .aria_selected(is_selected)
-                                        .rounded(theme().size(6.0))
-                                        .p(theme().space.sm)
-                                        .bg(theme().colors.panel)
-                                        .selection_style(is_selected)
-                                        .hover(|style| style.bg(theme().colors.highlight))
-                                        .on_click(move |_, _, cx| {
-                                            entity.update(cx, |this, cx| {
-                                                this.catalog.task = Some(task);
-                                                cx.notify();
-                                            })
-                                        })
-                                        .flex()
-                                        .flex_col()
-                                        .gap(theme().size(3.0))
-                                        .child(
-                                            div()
-                                                .text_size(theme().type_scale.body_small)
-                                                .child(format!("#{task} {}", node.title)),
-                                        )
-                                        .child(status_label(graph.work_status(task)))
-                                }),
-                        ),
+                detail_section("Tasks").flex_none().child(
+                    tasks
+                        .render(move |task| task_row(task, selected, owner.clone()))
+                        .h(theme()
+                            .size(240.)
+                            .min(theme().size(72.) * tasks.items.len()))
+                        .id("catalog-detail-tasks"),
                 ),
             )
             .when_some(task, |detail, task| {
@@ -217,6 +194,7 @@ impl WorkGraphBoardView {
                         |detail| {
                             detail.child(detail_section("Depends on").child(render_relations(
                                 graph,
+                                index,
                                 task.number,
                                 true,
                                 entity.clone(),
@@ -228,7 +206,7 @@ impl WorkGraphBoardView {
                         |detail| {
                             detail.child(
                                 detail_section(
-                                    if graph.work_status(task.number) == WorkStatus::Done {
+                                    if index.work_status(task.number) == WorkStatus::Done {
                                         "Enables"
                                     } else {
                                         "Next tasks"
@@ -236,6 +214,7 @@ impl WorkGraphBoardView {
                                 )
                                 .child(render_relations(
                                     graph,
+                                    index,
                                     task.number,
                                     false,
                                     entity.clone(),
@@ -264,8 +243,46 @@ impl WorkGraphBoardView {
     }
 }
 
+fn task_row(
+    node: &TaskRow,
+    selected: Option<u64>,
+    entity: Entity<WorkGraphBoardView>,
+) -> gpui::Stateful<Div> {
+    let task = node.number;
+    let is_selected = selected == Some(task);
+    div()
+        .id(format!("catalog-task-{task}"))
+        .debug_selector(move || format!("catalog-task-{task}"))
+        .role(gpui::Role::Button)
+        .aria_label(format!("Inspect task {}", node.title))
+        .flex_none()
+        .cursor_pointer()
+        .aria_selected(is_selected)
+        .rounded(theme().size(6.0))
+        .p(theme().space.sm)
+        .bg(theme().colors.panel)
+        .selection_style(is_selected)
+        .hover(|style| style.bg(theme().colors.highlight))
+        .on_click(move |_, _, cx| {
+            entity.update(cx, |this, cx| {
+                this.catalog.task = Some(task);
+                cx.notify();
+            })
+        })
+        .flex()
+        .flex_col()
+        .gap(theme().size(3.0))
+        .child(
+            div()
+                .text_size(theme().type_scale.body_small)
+                .child(format!("#{task} {}", node.title)),
+        )
+        .child(status_label(node.status))
+}
+
 fn render_relations(
     graph: &ProjectGraph,
+    index: &TaskIndex,
     task: u64,
     incoming: bool,
     entity: Entity<WorkGraphBoardView>,
@@ -298,14 +315,14 @@ fn render_relations(
                     "#{} {} · {}",
                     number,
                     node.title,
-                    graph.work_status(number).label()
+                    index.work_status(number).label()
                 ),
                 ButtonTone::Neutral,
                 true,
                 move |window, cx| {
                     entity.update(cx, |this, cx| {
-                        this.catalog.filter = None;
-                        this.catalog.hide_done = false;
+                        this.catalog.filter.status = None;
+                        this.catalog.filter.hide_done = false;
                         this.catalog.selected = Some(plan);
                         this.catalog.task = Some(number);
                         this.search

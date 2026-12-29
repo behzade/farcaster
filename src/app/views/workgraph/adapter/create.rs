@@ -122,11 +122,11 @@ impl WorkGraphBoardView {
                     Ok((data, number)) => {
                         this.plan = data.snapshot.as_ref().map(|snapshot| snapshot.plan.number);
                         this.all_plans = false;
-                        this.state = PlanLoadState::Ready(Box::new(data));
+                        this.set_state(PlanLoadState::Ready(Box::new(data)));
                         this.selected = Some(number);
                         this.refresh_sidebar_after_edit(cx);
                     }
-                    Err(error) => this.state = PlanLoadState::Failed(error),
+                    Err(error) => this.set_state(PlanLoadState::Failed(error)),
                 }
                 cx.notify();
             });

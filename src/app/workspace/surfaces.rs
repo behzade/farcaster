@@ -914,13 +914,11 @@ impl FarcasterApp {
         if self.overlays.view.run {
             self.close_sheet(window, cx);
         }
-        if self.workspace.surface != AppSurface::Work {
-            self.refresh_workgraph_board(cx);
-            self.set_surface(AppSurface::Work, cx);
-        }
         self.views
             .workgraph
             .update(cx, |view, cx| view.prepare_open(window, cx));
+        self.refresh_workgraph_board(cx);
+        self.set_surface(AppSurface::Work, cx);
     }
 
     pub(in crate::app) fn open_workgraph_node(

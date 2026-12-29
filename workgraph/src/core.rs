@@ -891,7 +891,7 @@ fn advance_walk(
     Ok(step)
 }
 
-fn snapshot(
+pub(crate) fn snapshot(
     graph: &ProjectGraph,
     plan_number: u64,
     walk_number: Option<u64>,

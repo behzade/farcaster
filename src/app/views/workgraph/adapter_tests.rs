@@ -38,7 +38,7 @@ fn plan_dialog_keeps_its_bounds_across_lists_and_details(cx: &mut gpui::TestAppC
             for state in 0..4 {
                 cx.update(|window, cx| {
                     board.update(cx, |view, cx| {
-                        view.state = PlanLoadState::Ready(Box::new(data.clone()));
+                        view.set_state(PlanLoadState::Ready(Box::new(data.clone())));
                         view.all_plans = state == 0 || state == 3;
                         view.selected = (state == 2).then_some(node);
                         view.catalog.selected = (state == 3).then_some(plan);
