@@ -157,7 +157,7 @@ pub fn set_worker_app_proxy(proxy: Option<String>) -> Result<(), String> {
 pub fn stop_session_family_workers(
     project: &std::path::Path,
     sessions: &[farcaster_sessions::SessionKey],
-) -> Result<usize, String> {
+) -> Result<Option<crate::agents::WorkerFamilyStop>, String> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(workers) = TEST_WORKER_POOL
         .lock()
@@ -165,43 +165,16 @@ pub fn stop_session_family_workers(
         .as_ref()
         .cloned()
     {
-        return workers.stop_session_family(project, sessions);
+        return workers.stop_session_family(project, sessions).map(Some);
     }
-    let current = SERVER
+    let workers = SERVER
         .lock()
-        .map_err(|_| "MCP server state is unavailable")?;
-    let Some(server) = current.as_ref() else {
-        return Ok(0);
-    };
-    server
-        .service
-        .workers
-        .stop_session_family(project, sessions)
-}
-
-pub fn finish_session_family_worker_stop(
-    project: &std::path::Path,
-    sessions: &[farcaster_sessions::SessionKey],
-) -> Result<(), String> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(workers) = TEST_WORKER_POOL
-        .lock()
-        .map_err(|_| "test worker pool is unavailable")?
+        .map_err(|_| "MCP server state is unavailable")?
         .as_ref()
-        .cloned()
-    {
-        return workers.finish_session_family_stop(project, sessions);
-    }
-    let current = SERVER
-        .lock()
-        .map_err(|_| "MCP server state is unavailable")?;
-    let Some(server) = current.as_ref() else {
-        return Ok(());
-    };
-    server
-        .service
-        .workers
-        .finish_session_family_stop(project, sessions)
+        .map(|server| server.service.workers.clone());
+    workers
+        .map(|pool| pool.stop_session_family(project, sessions))
+        .transpose()
 }
 
 #[cfg(any(test, feature = "test-support"))]

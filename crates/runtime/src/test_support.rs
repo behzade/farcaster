@@ -83,16 +83,8 @@ impl RuntimeHost for TestHost {
         &self,
         project: &Path,
         sessions: &[farcaster_sessions::SessionKey],
-    ) -> Result<usize, String> {
+    ) -> Result<Option<farcaster_agents::WorkerFamilyStop>, String> {
         farcaster_mcp_server::stop_session_family_workers(project, sessions)
-    }
-
-    fn finish_session_family_worker_stop(
-        &self,
-        project: &Path,
-        sessions: &[farcaster_sessions::SessionKey],
-    ) -> Result<(), String> {
-        farcaster_mcp_server::finish_session_family_worker_stop(project, sessions)
     }
 
     fn worker_snapshots(&self) -> Result<Vec<WorkerSnapshot>, String> {

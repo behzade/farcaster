@@ -14,9 +14,8 @@ mod reviews;
 #[cfg(any(test, feature = "test-support"))]
 pub use lifecycle::with_test_worker_pool;
 pub use lifecycle::{
-    McpServer, finish_session_family_worker_stop, install_listener, set_enabled,
-    set_worker_app_proxy, start, stop_session_family_workers, worker_snapshots,
-    worker_status_snapshot,
+    McpServer, install_listener, set_enabled, set_worker_app_proxy, start,
+    stop_session_family_workers, worker_snapshots, worker_status_snapshot,
 };
 pub use notice_board::{NoticeBoard, NoticeView};
 pub use workers::{SendParams, send};

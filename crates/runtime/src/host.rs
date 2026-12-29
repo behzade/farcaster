@@ -36,12 +36,7 @@ pub trait RuntimeHost: Send + Sync {
         &self,
         project: &Path,
         sessions: &[farcaster_sessions::SessionKey],
-    ) -> Result<usize, String>;
-    fn finish_session_family_worker_stop(
-        &self,
-        project: &Path,
-        sessions: &[farcaster_sessions::SessionKey],
-    ) -> Result<(), String>;
+    ) -> Result<Option<farcaster_agents::WorkerFamilyStop>, String>;
     fn worker_status_snapshot(&self, id: &str) -> Result<Option<WorkerSnapshot>, String> {
         let mut workers = self.worker_snapshots()?;
         let Some(index) = workers.iter().position(|worker| worker.id == id) else {

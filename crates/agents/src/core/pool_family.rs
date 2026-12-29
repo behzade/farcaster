@@ -9,6 +9,63 @@ pub(super) struct FamilyFence {
     bindings: Vec<SessionBinding>,
     roots: BTreeMap<SessionKey, Vec<SessionBinding>>,
     workers: BTreeSet<String>,
+    holds: usize,
+}
+
+/// Keeps new work out of a session family until local changes finish.
+#[derive(Debug)]
+#[must_use = "keep the stop guard until the family change has committed"]
+pub struct WorkerFamilyStop {
+    pool: std::sync::Weak<PoolInner>,
+    key: FamilyKey,
+    pub count: usize,
+    pub(super) confirmed: bool,
+}
+
+impl WorkerFamilyStop {
+    pub(super) fn begin(
+        pool: &WorkerPool,
+        state: &mut PoolState,
+        key: FamilyKey,
+        mut fence: FamilyFence,
+        count: usize,
+    ) -> Self {
+        fence.holds = 1 + state
+            .stopping_families
+            .get(&key)
+            .map_or(0, |current| current.holds);
+        state.stopping_families.insert(key.clone(), fence);
+        Self {
+            pool: Arc::downgrade(&pool.inner),
+            key,
+            count,
+            confirmed: false,
+        }
+    }
+}
+
+impl Drop for WorkerFamilyStop {
+    fn drop(&mut self) {
+        let Some(pool) = self.pool.upgrade() else {
+            return;
+        };
+        let Ok(mut state) = pool.state.lock() else {
+            return;
+        };
+        let Some(fence) = state.stopping_families.get_mut(&self.key) else {
+            return;
+        };
+        fence.holds -= 1;
+        // A failed shutdown must stay fenced until a successful retry.
+        if self.confirmed
+            && fence.holds == 0
+            && let Some(completed) = state.stopping_families.remove(&self.key)
+        {
+            state
+                .stopping_families
+                .retain(|_, other| other.holds != 0 || !other.covered_by(&completed));
+        }
+    }
 }
 
 impl FamilyFence {
@@ -19,6 +76,7 @@ impl FamilyFence {
             bindings: Vec::new(),
             roots: BTreeMap::new(),
             workers: BTreeSet::new(),
+            holds: 0,
         };
         fence.refresh_roots();
         fence

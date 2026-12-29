@@ -20,7 +20,7 @@ pub use caller::{
 #[cfg(test)]
 pub use concurrency::WorkerConcurrency;
 pub use concurrency::WorkerSlot;
-pub use pool::{WorkerPool, WorkerPoolUpdate};
+pub use pool::{WorkerFamilyStop, WorkerPool, WorkerPoolUpdate};
 pub use prompt_store::{PromptStore, begin as begin_prompt, queued as queued_prompts};
 pub use worker::{
     ChildSessionOutcome, MessageSource, TokenUsage, ToolReviewState, WorkerActivity,

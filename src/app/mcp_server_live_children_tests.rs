@@ -205,9 +205,10 @@ fn live_e2e_child_family_abort_stops_only_its_family_and_fences_restart() -> Res
     let stopped = fixture
         .pool
         .stop_session_family(&fixture.project, std::slice::from_ref(&parent_key))?;
-    if stopped != 1 {
+    if stopped.count != 1 {
         return Err(format!(
-            "family abort stopped {stopped} workers, expected only family-a"
+            "family abort stopped {} workers, expected only family-a",
+            stopped.count
         ));
     }
     let after_stop = fixture.wait_snapshot(&first.id, Duration::from_secs(30), |snapshot| {
@@ -243,21 +244,18 @@ fn live_e2e_child_family_abort_stops_only_its_family_and_fences_restart() -> Res
         return Err("stopped child restarted without a new family request".into());
     }
 
-    fixture
-        .pool
-        .finish_session_family_stop(&fixture.project, std::slice::from_ref(&parent_key))?;
+    drop(stopped);
     let stopped_unrelated = fixture
         .pool
         .stop_session_family(&fixture.project, std::slice::from_ref(&unrelated_key))?;
-    if stopped_unrelated != 1 {
+    if stopped_unrelated.count != 1 {
         return Err(format!(
-            "cleanup stopped {stopped_unrelated} unrelated workers"
+            "cleanup stopped {} unrelated workers",
+            stopped_unrelated.count
         ));
     }
     second_gate.release()?;
-    fixture
-        .pool
-        .finish_session_family_stop(&fixture.project, std::slice::from_ref(&unrelated_key))
+    Ok(())
 }
 
 struct LiveChildFixture {

@@ -33,8 +33,8 @@ impl Supervisor {
             requested.project.clone(),
             archive.then_some(target),
             None,
-            |_| Ok(()),
         )
+        .map(drop)
     }
 
     fn stop_and_archive_draft(
@@ -68,8 +68,8 @@ impl Supervisor {
             project,
             Some(ArchiveTarget::App(id)),
             Some((id, sessions::draft_target(draft))),
-            |_| Ok(()),
         )
+        .map(drop)
     }
 
     fn stop_family_work(
@@ -78,8 +78,7 @@ impl Supervisor {
         project: PathBuf,
         archive_target: Option<ArchiveTarget>,
         draft_actor: Option<(sessions::AppSessionId, String)>,
-        while_stopped: impl FnOnce(&mut Self) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<agents::WorkerFamilyStop>, String> {
         let catalog = &self.catalog_sessions;
         let family = match key.as_ref() {
             Some(key) => {
@@ -125,25 +124,11 @@ impl Supervisor {
             worker_keys.push(sessions::SessionKey::App(*id));
         }
         self.require_current_family_keys(&project, &family)?;
-        if let Err(message) = self
+        let workers = self
             .host
             .stop_session_family_workers(&project, &worker_keys)
-        {
-            return Err(format!(
-                "Could not stop the whole session family: {message}"
-            ));
-        }
-        if let Err(message) = self.require_current_family_keys(&project, &family) {
-            if let Err(cleanup) = self
-                .host
-                .finish_session_family_worker_stop(&project, &worker_keys)
-            {
-                return Err(format!(
-                    "{message}; could not release the worker stop fence: {cleanup}"
-                ));
-            }
-            return Err(message);
-        }
+            .map_err(|message| format!("Could not stop the whole session family: {message}"))?;
+        self.require_current_family_keys(&project, &family)?;
         let family_actor_keys = family
             .iter()
             .map(|row| documents::catalog_actor_key(row, catalog, &self.actor_paths, &self.latest))
@@ -220,9 +205,6 @@ impl Supervisor {
             self.selected = self.catalog_key.clone();
         }
         if !actor_stop_failures.is_empty() {
-            let _ = self
-                .host
-                .finish_session_family_worker_stop(&project, &worker_keys);
             return Err(format!(
                 "Could not confirm the whole session family stopped: {}",
                 actor_stop_failures.join("; ")
@@ -281,21 +263,6 @@ impl Supervisor {
                     .send(RuntimeEvent::AgentActivityUpdated { key, activity });
             }
         }
-        // A worker must not be able to join the family between confirmation
-        // and the local commit, even if a backend takes time to respond.
-        let result = while_stopped(self);
-        if let Err(message) = self
-            .host
-            .finish_session_family_worker_stop(&project, &worker_keys)
-        {
-            let context = result
-                .err()
-                .unwrap_or_else(|| "Session family stopped".into());
-            return Err(format!(
-                "{context}. Could not release the worker stop fence: {message}"
-            ));
-        }
-        result?;
         if let Some(archive_target) = archive_target {
             let catalog = self
                 .actors
@@ -314,7 +281,7 @@ impl Supervisor {
                     format!("Session family stopped, but could not be archived: {message}")
                 })?;
         }
-        Ok(())
+        Ok(workers)
     }
 
     fn require_current_family_keys(
@@ -496,18 +463,13 @@ impl Supervisor {
         let state = self.host.state_store()?;
         state.with(|store| store.validate_session_operation(&family, discard_pending))?;
         let was_selected = self.selected.clone();
-        self.stop_family_work(
-            Some(root.catalog_key()),
-            root.project.clone(),
-            None,
-            None,
-            |this| {
-                if was_selected != this.selected {
-                    this.generation = this.generation.saturating_add(1);
-                }
-                this.execute_session_change(&state, &family, destination, discard_pending, selected)
-            },
-        )
+        // Keep new workers out until local changes commit, even if a backend is slow.
+        let _workers =
+            self.stop_family_work(Some(root.catalog_key()), root.project.clone(), None, None)?;
+        if was_selected != self.selected {
+            self.generation = self.generation.saturating_add(1);
+        }
+        self.execute_session_change(&state, &family, destination, discard_pending, selected)
     }
 
     fn execute_session_change(

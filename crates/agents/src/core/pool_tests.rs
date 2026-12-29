@@ -1094,7 +1094,7 @@ fn stopping_a_session_family_aborts_closes_and_joins_its_children() -> Result<()
         }],
     )?;
 
-    assert_eq!(stopped, 2);
+    assert_eq!(stopped.count, 2);
     assert_eq!(factory.aborts.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(factory.closes.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(factory.drops.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -1335,9 +1335,7 @@ fn retirement_rejects_late_messages_and_a_start_cancelled_by_a_completed_stop() 
     let (start, (late, stopped)) =
         during_retirement(&pool, &factory, child(&incoming), None, || {
             let late = registry.send(parent.token(), "implementation", "late".into());
-            let stopped = pool
-                .stop_session_family(project.path(), &keys)
-                .and_then(|_| pool.finish_session_family_stop(project.path(), &keys));
+            let stopped = pool.stop_session_family(project.path(), &keys).map(drop);
             (late, stopped)
         });
     stopped?;
@@ -1362,7 +1360,7 @@ fn retirement_does_not_take_a_worker_from_a_stopping_family() -> Result<(), Stri
     pool.fence_family(&context)?;
     assert!(pool.start(request(project.path())).is_err());
     assert_eq!(factory.closes.load(std::sync::atomic::Ordering::SeqCst), 0);
-    pool.stop_session_family(project.path(), &[context.session_key().unwrap()])?;
+    drop(pool.stop_session_family(project.path(), &[context.session_key().unwrap()])?);
     Ok(())
 }
 
@@ -1612,7 +1610,8 @@ fn family_stop_fence_blocks_new_children_until_shutdown_finishes() -> Result<(),
     let (gate, changed) = &*factory.close_gate;
     *gate.lock().map_err(|_| "close gate")? = false;
     changed.notify_all();
-    assert_eq!(stop.join().map_err(|_| "stop thread")??, 1);
+    let stop = stop.join().map_err(|_| "stop thread")??;
+    assert_eq!(stop.count, 1);
     assert!(
         late.join().map_err(|_| "late start thread")?.is_err(),
         "the family fence must reject a late child after close completes"
@@ -1713,8 +1712,12 @@ fn family_stop_waits_for_and_cancels_an_in_flight_child_creation() -> Result<(),
         start.join().map_err(|_| "start thread")?.is_err(),
         "cancelled setup must not become a running child"
     );
-    assert_eq!(stop.join().map_err(|_| "stop thread")??, 1);
-    assert_eq!(second_stop.join().map_err(|_| "second stop thread")??, 1);
+    let stop = stop.join().map_err(|_| "stop thread")??;
+    assert_eq!(stop.count, 1);
+    assert_eq!(
+        second_stop.join().map_err(|_| "second stop thread")??.count,
+        1
+    );
     assert_eq!(factory.aborts.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(factory.closes.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(factory.drops.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -1762,7 +1765,7 @@ fn stopping_a_family_expires_its_delivered_child_input() -> Result<(), String> {
         registry.take_child_inputs(project.path(), Backend::Codex, "/sessions/parent.jsonl");
     assert_eq!(shown.len(), 1);
 
-    pool.stop_session_family(
+    let _stop = pool.stop_session_family(
         project.path(),
         &[farcaster_sessions::SessionKey::Locator {
             harness: Backend::Codex,
@@ -2184,7 +2187,8 @@ fn canonical_family_stops_descendants_before_their_locators_exist() -> Result<()
             .all(|snapshot| snapshot.session_locator.is_none())
     );
     assert_eq!(
-        pool.stop_session_family(project.path(), &[context.session_key().unwrap()])?,
+        pool.stop_session_family(project.path(), &[context.session_key().unwrap()])?
+            .count,
         2
     );
     let snapshots = pool.snapshots()?;
@@ -2218,10 +2222,8 @@ fn canonical_fence_precedes_children_and_follows_binding_and_merge() -> Result<(
     let parent = canonical_parent(project.path(), None);
     let context = CallerRegistry::shared().resolve(parent.token())?;
     let key = context.session_key().unwrap();
-    assert_eq!(
-        pool.stop_session_family(project.path(), std::slice::from_ref(&key))?,
-        0
-    );
+    let stopped = pool.stop_session_family(project.path(), &[key])?;
+    assert_eq!(stopped.count, 0);
     for app_id in [41, 84] {
         parent.bind_execution_for_test(crate::ExecutionBinding {
             session_record: app_id,
@@ -2252,7 +2254,12 @@ fn canonical_fence_precedes_children_and_follows_binding_and_merge() -> Result<(
             .unwrap_err()
             .contains("family is stopping")
     );
-    pool.finish_session_family_stop(project.path(), &[key])?;
+    // Deleting the final chat can remove its managed worktree before release.
+    let moved = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let parked = moved.path().join("removed");
+    std::fs::rename(project.path(), &parked).map_err(|e| e.to_string())?;
+    drop(stopped);
+    std::fs::rename(parked, project.path()).map_err(|e| e.to_string())?;
     assert!(pool.start(child).is_ok());
     Ok(())
 }
@@ -2269,7 +2276,7 @@ fn locator_fences_preserve_project_scope() -> Result<(), String> {
     let first_context = CallerRegistry::shared().resolve(parent.token())?;
     let second_context = CallerRegistry::shared().resolve(other.token())?;
     assert_eq!(first_context.session_key(), second_context.session_key());
-    pool.stop_session_family(first.path(), &[first_context.session_key().unwrap()])?;
+    let _stop = pool.stop_session_family(first.path(), &[first_context.session_key().unwrap()])?;
     let mut child = request(second.path());
     child.parent_worker_id = Some(second_context.worker_id);
     assert!(pool.start(child).is_ok());
@@ -2301,7 +2308,7 @@ fn family_stop_keeps_selection_when_authoritative_refresh_merges_its_key() -> Re
             });
             Ok(())
         })?;
-    assert_eq!(stopped, 1);
+    assert_eq!(stopped.count, 1);
     assert_eq!(pool.snapshots()?[0].status, WorkerStatus::Stopped);
     child.name = "late-child".into();
     assert!(
@@ -2309,16 +2316,13 @@ fn family_stop_keeps_selection_when_authoritative_refresh_merges_its_key() -> Re
             .unwrap_err()
             .contains("family is stopping")
     );
-    assert_eq!(
-        pool.stop_session_family(project.path(), std::slice::from_ref(&key))?,
-        1
-    );
+    assert_eq!(pool.stop_session_family(project.path(), &[key])?.count, 1);
     assert!(
         pool.start(child.clone())
             .unwrap_err()
             .contains("family is stopping")
     );
-    pool.finish_session_family_stop(project.path(), &[key])?;
+    drop(stopped);
     assert!(pool.start(child).is_ok());
     Ok(())
 }
@@ -2339,7 +2343,8 @@ fn finishing_refreshed_stop_releases_prior_equivalent_fence_only() -> Result<(),
     let mut child = request(project.path());
     child.parent_worker_id = Some(context.worker_id.clone());
     pool.start(child.clone())?;
-    pool.stop_session_family(project.path(), &[old_key])?;
+    drop(pool.stop_session_family(project.path(), &[old_key])?);
+    pool.fence_family(&context)?;
     parent.bind_execution_for_test(crate::ExecutionBinding {
         session_record: 84,
         turn_id: "new".into(),
@@ -2347,16 +2352,16 @@ fn finishing_refreshed_stop_releases_prior_equivalent_fence_only() -> Result<(),
     });
     let unrelated = canonical_parent(project.path(), Some("unrelated"));
     let other = CallerRegistry::shared().resolve(unrelated.token())?;
-    pool.stop_session_family(project.path(), &[other.session_key().unwrap()])?;
+    let _other_stop = pool.stop_session_family(project.path(), &[other.session_key().unwrap()])?;
     let fresh_key = CallerRegistry::shared()
         .resolve(parent.token())?
         .session_key()
         .unwrap();
     assert_eq!(
-        pool.stop_session_family(project.path(), std::slice::from_ref(&fresh_key))?,
+        pool.stop_session_family(project.path(), &[fresh_key])?
+            .count,
         1
     );
-    pool.finish_session_family_stop(project.path(), &[fresh_key])?;
     child.name = "after-merge".into();
     assert!(pool.start(child.clone()).is_ok());
     child.name = "unrelated-fenced".into();

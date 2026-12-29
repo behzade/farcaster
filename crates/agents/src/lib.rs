@@ -90,10 +90,10 @@ pub use core::{
     CallerContext, CallerProfile, CallerRegistry, ChildSessionOutcome, CommonTool,
     ExecutionBinding, MessageSource, PromptStore, TokenUsage, ToolCategory, ToolMetadata,
     ToolReviewState, WorkerActivity, WorkerActivityState, WorkerAssignment, WorkerEvent,
-    WorkerExecution, WorkerFamilyLink, WorkerLaunch, WorkerModelSelection, WorkerPool,
-    WorkerPoolUpdate, WorkerProfile, WorkerProfiles, WorkerRouting, WorkerSendMode, WorkerSession,
-    WorkerSessionFactory, WorkerSnapshot, WorkerUsage, begin_prompt, is_child_input_id,
-    queued_prompts,
+    WorkerExecution, WorkerFamilyLink, WorkerFamilyStop, WorkerLaunch, WorkerModelSelection,
+    WorkerPool, WorkerPoolUpdate, WorkerProfile, WorkerProfiles, WorkerRouting, WorkerSendMode,
+    WorkerSession, WorkerSessionFactory, WorkerSnapshot, WorkerUsage, begin_prompt,
+    is_child_input_id, queued_prompts,
 };
 
 #[cfg(any(test, feature = "test-support"))]

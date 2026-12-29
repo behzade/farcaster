@@ -28,6 +28,8 @@ mod setup;
 #[path = "pool_family.rs"]
 mod family;
 use family::FamilyFence;
+pub use family::WorkerFamilyStop;
+type FamilyKey = (std::path::PathBuf, BTreeSet<SessionKey>);
 
 const MAX_TERMINAL_HISTORY: usize = 64;
 
@@ -61,7 +63,7 @@ struct PoolState {
     sequence: u64,
     retirement: Option<Retirement>,
     records: BTreeMap<String, WorkerRecord>,
-    stopping_families: BTreeMap<(std::path::PathBuf, BTreeSet<SessionKey>), FamilyFence>,
+    stopping_families: BTreeMap<FamilyKey, FamilyFence>,
 }
 
 struct Retirement {
@@ -668,7 +670,7 @@ impl WorkerPool {
         &self,
         project: &Path,
         sessions: &[SessionKey],
-    ) -> Result<usize, String> {
+    ) -> Result<WorkerFamilyStop, String> {
         self.stop_session_family_with_refresh(project, sessions, |project| {
             super::CallerRegistry::shared().refresh_session_bindings(project)
         })
@@ -679,7 +681,7 @@ impl WorkerPool {
         project: &Path,
         sessions: &[SessionKey],
         refresh: impl FnOnce(&Path) -> Result<(), String>,
-    ) -> Result<usize, String> {
+    ) -> Result<WorkerFamilyStop, String> {
         let project = canonical_directory(project)?;
         let keys = sessions.iter().cloned().collect::<BTreeSet<_>>();
         let fence_key = (project.clone(), keys.clone());
@@ -713,7 +715,18 @@ impl WorkerPool {
         {
             retirement.cancelled = true;
         }
-        state.stopping_families.insert(fence_key, fence);
+        // The guard owns the canonical key even if cleanup removes the project.
+        let mut stop = WorkerFamilyStop::begin(self, &mut state, fence_key, fence, ids.len());
+        self.stop_matching_workers(state, ids)?;
+        stop.confirmed = true;
+        Ok(stop)
+    }
+
+    fn stop_matching_workers<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, PoolState>,
+        ids: Vec<String>,
+    ) -> Result<(), String> {
         let setup_waiters = ids
             .iter()
             .filter_map(|id| {
@@ -802,30 +815,10 @@ impl WorkerPool {
             }
         }
         if failures.is_empty() {
-            Ok(ids.len())
+            Ok(())
         } else {
             Err(failures.join("; "))
         }
-    }
-
-    pub fn finish_session_family_stop(
-        &self,
-        project: &Path,
-        sessions: &[SessionKey],
-    ) -> Result<(), String> {
-        let project = canonical_directory(project)?;
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .map_err(|_| "worker pool state is unavailable".to_owned())?;
-        let keys = sessions.iter().cloned().collect::<BTreeSet<_>>();
-        if let Some(completed) = state.stopping_families.remove(&(project, keys)) {
-            state
-                .stopping_families
-                .retain(|_, fence| !fence.covered_by(&completed));
-        }
-        Ok(())
     }
 
     pub fn resume_child(
