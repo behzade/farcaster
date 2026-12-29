@@ -57,6 +57,15 @@ fn shared_path_changes_only_the_confirmed_record() -> TestResult {
     let mut store = fixture(&dir.path().join("db"))?;
     let pi = store.cached_session(1)?.expect("archived session");
     let other = store.cached_session(2)?.expect("active session");
+    store
+        .connection
+        .execute("UPDATE sessions SET parent_id=2 WHERE id=3", [])?;
+    let child = store.cached_session(3)?.unwrap();
+    assert!(
+        store
+            .validate_session_operation(&[pi.clone(), child], true)
+            .is_err()
+    );
     store.set_session_access_mode(&pi.path, pi.harness, agents::HarnessAccessMode::Sandboxed)?;
     assert_eq!(store.session_access_mode(&pi.path)?, None);
     assert_eq!(
@@ -157,26 +166,38 @@ fn only_confirmed_backend_changes_survive_partial_failure() -> TestResult {
 }
 
 #[test]
-fn failed_local_cleanup_replays_only_the_confirmed_result_after_restart() -> TestResult {
+fn failed_local_cleanup_preserves_confirmations_and_refusals_after_restart() -> TestResult {
     let dir = tempfile::tempdir()?;
     let db = dir.path().join("db");
     let mut store = fixture(&db)?;
-    let row = store.cached_session(1)?.expect("root");
-    let operation = store.begin_session_operation(std::slice::from_ref(&row), None, true)?;
-    store.record_session_progress(&operation, &[row.target()], None)?;
+    store
+        .connection
+        .execute("UPDATE sessions SET parent_id=1 WHERE id=3", [])?;
+    let family = [
+        store.cached_session(1)?.unwrap(),
+        store.cached_session(3)?.unwrap(),
+    ];
+    let operation = store.begin_session_operation(&family, None, true)?;
+    store.record_session_progress(&operation, &[family[1].target()], None)?;
     store.connection.execute_batch(
         "CREATE TEMP TRIGGER reject_cleanup BEFORE DELETE ON sessions
          BEGIN SELECT RAISE(ABORT,'write failure'); END;",
     )?;
-    assert!(store.finish_session_operation(operation).is_err());
-    assert!(store.cached_session(1)?.is_some());
-    assert!(store.queued_prompt(1)?.is_some());
+    assert!(
+        store
+            .fail_session_operation(operation, "root refused")
+            .is_err()
+    );
+    assert!(store.cached_session(3)?.is_some());
+    assert!(store.queued_prompt(3)?.is_some());
     drop(store);
     let mut store = StateStore::open_at(&db)?;
     store.recover_session_operations()?;
     store.recover_session_operations()?;
-    assert!(store.cached_session(1)?.is_none());
-    assert!(store.queued_prompt(1)?.is_none());
+    assert!(store.cached_session(3)?.is_none());
+    assert!(store.queued_prompt(3)?.is_none());
+    assert_eq!(store.cached_session(1)?.as_ref(), Some(&family[0]));
+    store.begin_prompt(1)?;
     assert!(store.queued_prompt(2)?.is_some());
     Ok(())
 }
@@ -188,6 +209,7 @@ fn uncertain_and_stale_operations_never_delete_a_replacement() -> TestResult {
     let row = store.cached_session(1)?.expect("root");
     let operation = store.begin_session_operation(std::slice::from_ref(&row), None, true)?;
     assert!(store.recover_session_operations().is_err());
+    assert!(store.begin_prompt(1).is_err());
     assert!(store.queued_prompt(1)?.is_some());
     assert!(!store.queued_prompts()?.iter().any(|q| q.id == 1));
     store.record_session_progress(&operation, &[row.target()], None)?;
@@ -198,6 +220,18 @@ fn uncertain_and_stale_operations_never_delete_a_replacement() -> TestResult {
     assert!(store.finish_session_operation(operation).is_err());
     assert!(store.recover_session_operations().is_err());
     assert_eq!(store.cached_session(1)?.expect("intact").id, "replacement");
+    Ok(())
+}
+
+#[test]
+fn malformed_group_numbers_leave_a_visible_recovery_error() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut store = fixture(&dir.path().join("db"))?;
+    store.connection.execute_batch(
+        "INSERT INTO session_ops(session_id,kind,intent_json,created_ms) VALUES
+         (1,'move',json_object('group','1'),1),(2,'delete',json_object('group',1.5),1);",
+    )?;
+    assert!(store.recover_session_operations().is_err());
     Ok(())
 }
 

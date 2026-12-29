@@ -1004,7 +1004,9 @@ impl StateStore {
         let pending = self
             .connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM outbox WHERE id=?1 AND state='pending')",
+                "SELECT EXISTS(SELECT 1 FROM outbox o WHERE o.id=?1 AND o.state='pending'
+                   AND NOT EXISTS(SELECT 1 FROM session_ops WHERE session_id=o.session_id
+                                  AND state='pending' AND kind IN ('move','delete')))",
                 [id],
                 |row| row.get::<_, bool>(0),
             )

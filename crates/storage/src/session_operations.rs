@@ -151,7 +151,8 @@ fn checked_family(
     discard_pending: bool,
 ) -> Result<Vec<Snapshot>, String> {
     let ids = family_ids(db, family)?;
-    if ids.is_empty() || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+    let selected = ids.iter().copied().collect::<HashSet<_>>();
+    if ids.is_empty() || selected.len() != ids.len() {
         return Err("Expected one distinct identity per session.".into());
     }
     let current = snapshots(db, &ids)?;
@@ -161,6 +162,10 @@ fn checked_family(
             return Err(BUSY.into());
         }
         if snapshot.new_child
+            || (member.id != ids[0]
+                && member
+                    .parent_id
+                    .is_some_and(|parent| !selected.contains(&parent)))
             || (member.id == ids[0] && member.archived != row.archived)
             || !member.matches(row, &row.project)
             || (row.app_session_id > 0 && member.parent_id != row.parent_app_session_id)
@@ -186,8 +191,8 @@ fn rename_target(db: &Connection, row: &SessionSummary) -> Result<i64, String> {
     Ok(ids[0])
 }
 
-enum Completion<'a> {
-    Finished(SessionOperation, Option<&'a str>),
+enum Completion {
+    Finished(SessionOperation),
     Recover(i64),
 }
 
@@ -195,17 +200,18 @@ struct PendingChange {
     id: i64,
     intent: Intent,
     result: Option<String>,
+    failed: bool,
 }
 
-impl Completion<'_> {
+impl Completion {
     fn pending_changes(&self, tx: &Transaction<'_>) -> Result<Vec<PendingChange>, String> {
         let group = match self {
-            Self::Finished(operation, _) => operation.group,
+            Self::Finished(operation) => operation.group,
             Self::Recover(group) => *group,
         };
         let mut query = tx.prepare(
-            "SELECT id,session_id,kind,intent_json,result_json FROM session_ops
-             WHERE state='pending' AND kind IN ('move','delete') AND
+            "SELECT id,session_id,kind,intent_json,result_json,state='failed' FROM session_ops
+             WHERE state IN ('pending','failed') AND kind IN ('move','delete') AND
                    CASE WHEN json_valid(intent_json) THEN json_extract(intent_json,'$.group') END=?1"
         ).map_err(|e| format!("Prepare session operation: {e}"))?;
         let entries = query
@@ -216,11 +222,12 @@ impl Completion<'_> {
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             })
             .map_err(|e| format!("Read session operation: {e}"))?
             .map(|row| {
-                let (id, session, kind, json, result) = row.map_err(|e| e.to_string())?;
+                let (id, session, kind, json, result, failed) = row.map_err(|e| e.to_string())?;
                 let intent: Intent =
                     serde_json::from_str(&json).map_err(|e| format!("Read session intent: {e}"))?;
                 if session != intent.member.id || (kind == "move") != intent.destination.is_some() {
@@ -228,10 +235,15 @@ impl Completion<'_> {
                         "The session operation no longer matches its saved intent".to_owned()
                     );
                 }
-                Ok(PendingChange { id, intent, result })
+                Ok(PendingChange {
+                    id,
+                    intent,
+                    result,
+                    failed,
+                })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        if let Self::Finished(operation, _) = self
+        if let Self::Finished(operation) = self
             && operation.members.len() != entries.len()
         {
             return Err("Missing record for a session in this family".into());
@@ -421,11 +433,23 @@ impl StateStore {
         operation: SessionOperation,
         error: &str,
     ) -> Result<(), String> {
-        self.apply_session_operation(Completion::Finished(operation, Some(error)))
+        // A refusal is a backend result too. Keep it even if applying a
+        // different member's confirmed change fails and has to be retried.
+        let tx = self.operation_transaction()?;
+        for (id, member) in operation.members.values() {
+            tx.execute(
+                "UPDATE session_ops SET state='failed',result_json=json_quote(?3)
+                 WHERE id=?1 AND session_id=?2 AND state='pending' AND result_json IS NULL",
+                params![id, member.id, error],
+            )
+            .map_err(|e| format!("Record failed session operation: {e}"))?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        self.finish_session_operation(operation)
     }
 
     pub fn finish_session_operation(&mut self, operation: SessionOperation) -> Result<(), String> {
-        self.apply_session_operation(Completion::Finished(operation, None))
+        self.apply_session_operation(Completion::Finished(operation))
     }
 
     pub fn recover_session_operations(&mut self) -> Result<(), String> {
@@ -433,11 +457,11 @@ impl StateStore {
             .connection
             .prepare(
                 "SELECT DISTINCT CASE WHEN json_valid(intent_json)
-                     THEN CAST(json_extract(intent_json,'$.group') AS INTEGER) END
+                     THEN json_extract(intent_json,'$.group') END
                  FROM session_ops WHERE state='pending' AND kind IN ('move','delete')",
             )
             .and_then(|mut q| {
-                q.query_map([], |r| r.get::<_, Option<i64>>(0))?
+                q.query_map([], |r| Ok(r.get_ref(0)?.as_i64().ok()))?
                     .collect::<rusqlite::Result<Vec<_>>>()
             })
             .map_err(|e| format!("Read unfinished session operations: {e}"))?;
@@ -455,7 +479,7 @@ impl StateStore {
         }
     }
 
-    fn apply_session_operation(&mut self, completion: Completion<'_>) -> Result<(), String> {
+    fn apply_session_operation(&mut self, completion: Completion) -> Result<(), String> {
         let tx = self.operation_transaction()?;
         let entries = completion.pending_changes(&tx)?;
         let ids = entries
@@ -466,17 +490,17 @@ impl StateStore {
         let mut uncertain = Vec::new();
         let mut destination = None;
         for (entry, snapshot) in entries.into_iter().zip(snapshots(&tx, &ids)?) {
-            let PendingChange { id, intent, result } = entry;
+            // Retain failed members in the snapshot so they are not mistaken for new children.
+            if entry.failed {
+                continue;
+            }
+            let PendingChange {
+                id, intent, result, ..
+            } = entry;
             let member = intent.member;
             let Some(result) = result else {
                 match completion {
-                    Completion::Finished(_, Some(error)) => {
-                        tx.execute(
-                            "UPDATE session_ops SET state='failed',result_json=json_quote(?2) WHERE id=?1",
-                            params![id, error],
-                        ).map_err(|e| e.to_string())?;
-                    }
-                    Completion::Finished(_, None) => {
+                    Completion::Finished(_) => {
                         return Err(
                             "Missing backend confirmation for a session in this family".into()
                         );
