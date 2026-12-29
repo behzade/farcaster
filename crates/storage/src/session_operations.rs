@@ -657,5 +657,9 @@ fn delete_members(tx: &Transaction<'_>, members: &[i64]) -> Result<BTreeSet<Stri
 }
 
 #[cfg(test)]
+#[path = "session_path_tests.rs"]
+mod legacy_fixtures;
+
+#[cfg(test)]
 #[path = "session_operations_tests.rs"]
 mod tests;

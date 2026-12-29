@@ -21,10 +21,7 @@ pub use caller::{
 pub use concurrency::WorkerConcurrency;
 pub use concurrency::WorkerSlot;
 pub use pool::{WorkerPool, WorkerPoolUpdate};
-pub use prompt_store::{
-    PromptStore, begin as begin_prompt, has_queued_for as has_queued_prompts_for,
-    queued as queued_prompts,
-};
+pub use prompt_store::{PromptStore, begin as begin_prompt, queued as queued_prompts};
 pub use worker::{
     ChildSessionOutcome, MessageSource, TokenUsage, ToolReviewState, WorkerActivity,
     WorkerActivityState, WorkerEvent, WorkerLaunch, WorkerModelSelection, WorkerSendMode,

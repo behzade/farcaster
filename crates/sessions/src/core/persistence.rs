@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::super::contract::SessionSummary;
 use super::super::draft::DraftSession;
@@ -24,13 +24,6 @@ pub fn remove_draft(store: &mut impl DraftStore, id: &str) -> Result<(), String>
 pub trait SessionStore {
     fn cached(&self, query: &str) -> Result<Vec<SessionSummary>, String>;
     fn index(&mut self, sessions: &[SessionSummary], prune_missing: bool) -> Result<(), String>;
-    fn relocate(
-        &mut self,
-        paths: &[(PathBuf, PathBuf)],
-        ids: &[(String, String)],
-        target_project: &Path,
-    ) -> Result<(), String>;
-    fn delete(&mut self, paths: &[PathBuf]) -> Result<(), String>;
     fn set_archived(&self, path: &Path, archived: bool) -> Result<(), String>;
 }
 
@@ -44,19 +37,6 @@ pub fn index(
     prune_missing: bool,
 ) -> Result<(), String> {
     store.index(sessions, prune_missing)
-}
-
-pub fn relocate(
-    store: &mut impl SessionStore,
-    paths: &[(PathBuf, PathBuf)],
-    ids: &[(String, String)],
-    target_project: &Path,
-) -> Result<(), String> {
-    store.relocate(paths, ids, target_project)
-}
-
-pub fn delete(store: &mut impl SessionStore, paths: &[PathBuf]) -> Result<(), String> {
-    store.delete(paths)
 }
 
 pub fn set_archived(store: &impl SessionStore, path: &Path, archived: bool) -> Result<(), String> {

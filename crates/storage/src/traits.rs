@@ -7,10 +7,6 @@ impl crate::access::NetworkSettingsStore for StateStore {
 }
 
 impl crate::agents::PromptStore for StateStore {
-    fn has_queued_for(&self, paths: &[PathBuf]) -> Result<bool, String> {
-        self.has_queued_prompts_for(paths)
-    }
-
     fn queued(&self) -> Result<Vec<QueuedPrompt>, String> {
         self.queued_prompts()
     }
@@ -27,19 +23,6 @@ impl crate::sessions::SessionStore for StateStore {
 
     fn index(&mut self, sessions: &[SessionSummary], prune_missing: bool) -> Result<(), String> {
         self.index_sessions(sessions, prune_missing)
-    }
-
-    fn relocate(
-        &mut self,
-        paths: &[(PathBuf, PathBuf)],
-        ids: &[(String, String)],
-        target_project: &Path,
-    ) -> Result<(), String> {
-        self.relocate_session_paths_with_ids(paths, ids, target_project)
-    }
-
-    fn delete(&mut self, paths: &[PathBuf]) -> Result<(), String> {
-        self.delete_session_state(paths)
     }
 
     fn set_archived(&self, path: &Path, archived: bool) -> Result<(), String> {
