@@ -54,11 +54,18 @@ pub(super) fn projects(paths: Vec<(PathBuf, Option<u64>)>) -> Result<Response, S
 }
 
 pub(super) fn trusted(project: &Path, harness: Backend) -> bool {
-    matches!(trust::startup_trust(project), Ok(StartupTrust::Ready))
-        && matches!(
-            crate::agents::project_trust(harness, project),
-            Ok(StartupTrust::Ready)
-        )
+    approved_access(project, harness).is_some()
+}
+
+// The user may allow a chat without allowing repository commands. Keep the
+// exact decision so a pending submission can detect a change during upload.
+pub(super) fn approved_access(project: &Path, harness: Backend) -> Option<(PathBuf, bool)> {
+    let decision = trust::saved_decision(project).ok()??;
+    matches!(
+        crate::agents::project_trust(harness, project),
+        Ok(StartupTrust::Ready)
+    )
+    .then_some(decision)
 }
 
 fn approve_draft(path: &Path) -> String {

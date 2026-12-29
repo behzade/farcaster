@@ -8,6 +8,7 @@ pub(in crate::app) mod relay_management;
 mod setup;
 mod sidebar;
 mod skills;
+mod upload;
 pub(in crate::app) use machines::{
     cache_machine_data, cached_checkouts, fetch_relay_offer, machines_revision, request_machine,
     save_machine, saved_machines, set_machine_address, verify_relay_offer,
@@ -28,7 +29,10 @@ use std::{
 };
 
 use crate::{
-    agents::Backend, protocol::Model, sessions::DraftSession, storage::SessionControlSelection,
+    agents::{Backend, PromptOutcome},
+    protocol::Model,
+    sessions::DraftSession,
+    storage::SessionControlSelection,
 };
 use farcaster_pairing::{
     DeviceId, DeviceKey, Error, Peer, RelayUrl,
@@ -75,6 +79,25 @@ enum RequestOrigin {
     Relay(RelayUrl, relay_control::RelayControl),
 }
 
+impl RequestOrigin {
+    fn authorize(&self, base: &Path, device: DeviceId) -> Result<(), &'static str> {
+        if !paired(base, device) {
+            return Err("This device is no longer paired.");
+        }
+        if let Self::Relay(url, control) = self {
+            if relay_control::peer_paused(base, device) {
+                return Err("The desktop paused relay access for this device.");
+            }
+            if !control.is_current()
+                || !saved_relay_url().is_ok_and(|saved| saved.as_ref() == Some(url))
+            {
+                return Err("The desktop changed its relay settings.");
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct MobileSessions {
     pub(super) alerts: alerts::SessionAlerts,
@@ -85,7 +108,7 @@ pub(super) struct MobileSessions {
     saved_display: Arc<SavedDisplay>,
     pub(in crate::app) archives: HashMap<u64, async_channel::Sender<Result<(), String>>>,
     pending: HashMap<String, (Reply, Option<Session>)>,
-    recent: VecDeque<String>,
+    recent: VecDeque<(String, PromptOutcome)>,
     update_notices: HashMap<DeviceId, Update>,
     relay_status: RelayStatus,
     relay_popover_open: bool,
@@ -96,6 +119,21 @@ pub(super) struct MobileSessions {
 }
 
 impl MobileSessions {
+    fn prior_outcome(&self, id: &str, stored: Option<PromptOutcome>) -> Option<PromptOutcome> {
+        // Another request or a late receipt may have arrived during preparation.
+        let recent = self
+            .recent
+            .iter()
+            .find_map(|(key, result)| (key == id).then_some(*result));
+        if stored == Some(PromptOutcome::Accepted) || recent == Some(PromptOutcome::Accepted) {
+            Some(PromptOutcome::Accepted)
+        } else if self.pending.contains_key(id) {
+            Some(PromptOutcome::DeliveryUnknown)
+        } else {
+            recent.or(stored)
+        }
+    }
+
     pub(super) fn for_window(window: gpui::AnyWindowHandle) -> Self {
         Self {
             window: Some(window),
@@ -165,22 +203,11 @@ impl FarcasterApp {
                     let _ = reply.try_send(reject("Could not read the desktop pairing."));
                     continue;
                 };
-                if !paired(&base, device) {
-                    let _ = reply.try_send(reject("This device is no longer paired."));
-                    continue;
-                }
                 let Ok(work) = weak.update(cx, |app, cx| {
+                    if let Err(error) = origin.authorize(&base, device) {
+                        return Work::Ready(reject(error));
+                    }
                     if let RequestOrigin::Relay(url, control) = &origin {
-                        if relay_control::peer_paused(&base, device) {
-                            return Work::Ready(reject(
-                                "The desktop paused relay access for this device.",
-                            ));
-                        }
-                        if !control.is_current()
-                            || !saved_relay_url().is_ok_and(|saved| saved.as_ref() == Some(url))
-                        {
-                            return Work::Ready(reject("The desktop changed its relay settings."));
-                        }
                         control.note_activity(url);
                     }
                     let route = match origin {
@@ -193,7 +220,10 @@ impl FarcasterApp {
                         app.mobile_sessions.update_notices.remove(&device);
                         app.clear_session_update(device, cx);
                     }
-                    app.prepare_mobile_request(device, *request, cx)
+                    match app.prepare_mobile_request(device, *request, cx) {
+                        Work::Upload(upload) => upload.start(device, origin, cx),
+                        work => work,
+                    }
                 }) else {
                     break;
                 };
@@ -370,7 +400,13 @@ impl FarcasterApp {
                 mode,
                 text,
                 attachments,
-            } => self.prepare_mobile_submission(target, (device, id), mode, text, attachments),
+            } => self.prepare_mobile_submission(
+                target,
+                (device, id),
+                mode,
+                text,
+                upload::Submission::Incoming(attachments),
+            ),
             Request::SaveVoicePart { id, index, pcm } => Work::VoicePart {
                 device,
                 id,
@@ -388,10 +424,15 @@ impl FarcasterApp {
     }
 
     fn mobile_draft(&self, id: i64) -> Option<&DraftSession> {
+        self.unarchived_mobile_draft(id)
+            .filter(|d| d.can_change_project())
+    }
+
+    fn unarchived_mobile_draft(&self, id: i64) -> Option<&DraftSession> {
         self.sessions
             .drafts
             .iter()
-            .find(|d| id > 0 && d.app_session_id == id && !d.archived && d.can_change_project())
+            .find(|d| id > 0 && d.app_session_id == id && !d.archived)
     }
 
     fn mobile_composer_draft(
@@ -642,76 +683,99 @@ impl FarcasterApp {
 
     fn prepare_mobile_submission(
         &mut self,
-        target: SubmitTarget<i64>,
+        requested: SubmitTarget<i64>,
         (device, nonce): (DeviceId, [u8; 16]),
         mode: Delivery,
         text: String,
-        attachments: Vec<Upload>,
+        submission: upload::Submission,
     ) -> Work {
-        if (text.trim().is_empty() && attachments.is_empty()) || text.len() > MAX_PROMPT_BYTES {
+        if let upload::Submission::Incoming(files) = &submission
+            && ((text.trim().is_empty() && files.is_empty()) || text.len() > MAX_PROMPT_BYTES)
+        {
             return Work::Ready(reject("Enter a message of up to 32 KB."));
         }
-        let (draft, source) = match target {
-            SubmitTarget::Draft(id) => (
-                id.checked_neg()
-                    .and_then(|id| self.mobile_draft(id))
-                    .cloned(),
-                None,
-            ),
-            SubmitTarget::Session(id) => (None, self.mobile_session(id).cloned()),
+        let starting = matches!(requested, SubmitTarget::Draft(_));
+        let session_id = match requested {
+            SubmitTarget::Draft(id) if id < 0 && id != i64::MIN => -id,
+            SubmitTarget::Session(id) if id > 0 => id,
+            _ => return Work::Ready(Response::Rejected(Rejection::SessionMissing)),
         };
-        let target = match (&draft, &source) {
-            (Some(draft), _) => MobileTarget::draft(draft, &self.project),
-            (_, Some(row)) => Some(MobileTarget::session(row, &self.project)),
-            _ => None,
+        // A lost ChatStarted reply can outlive the draft's promotion to a catalog row.
+        let source = self.mobile_session(session_id);
+        let draft = if starting && source.is_none() {
+            self.unarchived_mobile_draft(session_id)
+        } else {
+            None
+        };
+        let target = match source {
+            Some(row) => Some(MobileTarget::session(row, &self.project)),
+            None => draft.and_then(|draft| MobileTarget::draft(draft, &self.project)),
         };
         let Some(target) = target else {
             return Work::Ready(Response::Rejected(Rejection::SessionMissing));
         };
-        if !target.trusted() {
+        let Some(trust) = setup::approved_access(&target.project, target.harness) else {
             return Work::Ready(reject(
                 "Approve this project's access on the desktop before sending.",
             ));
-        }
-        let submission_id = link::submission_key(nonce);
-        self.mobile_sessions
-            .pending
-            .retain(|_, (reply, _)| !reply.is_closed());
-        if self.mobile_sessions.pending.contains_key(&submission_id)
-            || self.mobile_sessions.recent.contains(&submission_id)
-        {
-            return Work::Ready(Response::Rejected(Rejection::AlreadySubmitted));
-        }
-        let mut files = Vec::new();
-        for attachment in attachments {
-            let inline = attachment.inline();
-            let (name, bytes) = match &attachment {
-                Upload::Image(image) => {
-                    let bytes = image.bytes();
-                    let reader = image::ImageReader::with_format(
-                        io::Cursor::new(bytes),
-                        image::ImageFormat::Jpeg,
-                    );
-                    if !reader.into_dimensions().is_ok_and(|(width, height)| {
-                        (1..=2048).contains(&width) && (1..=2048).contains(&height)
-                    }) {
-                        return Work::Ready(reject("The phone sent an invalid image."));
-                    }
-                    ("image.jpeg".to_owned(), bytes)
-                }
-                Upload::File(file) => (format!("upload-{}", file.name()), file.bytes()),
-            };
-            let Ok(mut file) = super::composer::ComposerFile::store(&name, bytes) else {
-                return Work::Ready(reject("Could not save the file on the paired device."));
-            };
-            file.inline = inline;
-            files.push(file);
-        }
-        let Ok(prompt) = super::composer::files::prepare(&text, None, &files) else {
-            return Work::Ready(reject("Could not attach the files on the paired device."));
         };
-        let text = prompt.message;
-        let images = prompt.images;
+        let destination = upload::Destination {
+            trust,
+            target: requested,
+            project: target.project.clone(),
+            harness: target.harness,
+            profile: target.profile.clone(),
+            draft: draft.map(|d| (d.id.clone(), d.can_change_project())),
+            session: source.map(SessionSummary::target),
+        };
+        let (submission_id, stored, prompt, expected) = match submission {
+            upload::Submission::Incoming(files) => {
+                return Work::Upload(Box::new(upload::Pending {
+                    destination,
+                    nonce,
+                    mode,
+                    text,
+                    files,
+                }));
+            }
+            upload::Submission::Prepared {
+                submission_id,
+                stored,
+                prompt,
+                expected,
+            } => (submission_id, stored, prompt, expected),
+        };
+        if destination.trust != expected.trust {
+            return Work::Ready(reject("Project access changed. Retry the message."));
+        }
+        match self.mobile_sessions.prior_outcome(&submission_id, stored) {
+            Some(PromptOutcome::Accepted) => {
+                return Work::Ready(if starting {
+                    let mut session = target.info;
+                    session.id = session_id;
+                    session.draft = false;
+                    Response::ChatStarted { session }
+                } else {
+                    Response::Submitted
+                });
+            }
+            Some(PromptOutcome::DeliveryUnknown | PromptOutcome::Cancelled) => {
+                return Work::Ready(Response::Rejected(Rejection::DeliveryUnknown));
+            }
+            None if starting && !draft.is_some_and(DraftSession::can_change_project) => {
+                return Work::Ready(Response::Rejected(Rejection::SessionMissing));
+            }
+            _ => {}
+        }
+        if destination != *expected {
+            return Work::Ready(reject(
+                "The chat changed during submission. Retry the message.",
+            ));
+        }
+        let (text, images) = match prompt {
+            Some(prompt) => (prompt.message, prompt.images),
+            None => (text, Vec::new()),
+        };
         let (reply, receipt) = async_channel::bounded(1);
         let (command, started) = if let Some(draft) = draft {
             if self
@@ -738,7 +802,7 @@ impl FarcasterApp {
                 RuntimeCommand::StartTask {
                     reuse_idle_draft: true,
                     submission_id: submission_id.clone(),
-                    id: draft.id,
+                    id: draft.id.clone(),
                     settings: TaskSettings {
                         project: target.project,
                         harness: Some(target.harness),
@@ -765,12 +829,12 @@ impl FarcasterApp {
                     target: crate::sessions::session_target(&session.path),
                     session: Some(session.target()),
                     session_key: Some(session.catalog_key()),
-                    project: session.project,
+                    project: target.project,
                     message: text,
                     images,
                     mode: Some(mode),
                 },
-                None,
+                starting.then_some(target.info),
             )
         };
         if self.runtime.send(command).is_err() {
@@ -778,25 +842,30 @@ impl FarcasterApp {
         }
         self.mobile_sessions
             .pending
-            .insert(submission_id.clone(), (reply, started));
-        self.mobile_sessions.recent.push_back(submission_id.clone());
-        if self.mobile_sessions.recent.len() > 2048 {
-            self.mobile_sessions.recent.pop_front();
-        }
+            .insert(submission_id, (reply, started));
         Work::Prompt(PromptDelivery {
             receipt,
             device,
-            submission_id,
+            submission_id: link::submission_key(nonce),
         })
     }
 
-    pub(super) fn mobile_prompt_result(
-        &mut self,
-        id: Option<&str>,
-        outcome: crate::agents::PromptOutcome,
-    ) {
-        if let Some((reply, started)) = id.and_then(|id| self.mobile_sessions.pending.remove(id)) {
-            use crate::agents::PromptOutcome;
+    pub(super) fn mobile_prompt_result(&mut self, id: Option<&str>, outcome: PromptOutcome) {
+        let Some(id) = id.filter(|id| id.starts_with("mobile-")) else {
+            return;
+        };
+        let recent = &mut self.mobile_sessions.recent;
+        recent.retain(|(key, _)| key != id);
+        if matches!(
+            outcome,
+            PromptOutcome::Accepted | PromptOutcome::DeliveryUnknown
+        ) {
+            recent.push_back((id.to_owned(), outcome));
+            if recent.len() > 2048 {
+                recent.pop_front();
+            }
+        }
+        if let Some((reply, started)) = self.mobile_sessions.pending.remove(id) {
             let response = match outcome {
                 PromptOutcome::Accepted => started.map_or(Response::Submitted, |session| {
                     Response::ChatStarted { session }
@@ -1282,6 +1351,7 @@ enum Work {
     Controls(async_channel::Receiver<Result<(), String>>, Response),
     Answer(async_channel::Receiver<Result<(), String>>),
     Stop(async_channel::Receiver<Result<(), String>>),
+    Upload(Box<upload::Pending>),
     Prompt(PromptDelivery),
     VoicePart {
         device: DeviceId,
@@ -1341,6 +1411,7 @@ impl Work {
                 .recv()
                 .await
                 .unwrap_or(Response::Rejected(Rejection::DeliveryUnknown)),
+            Self::Upload(_) => reject("The desktop could not start the upload."),
             Self::Prompt(PromptDelivery {
                 receipt,
                 device,

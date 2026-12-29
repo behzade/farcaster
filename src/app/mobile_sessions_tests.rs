@@ -282,7 +282,37 @@ fn paired_relay_dispatches_text_and_images_until_paused(cx: &mut gpui::TestAppCo
             };
 
             let text_only = |text: &str| assert_eq!(text, "From the phone $skill:commit, please");
+            let (reply, result) = async_channel::bounded(1);
+            requests
+                .try_send(Envelope::request(device, relay.clone(), prompt(1), reply))
+                .unwrap();
+            cx.run_until_parked();
+            let Some(RuntimeCommand::SendToSession { submission_id, .. }) =
+                runtime.try_recv_command()
+            else {
+                panic!("missing first attempt");
+            };
+            cx.update(|_, cx| {
+                app.update(cx, |app, _| {
+                    app.mobile_prompt_result(
+                        Some(&submission_id),
+                        PromptOutcome::RejectedBeforeAcceptance,
+                    );
+                })
+            });
+            cx.run_until_parked();
+            assert!(matches!(
+                result.try_recv(),
+                Ok(Response::Rejected(Rejection::Message(_)))
+            ));
             assert_submitted(cx, device, relay.clone(), prompt(1), &text_only, 0);
+            let (reply, result) = async_channel::bounded(1);
+            requests
+                .try_send(Envelope::request(device, relay.clone(), prompt(1), reply))
+                .unwrap();
+            cx.run_until_parked();
+            assert!(matches!(result.try_recv(), Ok(Response::Submitted)));
+            assert!(runtime.try_recv_command().is_none());
             let check_photo = |file: &crate::conversation::FileAttachment| {
                 let info = file.metadata.as_ref().expect("photo description");
                 assert_eq!(info.media_type, "image/jpeg");
@@ -440,6 +470,18 @@ async fn paired_device_connects_after_desktop_lan_port_becomes_available() {
         .expect("desktop LAN listener did not stop on dispatcher shutdown")
         .unwrap()
         .unwrap();
+}
+
+fn finish_submission(
+    app: &mut FarcasterApp,
+    device: DeviceId,
+    request: Request,
+    cx: &mut Context<FarcasterApp>,
+) -> Work {
+    match app.prepare_mobile_request(device, request, cx) {
+        Work::Upload(pending) => pending.prepare(device).unwrap()(app),
+        work => work,
+    }
 }
 
 pub(super) fn finish_setup(
@@ -677,7 +719,8 @@ fn mobile_project_draft_uses_chosen_registered_folder(cx: &mut gpui::TestAppCont
                     assert_eq!(app.mobile_draft(-session.id).unwrap().project, second);
                     while runtime.try_recv_command().is_some() {}
                     assert!(matches!(
-                        app.prepare_mobile_request(
+                        finish_submission(
+                            app,
                             device,
                             Request::Submit {
                                 target: SubmitTarget::Draft(session.id),
@@ -760,7 +803,7 @@ fn mobile_draft_starts_in_an_empty_catalog_with_its_selected_controls(
                         text: "First message".into(),
                     };
                     assert!(matches!(
-                        app.prepare_mobile_request(device, first_message, cx),
+                        finish_submission(app, device, first_message, cx),
                         Work::Prompt(_)
                     ));
                     let Some(RuntimeCommand::StartTask { id, settings, .. }) =
@@ -962,7 +1005,8 @@ server.serve_forever()
                     );
                     while runtime.try_recv_command().is_some() {}
                     assert!(matches!(
-                        app.prepare_mobile_request(
+                        finish_submission(
+                            app,
                             device,
                             Request::Submit {
                                 target: SubmitTarget::Draft(session.id),
@@ -1179,7 +1223,8 @@ fn project_launch_creates_one_worktree_and_keeps_manual_directory_one_use(
                     );
                     while runtime.try_recv_command().is_some() {}
                     assert!(matches!(
-                        app.prepare_mobile_request(
+                        finish_submission(
+                            app,
                             device,
                             Request::Submit {
                                 target: SubmitTarget::Draft(session.id),
@@ -1203,6 +1248,118 @@ fn project_launch_creates_one_worktree_and_keeps_manual_directory_one_use(
                 })
             });
             assert!(second.is_dir());
+        },
+    );
+}
+
+#[gpui::test]
+fn mobile_retry_replays_promoted_draft_after_rejection_and_restart(cx: &mut gpui::TestAppContext) {
+    use crate::storage::{PromptSubmission, SessionRepository};
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::mobile_retry_replays_promoted_draft_after_rejection_and_restart"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            let project = project.canonicalize().unwrap();
+            let project = project.as_path();
+            cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.sessions.all.clear();
+                    app.project.registered = vec![project.into()];
+                    crate::projects::apply(
+                        &crate::app::paths::data_dir().unwrap().join("project-trust.json"),
+                        project,
+                        crate::projects::TrustChoice::TrustProject,
+                    ).unwrap();
+                    let device = DeviceKey::generate().public();
+                    let (session, _) = launch_fixture(app, device, project, cx);
+                    let id = -session.id;
+                    let draft = app.mobile_draft(id).unwrap().clone();
+                    let target = crate::sessions::draft_target(&draft.id);
+                    let request = |target| Request::Submit {
+                        target,
+                        mode: Delivery::Queue,
+                        attachments: vec![],
+                        id: [7; 16],
+                        text: "Send once".into(),
+                    };
+                    let start = || request(SubmitTarget::Draft(-id));
+                    while runtime.try_recv_command().is_some() {}
+                    let enqueue = |submission_id: &str| persistence::shared().unwrap()
+                        .submit_prompt(PromptSubmission {
+                            client_submission_id: Some(submission_id),
+                            target: &target,
+                            harness: draft.harness.unwrap(),
+                            project,
+                            session: None,
+                            profile_id: draft.profile_id.as_deref(),
+                            provisional_title: None,
+                            mode: PromptMode::Normal,
+                            message: "Send once",
+                            display_message: None,
+                            invocation: None,
+                            images: &[],
+                        }).unwrap().outbox_id;
+                    let Work::Upload(duplicate) = app.prepare_mobile_request(device, start(), cx) else {
+                        panic!("missing pending submission");
+                    };
+                    let duplicate = duplicate.prepare(device).unwrap();
+                    let first = finish_submission(app, device, start(), cx);
+                    assert!(matches!(duplicate(app),
+                        Work::Ready(Response::Rejected(Rejection::DeliveryUnknown))));
+                    let Some(RuntimeCommand::StartTask { submission_id, .. }) = runtime.try_recv_command() else {
+                        panic!("missing first start");
+                    };
+                    let rejected = enqueue(&submission_id);
+                    app.confirm_draft_submission(&draft.id, None);
+                    assert!(matches!(finish_submission(app, device, start(), cx),
+                        Work::Ready(Response::Rejected(Rejection::DeliveryUnknown))));
+                    persistence::open().unwrap().reject_queued_prompt(rejected).unwrap();
+                    app.mobile_prompt_result(Some(&submission_id), PromptOutcome::RejectedBeforeAcceptance);
+                    assert!(matches!(futures::executor::block_on(first.finish()),
+                        Response::Rejected(Rejection::Message(_))));
+                    let retry = finish_submission(app, device, start(), cx);
+                    let Some(RuntimeCommand::StartTask { submission_id: retried, .. }) = runtime.try_recv_command() else {
+                        panic!("desktop blocked a rejected prompt");
+                    };
+                    assert_eq!(submission_id, retried);
+                    let sent = enqueue(&retried);
+                    assert_ne!(sent, rejected);
+                    app.mobile_prompt_result(Some(&retried), PromptOutcome::DeliveryUnknown);
+                    assert!(matches!(futures::executor::block_on(retry.finish()),
+                        Response::Rejected(Rejection::DeliveryUnknown)));
+                    app.mobile_sessions.recent.clear();
+                    assert!(matches!(finish_submission(app, device, start(), cx),
+                        Work::Ready(Response::Rejected(Rejection::DeliveryUnknown))));
+                    let Work::Upload(stale) = app.prepare_mobile_request(device, start(), cx) else {
+                        panic!("missing replay");
+                    };
+                    let stale = stale.prepare(device).unwrap();
+                    let mut row = chat(project, id, false);
+                    row.harness = draft.harness.unwrap();
+                    persistence::open().unwrap().complete_delivered_prompt(
+                        sent, &target, Some(&row.path), "late", true,
+                    ).unwrap();
+                    app.sessions.drafts.clear();
+                    app.sessions.all = vec![row].into();
+                    app.mobile_prompt_result(Some(&retried), PromptOutcome::Accepted);
+                    assert!(matches!(stale(app),
+                        Work::Ready(Response::ChatStarted { session }) if session.id == id && !session.draft));
+                    app.mobile_sessions.recent.clear();
+                    assert!(matches!(finish_submission(app, device, start(), cx),
+                        Work::Ready(Response::ChatStarted { session }) if session.id == id && !session.draft));
+                    let existing = || request(SubmitTarget::Session(id));
+                    assert!(matches!(finish_submission(app, device, existing(), cx),
+                        Work::Ready(Response::Submitted)));
+                    assert!(runtime.try_recv_command().is_none());
+                    let other = DeviceKey::generate().public();
+                    assert!(matches!(finish_submission(app, other, existing(), cx), Work::Prompt(_)));
+                    assert!(matches!(runtime.try_recv_command(),
+                        Some(RuntimeCommand::SendToSession { submission_id: other_id, .. }) if other_id != submission_id));
+                });
+            });
         },
     );
 }
