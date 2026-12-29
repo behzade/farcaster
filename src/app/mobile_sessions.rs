@@ -719,8 +719,13 @@ impl FarcasterApp {
                 "Approve this project's access on the desktop before sending.",
             ));
         };
+        let Ok(backend_trust) = crate::agents::saved_project_trust(target.harness, &target.project)
+        else {
+            return Work::Ready(reject("Could not check project access for this message."));
+        };
         let destination = upload::Destination {
             trust,
+            backend_trust,
             target: requested,
             project: target.project.clone(),
             harness: target.harness,
@@ -745,7 +750,9 @@ impl FarcasterApp {
                 expected,
             } => (submission_id, stored, prompt, expected),
         };
-        if destination.trust != expected.trust {
+        if destination.trust != expected.trust
+            || destination.backend_trust != expected.backend_trust
+        {
             return Work::Ready(reject("Project access changed. Retry the message."));
         }
         match self.mobile_sessions.prior_outcome(&submission_id, stored) {
@@ -762,7 +769,7 @@ impl FarcasterApp {
             Some(PromptOutcome::DeliveryUnknown | PromptOutcome::Cancelled) => {
                 return Work::Ready(Response::Rejected(Rejection::DeliveryUnknown));
             }
-            None if starting && !draft.is_some_and(DraftSession::can_change_project) => {
+            None if !destination.accepts_new_prompt() => {
                 return Work::Ready(Response::Rejected(Rejection::SessionMissing));
             }
             _ => {}

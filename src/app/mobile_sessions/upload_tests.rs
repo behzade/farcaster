@@ -53,7 +53,8 @@ fn upload_rechecks_destination_trust_and_pairing_after_staging(cx: &mut gpui::Te
             fs::write(base.join("relay-url"), url.as_str()).unwrap();
             let relay =
                 RequestOrigin::Relay(url, relay_control::RelayControl::active(&base).unwrap());
-            let row = chat(project, 42, false);
+            let mut row = chat(project, 42, false);
+            row.harness = Backend::Pi;
             let request = || Request::Submit {
                 target: SubmitTarget::Session(42),
                 mode: Delivery::Queue,
@@ -64,7 +65,9 @@ fn upload_rechecks_destination_trust_and_pairing_after_staging(cx: &mut gpui::Te
                 )],
             };
             while runtime.try_recv_command().is_some() {}
-            for change in ["path", "trust", "relay", "pairing"] {
+            for change in ["path", "trust", "backend", "relay", "pairing"] {
+                crate::agents::apply_project_trust(row.harness, project, TrustChoice::TrustProject)
+                    .unwrap();
                 trust::apply(project, TrustChoice::TrustProject).unwrap();
                 let result = cx.update(|_, cx| {
                     app.update(cx, |app, cx| {
@@ -91,6 +94,14 @@ fn upload_rechecks_destination_trust_and_pairing_after_staging(cx: &mut gpui::Te
                             }
                             "trust" => {
                                 trust::apply(project, TrustChoice::DistrustProject).unwrap();
+                            }
+                            "backend" => {
+                                crate::agents::apply_project_trust(
+                                    row.harness,
+                                    project,
+                                    TrustChoice::DistrustProject,
+                                )
+                                .unwrap();
                             }
                             "relay" => {
                                 relay_control::set_peer_paused(&base, device, true).unwrap();

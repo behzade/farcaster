@@ -1350,6 +1350,20 @@ fn mobile_retry_replays_promoted_draft_after_rejection_and_restart(cx: &mut gpui
                     app.mobile_sessions.recent.clear();
                     assert!(matches!(finish_submission(app, device, start(), cx),
                         Work::Ready(Response::ChatStarted { session }) if session.id == id && !session.draft));
+                    // A fresh nonce cannot send to a promoted draft. Reject it
+                    // before writing the attachment snapshot.
+                    let stale = Request::Submit {
+                        target: SubmitTarget::Draft(-id),
+                        mode: Delivery::Queue,
+                        text: String::new(),
+                        id: [4; 16],
+                        attachments: vec![Upload::File(
+                            link::FileUpload::new("stale.txt", b"stale").unwrap(),
+                        )],
+                    };
+                    assert!(matches!(finish_submission(app, device, stale, cx),
+                        Work::Ready(Response::Rejected(Rejection::SessionMissing))));
+                    assert!(!crate::app::composer::files::directory().unwrap().exists());
                     let existing = || request(SubmitTarget::Session(id));
                     assert!(matches!(finish_submission(app, device, existing(), cx),
                         Work::Ready(Response::Submitted)));

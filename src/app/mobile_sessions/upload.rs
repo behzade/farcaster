@@ -20,10 +20,18 @@ pub(super) struct Destination {
     pub(super) target: SubmitTarget<i64>,
     pub(super) project: PathBuf,
     pub(super) trust: (PathBuf, bool),
+    pub(super) backend_trust: Option<(PathBuf, bool)>,
     pub(super) harness: Backend,
     pub(super) profile: Option<String>,
     pub(super) draft: Option<(String, bool)>,
     pub(super) session: Option<crate::sessions::SessionTarget>,
+}
+
+impl Destination {
+    pub(super) fn accepts_new_prompt(&self) -> bool {
+        matches!(self.target, SubmitTarget::Session(_))
+            || self.draft.as_ref().is_some_and(|(_, editable)| *editable)
+    }
 }
 
 pub(super) struct Pending {
@@ -61,9 +69,13 @@ impl Pending {
                 zlog::warn!("Check mobile submission: {error}");
                 Some(PromptOutcome::DeliveryUnknown)
             });
-        let prompt = if !files.is_empty()
-            && matches!(stored, None | Some(PromptOutcome::RejectedBeforeAcceptance))
-        {
+        // A promoted draft may replay a receipt, but a fresh request cannot
+        // start it again. Leave its attachments untouched in that case.
+        let dispatch = match stored {
+            None => destination.accepts_new_prompt(),
+            Some(outcome) => outcome == PromptOutcome::RejectedBeforeAcceptance,
+        };
+        let prompt = if dispatch && !files.is_empty() {
             Some(prepare(&text, files)?)
         } else {
             None
