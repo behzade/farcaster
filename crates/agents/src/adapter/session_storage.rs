@@ -114,21 +114,30 @@ pub fn validate_session_move(family: &[SessionSummary]) -> Result<(), String> {
     Ok(())
 }
 
-fn move_groups(
+struct MovePlan<'a> {
+    groups: Vec<FamilyGroup<SessionSummary>>,
+    source_ids: HashMap<&'a Path, &'a str>,
+}
+
+fn plan_move<'a>(
     config: &AgentLaunchConfig,
-    family: &[SessionSummary],
-) -> Result<Vec<FamilyGroup<SessionSummary>>, String> {
+    family: &'a [SessionSummary],
+) -> Result<MovePlan<'a>, String> {
     if family.is_empty() {
         return Err("session family is empty".into());
     }
     let mut groups = Vec::new();
-    let mut paths = HashSet::new();
+    let mut source_ids = HashMap::new();
     let mut ids = HashSet::new();
     let mut resolved = HashMap::new();
     for session in family {
         let id = move_target(session)?;
         // SessionTransfer keys span every backend and profile in a family.
-        if !paths.insert(&session.path) || !ids.insert(&session.id) {
+        if source_ids
+            .insert(session.path.as_path(), session.id.as_str())
+            .is_some()
+            || !ids.insert(&session.id)
+        {
             return Err("The session family has ambiguous move targets".into());
         }
         let group = checked_group(
@@ -159,14 +168,14 @@ fn move_groups(
             }
         }
     }
-    Ok(groups)
+    Ok(MovePlan { groups, source_ids })
 }
 
 pub fn validate_session_move_with_config(
     config: &AgentLaunchConfig,
     family: &[SessionSummary],
 ) -> Result<(), String> {
-    move_groups(config, family).map(|_| ())
+    plan_move(config, family).map(|_| ())
 }
 
 pub fn move_session_family(
@@ -191,15 +200,23 @@ pub fn move_session_family_with_progress(
     target_project: &Path,
     mut completed: impl FnMut(&[SessionSummary], &SessionTransfer) -> Result<(), String>,
 ) -> Result<SessionTransfer, String> {
-    let groups = move_groups(config, family)?;
+    let plan = plan_move(config, family)?;
     let mut paths = HashMap::new();
     let mut ids = HashMap::new();
-    for group in groups {
-        let moved = for_backend(group.harness).move_family_with_config(
+    for group in plan.groups {
+        let mut moved = for_backend(group.harness).move_family_with_config(
             &group.config,
             &group.members,
             target_project,
         )?;
+        // A path-only record changes identity even if the backend keeps its native ID.
+        for member in &group.members {
+            let original = plan.source_ids[member.path.as_path()];
+            if original != member.id {
+                let id = moved.ids.get(&member.id).unwrap_or(&member.id).clone();
+                moved.ids.insert(original.to_owned(), id);
+            }
+        }
         completed(&group.members, &moved)?;
         paths.extend(moved.paths);
         ids.extend(moved.ids);

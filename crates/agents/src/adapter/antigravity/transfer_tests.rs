@@ -224,7 +224,9 @@ fn move_reports_the_first_profile_before_the_second_profile_fails() {
     let destination = dir.path().join("destination");
     std::fs::create_dir(&destination).unwrap();
     let (agy, log) = fixture_agy(dir.path(), false, true);
-    let config = config_for(agy.clone(), dir.path().join("locators"));
+    let alias = dir.path().join("agy-work");
+    std::os::unix::fs::symlink(&agy, &alias).unwrap();
+    let config = config_for(alias, dir.path().join("locators"));
     let other = config_for(agy, dir.path().join("locators"));
     let first = config.selected_profile().unwrap().unwrap();
     let second = other.selected_profile().unwrap().unwrap();

@@ -204,10 +204,9 @@ impl BackendAdapter for AntigravityAdapter {
     }
     fn validate_family_target(&self, config: &AgentLaunchConfig, id: &str) -> Result<(), String> {
         super::transfer::validate_session_id(id)?;
-        let program = config
-            .selected_profile()?
-            .map_or_else(|| super::PROFILE.program(), |profile| profile.executable);
-        if !super::integrated_cli(&std::process::Command::new(program)) {
+        let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+        let command = self.launch_configuration(config).command(&cwd)?;
+        if !super::integrated_cli(&command) {
             return Err("Moving or deleting Antigravity sessions requires the agy CLI".into());
         }
         Ok(())

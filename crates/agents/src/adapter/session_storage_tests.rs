@@ -409,7 +409,9 @@ fn pi_locator_only_records_resolve_native_parent_and_child_ids() {
     let mut worker = summary(Backend::Pi, child.clone(), child.to_str().unwrap());
     worker.parent_session = Some(parent.id.clone());
     let targets = [parent.target(), worker.target()];
-    let groups = move_groups(&AgentLaunchConfig::default(), &[parent, worker]).unwrap();
+    let family = [parent, worker];
+    let plan = plan_move(&AgentLaunchConfig::default(), &family).unwrap();
+    let groups = &plan.groups;
     assert_eq!(groups[0].members[0].id, "root");
     assert_eq!(groups[0].members[1].id, "child");
     assert_eq!(groups[0].members[1].parent_session.as_deref(), Some("root"));
