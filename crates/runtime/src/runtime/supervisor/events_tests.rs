@@ -2026,9 +2026,18 @@ fn rename_routes_only_to_the_live_actor_with_the_same_identity() {
         catalog.recv_timeout(Duration::from_secs(2)),
         Ok(RuntimeCommand::RenameSession(request)) if request.sequence == 7 && *request.session == second
     ));
+    let RuntimeCommand::RenameSession(request) =
+        actor.recv_timeout(Duration::from_secs(2)).unwrap()
+    else {
+        panic!("expected live rename")
+    };
+    assert_eq!(*request.session, first);
+    fixture
+        .supervisor
+        .handle_actor_event("live".into(), RuntimeEvent::SessionRenameConfirmed(request));
     assert!(matches!(
-        actor.recv_timeout(Duration::from_secs(2)),
-        Ok(RuntimeCommand::RenameSession(request)) if request.sequence == 8 && *request.session == first
+        catalog.recv_timeout(Duration::from_secs(2)),
+        Ok(RuntimeCommand::CommitSessionRename(request)) if request.sequence == 8
     ));
     first.id = "replacement".into();
     fixture.command(rename(&first, 9));

@@ -310,6 +310,10 @@ impl RuntimeOwner {
                 self.send_idle_aware(SessionCommand::ExportHtml { output_path })
             }
             RuntimeCommand::RenameSession(request) => self.rename_session(request),
+            RuntimeCommand::CommitSessionRename(request) => {
+                let result = self.save_rename(&request);
+                let _ = self.event_tx.send(request.result(result));
+            }
             RuntimeCommand::MoveSession { .. }
             | RuntimeCommand::StopSessionFamily { .. }
             | RuntimeCommand::StopAndArchiveDraft { .. }

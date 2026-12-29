@@ -231,6 +231,7 @@ pub enum RuntimeCommand {
     RefreshSessions,
     RefreshWorkerStatus(String),
     UpdateSessionMetadata(agents::SessionMetadata),
+    CommitSessionRename(RenameRequest),
     PreviewImport {
         harness: Backend,
         profile_id: Option<String>,
@@ -309,6 +310,7 @@ pub enum RuntimeEvent {
     },
     RefreshCatalog,
     SessionMetadata(agents::SessionMetadata),
+    SessionRenameConfirmed(RenameRequest),
     SessionUpdated(SessionSummary),
     DraftPromptCommitted {
         draft: String,

@@ -149,6 +149,7 @@ impl DirtyRegions {
             | RuntimeEvent::SelectionRejected(_)
             | RuntimeEvent::WorkerSnapshot(_)
             | RuntimeEvent::SessionMetadata(_)
+            | RuntimeEvent::SessionRenameConfirmed(_)
             | RuntimeEvent::SessionTarget(_)
             | RuntimeEvent::SessionsFailed { .. }
             | RuntimeEvent::ImportPreview { .. }
@@ -1435,6 +1436,7 @@ impl FarcasterApp {
             | RuntimeEvent::RefreshCatalog
             | RuntimeEvent::WorkerSnapshot(_)
             | RuntimeEvent::SessionMetadata(_)
+            | RuntimeEvent::SessionRenameConfirmed(_)
             | RuntimeEvent::SessionReset { .. }
             | RuntimeEvent::HistoryReset { .. }
             | RuntimeEvent::ExtensionUi { .. }

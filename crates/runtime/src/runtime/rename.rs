@@ -30,11 +30,14 @@ impl RuntimeOwner {
             // Resume the bound live session, even while previewing another chat.
             self.start_process_from(self.active_session.clone(), None, true);
         }
-        if self.process.is_some() && (!self.startup_state_loaded || !self.startup_history_loaded) {
-            self.idle_retirement.queued_renames.push_back(request);
+        if self.process.is_none() {
+            let _ = self
+                .event_tx
+                .send(request.result(Err("The session is not connected".into())));
             return;
         }
-        self.send_live_rename(request);
+        self.idle_retirement.queued_renames.push_back(request);
+        self.send_resumed_commands();
     }
 
     fn rename_historical_session(&self, request: &RenameRequest) -> Result<SessionSummary, String> {
@@ -117,16 +120,16 @@ impl RuntimeOwner {
             Ok(_) if !self.live_rename_matches(&request.session) => Err(CHANGED.into()),
             Ok(_) => {
                 self.idle_retirement.renamed_through = request.sequence;
-                let saved = self.save_rename(&request);
-                if saved.is_ok() {
-                    let snapshot = self.active_snapshot_mut();
-                    if let Some(session) = &mut snapshot.session {
-                        session.session_name = Some(request.name.clone());
-                    }
-                    snapshot.status = "Session named".into();
-                    self.publish();
+                let snapshot = self.active_snapshot_mut();
+                if let Some(session) = &mut snapshot.session {
+                    session.session_name = Some(request.name.clone());
                 }
-                saved
+                snapshot.status = "Session named".into();
+                let _ = self
+                    .event_tx
+                    .send(RuntimeEvent::SessionRenameConfirmed(request));
+                self.publish();
+                return true;
             }
         };
         let _ = self.event_tx.send(request.result(result));
@@ -144,7 +147,7 @@ impl RuntimeOwner {
         }
     }
 
-    fn save_rename(&self, request: &RenameRequest) -> Result<SessionSummary, String> {
+    pub(super) fn save_rename(&self, request: &RenameRequest) -> Result<SessionSummary, String> {
         self.state
             .as_ref()
             .ok_or("Session database is unavailable")?

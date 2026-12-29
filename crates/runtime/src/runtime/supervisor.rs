@@ -905,6 +905,7 @@ pub(super) fn command_targets_catalog(command: &RuntimeCommand) -> bool {
             | RuntimeCommand::RefreshSessions
             | RuntimeCommand::RefreshWorkerStatus(_)
             | RuntimeCommand::UpdateSessionMetadata(_)
+            | RuntimeCommand::CommitSessionRename(_)
             | RuntimeCommand::SetSessionArchived { .. }
             | RuntimeCommand::MoveSession { .. }
             | RuntimeCommand::StopAndMoveSession { .. }

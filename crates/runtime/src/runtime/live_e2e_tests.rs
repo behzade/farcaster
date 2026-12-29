@@ -130,6 +130,7 @@ impl RuntimeTrace {
             | RuntimeEvent::SessionDeleted { .. }
             | RuntimeEvent::RefreshCatalog
             | RuntimeEvent::SessionMetadata(_)
+            | RuntimeEvent::SessionRenameConfirmed(_)
             | RuntimeEvent::DraftPromptCommitted { .. }
             | RuntimeEvent::DraftIdentitySaved { .. }
             | RuntimeEvent::SessionRenameResult { .. }

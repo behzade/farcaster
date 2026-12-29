@@ -547,6 +547,11 @@ impl Scenario {
                         .expect("save session metadata")
                         .title,
                 ),
+                RuntimeEvent::SessionRenameConfirmed(request) => {
+                    self.owner
+                        .apply_command(RuntimeCommand::CommitSessionRename(request));
+                    None
+                }
                 _ => None,
             })
             .collect()
@@ -859,14 +864,24 @@ fn rejected_manual_rename_preserves_live_title() {
             assert!(!s.cached_titles().iter().any(|title| title == "Rejected"));
             s.backend.state.lock().unwrap().reject_rename = false;
             s.rename(8, "Accepted");
+            // A concurrent refresh failure must not discard the request ID.
+            s.owner
+                .apply_process_item(SessionEvent::Response(agents::SessionResponse::failure(
+                    Some("refresh".into()),
+                    agents::SessionOperation::LoadState,
+                    "unrelated".into(),
+                )));
+            assert_eq!(s.owner.idle_retirement.renames.len(), 1);
             s.until(|s| {
                 s.events.iter().any(|event| {
-                    matches!(event,
-                        RuntimeEvent::SessionRenameResult { sequence: 8, result: Ok(row), .. }
-                            if row.title == "Accepted"
-                    )
+                    matches!(event, RuntimeEvent::SessionRenameConfirmed(request) if request.sequence == 8)
                 })
             });
+            s.cached_titles();
+            assert!(s.incoming_events.try_iter().any(|event| matches!(event,
+                RuntimeEvent::SessionRenameResult { sequence: 8, result: Ok(row), .. }
+                    if row.title == "Accepted"
+            )));
             assert_eq!(s.name(), Some("Accepted"));
         }
     });
@@ -878,6 +893,9 @@ fn reverse_live_rename_replies_keep_the_latest_saved_title() {
         "reverse_live_rename_replies_keep_the_latest_saved_title",
         || {
             let mut s = Scenario::new(Backend::Pi, Some("Saved"), true);
+            // A resume can publish the old name before the catalog actor
+            // gets a chance to persist the metadata.
+            s.owner.send_session_metadata();
             s.rename(1, "First");
             s.rename(2, "Second");
             for sequence in [2, 1] {
@@ -898,6 +916,8 @@ fn reverse_live_rename_replies_keep_the_latest_saved_title() {
                 ));
             }
             assert_eq!(s.name(), Some("Second"));
+            s.events.extend(s.incoming_events.try_iter());
+            s.cached_titles();
             let rows = s
                 .owner
                 .state
@@ -913,6 +933,27 @@ fn reverse_live_rename_replies_keep_the_latest_saved_title() {
                 "Second"
             );
             assert!(s.owner.idle_retirement.renames.is_empty());
+        },
+    );
+}
+
+#[test]
+fn live_renames_wait_together_for_pending_model_selection() {
+    isolated_title(
+        "live_renames_wait_together_for_pending_model_selection",
+        || {
+            let mut s = Scenario::new(Backend::Pi, Some("Saved"), true);
+            s.owner.startup_history_loaded = false;
+            s.rename(1, "First");
+            s.owner.startup_history_loaded = true;
+            s.owner
+                .pending_session_controls
+                .model_sent("selection".into(), ("test".into(), "model".into()));
+            s.rename(2, "Second");
+            assert!(s.owner.idle_retirement.renames.is_empty());
+            s.owner.pending_session_controls = Default::default();
+            s.until(|s| s.backend.rename_requests().len() == 2);
+            assert_eq!(s.backend.rename_requests(), ["First", "Second"]);
         },
     );
 }

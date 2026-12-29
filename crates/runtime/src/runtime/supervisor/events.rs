@@ -99,6 +99,20 @@ impl Supervisor {
                     catalog.send(RuntimeCommand::UpdateSessionMetadata(metadata));
                 }
             }
+            RuntimeEvent::SessionRenameConfirmed(request) => {
+                // Commit through the same queue as metadata from the live actor.
+                // A delayed resume snapshot must not overwrite the accepted name.
+                let sent = self
+                    .actors
+                    .get(&self.catalog_key)
+                    .ok_or_else(|| "Session catalog is unavailable".to_owned())
+                    .and_then(|catalog| {
+                        catalog.try_send(RuntimeCommand::CommitSessionRename(request.clone()))
+                    });
+                if let Err(message) = sent {
+                    let _ = self.event_tx.send(request.result(Err(message)));
+                }
+            }
             RuntimeEvent::SessionRenameResult {
                 key,
                 sequence,

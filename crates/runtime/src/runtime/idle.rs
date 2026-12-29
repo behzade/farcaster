@@ -142,6 +142,7 @@ impl RuntimeOwner {
             && self.idle_retirement.dialogs.is_empty()
             && self.idle_retirement.children.is_empty()
             && self.idle_retirement.resume_commands.is_empty()
+            && self.idle_retirement.queued_renames.is_empty()
             && self.idle_retirement.inbox.is_none()
             && self.idle_retirement.closing.is_none()
             && snapshot.session.as_ref().is_some_and(|session| {

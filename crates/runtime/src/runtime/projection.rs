@@ -323,8 +323,14 @@ impl RuntimeOwner {
                 operation,
                 SessionOperation::LoadState | SessionOperation::LoadHistory
             );
-            if startup_query {
-                self.reject_renames(&error.message);
+            if (operation == SessionOperation::LoadState && !self.startup_state_loaded)
+                || (operation == SessionOperation::LoadHistory && !self.startup_history_loaded)
+            {
+                for request in self.idle_retirement.queued_renames.drain(..) {
+                    let _ = self
+                        .event_tx
+                        .send(request.result(Err(error.message.clone())));
+                }
             }
             let blocks_resume = self.deferred_prompt().is_some() && startup_query;
             let blocks_session_command_resume =
