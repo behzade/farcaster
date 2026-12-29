@@ -202,6 +202,31 @@ fn malformed_member_leaves_every_source_untouched() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn move_rejects_a_header_that_would_be_too_large_to_reopen() -> TestResult {
+    let dir = tempdir()?;
+    let member = TransferMember {
+        id: "root".into(),
+        path: dir.path().join("root.jsonl"),
+        parent_id: None,
+    };
+    let mut header = serde_json::json!({"type":"session","id":"root","cwd":"/","data":""});
+    header["data"] =
+        Value::String("x".repeat(session_files::MAX_HEADER_BYTES - header.to_string().len() - 1));
+    let original = format!("{header}\nhistory\n");
+    fs::write(&member.path, &original)?;
+    session_files::check_session_id(&member.path, "root")?;
+    let moved = move_family(
+        std::slice::from_ref(&member),
+        "root",
+        dir.path(),
+        &dir.path().join("moved"),
+    );
+    assert!(moved.is_err());
+    assert_eq!(fs::read_to_string(&member.path)?, original);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn a_dangling_target_rolls_back_already_published_members() -> TestResult {

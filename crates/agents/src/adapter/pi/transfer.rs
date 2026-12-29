@@ -1,11 +1,11 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{BufRead as _, BufReader, Write as _},
+    io::{BufReader, Write as _},
     path::{Path, PathBuf},
 };
 
-use super::deletion;
+use super::{deletion, session_files};
 use crate::SessionChangeError;
 use serde_json::Value;
 
@@ -103,7 +103,7 @@ pub fn move_family(
             let mut reason = format!("commit moved session {}: {error}", target.display());
             for member in &members[..index] {
                 let path = &destinations[&member.path];
-                if let Err(error) = super::session_files::check_session_id(path, &member.id)
+                if let Err(error) = session_files::check_session_id(path, &member.id)
                     .and_then(|_| fs::remove_file(path).map_err(|error| error.to_string()))
                 {
                     reason.push_str(&format!(". Could not remove {}: {error}", path.display()));
@@ -175,19 +175,7 @@ fn stage_session(
     let source_file = File::open(source)
         .map_err(|error| format!("open session {}: {error}", source.display()))?;
     let mut reader = BufReader::new(source_file);
-    let mut header_line = Vec::new();
-    if reader
-        .read_until(b'\n', &mut header_line)
-        .map_err(|error| format!("read session header {}: {error}", source.display()))?
-        == 0
-    {
-        return Err(format!("session is empty: {}", source.display()));
-    }
-    let mut header: Value = serde_json::from_slice(&header_line)
-        .map_err(|error| format!("decode session header {}: {error}", source.display()))?;
-    let object = header
-        .as_object_mut()
-        .filter(|header| header.get("type").and_then(Value::as_str) == Some("session"))
+    let mut object = session_files::read_session_header(&mut reader)
         .ok_or_else(|| format!("invalid session header: {}", source.display()))?;
     if object.get("id").and_then(Value::as_str) != Some(expected_id) {
         return Err(format!(
@@ -215,12 +203,19 @@ fn stage_session(
         }
     }
 
+    let mut header = serde_json::to_vec(&object)
+        .map_err(|error| format!("encode session header {}: {error}", source.display()))?;
+    header.push(b'\n');
+    if header.len() > session_files::MAX_HEADER_BYTES {
+        return Err(format!(
+            "Moved session header would be too large: {}",
+            source.display()
+        ));
+    }
     let mut output = tempfile::NamedTempFile::new_in(destination)
         .map_err(|error| format!("stage session {}: {error}", source.display()))?;
-    serde_json::to_writer(&mut output, &header)
-        .map_err(|error| format!("encode session header {}: {error}", source.display()))?;
     output
-        .write_all(b"\n")
+        .write_all(&header)
         .and_then(|()| std::io::copy(&mut reader, &mut output).map(|_| ()))
         .and_then(|()| output.as_file().sync_all())
         .map_err(|error| format!("stage session {}: {error}", source.display()))?;

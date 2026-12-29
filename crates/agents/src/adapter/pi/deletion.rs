@@ -52,6 +52,17 @@ pub(super) fn quarantine<'a>(
             ));
         }
         let file = files.push_mut(Quarantined { source, id, path });
+        // On systems without exclusive rename, tempfile may link successfully
+        // but fail to unlink the old name. Never confirm a deletion in that case.
+        if !source
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(restore(
+                &files,
+                format!("Could not confirm removal of {}", source.display()),
+            ));
+        }
         if let Err(error) = super::session_files::check_session_id(&file.path, id) {
             return Err(restore(&files, error));
         }

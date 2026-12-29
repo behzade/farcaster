@@ -3,7 +3,7 @@ use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap, HashSet, VecDeque},
     fs::{self, File},
-    io::{BufRead as _, BufReader, Read, Seek as _, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek as _, SeekFrom},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::SystemTime,
@@ -40,7 +40,7 @@ const MAX_DIRECTORIES: usize = 2_000;
 const MAX_DEPTH: usize = 6;
 const MAX_LINES_PER_FILE: usize = 10_000;
 const MAX_SEARCH_BYTES: usize = 64 * 1024;
-const MAX_HEADER_BYTES: usize = 64 * 1024;
+pub(super) const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_PREVIEW_BYTES: usize = 128 * 1024;
 const MAX_PREVIEW_MESSAGES: usize = 64;
 
@@ -990,16 +990,21 @@ fn session_header_id(path: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn session_header(path: &Path) -> Option<Value> {
-    let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file).take((MAX_HEADER_BYTES + 1) as u64);
+fn session_header(path: &Path) -> Option<serde_json::Map<String, Value>> {
+    read_session_header(&mut BufReader::new(File::open(path).ok()?))
+}
+
+pub(super) fn read_session_header(
+    reader: &mut impl BufRead,
+) -> Option<serde_json::Map<String, Value>> {
+    let mut reader = reader.take((MAX_HEADER_BYTES + 1) as u64);
     let mut line = Vec::new();
     let read = reader.read_until(b'\n', &mut line).ok()?;
     if read == 0 || line.len() > MAX_HEADER_BYTES {
         return None;
     }
     trim_frame(&mut line);
-    let header = serde_json::from_slice::<Value>(&line).ok()?;
+    let header = serde_json::from_slice::<serde_json::Map<String, Value>>(&line).ok()?;
     (header.get("type").and_then(Value::as_str) == Some("session")).then_some(header)
 }
 
