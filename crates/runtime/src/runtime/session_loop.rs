@@ -157,6 +157,7 @@ pub(super) fn run(
             Err(mpsc::TryRecvError::Disconnected) => running = false,
         }
     }
+    owner.reject_renames("Session stopped before the rename finished");
     owner.flush_live_transcript();
     let close_result = close_process(
         owner

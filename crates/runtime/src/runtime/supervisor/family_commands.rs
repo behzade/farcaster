@@ -168,7 +168,18 @@ impl Supervisor {
         for key in &family_actor_keys {
             if let Some(actor) = self.actors.remove(key) {
                 actor.send(RuntimeCommand::Shutdown);
-                if let Err(error) = actor.join() {
+                // The normal event pump no longer owns this actor. Settle its renames
+                // without replaying snapshots from a session we're removing.
+                let result = actor.join_with_events(|event| {
+                    if matches!(
+                        event,
+                        RuntimeEvent::SessionRenameResult { .. }
+                            | RuntimeEvent::SessionRenameConfirmed(_)
+                    ) {
+                        self.handle_actor_event(key.clone(), event);
+                    }
+                });
+                if let Err(error) = result {
                     let message = format!("{key}: {error}");
                     for path in self
                         .actor_paths

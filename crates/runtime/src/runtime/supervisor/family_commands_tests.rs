@@ -821,8 +821,18 @@ fn supervisor_does_not_archive_or_report_stopped_when_actor_close_fails() -> Res
     let (mut supervisor, events) = supervisor_for_family(state, vec![root.clone()]);
     let key = format!("session:{}", root.path.display());
     let (commands, _command_rx) = mpsc::channel();
-    let (_event_tx, actor_events) = mpsc::channel();
-    let join = thread::spawn(|| Err("actor transport close failed".to_owned()));
+    let (event_tx, actor_events) = mpsc::channel();
+    let rename_key = root.catalog_key();
+    let join = thread::spawn(move || {
+        event_tx
+            .send(RuntimeEvent::SessionRenameResult {
+                key: rename_key,
+                sequence: 7,
+                result: Err("interrupted".to_owned()),
+            })
+            .unwrap();
+        Err("actor transport close failed".to_owned())
+    });
     supervisor
         .actor_paths
         .insert(root.path.clone(), root.harness, key.clone());
@@ -846,6 +856,11 @@ fn supervisor_does_not_archive_or_report_stopped_when_actor_close_fails() -> Res
         );
         assert!(!archived(&database, &root.path)?);
         let first_events = events.try_iter().collect::<Vec<_>>();
+        assert!(first_events.iter().any(|event| matches!(
+            event,
+            RuntimeEvent::SessionRenameResult { key, sequence: 7, result: Err(_) }
+                if *key == root.catalog_key()
+        )));
         assert!(first_events.iter().any(|event| matches!(
             event,
             RuntimeEvent::SessionsFailed { message, .. }

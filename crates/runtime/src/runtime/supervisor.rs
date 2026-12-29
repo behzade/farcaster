@@ -294,9 +294,13 @@ impl SessionRuntimeHandle {
     }
 
     fn join(self) -> Result<(), String> {
-        self.join
-            .join()
-            .map_err(|_| "session runtime thread panicked during shutdown".to_owned())?
+        self.join_with_events(drop)
+    }
+
+    fn join_with_events(self, on_event: impl FnMut(RuntimeEvent)) -> Result<(), String> {
+        let result = self.join.join();
+        self.events.try_iter().for_each(on_event);
+        result.map_err(|_| "session runtime thread panicked during shutdown".to_owned())?
     }
 }
 
