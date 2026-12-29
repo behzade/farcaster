@@ -53,10 +53,15 @@ fn rollback_never_overwrites_a_replacement() -> Result<(), Box<dyn std::error::E
     fs::write(&root, ROOT)?;
     fs::write(&child, CHILD)?;
     let files = quarantine([(root.as_path(), "root"), (child.as_path(), "child")].into_iter())?;
-    fs::write(&child, "replacement")?;
+    // Simulate a fallback that linked the first source but could not unlink it.
+    #[cfg(unix)]
+    fs::hard_link(&files[0].path, &root)?;
+    let replacement = format!("{CHILD}\nreplacement\n");
+    fs::write(&child, &replacement)?;
     let error = restore(&files, "interrupted".to_owned());
     assert_eq!(error.unconfirmed, [target(&child, "child")]);
-    assert_eq!(fs::read_to_string(&child)?, "replacement");
+    assert!(!files[0].path.exists());
+    assert_eq!(fs::read_to_string(&child)?, replacement);
     assert_eq!(fs::read_to_string(&files[1].path)?, CHILD);
     assert_eq!(fs::read_to_string(&root)?, ROOT);
     Ok(())

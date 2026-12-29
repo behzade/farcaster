@@ -18,6 +18,22 @@ pub(super) struct Quarantined<'a> {
     path: PathBuf,
 }
 
+#[cfg(unix)]
+impl Quarantined<'_> {
+    fn still_linked_at_source(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(original), Ok(saved)) =
+            (self.source.symlink_metadata(), self.path.symlink_metadata())
+        else {
+            return false;
+        };
+        original.is_file()
+            && original.dev() == saved.dev()
+            && original.ino() == saved.ino()
+            && super::session_files::check_session_id(self.source, self.id).is_ok()
+    }
+}
+
 // Use the same no-replace operation in both directions. If the filesystem
 // cannot do it, leave the original in place before taking the next file.
 fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()> {
@@ -77,6 +93,16 @@ pub(super) fn restore(files: &[Quarantined<'_>], reason: String) -> SessionChang
     let mut error = SessionChangeError::from(reason);
     for file in files.iter().rev() {
         if let Err(failure) = rename_exclusive(&file.path, file.source) {
+            #[cfg(unix)]
+            if file.still_linked_at_source() {
+                if let Err(cleanup) = fs::remove_file(&file.path) {
+                    error.message.push_str(&format!(
+                        ". Could not remove extra link {}: {cleanup}",
+                        file.path.display()
+                    ));
+                }
+                continue;
+            }
             error.message.push_str(&format!(
                 ". Could not restore {} from {}: {failure}",
                 file.source.display(),
