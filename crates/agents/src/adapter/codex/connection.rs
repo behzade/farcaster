@@ -7,6 +7,7 @@ use std::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::super::backend::DeleteError;
 use super::{
     approvals_reviewer,
     contract::{
@@ -76,19 +77,33 @@ impl<R: BufRead, W: Write> CodexConnection<R, W> {
             .map_err(|error| format!("decode Codex app-server response: {error}"))
     }
 
+    pub(super) fn delete_thread(&mut self, session_id: &str) -> Result<(), DeleteError> {
+        let reply = self
+            .send_request("thread/delete", json!({"threadId": session_id}))
+            .and_then(|id| self.read_response(&id))
+            .map_err(DeleteError::Unconfirmed)?;
+        decode_response(reply)
+            .map(|_| ())
+            .map_err(DeleteError::Refused)
+    }
+
     pub(super) fn wait_response_value(&mut self, id: &CodexRequestId) -> Result<Value, String> {
+        decode_response(self.read_response(id)?)
+    }
+
+    fn read_response(&mut self, id: &CodexRequestId) -> Result<CodexInbound, String> {
         if let Some(index) = self
             .queued
             .iter()
             .position(|message| matches_response(message, id))
         {
             let message = self.queued.remove(index).expect("queued response exists");
-            return decode_response(message);
+            return Ok(message);
         }
         loop {
             let message = read_message(&mut self.reader)?;
             if matches_response(&message, id) {
-                return decode_response(message);
+                return Ok(message);
             }
             self.queued.push_back(message);
         }

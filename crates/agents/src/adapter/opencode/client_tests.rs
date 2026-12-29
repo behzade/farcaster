@@ -186,6 +186,19 @@ fn slash_commands_use_native_endpoints_and_preserve_attachments() -> Result<(), 
 }
 
 #[test]
+fn deletion_holds_network_failures_but_releases_proven_refusals() {
+    use crate::adapter::backend::DeleteError;
+    for (status, unknown) in [(403, false), (408, true), (502, true)] {
+        let mut client = OpenCodeClient::new(FakeTransport::with_responses([response(
+            status,
+            Value::Null,
+        )]));
+        let error = client.delete_session_checked("session").unwrap_err();
+        assert_eq!(matches!(error, DeleteError::Unconfirmed(_)), unknown);
+    }
+}
+
+#[test]
 fn command_failures_distinguish_rejection_from_uncertain_execution() {
     for (status, reason) in [
         (400, Some(crate::RejectionReason::Other)),

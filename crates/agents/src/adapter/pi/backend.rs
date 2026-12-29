@@ -258,9 +258,9 @@ impl BackendAdapter for PiAdapter {
         _config: &AgentLaunchConfig,
         targets: &[SessionTarget],
         deleted: &mut DeleteProgress<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::SessionChangeError> {
         let leftovers = super::deletion::delete_family(targets)?;
-        deleted(targets, &leftovers)
+        deleted(targets, &leftovers).map_err(Into::into)
     }
 }
 

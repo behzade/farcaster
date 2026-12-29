@@ -347,7 +347,8 @@ pub fn delete_session_family_with_config(
     delete_family(config, members, |_, remaining| {
         leftovers.extend_from_slice(remaining);
         Ok(())
-    })?;
+    })
+    .map_err(|error| error.message)?;
     Ok(leftovers)
 }
 
@@ -357,14 +358,14 @@ pub fn delete_session_family_with_progress(
     family: &[SessionSummary],
     completed: impl FnMut(&[SessionTarget], &[(PathBuf, String)]) -> Result<(), String>,
 ) -> Result<(), SessionChangeError> {
-    delete_family(config, delete_members(family), completed).map_err(Into::into)
+    delete_family(config, delete_members(family), completed)
 }
 
 fn delete_family<'a>(
     config: &AgentLaunchConfig,
     members: impl Iterator<Item = DeleteMember<'a>>,
     mut completed: impl FnMut(&[SessionTarget], &[(PathBuf, String)]) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<(), SessionChangeError> {
     let groups = delete_groups(config, members)?;
     for group in groups.into_iter().rev() {
         for_backend(group.harness).delete_family_with_config(

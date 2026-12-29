@@ -157,6 +157,28 @@ pub(super) fn with_profile_server<T>(
     config: &crate::AgentLaunchConfig,
     operation: impl FnOnce(&OpenCodeServerProcess) -> Result<T, String>,
 ) -> Result<T, String> {
+    let mut server = start_profile_server(config)?;
+    let result = operation(&server);
+    let close = server.terminate();
+    result.and_then(|value| close.map(|()| value))
+}
+
+/// Terminating the temporary server cannot undo or confirm a mutation.
+pub(super) fn change_with_profile_server<T, E: From<String>>(
+    config: &crate::AgentLaunchConfig,
+    operation: impl FnOnce(&OpenCodeServerProcess) -> Result<T, E>,
+) -> Result<T, E> {
+    let mut server = start_profile_server(config)?;
+    let result = operation(&server);
+    if let Err(error) = server.terminate() {
+        zlog::warn!("Failed to stop OpenCode after session change: {error}");
+    }
+    result
+}
+
+fn start_profile_server(
+    config: &crate::AgentLaunchConfig,
+) -> Result<OpenCodeServerProcess, String> {
     let mut command = if config.profile_id.is_some() {
         config.command(&std::env::current_dir().map_err(|error| error.to_string())?)?
     } else {
@@ -172,13 +194,7 @@ pub(super) fn with_profile_server<T>(
         .spawn()
         .map_err(|error| format!("start OpenCode catalog server: {error}"))?;
     child_stderr::capture(&mut child, "opencode-catalog")?;
-    let mut server = OpenCodeServerProcess::attach(child, "opencode", password)?;
-    let result = operation(&server);
-    let close = server.terminate();
-    match (result, close) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(error), _) | (_, Err(error)) => Err(error),
-    }
+    OpenCodeServerProcess::attach(child, "opencode", password)
 }
 
 fn summary(locator_root: &Path, value: &Value) -> Option<Result<DiscoveredSession, String>> {

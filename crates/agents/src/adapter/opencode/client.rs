@@ -2,6 +2,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
+use super::super::backend::DeleteError;
 use super::contract::{
     DataEnvelope, ErrorEnvelope, OpenCodeDelivery, OpenCodeFileInput, OpenCodeHttpMethod,
     OpenCodeHttpRequest, OpenCodeHttpResponse, OpenCodeHttpTransport, OpenCodeLocation,
@@ -355,12 +356,26 @@ impl<T: OpenCodeHttpTransport> OpenCodeClient<T> {
     }
 
     pub fn delete_session(&mut self, session_id: &str) -> Result<(), String> {
-        let response = self.execute(
-            OpenCodeHttpMethod::Delete,
-            format!("/api/session/{}", path_segment(session_id)),
-            None,
-        )?;
-        decode_empty(response)
+        self.delete_session_checked(session_id)
+            .map_err(DeleteError::into_message)
+    }
+
+    pub(super) fn delete_session_checked(&mut self, session_id: &str) -> Result<(), DeleteError> {
+        let response = self
+            .execute(
+                OpenCodeHttpMethod::Delete,
+                format!("/api/session/{}", path_segment(session_id)),
+                None,
+            )
+            .map_err(DeleteError::Unconfirmed)?;
+        let refused = (400..500).contains(&response.status) && response.status != 408;
+        decode_empty(response).map_err(|error| {
+            if refused {
+                DeleteError::Refused(error)
+            } else {
+                DeleteError::Unconfirmed(error)
+            }
+        })
     }
 
     pub fn move_session(

@@ -17,6 +17,38 @@ use crate::{
     contract::AgentBackendDescriptor,
 };
 
+/// Distinguish an explicit refusal (including startup failure) from losing
+/// the reply after a destructive request may already have reached the backend.
+#[derive(Debug)]
+pub(super) enum DeleteError {
+    Refused(String),
+    Unconfirmed(String),
+}
+
+impl From<String> for DeleteError {
+    fn from(message: String) -> Self {
+        Self::Refused(message)
+    }
+}
+
+impl DeleteError {
+    pub(super) fn into_message(self) -> String {
+        match self {
+            Self::Refused(message) | Self::Unconfirmed(message) => message,
+        }
+    }
+
+    fn for_target(self, target: &SessionTarget) -> crate::SessionChangeError {
+        match self {
+            Self::Refused(message) => message.into(),
+            Self::Unconfirmed(message) => crate::SessionChangeError {
+                message,
+                unconfirmed: vec![target.clone()],
+            },
+        }
+    }
+}
+
 pub(super) static STANDARD_SERVICE_TIER: LazyLock<[String; 1]> =
     LazyLock::new(|| ["standard".to_owned()]);
 
@@ -341,9 +373,10 @@ pub(super) trait BackendAdapter: Sync {
         config: &AgentLaunchConfig,
         targets: &[SessionTarget],
         deleted: &mut DeleteProgress<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::SessionChangeError> {
         for target in targets.iter().rev() {
-            self.delete_session_with_config(config, &target.id, &target.path)?;
+            self.delete_session_with_config(config, &target.id, &target.path)
+                .map_err(|error| error.for_target(target))?;
             deleted(std::slice::from_ref(target), &[])?;
         }
         Ok(())
@@ -359,8 +392,9 @@ pub(super) trait BackendAdapter: Sync {
         _config: &AgentLaunchConfig,
         id: &str,
         path: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<(), DeleteError> {
         self.delete_session(id, path)
+            .map_err(DeleteError::Unconfirmed)
     }
     fn inspect_session_store_migration(
         &self,

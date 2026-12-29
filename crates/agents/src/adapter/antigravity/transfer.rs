@@ -8,12 +8,15 @@ use std::{
 
 use farcaster_sessions::{SessionSummary, SessionTransfer};
 
-use super::super::acp;
+use super::super::{acp, backend::DeleteError};
 use crate::{AgentLaunchConfig, Backend};
 
 const CLEAN_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) fn delete_session(launch_config: &AgentLaunchConfig, id: &str) -> Result<(), String> {
+pub(super) fn delete_session(
+    launch_config: &AgentLaunchConfig,
+    id: &str,
+) -> Result<(), DeleteError> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     delete_session_in(launch_config, &cwd, id)
 }
@@ -22,11 +25,13 @@ fn delete_session_in(
     launch_config: &AgentLaunchConfig,
     cwd: &Path,
     id: &str,
-) -> Result<(), String> {
+) -> Result<(), DeleteError> {
     validate_session_id(id)?;
     let command = launch_config.command(cwd)?;
     if !super::integrated_cli(&command) {
-        return Err("Antigravity session deletion requires the agy CLI".into());
+        return Err(DeleteError::Refused(
+            "Antigravity session deletion requires the agy CLI".into(),
+        ));
     }
     let deleted_via_acp =
         acp::catalog::try_delete_session(&super::PROFILE, launch_config, cwd, id)?;
@@ -92,17 +97,24 @@ pub(super) fn move_family(
     for (index, (session, _, _)) in forked.iter().enumerate() {
         if let Err(error) = delete_session_in(launch_config, &destination, &session.id) {
             // A lost reply can mean the source is gone. Keep its new copy.
-            let (attempted, untouched) = forked.split_at(index + 1);
+            let affected = index + usize::from(matches!(error, DeleteError::Unconfirmed(_)));
+            let (attempted, untouched) = forked.split_at(affected);
             let cleanup = rollback_forks(launch_config, &destination, untouched);
             let retained = attempted
                 .iter()
                 .map(|(_, id, _)| id.as_str())
                 .collect::<Vec<_>>();
             let mut message = format!(
-                "Could not confirm Antigravity source deletion for {}: {error}. Kept destination sessions: {}",
+                "Could not delete Antigravity source {}: {}",
                 session.id,
-                retained.join(", ")
+                error.into_message()
             );
+            if !retained.is_empty() {
+                message.push_str(&format!(
+                    ". Kept destination sessions: {}",
+                    retained.join(", ")
+                ));
+            }
             if !cleanup.is_empty() {
                 message.push_str(&format!(
                     ". Temporary fork cleanup failed: {}",
@@ -134,7 +146,7 @@ fn rollback_forks(
     let mut errors = Vec::new();
     for (_, new_id, _) in forked.iter().rev() {
         if let Err(error) = delete_session_in(launch_config, cwd, new_id) {
-            errors.push(format!("{new_id}: {error}"));
+            errors.push(format!("{new_id}: {}", error.into_message()));
         }
     }
     errors
@@ -158,7 +170,7 @@ pub(super) fn validate_session_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn delete_via_cli(mut command: Command, id: &str) -> Result<(), String> {
+fn delete_via_cli(mut command: Command, id: &str) -> Result<(), DeleteError> {
     command
         .args(["conversations", "clean", "--yes", id])
         .stdin(Stdio::null())
@@ -192,7 +204,9 @@ fn delete_via_cli(mut command: Command, id: &str) -> Result<(), String> {
                 let _ = child.wait();
                 let _ = read_out.join();
                 let _ = read_err.join();
-                return Err(format!("Timed out deleting Antigravity session {id}"));
+                return Err(DeleteError::Unconfirmed(format!(
+                    "Timed out deleting Antigravity session {id}"
+                )));
             }
             Ok(None) => thread::sleep(Duration::from_millis(25)),
             Err(error) => {
@@ -200,7 +214,9 @@ fn delete_via_cli(mut command: Command, id: &str) -> Result<(), String> {
                 let _ = child.wait();
                 let _ = read_out.join();
                 let _ = read_err.join();
-                return Err(format!("wait for Antigravity session delete: {error}"));
+                return Err(DeleteError::Unconfirmed(format!(
+                    "wait for Antigravity session delete: {error}"
+                )));
             }
         }
     };
@@ -216,11 +232,11 @@ fn delete_via_cli(mut command: Command, id: &str) -> Result<(), String> {
         return Ok(());
     }
     let detail = err_text.trim();
-    Err(if detail.is_empty() {
+    Err(DeleteError::Unconfirmed(if detail.is_empty() {
         format!("Antigravity session delete exited with {status}")
     } else {
         format!("Antigravity session delete failed: {detail}")
-    })
+    }))
 }
 
 #[cfg(test)]

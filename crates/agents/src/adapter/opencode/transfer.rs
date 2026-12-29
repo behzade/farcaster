@@ -7,7 +7,7 @@ use std::{
 use farcaster_sessions::{SessionSummary, SessionTransfer};
 
 use super::{
-    catalog::with_profile_server,
+    catalog::change_with_profile_server,
     client::OpenCodeClient,
     contract::{OpenCodeHttpTransport, OpenCodeLocation},
 };
@@ -26,14 +26,14 @@ pub fn move_family(
     let directory = destination
         .to_str()
         .ok_or("OpenCode move destination must be UTF-8")?;
-    with_profile_server(config, |server| {
-        Ok(move_with_client(
+    change_with_profile_server(config, |server| {
+        move_with_client(
             &mut server.client(),
             family,
             directory,
             Duration::from_secs(10),
-        ))
-    })?
+        )
+    })
 }
 
 fn move_with_client<T: OpenCodeHttpTransport>(

@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::super::backend::DeleteError;
 use serde_json::{Value, json};
 
 use super::{
@@ -206,8 +207,11 @@ pub(in crate::adapter) fn try_delete_session(
     config: &AgentLaunchConfig,
     project: &Path,
     session_id: &str,
-) -> Result<bool, String> {
+) -> Result<bool, DeleteError> {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let id = session_id.to_owned();
+    let dispatched = Arc::new(AtomicBool::new(false));
+    let sending = dispatched.clone();
     with_connection_kind_with_caps(
         profile,
         config,
@@ -217,10 +221,18 @@ pub(in crate::adapter) fn try_delete_session(
             if !caps.delete {
                 return Ok(false);
             }
+            sending.store(true, Ordering::Release);
             connection.request_blocking("session/delete", json!({"sessionId": id}))?;
             Ok(true)
         },
     )
+    .map_err(|error| {
+        if dispatched.load(Ordering::Acquire) {
+            DeleteError::Unconfirmed(error)
+        } else {
+            DeleteError::Refused(error)
+        }
+    })
 }
 
 #[derive(Clone, Copy, Default)]

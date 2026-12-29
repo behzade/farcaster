@@ -1,6 +1,6 @@
 use super::super::{
     acp,
-    backend::{BackendAdapter, program, worker_transport},
+    backend::{BackendAdapter, DeleteError, program, worker_transport},
     queued_session::SteeringBoundary,
 };
 use crate::{
@@ -233,7 +233,7 @@ impl BackendAdapter for AntigravityAdapter {
         config: &AgentLaunchConfig,
         id: &str,
         _path: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<(), DeleteError> {
         super::transfer::delete_session(&self.launch_configuration(config), id)
     }
     fn inspect_session_store_migration(
