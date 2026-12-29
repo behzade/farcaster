@@ -456,7 +456,7 @@ fn restricted_parent_cannot_queue_to_a_pending_full_child() -> Result<(), String
         .expect_err("restricted parent must not queue to a Full child");
     assert!(error.contains("restricted parent cannot reuse"), "{error}");
 
-    pool.fence_family(&context)?;
+    drop(pool.fence_family(&context)?);
     let error = pool
         .queue_pending_child(&context, "implementation", "after stop".into(), None)
         .expect_err("family fence must reject pending sends");
@@ -1360,9 +1360,9 @@ fn retirement_does_not_take_a_worker_from_a_stopping_family() -> Result<(), Stri
     let mut child = request(project.path());
     child.parent_worker_id = Some(context.worker_id.clone());
     child.parent_session = context.session.clone();
-    let idle = pool.start(child)?;
+    let idle = pool.start(child.clone())?;
     settle_worker(&pool, &factory, 0, &idle.id)?;
-    pool.fence_family(&context)?;
+    let failed = pool.fence_family(&context)?;
     assert!(pool.start(request(project.path())).is_err());
     assert_eq!(factory.closes.load(std::sync::atomic::Ordering::SeqCst), 0);
     drop(pool.stop_session_family(
@@ -1370,6 +1370,10 @@ fn retirement_does_not_take_a_worker_from_a_stopping_family() -> Result<(), Stri
         &[context.session_key().unwrap()],
         WorkerStopMode::IdleOnly,
     )?);
+    // The failed attempt can release its guard after the successful retry.
+    drop(failed);
+    child.name = "after-retry".into();
+    pool.start(child)?;
     Ok(())
 }
 
@@ -2375,7 +2379,7 @@ fn finishing_refreshed_stop_releases_prior_equivalent_fence_only() -> Result<(),
     child.parent_worker_id = Some(context.worker_id.clone());
     pool.start(child.clone())?;
     drop(pool.stop_session_family(project.path(), &[old_key], WorkerStopMode::CancelActive)?);
-    pool.fence_family(&context)?;
+    let failed = pool.fence_family(&context)?;
     parent.bind_execution_for_test(crate::ExecutionBinding {
         session_record: 84,
         turn_id: "new".into(),
@@ -2397,6 +2401,7 @@ fn finishing_refreshed_stop_releases_prior_equivalent_fence_only() -> Result<(),
             .count,
         1
     );
+    drop(failed);
     child.name = "after-merge".into();
     assert!(pool.start(child.clone()).is_ok());
     child.name = "unrelated-fenced".into();

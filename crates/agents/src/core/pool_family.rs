@@ -10,6 +10,7 @@ pub(super) struct FamilyFence {
     roots: BTreeMap<SessionKey, Vec<SessionBinding>>,
     workers: BTreeSet<String>,
     holds: usize,
+    confirmed: bool,
 }
 
 /// Keeps new work out of a session family until local changes finish.
@@ -19,7 +20,6 @@ pub struct WorkerFamilyStop {
     pool: std::sync::Weak<PoolInner>,
     key: FamilyKey,
     pub count: usize,
-    pub(super) confirmed: bool,
 }
 
 impl WorkerFamilyStop {
@@ -34,12 +34,20 @@ impl WorkerFamilyStop {
             .stopping_families
             .get(&key)
             .map_or(0, |current| current.holds);
+        fence.confirmed = false;
         state.stopping_families.insert(key.clone(), fence);
         Self {
             pool: Arc::downgrade(&pool.inner),
             key,
             count,
-            confirmed: false,
+        }
+    }
+
+    // Record the result under the shutdown lock. A failed attempt can drop
+    // its guard after a successful retry has already released its own.
+    pub(super) fn confirm(&self, state: &mut PoolState) {
+        if let Some(fence) = state.stopping_families.get_mut(&self.key) {
+            fence.confirmed = true;
         }
     }
 }
@@ -57,13 +65,16 @@ impl Drop for WorkerFamilyStop {
         };
         fence.holds -= 1;
         // A failed shutdown must stay fenced until a successful retry.
-        if self.confirmed
+        if fence.confirmed
             && fence.holds == 0
             && let Some(completed) = state.stopping_families.remove(&self.key)
         {
-            state
-                .stopping_families
-                .retain(|_, other| other.holds != 0 || !other.covered_by(&completed));
+            state.stopping_families.retain(|_, other| {
+                if other.covered_by(&completed) {
+                    other.confirmed = true;
+                }
+                other.holds != 0 || !other.confirmed
+            });
         }
     }
 }
@@ -77,6 +88,7 @@ impl FamilyFence {
             roots: BTreeMap::new(),
             workers: BTreeSet::new(),
             holds: 0,
+            confirmed: false,
         };
         fence.refresh_roots();
         fence

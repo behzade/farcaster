@@ -348,7 +348,7 @@ impl WorkerPool {
     }
 
     #[cfg(test)]
-    pub fn fence_family(&self, parent: &super::CallerContext) -> Result<(), String> {
+    pub fn fence_family(&self, parent: &super::CallerContext) -> Result<WorkerFamilyStop, String> {
         let identity = super::caller::CallerSession::from_context(parent);
         let key = identity.key.ok_or("parent has no canonical session key")?;
         let keys = BTreeSet::from([key]);
@@ -359,10 +359,13 @@ impl WorkerPool {
             .map_err(|_| "worker pool state unavailable")?;
         let mut fence = FamilyFence::new(parent.project.clone(), keys.clone());
         fence.expand(&state);
-        state
-            .stopping_families
-            .insert((parent.project.clone(), keys), fence);
-        Ok(())
+        Ok(WorkerFamilyStop::begin(
+            self,
+            &mut state,
+            (parent.project.clone(), keys),
+            fence,
+            0,
+        ))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -751,9 +754,8 @@ impl WorkerPool {
             super::CallerRegistry::shared().retire_idle(&idle)?;
         }
         // The guard owns the canonical key even if cleanup removes the project.
-        let mut stop = WorkerFamilyStop::begin(self, &mut state, fence_key, fence, ids.len());
-        self.stop_matching_workers(state, ids)?;
-        stop.confirmed = true;
+        let stop = WorkerFamilyStop::begin(self, &mut state, fence_key, fence, ids.len());
+        self.stop_matching_workers(state, ids, &stop)?;
         Ok(stop)
     }
 
@@ -761,6 +763,7 @@ impl WorkerPool {
         &'a self,
         mut state: MutexGuard<'a, PoolState>,
         ids: Vec<String>,
+        stop: &WorkerFamilyStop,
     ) -> Result<(), String> {
         let setup_waiters = ids
             .iter()
@@ -850,6 +853,7 @@ impl WorkerPool {
             }
         }
         if failures.is_empty() {
+            stop.confirm(&mut state);
             Ok(())
         } else {
             Err(failures.join("; "))
