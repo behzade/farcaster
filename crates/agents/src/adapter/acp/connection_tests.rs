@@ -379,11 +379,13 @@ mod exchange {
     }
 
     #[test]
-    fn deletion_distinguishes_authentication_refusal_from_missing_reply() {
+    fn deletion_holds_missing_sources_and_lost_replies() {
         let (connection, peer) = connect(|mut peer| {
             peer.initialize();
-            let request = peer.read();
-            peer.write(json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":"sign in"}}));
+            for (code, message) in [(-32000, "sign in"), (-32002, "missing session")] {
+                let request = peer.read();
+                peer.write(json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":code,"message":message}}));
+            }
             let _ = peer.read();
         });
         connection
@@ -391,7 +393,14 @@ mod exchange {
             .expect("test operation should succeed");
         let delete = || connection.request_checked("session/delete", json!({"sessionId":"one"}));
         assert!(matches!(delete(), Err(RequestError::Refused(_))));
-        assert!(matches!(delete(), Err(RequestError::Unconfirmed(_))));
+        assert!(
+            matches!(delete(), Err(RequestError::Unconfirmed(_))),
+            "missing source"
+        );
+        assert!(
+            matches!(delete(), Err(RequestError::Unconfirmed(_))),
+            "lost reply"
+        );
         peer.join().expect("test operation should succeed");
     }
 }

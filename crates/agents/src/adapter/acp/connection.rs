@@ -204,8 +204,8 @@ impl AcpConnection {
                 ErrorCode::AUTH_REQUIRED
                 | ErrorCode::METHOD_NOT_FOUND
                 | ErrorCode::INVALID_REQUEST
-                | ErrorCode::INVALID_PARAMS
-                | ErrorCode::RESOURCE_NOT_FOUND => RequestError::Refused(error.to_string()),
+                | ErrorCode::INVALID_PARAMS => RequestError::Refused(error.to_string()),
+                // A missing source may mean its destination fork is now the only copy.
                 _ => RequestError::Unconfirmed(error.to_string()),
             });
         zlog::info!(
