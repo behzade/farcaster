@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{
-        Arc, Condvar, Mutex,
+        Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -27,7 +27,7 @@ mod setup;
 
 #[path = "pool_family.rs"]
 mod family;
-use family::{FamilyFence, family_is_stopping};
+use family::FamilyFence;
 
 const MAX_TERMINAL_HISTORY: usize = 64;
 
@@ -59,6 +59,7 @@ struct PoolInner {
 #[derive(Default)]
 struct PoolState {
     sequence: u64,
+    retirement_done: Option<Arc<(Mutex<bool>, Condvar)>>,
     records: BTreeMap<String, WorkerRecord>,
     stopping_families: BTreeMap<(std::path::PathBuf, BTreeSet<SessionKey>), FamilyFence>,
 }
@@ -396,16 +397,7 @@ impl WorkerPool {
             .state
             .lock()
             .map_err(|_| "worker pool state is unavailable".to_owned())?;
-        if family_is_stopping(
-            &state,
-            &parent.project,
-            Some(&parent.worker_id),
-            &Arc::new(Mutex::new(Some(
-                super::caller::CallerSession::from_context(parent),
-            ))),
-        ) {
-            return Err("worker session family is stopping".into());
-        }
+        state.check_parent(parent)?;
         let Some(record) = find_pending_child(&mut state, parent, name) else {
             return Ok(None);
         };
@@ -524,19 +516,15 @@ impl WorkerPool {
             request.prompt
         };
 
-        let mut state = self
-            .inner
-            .state
-            .lock()
-            .map_err(|_| "worker pool state is unavailable".to_owned())?;
-        if family_is_stopping(
-            &state,
-            &project,
-            request.parent_worker_id.as_deref(),
-            &parent_binding,
-        ) {
-            return Err("worker session family is stopping".into());
-        }
+        let mut state = self.admission_state()?;
+        let check_family = |state: &PoolState| {
+            state.check_family(
+                &project,
+                request.parent_worker_id.as_deref(),
+                &parent_binding,
+            )
+        };
+        check_family(&state)?;
         if deduplicate_child
             && let Some(record) = state.records.values_mut().find(|record| {
                 record.launch.project == project
@@ -564,18 +552,13 @@ impl WorkerPool {
                 pending,
             });
         }
-        join_terminal_runs(&mut state)?;
-        reap_terminal(&mut state);
-        retire_idle_for_new_worker(&mut state, self.inner.process_limit)?;
-        let slot = match &assignment {
-            Some(assignment) => self
-                .inner
-                .concurrency
-                .reserve_profile(&assignment.profile)?,
-            None => self.inner.concurrency.reserve()?,
-        };
+        let slot = self.reserve_slot(assignment.as_ref(), request.backend)?;
         state.sequence = state.sequence.saturating_add(1);
         let id = worker_id(state.sequence)?;
+        join_terminal_runs(&mut state)?;
+        reap_terminal(&mut state);
+        state = self.retire_idle_for_new_worker(state)?;
+        check_family(&state)?;
         let launch = WorkerLaunch {
             slot: Some(slot),
             worker_id: id.clone(),
@@ -843,41 +826,30 @@ impl WorkerPool {
         ) -> Option<crate::HarnessAccessMode>,
     ) -> Result<Option<super::WorkerAssignment>, String> {
         let (reserved, assignment) = {
-            let mut state = self
-                .inner
-                .state
-                .lock()
-                .map_err(|_| "worker pool state is unavailable".to_owned())?;
-            if family_is_stopping(
-                &state,
-                &parent.project,
-                Some(&parent.worker_id),
-                &Arc::new(Mutex::new(Some(
-                    super::caller::CallerSession::from_context(parent),
-                ))),
-            ) {
-                return Err("worker session family is stopping".into());
-            }
+            let mut state = self.admission_state()?;
+            state.check_parent(parent)?;
             let Some(id) = state.records.iter().find_map(|(id, record)| {
                 (record.launch.project == parent.project
                     && record.matches_context(parent)
                     && record.launch.worker_name.eq_ignore_ascii_case(name)
                     && record.thread.is_none()
+                    && record.cleanup_confirmed.load(Ordering::SeqCst)
                     && snapshot(record).is_ok_and(|snapshot| snapshot.status == WorkerStatus::Idle))
                 .then(|| id.clone())
             }) else {
                 return Ok(None);
             };
-            retire_idle_for_new_worker(&mut state, self.inner.process_limit)?;
             let app_proxy = self
                 .inner
                 .app_proxy
                 .lock()
                 .map_err(|_| "worker proxy configuration is unavailable".to_owned())?
                 .clone();
-            let record = state.records.get_mut(&id).expect("selected worker exists");
-            let locator = snapshot(record)?
+            let record = &state.records[&id];
+            let saved = snapshot(record)?;
+            let locator = saved
                 .session_locator
+                .filter(|locator| !locator.trim().is_empty())
                 .ok_or("retired child has no resumable session locator")?;
             let assignment = record
                 .assignment
@@ -896,10 +868,16 @@ impl WorkerPool {
                     "saved child access mode is no longer available for this parent".into(),
                 );
             }
-            let slot = self
-                .inner
-                .concurrency
-                .reserve_profile(&assignment.profile)?;
+            let slot = self.reserve_slot(Some(&assignment), saved.backend)?;
+            state = self.retire_idle_for_new_worker(state)?;
+            state.check_parent(parent)?;
+            let record = state
+                .records
+                .get_mut(&id)
+                .ok_or("retired child is unavailable")?;
+            if snapshot(record)?.status != WorkerStatus::Idle || !record.matches_context(parent) {
+                return Err("retired child is no longer available for resume".into());
+            }
             record.launch.slot = Some(slot);
             record.launch.parent_worker_id = Some(parent.worker_id.clone());
             record.launch.parent_session.clone_from(&parent.session);
@@ -1051,7 +1029,83 @@ fn join_terminal_runs(state: &mut PoolState) -> Result<(), String> {
     Ok(())
 }
 
-fn retire_idle_for_new_worker(state: &mut PoolState, process_limit: usize) -> Result<(), String> {
+impl WorkerPool {
+    fn reserve_slot(
+        &self,
+        assignment: Option<&super::WorkerAssignment>,
+        backend: Backend,
+    ) -> Result<super::WorkerSlot, String> {
+        let Some(assignment) = assignment else {
+            return self.inner.concurrency.reserve();
+        };
+        if !crate::valid_worker_name(&assignment.profile) {
+            return Err("invalid worker profile name".into());
+        }
+        if assignment.execution.harness != backend {
+            return Err("worker assignment does not match the requested backend".into());
+        }
+        assignment.execution.validate()?;
+        self.inner.concurrency.reserve_profile(&assignment.profile)
+    }
+
+    // Only admissions need to wait for a replacement to claim the retiring
+    // process's capacity. Readers and family stops can still access the pool.
+    fn admission_state(&self) -> Result<MutexGuard<'_, PoolState>, String> {
+        loop {
+            let state = self
+                .inner
+                .state
+                .lock()
+                .map_err(|_| "worker pool state is unavailable")?;
+            let Some(done) = state.retirement_done.clone() else {
+                return Ok(state);
+            };
+            drop(state);
+            wait_for_setup(&done)?;
+        }
+    }
+
+    fn retire_idle_for_new_worker<'a>(
+        &'a self,
+        mut state: MutexGuard<'a, PoolState>,
+    ) -> Result<MutexGuard<'a, PoolState>, String> {
+        while let Some(id) = idle_worker_to_retire(&state, self.inner.process_limit)? {
+            let record = state.records.get_mut(&id).expect("selected worker exists");
+            if !record
+                .launch
+                .slot
+                .as_ref()
+                .is_some_and(|slot| slot.try_retire())
+            {
+                return Err("idle worker reactivated before retirement".into());
+            }
+            // Give family shutdown the same completion signal as a pending setup.
+            let done = Arc::new((Mutex::new(false), Condvar::new()));
+            record.setup_done = done.clone();
+            let commands = record.commands.take();
+            let thread = record.thread.take();
+            let completion = setup::SetupCompletion(done.clone());
+            state.retirement_done = Some(done);
+            drop(state);
+            let result = shutdown(commands, thread, RunCommand::Retire);
+            state = self
+                .inner
+                .state
+                .lock()
+                .map_err(|_| "worker pool state is unavailable")?;
+            state.retirement_done = None;
+            drop(completion);
+            let record = &state.records[&id];
+            check_shutdown(record, result)?;
+        }
+        Ok(state)
+    }
+}
+
+fn idle_worker_to_retire(
+    state: &PoolState,
+    process_limit: usize,
+) -> Result<Option<String>, String> {
     let live = state
         .records
         .values()
@@ -1059,23 +1113,25 @@ fn retire_idle_for_new_worker(state: &mut PoolState, process_limit: usize) -> Re
             record.thread.is_some() || !record.cleanup_confirmed.load(Ordering::SeqCst)
         })
         .count();
-    let retire = live.saturating_add(1).saturating_sub(process_limit);
-    let ids = state
-        .records
-        .iter()
-        .filter(|(_, record)| {
-            record.thread.is_some()
-                && snapshot(record).is_ok_and(|snapshot| snapshot.status == WorkerStatus::Idle)
-                && record
-                    .launch
-                    .slot
-                    .as_ref()
-                    .is_some_and(|slot| !slot.is_active())
-        })
-        .map(|(id, _)| id.clone())
-        .take(retire)
-        .collect::<Vec<_>>();
-    if ids.len() < retire
+    let mut remaining = live.saturating_add(1).saturating_sub(process_limit);
+    let mut first = None;
+    for (id, record) in &state.records {
+        if remaining == 0 {
+            break;
+        }
+        if record.thread.is_some()
+            && snapshot(record).is_ok_and(|snapshot| snapshot.status == WorkerStatus::Idle)
+            && record
+                .launch
+                .slot
+                .as_ref()
+                .is_some_and(|slot| !slot.is_active())
+        {
+            first.get_or_insert(id);
+            remaining -= 1;
+        }
+    }
+    if remaining > 0
         && let Some(error) = state.records.values().find_map(|record| {
             (record.thread.is_none()
                 && !record.cleanup_confirmed.load(Ordering::SeqCst)
@@ -1090,28 +1146,38 @@ fn retire_idle_for_new_worker(state: &mut PoolState, process_limit: usize) -> Re
     {
         return Err(error);
     }
-    for id in ids {
-        finish_run(
-            state.records.get_mut(&id).expect("selected worker exists"),
-            RunCommand::Retire,
-        )?;
-    }
-    Ok(())
+    Ok(first.cloned())
 }
 
 fn finish_run(record: &mut WorkerRecord, command: RunCommand) -> Result<(), String> {
-    let send_error = record.commands.take().and_then(|commands| {
+    let result = shutdown(record.commands.take(), record.thread.take(), command);
+    check_shutdown(record, result)
+}
+
+fn shutdown(
+    commands: Option<mpsc::Sender<RunCommand>>,
+    thread: Option<thread::JoinHandle<()>>,
+    command: RunCommand,
+) -> (Option<String>, Option<String>) {
+    let send_error = commands.and_then(|commands| {
         commands
             .send(command)
             .err()
             .map(|_| "worker command channel is unavailable".to_owned())
     });
-    let join_error = record.thread.take().and_then(|thread| {
+    let join_error = thread.and_then(|thread| {
         thread
             .join()
             .err()
             .map(|_| "worker thread panicked during shutdown".to_owned())
     });
+    (send_error, join_error)
+}
+
+fn check_shutdown(
+    record: &WorkerRecord,
+    (send_error, join_error): (Option<String>, Option<String>),
+) -> Result<(), String> {
     if let Some(join) = join_error {
         return Err(send_error.map_or(join.clone(), |send| format!("{send}; {join}")));
     }

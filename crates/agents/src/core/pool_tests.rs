@@ -700,6 +700,20 @@ fn wait_for_update(
     }
 }
 
+fn settle_worker(
+    pool: &WorkerPool,
+    factory: &FakeFactory,
+    index: usize,
+    id: &str,
+) -> Result<(), String> {
+    factory.events.lock().map_err(|_| "events")?[index]
+        .send(WorkerEvent::Settled {
+            output: "done".into(),
+        })
+        .map_err(|_| "settle")?;
+    wait_for_worker_status(pool, id, WorkerStatus::Idle)
+}
+
 #[test]
 fn completed_workers_release_capacity_and_reactivation_waits_for_a_slot() -> Result<(), String> {
     let project = tempfile::tempdir().map_err(|error| error.to_string())?;
@@ -708,12 +722,7 @@ fn completed_workers_release_capacity_and_reactivation_waits_for_a_slot() -> Res
     let first_started = pool.start(request(project.path()))?;
     wait_for_update(&updates)?;
     let first = factory.slots.lock().map_err(|_| "slots")?[0].clone();
-    factory.events.lock().map_err(|_| "events")?[0]
-        .send(WorkerEvent::Settled {
-            output: "done".into(),
-        })
-        .map_err(|_| "send event")?;
-    wait_for_worker_status(&pool, &first_started.id, WorkerStatus::Idle)?;
+    settle_worker(&pool, &factory, 0, &first_started.id)?;
 
     let second_started = pool.start(request(project.path()))?;
     wait_for_update(&updates)?;
@@ -723,12 +732,7 @@ fn completed_workers_release_capacity_and_reactivation_waits_for_a_slot() -> Res
         !first.try_activate(),
         "reactivation cannot bypass a running worker"
     );
-    factory.events.lock().map_err(|_| "events")?[1]
-        .send(WorkerEvent::Settled {
-            output: "also done".into(),
-        })
-        .map_err(|_| "send event")?;
-    wait_for_worker_status(&pool, &second_started.id, WorkerStatus::Idle)?;
+    settle_worker(&pool, &factory, 1, &second_started.id)?;
     assert!(second.try_activate());
     assert!(pool.start(request(project.path())).is_err());
     second.release();
@@ -744,12 +748,7 @@ fn an_idle_worker_reactivated_by_peer_input_is_not_retired() -> Result<(), Strin
     let started = pool.start(request(project.path()))?;
     wait_for_update(&updates)?;
     let slot = factory.slots.lock().map_err(|_| "slots")?[0].clone();
-    factory.events.lock().map_err(|_| "events")?[0]
-        .send(WorkerEvent::Settled {
-            output: "done".into(),
-        })
-        .map_err(|_| "settle")?;
-    wait_for_worker_status(&pool, &started.id, WorkerStatus::Idle)?;
+    settle_worker(&pool, &factory, 0, &started.id)?;
     assert!(slot.try_activate(), "peer input reserves the worker slot");
 
     let mut second = request(project.path());
@@ -1194,38 +1193,123 @@ fn session_family_stop_reports_close_failure_instead_of_confirming_stop() -> Res
 }
 
 #[test]
-fn failed_idle_retirement_does_not_admit_an_unbounded_replacement() -> Result<(), String> {
+fn rejected_starts_and_resumes_leave_the_idle_worker_running() -> Result<(), String> {
+    use std::sync::atomic::Ordering;
     let project = tempfile::tempdir().map_err(|error| error.to_string())?;
     let factory = Arc::new(FakeFactory::default());
-    let (pool, updates) = pool(factory.clone(), project.path(), 1)?;
-    let started = pool.start(request(project.path()))?;
-    wait_for_update(&updates)?;
-    factory.events.lock().map_err(|_| "events")?[0]
-        .send(WorkerEvent::Settled {
-            output: "done".into(),
+    let (pool, _) = pool(factory.clone(), project.path(), 2)?;
+    pool.set_profile_limits(&WorkerProfiles::default())?;
+    let parent = canonical_parent(project.path(), None);
+    let context = CallerRegistry::shared().resolve(parent.token())?;
+    let mut child = request(project.path());
+    child.parent_session = context.session.clone();
+    child.parent_worker_id = Some(context.worker_id.clone());
+    let mut limited = assignment();
+    limited.profile = "smartest".into();
+    let first = pool.start_assigned(child.clone(), Some(limited.clone()))?;
+    let events = factory.events.lock().map_err(|_| "events")?[0].clone();
+    events
+        .send(WorkerEvent::SessionChanged {
+            locator: "/sessions/first.jsonl".into(),
         })
-        .map_err(|_| "settle")?;
-    wait_for_worker_status(&pool, &started.id, WorkerStatus::Idle)?;
-    factory
-        .fail_close
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+        .map_err(|_| "session")?;
+    settle_worker(&pool, &factory, 0, &first.id)?;
 
+    let mut other = child;
+    other.name = "busy".into();
+    pool.start_assigned(other.clone(), Some(limited.clone()))?;
+    other.name = "idle".into();
+    let idle = pool.start(other.clone())?;
+    settle_worker(&pool, &factory, 2, &idle.id)?;
+    assert_eq!(factory.closes.load(Ordering::SeqCst), 1);
+
+    other.name = "new".into();
+    let full = pool
+        .start_assigned(other.clone(), Some(limited.clone()))
+        .unwrap_err();
+    assert!(full.contains("profile 'smartest' is full"), "{full}");
+    limited.profile.clear();
+    assert!(pool.start_assigned(other, Some(limited)).is_err());
+    let resume = |profile| {
+        pool.resume_child(
+            &context,
+            "implementation",
+            "again".into(),
+            profile,
+            |_, mode| Some(mode),
+        )
+    };
+    assert!(resume(Some("light")).unwrap_err().contains("fixed"));
+    assert!(
+        resume(None)
+            .unwrap_err()
+            .contains("profile 'smartest' is full")
+    );
+    assert_eq!(factory.creates.load(Ordering::SeqCst), 3);
+    assert_eq!(factory.closes.load(Ordering::SeqCst), 1);
+    assert!(factory.slots.lock().map_err(|_| "slots")?[2].try_activate());
+    Ok(())
+}
+
+#[test]
+fn blocked_retirement_keeps_pool_readable_and_releases_the_profile_on_failure() -> Result<(), String>
+{
+    use std::sync::atomic::Ordering;
+    let project = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let factory = Arc::new(FakeFactory::default());
+    let (pool, _) = pool(factory.clone(), project.path(), 1)?;
+    pool.set_profile_limits(&WorkerProfiles::default())?;
+    let started = pool.start(request(project.path()))?;
+    settle_worker(&pool, &factory, 0, &started.id)?;
+    let idle_slot = factory.slots.lock().map_err(|_| "slots")?[0].clone();
+    let mut limited = assignment();
+    limited.profile = "smartest".into();
     let mut replacement = request(project.path());
     replacement.name = "replacement".into();
-    let first = pool
-        .start(replacement.clone())
-        .expect_err("failed retirement must reject the replacement");
-    assert!(first.contains("close failed"));
-    factory
-        .fail_close
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    let second = pool
-        .start(replacement)
-        .expect_err("unconfirmed cleanup must still hold the process limit");
-    assert!(second.contains("close failed"));
-    assert_eq!(factory.creates.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(factory.closes.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(factory.drops.load(std::sync::atomic::Ordering::SeqCst), 1);
+    factory.fail_close.store(true, Ordering::SeqCst);
+    let (gate, changed) = &*factory.close_gate;
+    *gate.lock().map_err(|_| "close gate")? = true;
+    let attempt = {
+        let pool = pool.clone();
+        let request = replacement.clone();
+        let profile = limited.clone();
+        std::thread::spawn(move || pool.start_assigned(request, Some(profile)))
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while factory.closes.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let closing = factory.closes.load(Ordering::SeqCst);
+    let activated = idle_slot.try_activate();
+    let competing = {
+        let pool = pool.clone();
+        let request = request(project.path());
+        std::thread::spawn(move || pool.start(request))
+    };
+    let (tx, rx) = mpsc::channel();
+    let reader = pool.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(reader.snapshots());
+    });
+    let read = rx.recv_timeout(Duration::from_secs(1));
+    *gate.lock().map_err(|_| "close gate")? = false;
+    changed.notify_all();
+    let failure = attempt.join().map_err(|_| "start thread")?.unwrap_err();
+    let concurrent = competing
+        .join()
+        .map_err(|_| "competing start")?
+        .unwrap_err();
+    assert!(concurrent.contains("close failed"), "{concurrent}");
+    assert_eq!(closing, 1);
+    assert!(!activated);
+    assert_eq!(read.expect("pool lock held during close")?.len(), 1);
+    assert!(failure.contains("close failed"), "{failure}");
+    factory.fail_close.store(false, Ordering::SeqCst);
+    let retry = pool.start_assigned(replacement, Some(limited)).unwrap_err();
+    assert!(retry.contains("close failed"), "{retry}");
+    assert_eq!(factory.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(factory.closes.load(Ordering::SeqCst), 1);
+    assert_eq!(factory.drops.load(Ordering::SeqCst), 1);
     assert_eq!(pool.snapshots()?[0].status, WorkerStatus::Failed);
     Ok(())
 }
@@ -1752,6 +1836,7 @@ fn idle_processes_are_bounded_and_a_retired_child_resumes_its_session() -> Resul
         )
         .expect_err("resume must fail when routing cannot provide protected access");
     assert!(error.contains("no protected access mode"), "{error}");
+    assert_eq!(factory.closes.load(std::sync::atomic::Ordering::SeqCst), 9);
     assert_eq!(
         factory.creates.load(std::sync::atomic::Ordering::SeqCst),
         10

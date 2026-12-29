@@ -20,18 +20,7 @@ impl WorkerConcurrency {
     }
 
     pub fn reserve(&self) -> Result<WorkerSlot, String> {
-        let slot = WorkerSlot(Arc::new(SlotState {
-            concurrency: self.clone(),
-            active: Mutex::new(false),
-            profile: None,
-        }));
-        if !slot.try_activate() {
-            return Err(format!(
-                "worker pool is full (maximum {} active workers)",
-                self.maximum
-            ));
-        }
-        Ok(slot)
+        self.reserve_slot(None)
     }
 
     pub fn set_profile_limits(
@@ -50,15 +39,25 @@ impl WorkerConcurrency {
     }
 
     pub fn reserve_profile(&self, name: &str) -> Result<WorkerSlot, String> {
+        self.reserve_slot(Some(name))
+    }
+
+    fn reserve_slot(&self, profile: Option<&str>) -> Result<WorkerSlot, String> {
         let slot = WorkerSlot(Arc::new(SlotState {
             concurrency: self.clone(),
-            active: Mutex::new(false),
-            profile: Some(name.into()),
+            status: Mutex::new(SlotStatus::Idle),
+            profile: profile.map(str::to_owned),
         }));
-        if !slot.try_activate() {
-            return Err(format!("worker profile '{name}' is full"));
+        if slot.try_activate() {
+            return Ok(slot);
         }
-        Ok(slot)
+        Err(match profile {
+            Some(name) => format!("worker profile '{name}' is full"),
+            None => format!(
+                "worker pool is full (maximum {} active workers)",
+                self.maximum
+            ),
+        })
     }
 }
 
@@ -68,21 +67,43 @@ pub struct WorkerSlot(Arc<SlotState>);
 #[derive(Debug)]
 struct SlotState {
     concurrency: WorkerConcurrency,
-    active: Mutex<bool>,
+    status: Mutex<SlotStatus>,
     profile: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+enum SlotStatus {
+    Idle,
+    Active,
+    Retired,
 }
 
 impl WorkerSlot {
     pub fn is_active(&self) -> bool {
-        self.0.active.lock().is_ok_and(|active| *active)
+        self.0
+            .status
+            .lock()
+            .is_ok_and(|status| *status == SlotStatus::Active)
+    }
+
+    // Peer delivery may try to reactivate an idle worker without the pool lock.
+    pub(super) fn try_retire(&self) -> bool {
+        let Ok(mut status) = self.0.status.lock() else {
+            return false;
+        };
+        if *status != SlotStatus::Idle {
+            return false;
+        }
+        *status = SlotStatus::Retired;
+        true
     }
 
     pub fn try_activate(&self) -> bool {
-        let Ok(mut active) = self.0.active.lock() else {
+        let Ok(mut status) = self.0.status.lock() else {
             return false;
         };
-        if *active {
-            return true;
+        if *status != SlotStatus::Idle {
+            return *status == SlotStatus::Active;
         }
         if let Some(profile) = &self.0.profile {
             let Ok(mut profiles) = self.0.concurrency.profiles.lock() else {
@@ -102,23 +123,27 @@ impl WorkerSlot {
             }
             *count += 1;
         }
-        *active = true;
+        *status = SlotStatus::Active;
         true
     }
 
     pub fn release(&self) {
-        if let Ok(mut active) = self.0.active.lock()
-            && *active
+        if let Ok(mut status) = self.0.status.lock()
+            && *status == SlotStatus::Active
         {
             self.0.release_count();
-            *active = false;
+            *status = SlotStatus::Idle;
         }
     }
 }
 
 impl Drop for SlotState {
     fn drop(&mut self) {
-        if self.active.get_mut().is_ok_and(|active| *active) {
+        if self
+            .status
+            .get_mut()
+            .is_ok_and(|status| *status == SlotStatus::Active)
+        {
             self.release_count();
         }
     }

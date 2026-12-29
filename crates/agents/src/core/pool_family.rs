@@ -142,14 +142,28 @@ impl FamilyFence {
     }
 }
 
-pub(super) fn family_is_stopping(
-    state: &PoolState,
-    project: &Path,
-    worker: Option<&str>,
-    binding: &SessionBinding,
-) -> bool {
-    state
-        .stopping_families
-        .values()
-        .any(|fence| fence.matches_parent(project, worker, binding))
+impl PoolState {
+    pub(super) fn check_parent(&self, parent: &crate::CallerContext) -> Result<(), String> {
+        self.check_family(
+            &parent.project,
+            Some(&parent.worker_id),
+            &Arc::new(Mutex::new(Some(CallerSession::from_context(parent)))),
+        )
+    }
+
+    pub(super) fn check_family(
+        &self,
+        project: &Path,
+        worker: Option<&str>,
+        binding: &SessionBinding,
+    ) -> Result<(), String> {
+        if self
+            .stopping_families
+            .values()
+            .any(|fence| fence.matches_parent(project, worker, binding))
+        {
+            return Err("worker session family is stopping".into());
+        }
+        Ok(())
+    }
 }
