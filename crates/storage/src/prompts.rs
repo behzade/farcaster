@@ -70,9 +70,11 @@ impl SharedStateStore {
         })
     }
 
+    /// Use the session ID from the transcript stamp or event head. Its path may
+    /// change between reading the page and matching delivery receipts.
     pub fn transcript_client_submission_ids(
         &self,
-        session: TranscriptSession<'_>,
+        session_id: i64,
         receipt_ids: &[&str],
     ) -> Result<HashMap<String, String>, String> {
         if receipt_ids.is_empty() {
@@ -80,9 +82,6 @@ impl SharedStateStore {
         }
         let ids = serde_json::to_string(receipt_ids).map_err(|error| error.to_string())?;
         self.with_transcript_connection(|store| {
-            let session_id = session
-                .find(&store.connection)
-                .map_err(|error| error.to_string())?;
             let mut statement = store
                 .connection
                 .prepare_cached(

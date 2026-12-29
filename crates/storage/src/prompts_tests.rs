@@ -158,18 +158,28 @@ fn transcript_links_client_ids_by_receipt_after_reopen() -> Result<(), Box<dyn s
     })?;
     drop(repo);
     let repo = SharedStateStore::open_at(&database)?;
+    // A move may commit after the transcript stamp is read.
+    let (session_id, _) = repo.transcript_event_head(locator(&path))?.unwrap();
+    repo.with(|store| {
+        store
+            .connection
+            .execute(
+                "UPDATE sessions SET locator='moved.jsonl' WHERE id=?1",
+                [session_id],
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    })?;
     assert_eq!(
-        repo.transcript_client_submission_ids(
-            locator(&path),
-            &["receipt-a", "receipt-b", "legacy"]
-        )?,
+        repo.transcript_client_submission_ids(session_id, &["receipt-a", "receipt-b", "legacy"])?,
         HashMap::from([
             ("receipt-a".into(), "mobile-a".into()),
             ("receipt-b".into(), "mobile-b".into()),
         ])
     );
+    let (other, _) = repo.transcript_event_head(locator(&other_path))?.unwrap();
     assert_eq!(
-        repo.transcript_client_submission_ids(locator(&other_path), &["receipt-a"])?,
+        repo.transcript_client_submission_ids(other, &["receipt-a"])?,
         HashMap::from([("receipt-a".into(), "mobile-other".into())])
     );
     Ok(())
@@ -905,8 +915,9 @@ fn mobile_retry_survives_reopen_rejection_and_outbox_pruning()
         project: root.path(),
         profile_id: None,
     };
+    let (session_id, _) = repo.transcript_event_head(locator)?.unwrap();
     assert_eq!(
-        repo.transcript_client_submission_ids(locator, &["admitted", "dismissed", "r"])?,
+        repo.transcript_client_submission_ids(session_id, &["admitted", "dismissed", "r"])?,
         HashMap::from([("r".to_owned(), id.to_owned())])
     );
     repo.with(|s| s.record_prompt_receipt_delivered("dismissed", Some(unknown.outbox_id)))?;
@@ -944,7 +955,7 @@ fn mobile_retry_survives_reopen_rejection_and_outbox_pruning()
             "{receipt}"
         );
         assert_eq!(
-            repo.transcript_client_submission_ids(locator, &[receipt])?
+            repo.transcript_client_submission_ids(session_id, &[receipt])?
                 .get(receipt),
             Some(&late)
         );

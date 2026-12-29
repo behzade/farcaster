@@ -245,7 +245,10 @@ impl SavedDisplay {
             } else {
                 Arc::new(Receipts {
                     head,
-                    clients: repository.transcript_client_submission_ids(locator, &ids)?,
+                    clients: match head {
+                        Some((id, _)) => repository.transcript_client_submission_ids(id, &ids)?,
+                        None => HashMap::new(),
+                    },
                     ids: ids.into_iter().map(str::to_owned).collect(),
                 })
             }
