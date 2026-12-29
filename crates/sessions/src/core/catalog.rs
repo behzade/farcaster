@@ -13,41 +13,11 @@ pub fn document_is_live(
     transport_attached || session.is_running || (interacted && !session.archived)
 }
 
-pub fn filter_session_tree(mut sessions: Vec<SessionSummary>, query: &str) -> Vec<SessionSummary> {
-    let needle = query.to_lowercase();
-    if needle.is_empty() {
+pub fn filter_session_tree(sessions: Vec<SessionSummary>, query: &str) -> Vec<SessionSummary> {
+    if query.is_empty() {
         return sessions;
     }
-    let index = SessionRootIndex::new(&sessions);
-    let mut included = sessions
-        .iter()
-        .filter(|session| session.search_text().contains(&needle))
-        .map(|session| session.path.clone())
-        .collect::<HashSet<_>>();
-    for path in included.clone() {
-        let mut current = index.by_path.get(path.as_path()).copied();
-        let mut seen = HashSet::new();
-        while let Some(session) = current {
-            if !seen.insert(session.path.as_path()) {
-                break;
-            }
-            included.insert(session.path.clone());
-            current = index.parent(session);
-        }
-    }
-    let by_parent = index.children(&sessions);
-    let mut stack = included.iter().cloned().collect::<Vec<_>>();
-    while let Some(parent) = stack.pop() {
-        if let Some(children) = by_parent.get(parent.as_path()) {
-            for child in children {
-                if included.insert(child.path.clone()) {
-                    stack.push(child.path.clone());
-                }
-            }
-        }
-    }
-    sessions.retain(|session| included.contains(&session.path));
-    sessions
+    super::SessionCatalog::from(sessions).into_filtered_families(query)
 }
 
 pub fn root_sessions(sessions: &[SessionSummary]) -> Vec<&SessionSummary> {
@@ -95,33 +65,17 @@ impl<'a> SessionRootIndex<'a> {
     }
 
     pub fn ancestors(&self, session: &SessionSummary) -> Vec<&'a SessionSummary> {
-        let mut seen = HashSet::from([session.path.as_path()]);
+        let mut seen = HashSet::from([session.catalog_key()]);
         let mut ancestors = Vec::new();
         let mut current = self.parent(session);
         while let Some(parent) = current {
-            if !seen.insert(parent.path.as_path()) {
+            if !seen.insert(parent.catalog_key()) {
                 break;
             }
             ancestors.push(parent);
             current = self.parent(parent);
         }
         ancestors
-    }
-
-    fn children(
-        &self,
-        sessions: &'a [SessionSummary],
-    ) -> HashMap<&'a Path, Vec<&'a SessionSummary>> {
-        let mut children: HashMap<&Path, Vec<&SessionSummary>> = HashMap::new();
-        for session in sessions {
-            if let Some(parent) = self.parent(session) {
-                children
-                    .entry(parent.path.as_path())
-                    .or_default()
-                    .push(session);
-            }
-        }
-        children
     }
 
     pub fn root_for_path(&self, selected: Option<&Path>) -> Option<&'a SessionSummary> {
@@ -168,22 +122,27 @@ pub fn descendant_sessions_for_root<'a>(
     root: &SessionSummary,
 ) -> Vec<(&'a SessionSummary, usize)> {
     let index = SessionRootIndex::new(sessions);
-    let by_parent = index.children(sessions);
+    let mut by_parent = HashMap::<_, Vec<_>>::new();
+    for row in sessions {
+        if let Some(parent) = index.parent(row) {
+            by_parent.entry(parent.catalog_key()).or_default().push(row);
+        }
+    }
     let mut stack = by_parent
-        .get(root.path.as_path())
+        .get(&root.catalog_key())
         .into_iter()
         .flatten()
         .rev()
         .map(|session| (*session, 1_usize))
         .collect::<Vec<_>>();
     let mut descendants = Vec::new();
-    let mut seen = HashSet::from([root.path.as_path()]);
+    let mut seen = HashSet::from([root.catalog_key()]);
     while let Some((session, depth)) = stack.pop() {
-        if !seen.insert(session.path.as_path()) {
+        if !seen.insert(session.catalog_key()) {
             continue;
         }
         descendants.push((session, depth));
-        if let Some(children) = by_parent.get(session.path.as_path()) {
+        if let Some(children) = by_parent.get(&session.catalog_key()) {
             stack.extend(
                 children
                     .iter()
@@ -199,6 +158,9 @@ pub fn session_family_for_path<'a>(
     sessions: &'a [SessionSummary],
     path: &Path,
 ) -> Option<Vec<&'a SessionSummary>> {
+    if sessions.iter().filter(|row| row.path == path).count() != 1 {
+        return None;
+    }
     let root = root_session_for_path(sessions, Some(path))?;
     let mut family = vec![root];
     family.extend(

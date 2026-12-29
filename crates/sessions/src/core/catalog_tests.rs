@@ -83,3 +83,28 @@ fn archived_family_guard_rejects_a_resolved_application_parent_without_native_pa
         Some(vec![&rows[0], &rows[1]])
     );
 }
+
+#[test]
+fn checked_family_keeps_shared_paths_separate_and_rejects_changed_membership() {
+    let a = session("a", "/shared", None).with_app_session_id(1);
+    let mut b = session("b", "/shared", None).with_app_session_id(2);
+    b.harness = Backend::Pi;
+    let child = session("child", "/child", Some("a")).with_app_session_id(3);
+    let mut catalog = crate::SessionCatalog::from(vec![a.clone(), b.clone(), child.clone()]);
+    assert!(session_family_for_path(&catalog, &a.path).is_none());
+    assert_eq!(descendant_sessions_for_root(&catalog, &b), Vec::new());
+    let family = catalog.checked_family(&a.catalog_key()).unwrap();
+    assert_eq!(&*family, &[a.clone(), child]);
+    assert_eq!(&*catalog.checked_family(&b.catalog_key()).unwrap(), &[b]);
+    catalog[0].is_running = true;
+    assert!(catalog.recheck_family(&family).is_some());
+    catalog[2].id = "replacement".into();
+    assert!(catalog.recheck_family(&family).is_none());
+    catalog.pop();
+    assert!(catalog.recheck_family(&family).is_none());
+    catalog.push(a.clone());
+    assert!(catalog.checked_family(&a.catalog_key()).is_none());
+    let legacy = session("legacy", "/legacy", None);
+    let catalog = crate::SessionCatalog::from(vec![legacy.clone(), legacy.clone()]);
+    assert!(catalog.checked_family(&legacy.catalog_key()).is_none());
+}

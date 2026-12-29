@@ -281,3 +281,32 @@ fn cached_counts_and_ancestors_distinguish_stored_rows_with_the_same_locator() {
     let absent = catalog[0].clone().with_app_session_id(99);
     assert_eq!(catalog.child_count(&absent), 0);
 }
+
+#[test]
+fn filtered_families_reuse_links_and_separate_shared_paths() {
+    let root = session("root", "/same", None).with_app_session_id(1);
+    let unrelated = session("other", "/same", None).with_app_session_id(2);
+    let mut child = session("child", "/child", Some("root")).with_app_session_id(3);
+    child.search = "needle".into();
+    let sibling = session("sibling", "/sibling", Some("root")).with_app_session_id(4);
+    let mut catalog = SessionCatalog::from(vec![root, unrelated, child.clone(), sibling]);
+    let filtered = catalog.filtered_families("nee");
+    assert_eq!(filtered.len(), 3);
+    assert_eq!(
+        crate::filter_session_tree(catalog.to_vec(), "NEE"),
+        *filtered
+    );
+    child.modified = SystemTime::now();
+    catalog.upsert_by_recency(child);
+    assert_eq!(
+        catalog
+            .filtered_families("needle")
+            .iter()
+            .map(|row| row.app_session_id)
+            .collect::<Vec<_>>(),
+        [3, 1, 4]
+    );
+    assert!(catalog.filtered_families("missing").is_empty());
+    assert_eq!(catalog.filtered_families("").len(), 4);
+    assert_eq!(catalog.relationship_build_count(), 1);
+}

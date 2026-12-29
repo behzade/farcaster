@@ -3,6 +3,7 @@ use std::{
     collections::{HashMap, HashSet},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use super::catalog::SessionRootIndex;
@@ -484,6 +485,65 @@ impl SessionCatalog {
         }
     }
 
+    /// Snapshot the entire root family for confirmation. A locator shared across
+    /// backends is fine, but a repeated key or ambiguous native parent is not.
+    pub fn checked_family(&self, key: &crate::SessionKey) -> Option<Arc<[SessionSummary]>> {
+        let root = self.by_key(key)?;
+        if root.catalog_key() != *key || !self.is_root_row(root) {
+            return None;
+        }
+        let rows = std::iter::once(root)
+            .chain(self.descendants(root).into_iter().map(|(row, _)| row))
+            .collect::<Vec<_>>();
+        let mut identities = HashSet::new();
+        for row in &rows {
+            if self
+                .relationships()
+                .duplicate_app_ids
+                .contains(&row.app_session_id)
+                || self
+                    .at_path(&row.path)
+                    .filter(|other| other.harness == row.harness)
+                    .count()
+                    != 1
+                || !identities.insert(row.native_identity())
+            {
+                return None;
+            }
+        }
+        // Native parent references have no app ID to disambiguate homonyms.
+        if self
+            .iter()
+            .filter(|row| identities.contains(&row.native_identity()))
+            .count()
+            != rows.len()
+        {
+            return None;
+        }
+        Some(rows.into_iter().cloned().collect())
+    }
+
+    /// Ignore changes to presentation and running state while the dialog was open.
+    pub fn recheck_family(&self, confirmed: &[SessionSummary]) -> Option<Arc<[SessionSummary]>> {
+        let current = self.checked_family(&confirmed.first()?.catalog_key())?;
+        let expected = confirmed
+            .iter()
+            .map(|row| (row.catalog_key(), row))
+            .collect::<HashMap<_, _>>();
+        (confirmed.len() == current.len()
+            && current.iter().all(|row| {
+                expected.get(&row.catalog_key()).is_some_and(|old| {
+                    old.path == row.path
+                        && old.native_identity() == row.native_identity()
+                        && old.parent_app_session_id == row.parent_app_session_id
+                        && old.parent_session == row.parent_session
+                        && old.parent_harness == row.parent_harness
+                        && old.archived == row.archived
+                })
+            }))
+        .then_some(current)
+    }
+
     fn archive_result_position(
         &mut self,
         stored: &SessionSummary,
@@ -626,6 +686,50 @@ impl SessionCatalog {
             .running
             .iter()
             .map(|&i| self.row_at_slot(i))
+    }
+
+    /// Walk each matching family once, returning flags in current catalog order.
+    fn family_matches(&self, query: &str) -> Vec<bool> {
+        let needle = query.to_lowercase();
+        let links = self.relationships();
+        let mut included = vec![false; self.len()];
+        let mut stack = Vec::new();
+        for (position, row) in self.sessions.iter().enumerate() {
+            if included[position] || !row.search_text().contains(&needle) {
+                continue;
+            }
+            stack.push(links.slots[position]);
+            while let Some(slot) = stack.pop() {
+                if std::mem::replace(&mut included[links.positions[slot]], true) {
+                    continue;
+                }
+                stack.extend(links.parents[slot]);
+                stack.extend(links.children[slot].iter().copied());
+            }
+        }
+        included
+    }
+
+    pub(super) fn into_filtered_families(self, query: &str) -> Vec<SessionSummary> {
+        let matches = self.family_matches(query);
+        self.sessions
+            .into_iter()
+            .zip(matches)
+            .filter_map(|(row, keep)| keep.then_some(row))
+            .collect()
+    }
+
+    pub fn filtered_families(&self, query: &str) -> Self {
+        if query.is_empty() {
+            return self.sessions.clone().into();
+        }
+        self.sessions
+            .iter()
+            .zip(self.family_matches(query))
+            .filter(|(_, keep)| *keep)
+            .map(|(row, _)| row.clone())
+            .collect::<Vec<_>>()
+            .into()
     }
 
     pub fn roots(&self) -> impl Iterator<Item = &SessionSummary> {
