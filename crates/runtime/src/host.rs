@@ -36,6 +36,7 @@ pub trait RuntimeHost: Send + Sync {
         &self,
         project: &Path,
         sessions: &[farcaster_sessions::SessionKey],
+        mode: farcaster_agents::WorkerStopMode,
     ) -> Result<Option<farcaster_agents::WorkerFamilyStop>, String>;
     fn worker_status_snapshot(&self, id: &str) -> Result<Option<WorkerSnapshot>, String> {
         let mut workers = self.worker_snapshots()?;

@@ -32,6 +32,21 @@ fn concurrent_reactivation_admits_only_one_worker() {
 }
 
 #[test]
+fn an_active_slot_prevents_the_whole_family_from_retiring() {
+    let concurrency = WorkerConcurrency::new(2);
+    let first = concurrency.reserve().unwrap();
+    let second = concurrency.reserve().unwrap();
+    first.release();
+    let slots = [&first, &second];
+    assert!(!WorkerSlot::try_retire_all(slots.into_iter()));
+    assert!(first.try_activate());
+    first.release();
+    second.release();
+    assert!(WorkerSlot::try_retire_all(slots.into_iter()));
+    assert!(!first.try_activate() && !second.try_activate());
+}
+
+#[test]
 fn profile_limits_are_independent_and_include_pending_slots() {
     let concurrency = WorkerConcurrency::new(1);
     concurrency

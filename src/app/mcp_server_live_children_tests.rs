@@ -202,9 +202,11 @@ fn live_e2e_child_family_abort_stops_only_its_family_and_fences_restart() -> Res
         .resolve(unrelated.identity.token())?
         .session_key()
         .ok_or("parent key unavailable")?;
-    let stopped = fixture
-        .pool
-        .stop_session_family(&fixture.project, std::slice::from_ref(&parent_key))?;
+    let stopped = fixture.pool.stop_session_family(
+        &fixture.project,
+        std::slice::from_ref(&parent_key),
+        crate::agents::WorkerStopMode::CancelActive,
+    )?;
     if stopped.count != 1 {
         return Err(format!(
             "family abort stopped {} workers, expected only family-a",
@@ -245,9 +247,11 @@ fn live_e2e_child_family_abort_stops_only_its_family_and_fences_restart() -> Res
     }
 
     drop(stopped);
-    let stopped_unrelated = fixture
-        .pool
-        .stop_session_family(&fixture.project, std::slice::from_ref(&unrelated_key))?;
+    let stopped_unrelated = fixture.pool.stop_session_family(
+        &fixture.project,
+        std::slice::from_ref(&unrelated_key),
+        crate::agents::WorkerStopMode::CancelActive,
+    )?;
     if stopped_unrelated.count != 1 {
         return Err(format!(
             "cleanup stopped {} unrelated workers",

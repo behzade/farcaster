@@ -1092,6 +1092,7 @@ fn stopping_a_session_family_aborts_closes_and_joins_its_children() -> Result<()
             profile_id: None,
             path: "/sessions/parent.jsonl".into(),
         }],
+        WorkerStopMode::CancelActive,
     )?;
 
     assert_eq!(stopped.count, 2);
@@ -1160,6 +1161,7 @@ fn session_family_stop_reports_close_failure_instead_of_confirming_stop() -> Res
                 profile_id: None,
                 path: "/sessions/parent.jsonl".into(),
             }],
+            WorkerStopMode::CancelActive,
         )
         .expect_err("failed close cannot confirm a stopped family");
 
@@ -1179,6 +1181,7 @@ fn session_family_stop_reports_close_failure_instead_of_confirming_stop() -> Res
                 profile_id: None,
                 path: "/sessions/parent.jsonl".into(),
             }],
+            WorkerStopMode::CancelActive,
         )
         .expect_err("a repeated stop cannot confirm cleanup that already failed");
     assert!(repeated.contains("close failed"));
@@ -1335,7 +1338,9 @@ fn retirement_rejects_late_messages_and_a_start_cancelled_by_a_completed_stop() 
     let (start, (late, stopped)) =
         during_retirement(&pool, &factory, child(&incoming), None, || {
             let late = registry.send(parent.token(), "implementation", "late".into());
-            let stopped = pool.stop_session_family(project.path(), &keys).map(drop);
+            let stopped = pool
+                .stop_session_family(project.path(), &keys, WorkerStopMode::CancelActive)
+                .map(drop);
             (late, stopped)
         });
     stopped?;
@@ -1360,7 +1365,11 @@ fn retirement_does_not_take_a_worker_from_a_stopping_family() -> Result<(), Stri
     pool.fence_family(&context)?;
     assert!(pool.start(request(project.path())).is_err());
     assert_eq!(factory.closes.load(std::sync::atomic::Ordering::SeqCst), 0);
-    drop(pool.stop_session_family(project.path(), &[context.session_key().unwrap()])?);
+    drop(pool.stop_session_family(
+        project.path(),
+        &[context.session_key().unwrap()],
+        WorkerStopMode::IdleOnly,
+    )?);
     Ok(())
 }
 
@@ -1585,6 +1594,7 @@ fn family_stop_fence_blocks_new_children_until_shutdown_finishes() -> Result<(),
                 profile_id: None,
                 path: "/sessions/parent.jsonl".into(),
             }],
+            WorkerStopMode::CancelActive,
         )
     });
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -1673,6 +1683,7 @@ fn family_stop_waits_for_and_cancels_an_in_flight_child_creation() -> Result<(),
                 profile_id: None,
                 path: "/sessions/parent.jsonl".into(),
             }],
+            WorkerStopMode::CancelActive,
         )
     });
     std::thread::sleep(Duration::from_millis(20));
@@ -1698,6 +1709,7 @@ fn family_stop_waits_for_and_cancels_an_in_flight_child_creation() -> Result<(),
                 profile_id: None,
                 path: "/sessions/parent.jsonl".into(),
             }],
+            WorkerStopMode::CancelActive,
         )
     });
     std::thread::sleep(Duration::from_millis(20));
@@ -1772,6 +1784,7 @@ fn stopping_a_family_expires_its_delivered_child_input() -> Result<(), String> {
             profile_id: None,
             path: "/sessions/parent.jsonl".into(),
         }],
+        WorkerStopMode::CancelActive,
     )?;
 
     assert_eq!(
@@ -2186,8 +2199,14 @@ fn canonical_family_stops_descendants_before_their_locators_exist() -> Result<()
             .iter()
             .all(|snapshot| snapshot.session_locator.is_none())
     );
+    let keys = [context.session_key().unwrap()];
+    assert!(
+        pool.stop_session_family(project.path(), &keys, WorkerStopMode::IdleOnly)
+            .is_err()
+    );
+    assert_eq!(factory.aborts.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(
-        pool.stop_session_family(project.path(), &[context.session_key().unwrap()])?
+        pool.stop_session_family(project.path(), &keys, WorkerStopMode::CancelActive)?
             .count,
         2
     );
@@ -2222,7 +2241,7 @@ fn canonical_fence_precedes_children_and_follows_binding_and_merge() -> Result<(
     let parent = canonical_parent(project.path(), None);
     let context = CallerRegistry::shared().resolve(parent.token())?;
     let key = context.session_key().unwrap();
-    let stopped = pool.stop_session_family(project.path(), &[key])?;
+    let stopped = pool.stop_session_family(project.path(), &[key], WorkerStopMode::CancelActive)?;
     assert_eq!(stopped.count, 0);
     for app_id in [41, 84] {
         parent.bind_execution_for_test(crate::ExecutionBinding {
@@ -2276,7 +2295,11 @@ fn locator_fences_preserve_project_scope() -> Result<(), String> {
     let first_context = CallerRegistry::shared().resolve(parent.token())?;
     let second_context = CallerRegistry::shared().resolve(other.token())?;
     assert_eq!(first_context.session_key(), second_context.session_key());
-    let _stop = pool.stop_session_family(first.path(), &[first_context.session_key().unwrap()])?;
+    let _stop = pool.stop_session_family(
+        first.path(),
+        &[first_context.session_key().unwrap()],
+        WorkerStopMode::CancelActive,
+    )?;
     let mut child = request(second.path());
     child.parent_worker_id = Some(second_context.worker_id);
     assert!(pool.start(child).is_ok());
@@ -2299,15 +2322,19 @@ fn family_stop_keeps_selection_when_authoritative_refresh_merges_its_key() -> Re
     child.parent_worker_id = Some(context.worker_id.clone());
     pool.start(child.clone())?;
     let key = context.session_key().unwrap();
-    let stopped =
-        pool.stop_session_family_with_refresh(project.path(), std::slice::from_ref(&key), |_| {
+    let stopped = pool.stop_session_family_with_refresh(
+        project.path(),
+        std::slice::from_ref(&key),
+        WorkerStopMode::CancelActive,
+        |_| {
             parent.bind_execution_for_test(crate::ExecutionBinding {
                 session_record: 84,
                 turn_id: "turn".into(),
                 prompt_id: None,
             });
             Ok(())
-        })?;
+        },
+    )?;
     assert_eq!(stopped.count, 1);
     assert_eq!(pool.snapshots()?[0].status, WorkerStatus::Stopped);
     child.name = "late-child".into();
@@ -2316,7 +2343,11 @@ fn family_stop_keeps_selection_when_authoritative_refresh_merges_its_key() -> Re
             .unwrap_err()
             .contains("family is stopping")
     );
-    assert_eq!(pool.stop_session_family(project.path(), &[key])?.count, 1);
+    assert_eq!(
+        pool.stop_session_family(project.path(), &[key], WorkerStopMode::CancelActive)?
+            .count,
+        1
+    );
     assert!(
         pool.start(child.clone())
             .unwrap_err()
@@ -2343,7 +2374,7 @@ fn finishing_refreshed_stop_releases_prior_equivalent_fence_only() -> Result<(),
     let mut child = request(project.path());
     child.parent_worker_id = Some(context.worker_id.clone());
     pool.start(child.clone())?;
-    drop(pool.stop_session_family(project.path(), &[old_key])?);
+    drop(pool.stop_session_family(project.path(), &[old_key], WorkerStopMode::CancelActive)?);
     pool.fence_family(&context)?;
     parent.bind_execution_for_test(crate::ExecutionBinding {
         session_record: 84,
@@ -2352,13 +2383,17 @@ fn finishing_refreshed_stop_releases_prior_equivalent_fence_only() -> Result<(),
     });
     let unrelated = canonical_parent(project.path(), Some("unrelated"));
     let other = CallerRegistry::shared().resolve(unrelated.token())?;
-    let _other_stop = pool.stop_session_family(project.path(), &[other.session_key().unwrap()])?;
+    let _other_stop = pool.stop_session_family(
+        project.path(),
+        &[other.session_key().unwrap()],
+        WorkerStopMode::CancelActive,
+    )?;
     let fresh_key = CallerRegistry::shared()
         .resolve(parent.token())?
         .session_key()
         .unwrap();
     assert_eq!(
-        pool.stop_session_family(project.path(), &[fresh_key])?
+        pool.stop_session_family(project.path(), &[fresh_key], WorkerStopMode::CancelActive)?
             .count,
         1
     );

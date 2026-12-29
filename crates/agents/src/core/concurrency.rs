@@ -87,14 +87,22 @@ impl WorkerSlot {
     }
 
     // Peer delivery may try to reactivate an idle worker without the pool lock.
-    pub(super) fn try_retire(&self) -> bool {
-        let Ok(mut status) = self.0.status.lock() else {
-            return false;
-        };
-        if *status != SlotStatus::Idle {
-            return false;
+    pub(super) fn try_retire_all<'a>(slots: impl Iterator<Item = &'a Self>) -> bool {
+        // Lock the whole batch before changing any slot. If a peer is waking
+        // one worker, leave the rest of the family available too.
+        let mut idle = Vec::new();
+        for slot in slots {
+            let Ok(status) = slot.0.status.try_lock() else {
+                return false;
+            };
+            if *status != SlotStatus::Idle {
+                return false;
+            }
+            idle.push(status);
         }
-        *status = SlotStatus::Retired;
+        for mut status in idle {
+            *status = SlotStatus::Retired;
+        }
         true
     }
 

@@ -92,7 +92,7 @@ pub use core::{
     ToolReviewState, WorkerActivity, WorkerActivityState, WorkerAssignment, WorkerEvent,
     WorkerExecution, WorkerFamilyLink, WorkerFamilyStop, WorkerLaunch, WorkerModelSelection,
     WorkerPool, WorkerPoolUpdate, WorkerProfile, WorkerProfiles, WorkerRouting, WorkerSendMode,
-    WorkerSession, WorkerSessionFactory, WorkerSnapshot, WorkerUsage, begin_prompt,
+    WorkerSession, WorkerSessionFactory, WorkerSnapshot, WorkerStopMode, WorkerUsage, begin_prompt,
     is_child_input_id, queued_prompts,
 };
 

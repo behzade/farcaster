@@ -799,7 +799,11 @@ fn supervisor_waits_for_pool_shutdown_before_archiving_and_leaves_other_families
                 .is_some_and(|session| session.archived)
         );
 
-        drop(pool.stop_session_family(temp.path(), &[unrelated.key()])?);
+        drop(pool.stop_session_family(
+            temp.path(),
+            &[unrelated.key()],
+            crate::agents::WorkerStopMode::CancelActive,
+        )?);
         Ok(())
     })
 }

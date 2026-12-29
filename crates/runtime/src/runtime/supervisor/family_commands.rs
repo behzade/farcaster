@@ -33,6 +33,7 @@ impl Supervisor {
             requested.project.clone(),
             archive.then_some(target),
             None,
+            agents::WorkerStopMode::CancelActive,
         )
         .map(drop)
     }
@@ -68,6 +69,7 @@ impl Supervisor {
             project,
             Some(ArchiveTarget::App(id)),
             Some((id, sessions::draft_target(draft))),
+            agents::WorkerStopMode::CancelActive,
         )
         .map(drop)
     }
@@ -78,6 +80,7 @@ impl Supervisor {
         project: PathBuf,
         archive_target: Option<ArchiveTarget>,
         draft_actor: Option<(sessions::AppSessionId, String)>,
+        mode: agents::WorkerStopMode,
     ) -> Result<Option<agents::WorkerFamilyStop>, String> {
         let catalog = &self.catalog_sessions;
         let family = match key.as_ref() {
@@ -126,7 +129,7 @@ impl Supervisor {
         self.require_current_family_keys(&project, &family)?;
         let workers = self
             .host
-            .stop_session_family_workers(&project, &worker_keys)
+            .stop_session_family_workers(&project, &worker_keys, mode)
             .map_err(|message| format!("Could not stop the whole session family: {message}"))?;
         self.require_current_family_keys(&project, &family)?;
         let family_actor_keys = family
@@ -464,8 +467,18 @@ impl Supervisor {
         state.with(|store| store.validate_session_operation(&family, discard_pending))?;
         let was_selected = self.selected.clone();
         // Keep new workers out until local changes commit, even if a backend is slow.
-        let _workers =
-            self.stop_family_work(Some(root.catalog_key()), root.project.clone(), None, None)?;
+        let mode = if discard_pending {
+            agents::WorkerStopMode::CancelActive
+        } else {
+            agents::WorkerStopMode::IdleOnly
+        };
+        let _workers = self.stop_family_work(
+            Some(root.catalog_key()),
+            root.project.clone(),
+            None,
+            None,
+            mode,
+        )?;
         if was_selected != self.selected {
             self.generation = self.generation.saturating_add(1);
         }

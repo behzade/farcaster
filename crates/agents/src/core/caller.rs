@@ -205,19 +205,22 @@ impl CallerRegistry {
 
     // Serialize the last inbox check with send_message. Once retirement starts,
     // a sender must never get a queue acknowledgement for this process.
-    pub(super) fn retire_idle(&self, id: &str, slot: &super::WorkerSlot) -> Result<(), String> {
+    pub(super) fn retire_idle(&self, workers: &[(&str, &super::WorkerSlot)]) -> Result<(), String> {
         let mut callers = self
             .callers
             .lock()
             .map_err(|_| "worker caller registry is unavailable")?;
-        let caller = callers.values_mut().find(|caller| caller.worker_id == id);
-        if caller.as_ref().is_some_and(|caller| !caller.inbox_idle()) {
+        let targets = callers
+            .values_mut()
+            .filter(|caller| workers.iter().any(|(id, _)| caller.worker_id == *id))
+            .collect::<Vec<_>>();
+        if targets.iter().any(|caller| !caller.inbox_idle()) {
             return Err("idle worker has pending messages".into());
         }
-        if !slot.try_retire() {
+        if !super::WorkerSlot::try_retire_all(workers.iter().map(|(_, slot)| *slot)) {
             return Err("idle worker reactivated before retirement".into());
         }
-        if let Some(caller) = caller {
+        for caller in targets {
             caller.retiring = true;
         }
         Ok(())

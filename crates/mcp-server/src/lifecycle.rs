@@ -157,6 +157,7 @@ pub fn set_worker_app_proxy(proxy: Option<String>) -> Result<(), String> {
 pub fn stop_session_family_workers(
     project: &std::path::Path,
     sessions: &[farcaster_sessions::SessionKey],
+    mode: crate::agents::WorkerStopMode,
 ) -> Result<Option<crate::agents::WorkerFamilyStop>, String> {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(workers) = TEST_WORKER_POOL
@@ -165,7 +166,9 @@ pub fn stop_session_family_workers(
         .as_ref()
         .cloned()
     {
-        return workers.stop_session_family(project, sessions).map(Some);
+        return workers
+            .stop_session_family(project, sessions, mode)
+            .map(Some);
     }
     let workers = SERVER
         .lock()
@@ -173,7 +176,7 @@ pub fn stop_session_family_workers(
         .as_ref()
         .map(|server| server.service.workers.clone());
     workers
-        .map(|pool| pool.stop_session_family(project, sessions))
+        .map(|pool| pool.stop_session_family(project, sessions, mode))
         .transpose()
 }
 

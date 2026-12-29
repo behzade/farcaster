@@ -42,8 +42,9 @@ impl RuntimeHost for AppRuntimeHost {
         &self,
         project: &Path,
         sessions: &[farcaster_sessions::SessionKey],
+        mode: farcaster_agents::WorkerStopMode,
     ) -> Result<Option<farcaster_agents::WorkerFamilyStop>, String> {
-        super::mcp_server::stop_session_family_workers(project, sessions)
+        super::mcp_server::stop_session_family_workers(project, sessions, mode)
     }
 
     fn worker_status_snapshot(&self, id: &str) -> Result<Option<WorkerSnapshot>, String> {

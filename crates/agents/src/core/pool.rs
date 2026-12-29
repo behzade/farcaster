@@ -33,6 +33,12 @@ type FamilyKey = (std::path::PathBuf, BTreeSet<SessionKey>);
 
 const MAX_TERMINAL_HISTORY: usize = 64;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkerStopMode {
+    IdleOnly,
+    CancelActive,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkerPoolUpdate {
     Catalog,
@@ -670,8 +676,9 @@ impl WorkerPool {
         &self,
         project: &Path,
         sessions: &[SessionKey],
+        mode: WorkerStopMode,
     ) -> Result<WorkerFamilyStop, String> {
-        self.stop_session_family_with_refresh(project, sessions, |project| {
+        self.stop_session_family_with_refresh(project, sessions, mode, |project| {
             super::CallerRegistry::shared().refresh_session_bindings(project)
         })
     }
@@ -680,6 +687,7 @@ impl WorkerPool {
         &self,
         project: &Path,
         sessions: &[SessionKey],
+        mode: WorkerStopMode,
         refresh: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<WorkerFamilyStop, String> {
         let project = canonical_directory(project)?;
@@ -713,7 +721,34 @@ impl WorkerPool {
             && let Some(parent) = &retirement.incoming
             && fence.matches_parent(&parent.project, Some(&parent.id), &parent.binding)
         {
+            if mode == WorkerStopMode::IdleOnly {
+                return Err("A worker is starting in this session family".into());
+            }
             retirement.cancelled = true;
+        }
+        if mode == WorkerStopMode::IdleOnly {
+            let mut idle = Vec::new();
+            for id in &ids {
+                let record = &state.records[id];
+                let status = snapshot(record)?.status;
+                if status.terminal()
+                    || (record.thread.is_none() && record.cleanup_confirmed.load(Ordering::SeqCst))
+                {
+                    continue;
+                }
+                if status != WorkerStatus::Idle || !record.pending_messages.is_empty() {
+                    return Err(
+                        "Wait for active workers to finish before moving this session".into(),
+                    );
+                }
+                let slot = record
+                    .launch
+                    .slot
+                    .as_ref()
+                    .ok_or("idle worker has no slot")?;
+                idle.push((id.as_str(), slot));
+            }
+            super::CallerRegistry::shared().retire_idle(&idle)?;
         }
         // The guard owns the canonical key even if cleanup removes the project.
         let mut stop = WorkerFamilyStop::begin(self, &mut state, fence_key, fence, ids.len());
@@ -1085,7 +1120,7 @@ impl WorkerPool {
                 .slot
                 .as_ref()
                 .ok_or("idle worker has no slot")?;
-            super::CallerRegistry::shared().retire_idle(&id, slot)?;
+            super::CallerRegistry::shared().retire_idle(&[(&id, slot)])?;
             // Give family shutdown the same completion signal as a pending setup.
             let done = Arc::new((Mutex::new(false), Condvar::new()));
             record.setup_done = done.clone();
