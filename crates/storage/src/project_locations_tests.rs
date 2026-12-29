@@ -464,6 +464,19 @@ fn linked_checkout_list_deduplicates_a_symlinked_path() {
     let saved = store.known_project_location(&linked).unwrap().unwrap();
     assert_eq!(saved.default_path, linked);
     assert!(saved.is_default);
+
+    fs::write(linked.join(".git"), "gitdir: /missing-git-directory").unwrap();
+    assert!(store.project_location(&linked).is_err());
+    assert!(
+        store
+            .project_location(&checkout.default_path)
+            .unwrap()
+            .is_default
+    );
+    assert_eq!(
+        store.available_project_directories(&checkout).unwrap(),
+        [checkout.default_path]
+    );
 }
 
 #[test]

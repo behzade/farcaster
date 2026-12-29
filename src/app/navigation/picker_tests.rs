@@ -267,6 +267,14 @@ fn new_session_uses_the_shared_project_id_and_current_machine_checkout(
                     assert_eq!(app.project.remote_ids[&second], previous);
                     app.execute_picker_row(&id, window, cx);
                     assert_eq!(app.project.remote_ids[&second], uid);
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    let (location, directories) = app.project.launch.as_ref().unwrap();
+                    assert_eq!(location.uid, uid);
+                    assert!(directories.contains(&primary));
                     app.remove_project_from_picker(&second, window, cx);
                 });
             });

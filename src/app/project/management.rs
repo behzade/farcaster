@@ -245,9 +245,18 @@ impl FarcasterApp {
     }
 
     pub(in crate::app) fn refresh_project_launch(&mut self, cx: &mut Context<Self>) {
+        self.refresh_project_launch_for(None, cx);
+    }
+
+    pub(in crate::app) fn refresh_project_launch_for(
+        &mut self,
+        expected: Option<[u8; 16]>,
+        cx: &mut Context<Self>,
+    ) {
         self.project.launch = None;
         let path = self.project.path.clone();
-        let task = cx.background_spawn(async move { super::locations::load(&path) });
+        let task =
+            cx.background_spawn(async move { super::locations::load_checked(&path, expected) });
         self.project.launch_task = Some(cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |app, cx| {

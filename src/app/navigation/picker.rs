@@ -707,8 +707,7 @@ impl FarcasterApp {
                         // The path stayed the same, but the user selected its new repository.
                         // First send rechecks this ID before using the checkout.
                         *expected = project.0;
-                        self.project.launch_task = None;
-                        self.project.launch = None;
+                        self.refresh_project_launch_for(Some(project.0), cx);
                         self.notify_composer(cx);
                     } else {
                         self.change_draft_project(path, window, cx);

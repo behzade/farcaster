@@ -932,12 +932,8 @@ impl FarcasterApp {
         }
         let intent = self.lifecycle.navigation_intent;
         let task = cx.background_spawn(async move {
-            let (location, dirs) = crate::app::project::locations::load(&project)?;
-            if expected.is_some_and(|uid| uid != location.uid) {
-                return Err(
-                    "The repository at this directory changed. Select the project again.".into(),
-                );
-            }
+            let (location, dirs) =
+                crate::app::project::locations::load_checked(&project, expected)?;
             if !location.default_path.is_dir() {
                 return Err(format!(
                     "Project directory is unavailable: {}",

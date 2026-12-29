@@ -34,8 +34,18 @@ pub(in crate::app) fn revision(previous: i64) -> i64 {
 pub(in crate::app) fn load(
     path: &Path,
 ) -> Result<(crate::storage::ProjectLocation, Vec<PathBuf>), String> {
+    load_checked(path, None)
+}
+
+pub(in crate::app) fn load_checked(
+    path: &Path,
+    expected: Option<[u8; 16]>,
+) -> Result<(crate::storage::ProjectLocation, Vec<PathBuf>), String> {
     let mut store = open_store()?;
-    let l = store.project_location(path)?;
-    let directories = store.available_project_directories(&l)?;
-    Ok((l, directories))
+    let location = store.project_location(path)?;
+    if expected.is_some_and(|uid| uid != location.uid) {
+        return Err("The repository at this directory changed. Select the project again.".into());
+    }
+    let directories = store.available_project_directories(&location)?;
+    Ok((location, directories))
 }

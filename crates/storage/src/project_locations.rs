@@ -217,11 +217,16 @@ fn valid_default(
     record: &ProjectLocation,
     candidate: &Path,
 ) -> bool {
-    candidate.is_dir()
-        && (!record.remote
-            || candidate == path
-            || !repository_allowed(conn, candidate)
-            || matches!(remote_identity(candidate), Ok(Some((uid, _))) if uid == record.uid))
+    if !candidate.is_dir() {
+        return false;
+    }
+    if candidate == path || !repository_allowed(conn, candidate) {
+        return true;
+    }
+    if record.remote {
+        return matches!(remote_identity(candidate), Ok(Some((uid, _))) if uid == record.uid);
+    }
+    !record.supports_worktrees || matches!(git_common_dir(candidate, Some(record)), Ok(Some(_)))
 }
 
 fn repair_missing_default(
@@ -666,16 +671,23 @@ impl StateStore {
             }
             // Plain directories use their own path as the root. A registered
             // Git checkout must still be readable to appear as a launch target.
-            if Path::new(&root) != checkout
-                && !listed.contains(&root)
-                && repository_allowed(&self.connection, &checkout)
-            {
-                let Ok(list) = git(&checkout, &["worktree", "list", "--porcelain", "-z"]) else {
-                    unavailable.insert(checkout);
-                    continue;
-                };
-                listed.insert(root);
-                discovered.extend(worktree_paths(&list).filter(|path| path.is_dir()));
+            if Path::new(&root) != checkout && repository_allowed(&self.connection, &checkout) {
+                if listed.contains(&root) {
+                    // A shared list cannot verify another worktree's own .git pointer.
+                    if !matches!(git_common_dir(&checkout, Some(location)), Ok(Some(dir)) if dir == Path::new(&root))
+                    {
+                        unavailable.insert(checkout);
+                        continue;
+                    }
+                } else {
+                    let Ok(list) = git(&checkout, &["worktree", "list", "--porcelain", "-z"])
+                    else {
+                        unavailable.insert(checkout);
+                        continue;
+                    };
+                    listed.insert(root);
+                    discovered.extend(worktree_paths(&list).filter(|path| path.is_dir()));
+                }
             }
             paths.push(checkout);
         }
