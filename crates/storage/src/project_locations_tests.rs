@@ -756,3 +756,56 @@ fn a_repurposed_default_is_replaced_before_the_next_launch() {
     assert_eq!(retained.default_path, other);
     assert_ne!(store.project_location(&primary).unwrap().uid, retained.uid);
 }
+
+#[test]
+fn catalog_reads_known_locations_during_wal_write_and_discovers_missing_paths()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let db = root.join("state.sqlite");
+    let known = root.join("known");
+    let second = root.join("second");
+    let missing = root.join("missing");
+    trust_fixture(&root);
+    repository(&known);
+    git(
+        &known,
+        &["remote", "add", "origin", "https://example.org/repo.git"],
+    )?;
+    fs::create_dir(&second)?;
+    let mut store = StateStore::open_at(&db)?;
+    let location = store.project_location(&known)?;
+    store.project_location(&second)?;
+    let tx = store
+        .connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute("UPDATE project_identities SET name='uncommitted'", [])?;
+    // The writer cannot release until the project reader has finished.
+    let mut reader = StateStore::open_at(&db)?;
+    let alias = known.join("..").join("known");
+    let rows = reader.catalog_project_locations([&known, &second, &known, &alias, &missing])?;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[&known].name, location.name);
+    assert_eq!(rows[&alias].uid, location.uid);
+    assert_ne!(rows[&second].uid, location.uid);
+    assert_eq!(reader.project_location(&known)?.uid, location.uid);
+    assert_eq!(reader.project_location(&second)?.uid, rows[&second].uid);
+    assert_eq!(reader.connection.total_changes(), 0);
+    tx.rollback()?;
+
+    fs::create_dir(&missing)?;
+    let rows = reader.catalog_project_locations([&known, &missing])?;
+    assert_eq!(rows[&known].uid, location.uid);
+    assert_eq!(
+        rows[&missing].uid,
+        store
+            .known_project_location(&missing)?
+            .ok_or("missing location")?
+            .uid
+    );
+    reader
+        .connection
+        .execute_batch("DROP TABLE project_locations")?;
+    assert!(reader.catalog_project_locations([&known]).is_err());
+    Ok(())
+}

@@ -89,25 +89,26 @@ struct LocalStatus {
     default: Option<(String, GitCheckout)>,
 }
 
-fn read_status(project: &ProjectCheckouts, refresh: bool) -> LocalStatus {
-    let mut store = locations::open_store().ok();
-    let mut paths = project.paths.clone();
-    if let Some(store) = &mut store
-        && let Ok(Some(location)) =
-            store.known_project_location(std::path::Path::new(&project.default_path))
-        && let Ok(directories) = store.available_project_directories(&location)
-    {
-        paths.extend(
-            directories
-                .into_iter()
-                .map(|path| path.to_string_lossy().into_owned()),
-        );
-        paths.sort_unstable();
-        paths.dedup();
+fn read_status(project: &ProjectCheckouts, refresh: bool) -> Result<LocalStatus, String> {
+    let mut store = locations::open_store()?;
+    let path = std::path::Path::new(&project.default_path);
+    let location = match store.known_project_location(path)? {
+        Some(location) => location,
+        None => store.project_location(path)?,
+    };
+    if location.uid != project.uid.0 {
+        return Err("The checkout now belongs to another project.".into());
     }
-    let preferences = crate::app::persistence::open()
-        .and_then(|store| crate::repository::load_preferences(&*store))
-        .unwrap_or_default();
+    let mut paths = project.paths.clone();
+    paths.extend(
+        store
+            .available_project_directories(&location)?
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned()),
+    );
+    paths.sort_unstable();
+    paths.dedup();
+    let preferences = crate::repository::load_preferences(&store)?;
     let mut checkouts = paths
         .iter()
         .map(|path| {
@@ -118,9 +119,7 @@ fn read_status(project: &ProjectCheckouts, refresh: bool) -> LocalStatus {
                 .git_checkout()
                 .map_err(|_| "Could not read Git status".to_owned())?;
             if !checkout.tracks_upstream
-                && let Some(base) = store
-                    .as_ref()
-                    .and_then(|store| store.session_worktree_base(path).ok().flatten())
+                && let Some(base) = store.session_worktree_base(path)?
             {
                 let _ = checkout.compare_to_base(&backend, &base);
             }
@@ -209,13 +208,13 @@ fn read_status(project: &ProjectCheckouts, refresh: bool) -> LocalStatus {
             status
         })
         .collect();
-    LocalStatus {
+    Ok(LocalStatus {
         report: ProjectGitStatus {
             observed_at: now(),
             checkouts,
         },
         default,
-    }
+    })
 }
 
 pub(in crate::app) fn paired_status(
@@ -228,7 +227,7 @@ pub(in crate::app) fn paired_status(
         .iter()
         .find(|row| row.uid == project)
         .ok_or("Project unavailable on this machine")?;
-    Ok(read_status(checkout, true).report)
+    Ok(read_status(checkout, true)?.report)
 }
 
 fn peer_cache_file(device: DeviceId, project: ProjectId) -> String {
@@ -450,10 +449,18 @@ impl FarcasterApp {
         }
     }
 
-    fn publish_project_git(&mut self, uid: ProjectId, result: LocalStatus) {
+    fn publish_project_git(&mut self, uid: ProjectId, result: Result<LocalStatus, String>) {
         let git = &mut self.project.panel.git;
-        git.reports.insert((uid, None), result.report);
         git.local.remove(&uid);
+        let result = match result {
+            Ok(status) => status,
+            Err(error) => {
+                git.unavailable.insert((uid, None), error);
+                return;
+            }
+        };
+        git.unavailable.remove(&(uid, None));
+        git.reports.insert((uid, None), result.report);
         if let Some(default) = result.default {
             git.local.insert(uid, default);
         }
@@ -499,7 +506,8 @@ impl FarcasterApp {
                 .background_spawn(async move {
                     let path = std::path::Path::new(&path);
                     let result = (|| {
-                        let location = locations::open_store()?
+                        let store = locations::open_store()?;
+                        let location = store
                             .known_project_location(path)?
                             .ok_or("Checkout no longer available")?;
                         if location.uid != uid.0 || location.default_path != path {
@@ -507,8 +515,7 @@ impl FarcasterApp {
                                 "The default checkout changed. Review the current status.".into()
                             );
                         }
-                        let preference = crate::app::persistence::open()
-                            .and_then(|store| crate::repository::load_preferences(&*store))?
+                        let preference = crate::repository::load_preferences(&store)?
                             .get(path)
                             .copied()
                             .unwrap_or_default();

@@ -318,3 +318,41 @@ fn archived_chats_allow_read_and_restore_only_and_failed_restore_rolls_back(
         },
     );
 }
+
+#[gpui::test]
+fn catalog_discovers_projects_and_reports_location_errors(cx: &mut gpui::TestAppContext) {
+    with_sidebar(
+        "catalog_discovers_projects_and_reports_location_errors",
+        cx,
+        |app, root, _, _| {
+            let folder = root.join("new-project");
+            std::fs::create_dir(&folder).unwrap();
+            app.sessions.all = vec![chat(&folder, 1, false), chat(&folder, 2, false)].into();
+            let sessions = catalog(app, "", 0).0;
+            let uid = sessions[0].project_uid.expect("discovered project");
+            assert_eq!(sessions[1].project_uid, Some(uid));
+
+            let mut store = crate::app::project::locations::open_store().unwrap();
+            store.with_connection(|db| {
+                let tx = db
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .unwrap();
+                assert_eq!(catalog(app, "", 0).0[0].project_uid, Some(uid));
+                tx.rollback().unwrap();
+                db.execute_batch(
+                    "CREATE TRIGGER deny_location BEFORE INSERT ON project_locations
+                     BEGIN SELECT RAISE(FAIL,'cannot record location'); END;",
+                )
+                .unwrap();
+            });
+            let other = root.join("other-project");
+            std::fs::create_dir(&other).unwrap();
+            app.sessions.all = vec![chat(&other, 3, false)].into();
+            let Response::Rejected(error) = block_on(app.mobile_catalog(String::new(), 0).finish())
+            else {
+                panic!("expected project lookup error");
+            };
+            assert!(error.to_string().contains("cannot record location"));
+        },
+    );
+}

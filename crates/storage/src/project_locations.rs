@@ -135,19 +135,25 @@ pub(super) fn repository_allowed(conn: &Connection, path: &Path) -> bool {
         })
 }
 
+fn valid_default(
+    conn: &Connection,
+    path: &Path,
+    record: &ProjectLocation,
+    candidate: &Path,
+) -> bool {
+    candidate.is_dir()
+        && (!record.remote
+            || candidate == path
+            || !repository_allowed(conn, candidate)
+            || remote_identity(candidate).is_some_and(|(uid, _)| uid == record.uid))
+}
+
 fn repair_missing_default(
     conn: &Connection,
     path: &Path,
     mut record: ProjectLocation,
 ) -> Result<ProjectLocation, String> {
-    let belongs = |candidate: &Path| {
-        candidate.is_dir()
-            && (!record.remote
-                || candidate == path
-                || !repository_allowed(conn, candidate)
-                || remote_identity(candidate).is_some_and(|(uid, _)| uid == record.uid))
-    };
-    if belongs(&record.default_path) {
+    if valid_default(conn, path, &record, &record.default_path) {
         return Ok(record);
     }
     let mut candidates = conn.prepare(
@@ -161,7 +167,7 @@ fn repair_missing_default(
         .map_err(|e| e.to_string())?
     {
         let candidate = PathBuf::from(candidate.map_err(|e| e.to_string())?);
-        if belongs(&candidate) {
+        if valid_default(conn, path, &record, &candidate) {
             conn.execute(
                 "UPDATE project_identities SET default_path=?2 WHERE uid=?1",
                 params![record.uid, candidate.to_string_lossy()],
@@ -228,17 +234,93 @@ fn reconcile_project_identity(
 
 impl StateStore {
     pub fn known_project_location(&self, path: &Path) -> Result<Option<ProjectLocation>, String> {
-        self.connection.query_row(
-            "SELECT i.uid,i.name,i.default_path,i.new_directory,i.mode_revision, NOT EXISTS(SELECT 1 FROM project_identity_aliases a WHERE a.previous_uid=i.uid AND a.project_uid=i.uid), l.root_path!=p.path
-             FROM projects p JOIN project_locations l ON l.location_id=p.id
-             JOIN project_roots r ON r.path=l.root_path JOIN project_identities i ON i.uid=r.project_uid
-             WHERE p.path=?1", [path.to_string_lossy().as_ref()], |row|location(row,path,row.get(6)?)
-        ).optional().map_err(|e| e.to_string())
+        Ok(self.known_project_locations(&[path])?.remove(path))
+    }
+
+    fn known_project_locations(
+        &self,
+        paths: &[impl AsRef<Path>],
+    ) -> Result<BTreeMap<PathBuf, ProjectLocation>, String> {
+        if paths.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let names = paths
+            .iter()
+            .map(|p| p.as_ref().to_string_lossy())
+            .collect::<Vec<_>>();
+        let names = serde_json::to_string(&names).map_err(|e| e.to_string())?;
+        let mut stmt = self.connection.prepare_cached(
+            "SELECT i.uid,i.name,i.default_path,i.new_directory,i.mode_revision,
+                    NOT EXISTS(SELECT 1 FROM project_identity_aliases a
+                               WHERE a.previous_uid=i.uid AND a.project_uid=i.uid),
+                    l.root_path!=p.path,requested.key
+             FROM json_each(?1) requested CROSS JOIN projects p ON p.path=requested.value
+             JOIN project_locations l ON l.location_id=p.id
+             JOIN project_roots r ON r.path=l.root_path JOIN project_identities i ON i.uid=r.project_uid",
+        ).map_err(|e| format!("prepare project locations: {e}"))?;
+        stmt.query_map([names], |row| {
+            let path = paths[row.get::<_, usize>(7)?].as_ref();
+            Ok((path.to_owned(), location(row, path, row.get(6)?)?))
+        })
+        .map_err(|e| format!("query project locations: {e}"))?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(|e| format!("read project locations: {e}"))
+    }
+
+    /// Only discover unregistered directories here. Launch rechecks the repository
+    /// and its default through project_location.
+    pub fn catalog_project_locations<'a>(
+        &mut self,
+        paths: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Result<BTreeMap<PathBuf, ProjectLocation>, String> {
+        let paths = paths.into_iter().collect::<std::collections::BTreeSet<_>>();
+        let normalized = paths
+            .iter()
+            .map(|p| sessions::normalize_session_path(p))
+            .collect::<Vec<_>>();
+        let mut known = self.known_project_locations(&normalized)?;
+        let mut discovered = false;
+        for path in &normalized {
+            if !known.contains_key(path) {
+                if !path
+                    .try_exists()
+                    .map_err(|e| format!("inspect {}: {e}", path.display()))?
+                {
+                    // History can outlive a checkout. Keep those rows under their saved label.
+                    log::warn!("Missing project directory: {}", path.display());
+                    continue;
+                }
+                let location = self.resolve_project_location(path.clone(), None)?;
+                known.insert(path.clone(), location);
+                discovered = true;
+            }
+        }
+        if discovered {
+            // Discovering a worktree can also relink a previously known checkout.
+            known = self.known_project_locations(&normalized)?;
+        }
+        Ok(paths
+            .into_iter()
+            .zip(normalized)
+            .filter_map(|(path, key)| {
+                known
+                    .get(&key)
+                    .map(|location| (path.clone(), location.clone()))
+            })
+            .collect())
     }
 
     pub fn project_location(&mut self, path: &Path) -> Result<ProjectLocation, String> {
         let path = sessions::normalize_session_path(path);
         let known = self.known_project_location(&path)?;
+        self.resolve_project_location(path, known)
+    }
+
+    fn resolve_project_location(
+        &mut self,
+        path: PathBuf,
+        known: Option<ProjectLocation>,
+    ) -> Result<ProjectLocation, String> {
         let exists = path.is_dir();
         let allowed = exists && repository_allowed(&self.connection, &path);
         if !allowed && let Some(known) = known.as_ref() {
@@ -290,6 +372,30 @@ impl StateStore {
             .as_ref()
             .filter(|_| repository_allowed(&self.connection, &default_path))
             .and_then(|_| remote_identity(&default_path));
+        // A launch must recheck Git even for a known directory. Only reserve the
+        // writer if the checkout, its main worktree or the saved default needs repair.
+        if let Some(record) = &known
+            && candidate.as_ref().map(|(uid, _)| *uid) == record.remote.then_some(record.uid)
+            && valid_default(&self.connection, &path, record, &record.default_path)
+            && self
+                .connection
+                .query_row(
+                    "SELECT COUNT(*)=CASE WHEN ?1=?2 THEN 1 ELSE 2 END
+                 FROM projects p JOIN project_locations l ON l.location_id=p.id
+                 JOIN project_roots r ON r.path=l.root_path
+                 WHERE p.path IN (?1,?2) AND r.path=?3 AND r.project_uid=?4",
+                    params![
+                        path.to_string_lossy(),
+                        default_path.to_string_lossy(),
+                        root.to_string_lossy(),
+                        record.uid
+                    ],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(|error| format!("verify project locations: {error}"))?
+        {
+            return Ok(record.clone());
+        }
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)

@@ -7,8 +7,15 @@ pub(super) fn projects(paths: Vec<(PathBuf, Option<u64>)>) -> Result<Response, S
     let mut store = crate::app::project::locations::open_store()?;
     let mut seen = std::collections::HashSet::new();
     let mut records = Vec::new();
-    for (path, updated_ms) in paths.into_iter().filter(|(path, _)| path.is_dir()) {
-        let location = store.project_location(&path)?;
+    let paths = paths
+        .into_iter()
+        .filter(|(path, _)| path.is_dir())
+        .collect::<Vec<_>>();
+    let locations = store.catalog_project_locations(paths.iter().map(|(path, _)| path))?;
+    for (path, updated_ms) in paths {
+        let location = locations
+            .get(&path)
+            .ok_or_else(|| format!("Project unavailable: {}", path.display()))?;
         if seen.insert(location.uid) {
             records.push((path, location, updated_ms));
         }
@@ -21,7 +28,7 @@ pub(super) fn projects(paths: Vec<(PathBuf, Option<u64>)>) -> Result<Response, S
     let mut projects = Vec::new();
     for ((path, record, updated_ms), label) in records.into_iter().zip(labels) {
         let directories = store
-            .available_project_directories(&record)?
+            .available_project_directories(record)?
             .into_iter()
             .filter(|p| *p != record.default_path)
             .map(|p| (mobile_project_id(&p), p.display().to_string()))

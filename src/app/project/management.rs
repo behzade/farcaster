@@ -305,16 +305,7 @@ impl FarcasterApp {
         self.project.loading_defaults.extend(paths.iter().cloned());
         let requested = paths.clone();
         let task = cx.background_spawn(async move {
-            let mut store = super::locations::open_store()?;
-            Ok::<_, String>(
-                paths
-                    .into_iter()
-                    .filter_map(|path| {
-                        let location = store.project_location(&path).ok()?;
-                        Some((path, location))
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            super::locations::open_store()?.catalog_project_locations(&paths)
         });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -322,13 +313,16 @@ impl FarcasterApp {
                 app.project
                     .loading_defaults
                     .retain(|p| !requested.contains(p));
-                if let Ok(rows) = result {
-                    for (path, location) in rows {
-                        app.project.cache_location(path, location);
+                match result {
+                    Ok(rows) => {
+                        for (path, location) in rows {
+                            app.project.cache_location(path, location);
+                        }
                     }
-                    app.notify_session_rail(cx);
-                    cx.notify();
+                    Err(error) => app.sessions.error = Some(error),
                 }
+                app.notify_session_rail(cx);
+                cx.notify();
             });
         })
         .detach();

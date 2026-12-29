@@ -314,8 +314,16 @@ impl Catalog {
             offset,
             counts,
         } = self;
-        let mut store = crate::app::project::locations::open_store().ok();
-        let mut locations = HashMap::new();
+        let paths = [&rows.pinned, &rows.active, &rows.working, &rows.archived]
+            .into_iter()
+            .flatten()
+            .map(|row| &row.project);
+        let locations = match crate::app::project::locations::open_store()
+            .and_then(|mut store| store.catalog_project_locations(paths))
+        {
+            Ok(locations) => locations,
+            Err(error) => return reject(&format!("Could not load project locations: {error}")),
+        };
         let words = query.split_whitespace().collect::<Vec<_>>();
         for section in [
             &mut rows.pinned,
@@ -326,13 +334,7 @@ impl Catalog {
             section.retain_mut(|row| {
                 let session = &mut row.session;
                 let path = &row.project;
-                if let Some(location) = locations.entry(path.clone()).or_insert_with(|| {
-                    let s = store.as_mut()?;
-                    s.known_project_location(path)
-                        .ok()
-                        .flatten()
-                        .or_else(|| s.project_location(path).ok())
-                }) {
+                if let Some(location) = locations.get(path) {
                     session.project_uid = Some(link::ProjectId(location.uid));
                     session.project.clone_from(&location.name);
                 }

@@ -185,21 +185,19 @@ pub(in crate::app) fn checkout_catalog(paths: Vec<PathBuf>) -> Result<CheckoutCa
         .filter_map(|path| path.canonicalize().ok())
         .filter(|path| path.is_dir())
         .collect();
-    for path in &paths {
-        store.project_location(path)?;
-    }
+    let locations = store.catalog_project_locations(&paths)?;
     let mut seen = std::collections::HashSet::new();
     let mut projects = Vec::new();
     for path in paths {
-        let Some(location) = store.known_project_location(&path)? else {
-            continue;
-        };
+        let location = locations
+            .get(&path)
+            .ok_or_else(|| format!("Project unavailable: {}", path.display()))?;
         if !seen.insert(location.uid) {
             continue;
         }
         let default_path = location.default_path.to_string_lossy().into_owned();
         let mut paths: Vec<_> = store
-            .available_default_directories(&location)?
+            .available_default_directories(location)?
             .into_iter()
             .map(|path| path.to_string_lossy().into_owned())
             .collect();
@@ -208,7 +206,7 @@ pub(in crate::app) fn checkout_catalog(paths: Vec<PathBuf>) -> Result<CheckoutCa
         }
         projects.push(ProjectCheckouts {
             uid: ProjectId(location.uid),
-            name: location.name,
+            name: location.name.clone(),
             default_path,
             paths,
         });

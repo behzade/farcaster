@@ -9,7 +9,8 @@ pub(in crate::app) fn worktree(source: &Path, draft: &str, key: &str) -> Result<
     if !trust::repository_execution_allowed(source)? {
         return Err("Trust this project before creating a worktree.".into());
     }
-    let path = open_store()?.reserve_session_worktree(
+    let mut store = open_store()?;
+    let path = store.reserve_session_worktree(
         source,
         draft,
         key,
@@ -18,7 +19,7 @@ pub(in crate::app) fn worktree(source: &Path, draft: &str, key: &str) -> Result<
     if trust::saved_decision(&path)?.is_none() {
         trust::apply(&path, crate::projects::TrustChoice::TrustProject)?;
     }
-    open_store()?.project_location(&path)?;
+    store.project_location(&path)?;
     Ok(path)
 }
 
