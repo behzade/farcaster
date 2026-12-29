@@ -198,7 +198,33 @@ fn malformed_member_leaves_every_source_untouched() -> TestResult {
 
     assert!(move_family(&members, "root", &project, &target).is_err());
     assert!(root.exists() && child.exists());
-    assert!(!target.join("root.jsonl").exists());
+    assert_eq!(fs::read_dir(&target)?.count(), 0);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_dangling_target_rolls_back_already_published_members() -> TestResult {
+    let dir = tempdir()?;
+    let destination = dir.path().join("moved");
+    fs::create_dir(&destination)?;
+    let members = ["root", "child"].map(|id| TransferMember {
+        id: id.into(),
+        path: dir.path().join(format!("{id}.jsonl")),
+        parent_id: (id == "child").then(|| "root".into()),
+    });
+    for member in &members {
+        session(&member.path, &member.id, dir.path(), None, "history\n")?;
+    }
+    let collision = destination.join("child.jsonl");
+    std::os::unix::fs::symlink("missing", &collision)?;
+    let error = move_family(&members, "root", dir.path(), &destination).unwrap_err();
+    assert!(error.unconfirmed.is_empty());
+    assert_eq!(fs::read_link(collision)?, Path::new("missing"));
+    assert_eq!(fs::read_dir(&destination)?.count(), 1);
+    for member in members {
+        assert!(fs::read_to_string(member.path)?.ends_with("history\n"));
+    }
     Ok(())
 }
 

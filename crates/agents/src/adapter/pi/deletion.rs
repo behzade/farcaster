@@ -18,6 +18,16 @@ pub(super) struct Quarantined<'a> {
     path: PathBuf,
 }
 
+// Use the same no-replace operation in both directions. If the filesystem
+// cannot do it, leave the original in place before taking the next file.
+fn rename_exclusive(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let mut path = tempfile::TempPath::try_from_path(source)?;
+    // A failed rename must never remove the user's file on drop.
+    path.disable_cleanup(true);
+    path.persist_noclobber(destination)
+        .map_err(|error| error.error)
+}
+
 /// Moves and deletions must check the actual files taken from the source directory.
 pub(super) fn quarantine<'a>(
     sources: impl Iterator<Item = (&'a Path, &'a str)>,
@@ -35,7 +45,7 @@ pub(super) fn quarantine<'a>(
             ".{}.pi-{nonce}-{index}.quarantine",
             name.to_string_lossy()
         ));
-        if let Err(error) = fs::rename(source, &path) {
+        if let Err(error) = rename_exclusive(source, &path) {
             return Err(restore(
                 &files,
                 format!("Quarantine session {}: {error}", source.display()),
@@ -55,8 +65,7 @@ pub(super) fn quarantine<'a>(
 pub(super) fn restore(files: &[Quarantined<'_>], reason: String) -> SessionChangeError {
     let mut error = SessionChangeError::from(reason);
     for file in files.iter().rev() {
-        // Restore without replacing a new session created at the old locator.
-        if let Err(failure) = fs::hard_link(&file.path, file.source) {
+        if let Err(failure) = rename_exclusive(&file.path, file.source) {
             error.message.push_str(&format!(
                 ". Could not restore {} from {}: {failure}",
                 file.source.display(),
@@ -67,11 +76,6 @@ pub(super) fn restore(files: &[Quarantined<'_>], reason: String) -> SessionChang
                 id: file.id.to_owned(),
                 path: file.source.to_owned(),
             });
-        } else if let Err(failure) = fs::remove_file(&file.path) {
-            error.message.push_str(&format!(
-                ". Could not remove {}: {failure}",
-                file.path.display()
-            ));
         }
     }
     error

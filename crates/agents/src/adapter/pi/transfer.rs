@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{BufRead as _, BufReader, Write as _},
     path::{Path, PathBuf},
 };
@@ -55,7 +55,8 @@ pub fn move_family(
             target_project.display()
         )
     })?;
-    let (root, parents) = validate_family(members, root_id)?;
+    let by_id = validate_family(members, root_id)?;
+    let root = by_id[root_id];
     fs::create_dir_all(destination).map_err(|error| {
         format!(
             "create target session directory {}: {error}",
@@ -76,59 +77,39 @@ pub fn move_family(
         }
         destinations.insert(member.path.clone(), target);
     }
-    let by_id = members
-        .iter()
-        .map(|member| (member.id.as_str(), member))
-        .collect::<HashMap<_, _>>();
-    let nonce = uuid::Uuid::new_v4();
-    let mut staged = Vec::new();
-    for (index, member) in members.iter().enumerate() {
-        let target = destinations
-            .get(&member.path)
-            .expect("every family member has a destination");
-        let stage = destination.join(format!(".pi-move-{nonce}-{index}.tmp"));
-        let parent = parents
-            .get(member.id.as_str())
-            .and_then(|parent| parent.as_deref())
-            .map(|parent_id| {
-                let parent = by_id
-                    .get(parent_id)
-                    .expect("validated parent belongs to family");
-                destinations
-                    .get(&parent.path)
-                    .expect("parent has a destination")
-                    .to_string_lossy()
-                    .into_owned()
-            });
-        if let Err(error) = stage_session(
+    let mut staged = Vec::with_capacity(members.len());
+    for member in members {
+        let parent = member
+            .parent_id
+            .as_deref()
+            .map(|id| destinations[&by_id[id].path].to_string_lossy());
+        staged.push(stage_session(
             &member.path,
-            &stage,
+            destination,
             &member.id,
             &target_project,
             parent.as_deref(),
-        ) {
-            cleanup_files(staged.iter().map(|(_, stage)| stage));
-            return Err(error.into());
-        }
-        staged.push((target.clone(), stage));
+        )?);
     }
 
     let quarantines = deletion::quarantine(
         members
             .iter()
             .map(|member| (member.path.as_path(), member.id.as_str())),
-    )
-    .inspect_err(|_| {
-        cleanup_files(staged.iter().map(|(_, stage)| stage));
-    })?;
-    for (index, (target, stage)) in staged.iter().enumerate() {
-        if let Err(error) = fs::rename(stage, target) {
-            cleanup_files(staged[..index].iter().map(|(target, _)| target));
-            cleanup_files(staged[index..].iter().map(|(_, stage)| stage));
-            return Err(deletion::restore(
-                &quarantines,
-                format!("commit moved session {}: {error}", target.display()),
-            ));
+    )?;
+    for (index, stage) in staged.into_iter().enumerate() {
+        let target = &destinations[&members[index].path];
+        if let Err(error) = stage.persist_noclobber(target) {
+            let mut reason = format!("commit moved session {}: {error}", target.display());
+            for member in &members[..index] {
+                let path = &destinations[&member.path];
+                if let Err(error) = super::session_files::check_session_id(path, &member.id)
+                    .and_then(|_| fs::remove_file(path).map_err(|error| error.to_string()))
+                {
+                    reason.push_str(&format!(". Could not remove {}: {error}", path.display()));
+                }
+            }
+            return Err(deletion::restore(&quarantines, reason));
         }
     }
 
@@ -151,11 +132,11 @@ pub fn move_family(
 fn validate_family<'a>(
     members: &'a [TransferMember],
     root_id: &str,
-) -> Result<(&'a TransferMember, HashMap<&'a str, Option<String>>), String> {
-    let mut ids = HashSet::new();
+) -> Result<HashMap<&'a str, &'a TransferMember>, String> {
+    let mut by_id = HashMap::new();
     let mut paths = HashSet::new();
     for member in members {
-        if !ids.insert(member.id.as_str()) {
+        if by_id.insert(member.id.as_str(), member).is_some() {
             return Err(format!("duplicate session id in move: {}", member.id));
         }
         if !paths.insert(member.path.as_path()) {
@@ -165,35 +146,32 @@ fn validate_family<'a>(
             ));
         }
     }
-    let root = members
-        .iter()
-        .find(|member| member.id == root_id)
+    let root = by_id
+        .get(root_id)
         .ok_or_else(|| format!("session family does not contain root {root_id}"))?;
     if root.parent_id.is_some() {
         return Err("only a root session family can be moved".to_owned());
     }
-    let mut parents = HashMap::new();
     for member in members {
         if let Some(parent) = member.parent_id.as_deref()
-            && !ids.contains(parent)
+            && !by_id.contains_key(parent)
         {
             return Err(format!(
                 "descendant session {} has a parent outside the moved family",
                 member.path.display()
             ));
         }
-        parents.insert(member.id.as_str(), member.parent_id.clone());
     }
-    Ok((root, parents))
+    Ok(by_id)
 }
 
 fn stage_session(
     source: &Path,
-    stage: &Path,
+    destination: &Path,
     expected_id: &str,
     target_project: &Path,
     parent: Option<&str>,
-) -> Result<(), String> {
+) -> Result<tempfile::TempPath, String> {
     let source_file = File::open(source)
         .map_err(|error| format!("open session {}: {error}", source.display()))?;
     let mut reader = BufReader::new(source_file);
@@ -237,24 +215,16 @@ fn stage_session(
         }
     }
 
-    let mut output = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(stage)
-        .map_err(|error| format!("stage session {}: {error}", stage.display()))?;
+    let mut output = tempfile::NamedTempFile::new_in(destination)
+        .map_err(|error| format!("stage session {}: {error}", source.display()))?;
     serde_json::to_writer(&mut output, &header)
         .map_err(|error| format!("encode session header {}: {error}", source.display()))?;
     output
         .write_all(b"\n")
         .and_then(|()| std::io::copy(&mut reader, &mut output).map(|_| ()))
-        .and_then(|()| output.sync_all())
-        .map_err(|error| format!("stage session {}: {error}", stage.display()))
-}
-
-fn cleanup_files<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) {
-    for path in paths {
-        let _ = fs::remove_file(path);
-    }
+        .and_then(|()| output.as_file().sync_all())
+        .map_err(|error| format!("stage session {}: {error}", source.display()))?;
+    Ok(output.into_temp_path())
 }
 
 #[cfg(test)]
