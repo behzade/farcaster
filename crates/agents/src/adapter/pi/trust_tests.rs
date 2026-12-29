@@ -24,8 +24,22 @@ fn unresolved_resources_prompt_unless_settings_or_saved_trust_decide()
         StartupTrust::Ready
     );
 
-    fs::write(agent.join("settings.json"), "{}")?;
-    update_trust_file(&agent.join("trust.json"), &[(project.clone(), Some(true))])?;
+    let settings = agent.join("settings.json");
+    assert_eq!(
+        decision_with_agent_dir(&project, &agent)?,
+        Some((settings.clone(), false))
+    );
+    fs::write(&settings, r#"{"defaultProjectTrust":"always"}"#)?;
+    assert_eq!(
+        decision_with_agent_dir(&project, &agent)?,
+        Some((settings, true))
+    );
+
+    update_trust_file(&agent.join("trust.json"), &[(project.clone(), Some(false))])?;
+    assert_eq!(
+        decision_with_agent_dir(&project, &agent)?,
+        Some((project.canonicalize()?, false))
+    );
     assert_eq!(
         startup_trust_with_agent_dir(&project, &agent)?,
         StartupTrust::Ready

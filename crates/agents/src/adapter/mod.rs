@@ -80,7 +80,8 @@ pub use session_storage::{
 };
 mod trust;
 pub use trust::{
-    apply_project_trust, project_trust, project_trust_description, saved_project_trust,
+    apply_project_trust, project_trust, project_trust_description, project_trust_snapshot,
+    saved_project_trust,
 };
 
 pub use auxiliary::{generate_session_title, supports_auto_title_generation};

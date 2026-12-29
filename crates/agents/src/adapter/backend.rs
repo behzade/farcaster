@@ -203,6 +203,9 @@ pub(super) trait BackendAdapter: Sync {
     fn saved_project_trust(&self, _project: &Path) -> Result<Option<(PathBuf, bool)>, String> {
         Ok(None)
     }
+    fn project_trust_snapshot(&self, project: &Path) -> Result<Option<(PathBuf, bool)>, String> {
+        self.saved_project_trust(project)
+    }
 
     fn rename_session(
         &self,

@@ -149,6 +149,9 @@ impl BackendAdapter for PiAdapter {
     fn saved_project_trust(&self, project: &Path) -> Result<Option<(PathBuf, bool)>, String> {
         super::trust::saved_decision(project)
     }
+    fn project_trust_snapshot(&self, project: &Path) -> Result<Option<(PathBuf, bool)>, String> {
+        super::trust::effective_decision(project)
+    }
     fn spawn(
         &self,
         config: &AgentLaunchConfig,

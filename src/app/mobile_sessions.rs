@@ -719,7 +719,8 @@ impl FarcasterApp {
                 "Approve this project's access on the desktop before sending.",
             ));
         };
-        let Ok(backend_trust) = crate::agents::saved_project_trust(target.harness, &target.project)
+        let Ok(backend_trust) =
+            crate::agents::project_trust_snapshot(target.harness, &target.project)
         else {
             return Work::Ready(reject("Could not check project access for this message."));
         };

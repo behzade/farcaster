@@ -32,13 +32,30 @@ pub fn startup_trust(project: &Path) -> Result<StartupTrust, String> {
 }
 
 fn startup_trust_with_agent_dir(project: &Path, agent_dir: &Path) -> Result<StartupTrust, String> {
-    if nearest_decision(&agent_dir.join("trust.json"), project)?.is_some() {
-        return Ok(StartupTrust::Ready);
+    Ok(if decision_with_agent_dir(project, agent_dir)?.is_some() {
+        StartupTrust::Ready
+    } else {
+        StartupTrust::Prompt
+    })
+}
+
+pub fn effective_decision(project: &Path) -> Result<Option<(PathBuf, bool)>, String> {
+    decision_with_agent_dir(project, &trust_environment(project)?.agent_dir)
+}
+
+fn decision_with_agent_dir(
+    project: &Path,
+    agent_dir: &Path,
+) -> Result<Option<(PathBuf, bool)>, String> {
+    if let Some(decision) = nearest_decision(&agent_dir.join("trust.json"), project)? {
+        return Ok(Some(decision));
     }
-    match default_project_trust(&agent_dir.join("settings.json")) {
-        DefaultProjectTrust::Always | DefaultProjectTrust::Never => Ok(StartupTrust::Ready),
-        DefaultProjectTrust::Ask => Ok(StartupTrust::Prompt),
-    }
+    let settings = agent_dir.join("settings.json");
+    Ok(match default_project_trust(&settings) {
+        DefaultProjectTrust::Always => Some((settings, true)),
+        DefaultProjectTrust::Never => Some((settings, false)),
+        DefaultProjectTrust::Ask => None,
+    })
 }
 
 pub fn apply(project: &Path, choice: TrustChoice) -> Result<AppliedTrust, String> {
