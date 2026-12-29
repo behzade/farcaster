@@ -767,8 +767,12 @@ impl Supervisor {
         }
         let (configuration_tx, configuration_rx) = mpsc::channel();
         let published_statuses = PublishedStatuses::new();
-        if let Ok(state) = host.state_store()
-            && let Ok(prompts) = state.with(|store| agents::queued_prompts(store))
+        if let Ok(prompts) = host
+            .state_store()
+            .and_then(|state| state.with(|store| agents::queued_prompts(store)))
+            .inspect_err(|error| {
+                zlog::error!("Recover pending prompts at startup: {error}");
+            })
         {
             for prompt in prompts {
                 let key = prompt.session.as_ref().map_or_else(

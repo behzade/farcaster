@@ -147,12 +147,13 @@ impl RuntimeOwner {
         let Some(state) = self.state.as_ref() else {
             return false;
         };
-        match state.with(|store| store.queued_prompts()) {
-            Ok(pending) => {
-                let ids = pending
-                    .into_iter()
-                    .map(|prompt| prompt.id)
-                    .collect::<HashSet<_>>();
+        let saved = self
+            .saved_prompts
+            .iter()
+            .map(|prompt| prompt.id)
+            .collect::<Vec<_>>();
+        match state.with(|store| store.pending_outbox_ids(&saved)) {
+            Ok(ids) => {
                 let previous_len = self.saved_prompts.len();
                 self.saved_prompts.retain(|prompt| ids.contains(&prompt.id));
                 previous_len != self.saved_prompts.len()
@@ -177,14 +178,13 @@ impl RuntimeOwner {
             .state
             .as_ref()
             .ok_or("State unavailable".to_owned())
-            .and_then(|state| state.with(|store| store.queued_prompts()));
+            .and_then(|state| state.with(|store| store.queued_prompt(id)));
         match result {
-            Ok(prompts) => {
-                if let Some(mut prompt) = prompts.into_iter().find(|prompt| prompt.id == id) {
-                    prompt.submission_id = submission_id.map(str::to_owned);
-                    self.saved_prompts.push_back(prompt);
-                }
+            Ok(Some(mut prompt)) => {
+                prompt.submission_id = submission_id.map(str::to_owned);
+                self.saved_prompts.push_back(prompt);
             }
+            Ok(None) => {}
             Err(error) => {
                 zlog::error!("Load pending prompt {id}: {error}");
                 if let Some(prompt) = fallback {

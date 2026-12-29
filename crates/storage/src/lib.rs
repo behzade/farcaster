@@ -60,6 +60,7 @@ mod reviews;
 mod schema;
 mod session_controls;
 mod session_metrics;
+mod session_operations;
 mod session_repository;
 mod session_state;
 #[path = "sessions.rs"]
@@ -84,6 +85,7 @@ pub use prompts::{EnqueuedPrompt, PromptHistoryOverlay, PromptSubmission};
 pub use relocation::relocate_snapshot_session_locators;
 pub use session_controls::SessionControlSelection;
 pub use session_metrics::{SessionFacts, SessionOutcome};
+pub use session_operations::SessionOperation;
 pub use session_repository::{ObservedSession, SessionRepository, TranscriptStamp};
 pub use session_state::SessionStateChanges;
 pub use session_writer::SessionStateWriter;

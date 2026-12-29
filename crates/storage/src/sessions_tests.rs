@@ -461,7 +461,11 @@ fn session_access_mode_round_trips_by_locator() -> Result<(), String> {
     store.update_session_metadata(&session)?;
 
     assert_eq!(store.session_access_mode(&session.path)?, None);
-    store.set_session_access_mode(&session.path, crate::agents::HarnessAccessMode::Sandboxed)?;
+    store.set_session_access_mode(
+        &session.path,
+        session.harness,
+        crate::agents::HarnessAccessMode::Sandboxed,
+    )?;
     assert_eq!(
         store.session_access_mode(&session.path)?,
         Some(crate::agents::HarnessAccessMode::Sandboxed)
@@ -908,7 +912,12 @@ fn legacy_synthetic_locator_mutators_use_canonical_identity() -> Result<(), Stri
         "queued",
         &[],
     )?;
-    assert!(store.has_queued_prompts_for(std::slice::from_ref(queued))?);
+    let queued_row = store
+        .cached_sessions("")?
+        .into_iter()
+        .find(|row| row.id == "queued")
+        .expect("queued session");
+    assert!(store.session_family_has_pending(&[queued_row])?);
 
     store.set_session_archived(archive, true)?;
     let archived: (String, bool) = store
@@ -1416,11 +1425,11 @@ fn interrupted_prompts_remain_pending_and_retryable() -> Result<(), String> {
 
     let reopened = StateStore::open_at(&database)?;
     assert_eq!(reopened.queued_prompts()?.len(), 2);
-    assert!(reopened.has_queued_prompts_for(std::slice::from_ref(&session.path))?);
+    assert!(reopened.session_family_has_pending(std::slice::from_ref(&session))?);
     assert!(reopened.begin_prompt(ids[0]).is_ok());
     reopened.cancel_queued_prompts(&[ids[1]])?;
     assert_eq!(reopened.queued_prompts()?.len(), 1);
-    assert!(reopened.has_queued_prompts_for(std::slice::from_ref(&session.path))?);
+    assert!(reopened.session_family_has_pending(std::slice::from_ref(&session))?);
     Ok(())
 }
 

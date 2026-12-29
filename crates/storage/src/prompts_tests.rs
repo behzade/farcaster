@@ -2,6 +2,100 @@ use super::*;
 use crate::agents::Backend;
 
 #[test]
+fn pending_prompt_reads_isolate_damage_and_scope_ids() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let store = StateStore::open_at(&root.path().join("state.sqlite3"))?;
+    let enqueue = |name: &str| {
+        let path = root.path().join(name);
+        store.enqueue_prompt(
+            &sessions::session_target(&path),
+            Backend::Codex,
+            root.path(),
+            Some(&path),
+            PromptMode::Normal,
+            name,
+            &[],
+        )
+    };
+    let first = enqueue("first")?;
+    let damaged = enqueue("damaged")?;
+    let last = enqueue("last")?;
+    let cancelled = enqueue("cancelled")?;
+    store.cancel_queued_prompts(&[cancelled])?;
+    store
+        .connection
+        .execute("UPDATE outbox SET images_json='bad' WHERE id=?1", [damaged])?;
+
+    let recovered = store.queued_prompts()?;
+    assert_eq!(
+        recovered.iter().map(|p| p.id).collect::<Vec<_>>(),
+        [first, last]
+    );
+    assert_eq!(store.queued_prompt(last)?.as_ref(), Some(&recovered[1]));
+    let error = store.queued_prompt(damaged).expect_err("damaged prompt");
+    assert!(error.contains(&format!("pending prompt {damaged}")));
+    assert!(store.queued_prompt(cancelled)?.is_none());
+    assert!(store.queued_prompt(-1)?.is_none());
+    assert_eq!(
+        store.pending_outbox_ids(&[damaged, last, last, cancelled, -1])?,
+        HashSet::from([damaged, last])
+    );
+    assert!(store.pending_outbox_ids(&[])?.is_empty());
+
+    let catalog = store.cached_sessions("")?;
+    let row = |name| {
+        catalog
+            .iter()
+            .find(|row| row.path.ends_with(name))
+            .expect("queued session")
+            .clone()
+    };
+    assert!(!store.session_family_has_pending(&[row("cancelled")])?);
+    store.connection.execute(
+        "UPDATE sessions SET locator=?1 WHERE id=(SELECT session_id FROM outbox WHERE id=?2)",
+        params![
+            root.path().join("legacy/../damaged").to_string_lossy(),
+            damaged
+        ],
+    )?;
+    let mut legacy = row("damaged");
+    legacy.app_session_id = 0;
+    assert!(store.session_family_has_pending(&[legacy])?);
+    Ok(())
+}
+
+#[test]
+fn pending_prompt_reads_defer_unfinished_families_only_at_startup()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let store = StateStore::open_at(&root.path().join("state.sqlite3"))?;
+    store.connection.execute_batch(
+        "INSERT INTO projects(id,path,added_ms) VALUES(1,'/project',0);
+         INSERT INTO sessions(id,project_id,harness,locator,modified_ms,created_ms) VALUES
+            (1,1,'pi','/parent',0,0), (2,1,'pi','/child',0,0),
+            (3,1,'pi','/other',0,0), (4,1,'pi','/moving',0,0);
+         INSERT INTO outbox(id,session_id,mode,message,created_ms)
+            SELECT id,id,'normal','unsent',0 FROM sessions;
+         INSERT INTO session_ops(session_id,kind,intent_json,created_ms) VALUES
+            (1,'delete','{}',0), (2,'delete','{}',0),
+            (3,'rename','{}',0), (4,'move','bad',0);",
+    )?;
+    let recovered = store.queued_prompts()?;
+    assert_eq!(recovered.iter().map(|p| p.id).collect::<Vec<_>>(), [3]);
+    assert!(store.queued_prompt(2)?.is_some());
+    assert_eq!(
+        store.pending_outbox_ids(&[1, 2, 4])?,
+        HashSet::from([1, 2, 4])
+    );
+    store.connection.execute(
+        "UPDATE session_ops SET state='failed' WHERE kind IN ('move','delete')",
+        [],
+    )?;
+    assert_eq!(store.queued_prompts()?.len(), 4);
+    Ok(())
+}
+
+#[test]
 fn transcript_links_client_ids_by_receipt_after_reopen() -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let database = root.path().join("state.sqlite3");

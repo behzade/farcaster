@@ -227,6 +227,7 @@ impl StateStore {
             Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
                 .map_err(|error| format!("start prompt enqueue: {error}"))?;
         let (session_id, bound_session) = self.resolve_prompt_session(&transaction, &submission)?;
+        super::session_operations::require_idle(&transaction, session_id)?;
         let app_session_id = sessions::AppSessionId::try_from(session_id)?;
         let created_ms = now_ms();
         let submission_event_seq = client_submission_id
@@ -362,8 +363,71 @@ impl StateStore {
         Ok((id, None))
     }
 
+    const QUEUED_PROMPTS: &str =
+        "SELECT o.id, s.client_key, s.locator, s.harness, p.path, o.mode, o.message,
+                o.display_message, o.invocation, o.images_json, s.backend_id
+           FROM outbox o
+           LEFT JOIN sessions s ON s.id = o.session_id
+           LEFT JOIN projects p ON p.id = s.project_id
+          WHERE o.state='pending'";
+
+    /// Recover readable prompts at startup. Leave damaged rows pending for repair.
     pub fn queued_prompts(&self) -> Result<Vec<QueuedPrompt>, String> {
-        self.prompts_in_state("pending")
+        // Only startup defers these rows. Live saved prompts must survive until commit.
+        let mut statement = self
+            .connection
+            .prepare(&format!(
+                "{} AND o.session_id NOT IN (
+                    SELECT session_id FROM session_ops
+                     WHERE state='pending' AND kind IN ('move','delete')
+                ) ORDER BY o.id",
+                Self::QUEUED_PROMPTS
+            ))
+            .map_err(|error| format!("prepare prompt queue: {error}"))?;
+        let mut rows = statement
+            .query([])
+            .map_err(|error| format!("query prompt queue: {error}"))?;
+        let mut prompts = Vec::new();
+        while let Some(row) = rows
+            .next()
+            .map_err(|error| format!("read prompt queue: {error}"))?
+        {
+            let id = row
+                .get(0)
+                .map_err(|error| format!("read outbox ID: {error}"))?;
+            match self.decode_queued_prompt(id, row) {
+                Ok(prompt) => prompts.push(prompt),
+                Err(error) => log::error!("Skip damaged pending prompt {id}: {error}"),
+            }
+        }
+        Ok(prompts)
+    }
+
+    pub fn queued_prompt(&self, id: i64) -> Result<Option<QueuedPrompt>, String> {
+        self.connection
+            .query_row(
+                &format!("{} AND o.id=?1", Self::QUEUED_PROMPTS),
+                [id],
+                |row| self.decode_queued_prompt(id, row),
+            )
+            .optional()
+            .map_err(|error| format!("read pending prompt {id}: {error}"))
+    }
+
+    pub fn pending_outbox_ids(&self, ids: &[i64]) -> Result<HashSet<i64>, String> {
+        let ids = serde_json::to_string(ids).map_err(|error| error.to_string())?;
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "SELECT id FROM outbox
+                  WHERE id IN (SELECT value FROM json_each(?1)) AND state='pending'",
+            )
+            .map_err(|error| format!("prepare pending outbox IDs: {error}"))?;
+        statement
+            .query_map([ids], |row| row.get(0))
+            .map_err(|error| format!("query pending outbox IDs: {error}"))?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|error| format!("read pending outbox IDs: {error}"))
     }
 
     pub fn record_prompt_dispatch(&self, outbox_id: i64, receipt_id: &str) -> Result<(), String> {
@@ -398,53 +462,40 @@ impl StateStore {
             .map_err(|error| format!("commit queued prompt cancellation: {error}"))
     }
 
-    fn prompts_in_state(&self, state: &str) -> Result<Vec<QueuedPrompt>, String> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT o.id, s.client_key, s.locator, s.harness, p.path, o.mode, o.message,
-                        o.display_message, o.invocation, o.images_json, s.backend_id
-                   FROM outbox o
-                   JOIN sessions s ON s.id = o.session_id
-                   JOIN projects p ON p.id = s.project_id
-                  WHERE o.state=?1 ORDER BY o.id",
+    fn decode_queued_prompt(
+        &self,
+        id: i64,
+        row: &rusqlite::Row<'_>,
+    ) -> rusqlite::Result<QueuedPrompt> {
+        let mode = row.get::<_, String>(5)?;
+        let images_json = row.get::<_, String>(9)?;
+        let images = self.decode_prompt_images(&images_json).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                9,
+                rusqlite::types::Type::Text,
+                Box::new(std::io::Error::other(error)),
             )
-            .map_err(|error| format!("prepare prompt queue: {error}"))?;
-        statement
-            .query_map([state], |row| {
-                let mode = row.get::<_, String>(5)?;
-                let images_json = row.get::<_, String>(9)?;
-                let images = self.decode_prompt_images(&images_json).map_err(|error| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        9,
-                        rusqlite::types::Type::Text,
-                        Box::new(std::io::Error::other(error)),
-                    )
-                })?;
-                let client_key = row.get::<_, Option<String>>(1)?;
-                let locator = row.get::<_, Option<String>>(2)?;
-                let project = row.get::<_, String>(4)?;
-                let target = target_for_session(client_key.as_deref(), locator.as_deref())?;
-                Ok(QueuedPrompt {
-                    id: row.get(0)?,
-                    submission_id: None,
-                    target,
-                    harness: super::backend::get(row, 3)?,
-                    project: crate::sessions::normalize_session_path(Path::new(&project)),
-                    backend_session_id: row.get(10)?,
-                    session: locator
-                        .map(PathBuf::from)
-                        .map(|path| crate::sessions::normalize_session_path(&path)),
-                    mode: parse_prompt_mode(&mode),
-                    message: row.get(6)?,
-                    display_message: row.get(7)?,
-                    invocation: row.get(8)?,
-                    images,
-                })
-            })
-            .map_err(|error| format!("query prompt queue: {error}"))?
-            .map(|row| row.map_err(|error| format!("decode queued prompt: {error}")))
-            .collect()
+        })?;
+        let client_key = row.get::<_, Option<String>>(1)?;
+        let locator = row.get::<_, Option<String>>(2)?;
+        let project = row.get::<_, String>(4)?;
+        let target = target_for_session(client_key.as_deref(), locator.as_deref())?;
+        Ok(QueuedPrompt {
+            id,
+            submission_id: None,
+            target,
+            harness: super::backend::get(row, 3)?,
+            project: crate::sessions::normalize_session_path(Path::new(&project)),
+            backend_session_id: row.get(10)?,
+            session: locator
+                .map(PathBuf::from)
+                .map(|path| crate::sessions::normalize_session_path(&path)),
+            mode: parse_prompt_mode(&mode),
+            message: row.get(6)?,
+            display_message: row.get(7)?,
+            invocation: row.get(8)?,
+            images,
+        })
     }
 
     pub fn prompt_presentations(&self, session: &Path) -> Result<Vec<PromptPresentation>, String> {

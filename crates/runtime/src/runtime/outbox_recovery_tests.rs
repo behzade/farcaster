@@ -825,7 +825,7 @@ fn pending_prompt_is_not_safe_to_delete() -> Result<(), String> {
         &[],
     )?;
     store.begin_prompt(id)?;
-    assert!(store.has_queued_prompts_for(&[path])?);
+    assert!(store.session_family_has_pending(&store.cached_sessions("")?)?);
     Ok(())
 }
 
@@ -1203,6 +1203,51 @@ fn published_saved_ids(events: &[RuntimeEvent]) -> Vec<i64> {
             _ => None,
         })
         .expect("published snapshot")
+}
+
+#[test]
+fn pending_prompt_recovery_retains_damaged_fallback_until_cancelled()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let database = temp.path().join("state.sqlite3");
+    let (mut owner, sent) = ready_owner(temp.path(), &database)?;
+    let store = StateStore::open_at(&database)?;
+    let enqueue = |message| {
+        store.enqueue_prompt(
+            "draft:saved",
+            Backend::Pi,
+            temp.path(),
+            None,
+            PromptMode::Normal,
+            message,
+            &[],
+        )
+    };
+    let damaged = enqueue("saved in memory")?;
+    let healthy = enqueue("saved on disk")?;
+    let fallback = store.queued_prompt(damaged)?.expect("pending prompt");
+    rusqlite::Connection::open(&database)?
+        .execute("UPDATE outbox SET images_json='bad' WHERE id=?1", [damaged])?;
+    owner.save_outbox_for_recovery(damaged, None, Some(fallback.clone()));
+    owner.save_outbox_for_recovery(healthy, Some("request"), None);
+    assert_eq!(owner.saved_prompts.len(), 2);
+    assert_eq!(owner.saved_prompts[0], fallback);
+    assert_eq!(owner.saved_prompts[1].id, healthy);
+    assert_eq!(
+        owner.saved_prompts[1].submission_id.as_deref(),
+        Some("request")
+    );
+
+    store.cancel_queued_prompts(&[healthy])?;
+    assert!(owner.reconcile_saved_prompts());
+    assert_eq!(owner.saved_prompts.len(), 1);
+    assert_eq!(owner.saved_prompts[0], fallback);
+    store.cancel_queued_prompts(&[damaged])?;
+    assert!(owner.reconcile_saved_prompts());
+    owner.save_outbox_for_recovery(damaged, None, Some(fallback));
+    assert!(owner.saved_prompts.is_empty());
+    assert!(sent.borrow().is_empty());
+    Ok(())
 }
 
 #[test]

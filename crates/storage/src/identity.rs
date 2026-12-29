@@ -130,6 +130,10 @@ pub(super) fn clear_fork_parent(tx: &Transaction<'_>, id: i64) -> Result<(), Str
 }
 
 pub(super) fn merge_session(tx: &Transaction<'_>, keep: i64, other: i64) -> Result<(), String> {
+    // A native result belongs to the exact identity that the user confirmed.
+    // Never rebind an unfinished operation to a merged session.
+    super::session_operations::require_idle(tx, keep)?;
+    super::session_operations::require_idle(tx, other)?;
     super::workgraph_identity::merge(tx, keep, other)?;
     super::conversation_store::merge(tx, keep, other)
         .map_err(|e| format!("merge stored transcript: {e}"))?;

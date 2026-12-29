@@ -35,7 +35,8 @@ impl StateStore {
         let value = self
             .connection
             .query_row(
-                "SELECT access_mode FROM sessions WHERE locator=?1 AND (?2 IS NULL OR harness=?2)",
+                "SELECT min(access_mode) FROM sessions
+                 WHERE locator=?1 AND (?2 IS NULL OR harness=?2) HAVING count(*)=1",
                 params![locator.to_string_lossy(), harness.map(|h| h.as_str())],
                 |row| row.get::<_, Option<String>>(0),
             )
@@ -55,15 +56,7 @@ impl StateStore {
     pub fn set_session_access_mode(
         &self,
         session: &Path,
-        mode: crate::agents::HarnessAccessMode,
-    ) -> Result<(), String> {
-        self.set_session_access_mode_for_backend(session, None, mode)
-    }
-
-    pub fn set_session_access_mode_for_backend(
-        &self,
-        session: &Path,
-        harness: Option<Backend>,
+        harness: Backend,
         mode: crate::agents::HarnessAccessMode,
     ) -> Result<(), String> {
         let locator = crate::sessions::normalize_session_path(session);
@@ -75,8 +68,8 @@ impl StateStore {
         let changed = self
             .connection
             .execute(
-                "UPDATE sessions SET access_mode=?2 WHERE locator=?1 AND (?3 IS NULL OR harness=?3)",
-                params![locator.to_string_lossy(), mode, harness.map(|h| h.as_str())],
+                "UPDATE sessions SET access_mode=?2 WHERE locator=?1 AND harness=?3",
+                params![locator.to_string_lossy(), mode, harness.as_str()],
             )
             .map_err(|error| format!("save session access mode: {error}"))?;
         if changed == 1 {
@@ -577,54 +570,6 @@ impl StateStore {
         self.archive_sessions_at_path(path, archived).map(|_| ())
     }
 
-    pub fn contains_project_sessions(
-        &self,
-        project: &Path,
-        rows: &[&SessionSummary],
-    ) -> Result<bool, String> {
-        let transaction = self
-            .connection
-            .unchecked_transaction()
-            .map_err(|error| error.to_string())?;
-        let mut statement = transaction
-            .prepare_cached(
-                "SELECT p.path,s.locator,s.harness,s.profile_id,s.backend_id
-             FROM sessions s JOIN projects p ON p.id=s.project_id
-             WHERE s.id=?1 AND s.locator IS NOT NULL",
-            )
-            .map_err(|error| error.to_string())?;
-        for row in rows.iter().filter(|row| row.app_session_id > 0) {
-            let stored = statement
-                .query_row([row.app_session_id], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                    ))
-                })
-                .optional()
-                .map_err(|error| error.to_string())?;
-            let Some((stored_project, locator, harness, profile, native)) = stored else {
-                return Ok(false);
-            };
-            let matches_path = |stored: &str, path: &Path| {
-                Path::new(stored) == path
-                    || sessions::normalize_session_path(Path::new(stored)) == path
-            };
-            if !matches_path(&stored_project, project)
-                || !matches_path(&locator, &row.path)
-                || harness != row.harness.as_str()
-                || profile != row.profile_id
-                || native.is_some_and(|id| id != row.id && row.id != locator)
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
     pub fn archive_sessions_at_path(
         &self,
         path: &Path,
@@ -656,6 +601,9 @@ impl StateStore {
                     .collect::<rusqlite::Result<Vec<_>>>()
             })
             .map_err(|error| format!("find session to archive {}: {error}", path.display()))?;
+        if ids.len() > 1 {
+            return Err("The session path is ambiguous. Refresh the session list.".into());
+        }
         if ids.is_empty() {
             let legacy_locators = legacy_session_locator_index(&tx)?;
             let Some(id) = legacy_session_id_from_index(
@@ -858,9 +806,11 @@ fn upsert_bound_session(
     Ok(())
 }
 
-type LegacyLocatorIndex = BTreeMap<PathBuf, BTreeMap<(String, i64), Vec<i64>>>;
+pub(super) type LegacyLocatorIndex = BTreeMap<PathBuf, BTreeMap<(String, i64), Vec<i64>>>;
 
-fn legacy_session_locator_index(connection: &Connection) -> Result<LegacyLocatorIndex, String> {
+pub(super) fn legacy_session_locator_index(
+    connection: &Connection,
+) -> Result<LegacyLocatorIndex, String> {
     let mut statement = connection
         .prepare("SELECT id, harness, project_id, locator FROM sessions WHERE locator IS NOT NULL")
         .map_err(|error| format!("prepare legacy locator index: {error}"))?;
@@ -888,7 +838,7 @@ fn legacy_session_locator_index(connection: &Connection) -> Result<LegacyLocator
     Ok(index)
 }
 
-fn legacy_session_id_from_index(
+pub(super) fn legacy_session_id_from_index(
     index: &LegacyLocatorIndex,
     locator: &Path,
     harness: Option<Backend>,

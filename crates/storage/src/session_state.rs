@@ -194,6 +194,7 @@ pub(super) fn apply_archive_intent(
     session_id: i64,
     archived: bool,
 ) -> Result<(), String> {
+    super::session_operations::require_idle(tx, session_id)?;
     let now = u64_to_i64(now_ms());
     let updated = tx
         .execute(
