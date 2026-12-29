@@ -166,6 +166,7 @@ impl<P: Persistence> WorkGraph<P> {
         let transaction = self.persistence.begin(TransactionMode::Write)?;
         let (fingerprint, replay) = check_receipt(&transaction, request)?;
         if let Some(result) = replay {
+            transaction.commit()?;
             return Ok(result);
         }
         let stored = load_for_edit(&transaction, &request.project)?;
@@ -190,6 +191,8 @@ impl<P: Persistence> WorkGraph<P> {
         validate_request(&request)?;
         let (fingerprint, replay) = check_receipt(&transaction, &request)?;
         if let Some(result) = replay {
+            // The adapter may have migrated the snapshot before loading it.
+            transaction.commit()?;
             return Ok((result, stored.graph));
         }
         commit_edit(transaction, stored, &request, &fingerprint)
