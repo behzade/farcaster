@@ -224,3 +224,25 @@ fn a_stopped_writer_rejects_changes_and_flush() {
     assert_eq!(writer.revision(), 0);
     assert!(futures::executor::block_on(writer.flush()).is_err());
 }
+
+#[test]
+fn draft_receipt_includes_prior_preference() -> Result<(), String> {
+    let (temp, store, mut draft) = fixture();
+    let (writer, _) = SessionStateWriter::spawn(move || Ok(store.clone()));
+    let profile = "00000000-0000-4000-8000-000000000001";
+    writer.save_harness_preference(Backend::Codex, Some(profile.into()))?;
+    draft.change_profile(Backend::Codex, profile.into());
+    let saved = writer.save_draft_with_identity(draft.clone())?;
+    assert_eq!(saved.recv_blocking().unwrap()?.get(), draft.app_session_id);
+    let reopened = StateStore::open_at(&temp.path().join("state.sqlite3"))?;
+    assert_eq!(
+        reopened.load_preferred_harness(temp.path())?,
+        Some(Backend::Codex)
+    );
+    assert_eq!(
+        reopened.load_preferred_profile_id()?.as_deref(),
+        Some(profile)
+    );
+    assert_eq!(reopened.load_drafts()?[0].profile_id, draft.profile_id);
+    Ok(())
+}

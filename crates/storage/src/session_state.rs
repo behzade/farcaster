@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Default)]
 pub struct SessionStateChanges {
+    pub harness_preference: Option<(Backend, Option<String>)>,
     pub projects: Option<projects::ProjectList>,
     pub drafts: BTreeMap<String, Option<DraftSession>>,
     pub folders: Option<sessions::SessionFolders>,
@@ -12,7 +13,8 @@ pub struct SessionStateChanges {
 
 impl SessionStateChanges {
     pub fn is_empty(&self) -> bool {
-        self.projects.is_none()
+        self.harness_preference.is_none()
+            && self.projects.is_none()
             && self.drafts.is_empty()
             && self.folders.is_none()
             && self.order.is_none()
@@ -123,6 +125,10 @@ impl StateStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| format!("start session state save: {error}"))?;
+        if let Some((harness, profile)) = &changes.harness_preference {
+            settings::save_preferred_harness(&tx, *harness)?;
+            settings::save_preferred_profile_id(&tx, profile.as_deref())?;
+        }
         if let Some(projects) = &changes.projects {
             project_storage::save_projects(&tx, &projects.projects, &projects.excluded_projects)?;
         }
@@ -133,27 +139,17 @@ impl StateStore {
             }
         }
         for (project, selected) in &changes.selected_sessions {
-            let key = selected_session_key(project);
-            if let Some(id) = selected {
-                tx.execute(
-                    "INSERT INTO meta(key,value) VALUES(?1,?2)
-                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    params![key, id.to_string()],
-                )
-            } else {
-                tx.execute("DELETE FROM meta WHERE key=?1", [key])
-            }
+            settings::write_meta(
+                &tx,
+                &selected_session_key(project),
+                selected.map(|id| id.to_string()).as_deref(),
+            )
             .map_err(|error| format!("save selected session: {error}"))?;
         }
         if let Some(project) = &changes.last_selected_project {
-            tx.execute(
-                "INSERT INTO meta(key,value) VALUES('last_selected_project',?1)
-                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                [sessions::normalize_session_path(project)
-                    .to_string_lossy()
-                    .as_ref()],
-            )
-            .map_err(|error| format!("save last selected project: {error}"))?;
+            let path = sessions::normalize_session_path(project);
+            settings::write_meta(&tx, "last_selected_project", Some(&path.to_string_lossy()))
+                .map_err(|error| format!("save last selected project: {error}"))?;
         }
         if let Some(order) = &changes.order {
             save_sidebar_setting(&tx, "session_rail_order", "session order", order)?;
@@ -173,13 +169,7 @@ pub(super) fn save_sidebar_setting(
     value: &impl Serialize,
 ) -> Result<(), String> {
     let json = serde_json::to_string(value).map_err(|error| format!("encode {name}: {error}"))?;
-    db.execute(
-        "INSERT INTO meta(key,value) VALUES(?1,?2)
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        [key, &json],
-    )
-    .map(|_| ())
-    .map_err(|error| format!("save {name}: {error}"))
+    settings::write_meta(db, key, Some(&json)).map_err(|error| format!("save {name}: {error}"))
 }
 
 fn selected_session_key(project: &Path) -> String {

@@ -14,6 +14,7 @@ enum Command {
     ),
     Remove(String),
     Projects(ProjectList),
+    Preference(crate::Backend, Option<String>),
     Folders(SessionFolders),
     Order(SessionOrder),
     Selection(PathBuf, Option<i64>),
@@ -111,6 +112,14 @@ impl SessionStateWriter {
             .map_err(|_| "Session state writer stopped before saving".to_owned())?
     }
 
+    pub fn save_harness_preference(
+        &self,
+        harness: crate::Backend,
+        profile: Option<String>,
+    ) -> Result<(), String> {
+        self.send(Command::Preference(harness, profile))
+    }
+
     pub fn flush(&self) -> impl Future<Output = Result<(), String>> + use<> {
         let (sender, receiver) = async_channel::bounded(1);
         let sent = self.send(Command::Flush(sender));
@@ -160,6 +169,9 @@ fn run(
                 }
                 Command::Remove(id) => {
                     pending.drafts.insert(id, None);
+                }
+                Command::Preference(harness, profile) => {
+                    pending.harness_preference = Some((harness, profile))
                 }
                 Command::Projects(projects) => pending.projects = Some(projects),
                 Command::Folders(folders) => pending.folders = Some(folders),

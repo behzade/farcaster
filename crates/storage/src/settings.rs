@@ -5,6 +5,28 @@ use crate::agents::Backend;
 #[path = "settings_tests.rs"]
 mod tests;
 
+pub(super) fn write_meta(db: &Connection, key: &str, value: Option<&str>) -> rusqlite::Result<()> {
+    match value {
+        Some(value) => db.execute(
+            "INSERT INTO meta(key,value) VALUES(?1,?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [key, value],
+        ),
+        None => db.execute("DELETE FROM meta WHERE key=?1", [key]),
+    }
+    .map(|_| ())
+}
+
+pub(super) fn save_preferred_harness(db: &Connection, harness: Backend) -> Result<(), String> {
+    write_meta(db, "preferred_harness", Some(harness.as_str()))
+        .map_err(|error| format!("save preferred harness: {error}"))
+}
+
+pub(super) fn save_preferred_profile_id(db: &Connection, id: Option<&str>) -> Result<(), String> {
+    write_meta(db, "preferred_harness_profile", id)
+        .map_err(|error| format!("save preferred harness profile: {error}"))
+}
+
 pub(super) fn read_harness_profiles(
     connection: &Connection,
 ) -> Result<Vec<agents::HarnessProfile>, String> {
@@ -289,18 +311,7 @@ impl StateStore {
     }
 
     pub fn save_preferred_profile_id(&self, id: Option<&str>) -> Result<(), String> {
-        match id {
-            Some(id) => self.connection.execute(
-                "INSERT INTO meta(key,value) VALUES('preferred_harness_profile',?1)
-                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                [id],
-            ),
-            None => self
-                .connection
-                .execute("DELETE FROM meta WHERE key='preferred_harness_profile'", []),
-        }
-        .map(|_| ())
-        .map_err(|error| format!("save preferred harness profile: {error}"))
+        save_preferred_profile_id(&self.connection, id)
     }
 
     pub fn load_group_sessions_by_project(&self) -> Result<bool, String> {
@@ -378,14 +389,7 @@ impl StateStore {
     }
 
     pub fn save_preferred_harness(&self, harness: Backend) -> Result<(), String> {
-        self.connection
-            .execute(
-                "INSERT INTO meta(key, value) VALUES('preferred_harness', ?1)
-                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                [harness.as_str()],
-            )
-            .map(|_| ())
-            .map_err(|error| format!("save preferred harness: {error}"))
+        save_preferred_harness(&self.connection, harness)
     }
 
     pub fn save_worker_family(&self, link: &crate::agents::WorkerFamilyLink) -> Result<(), String> {

@@ -557,7 +557,7 @@ fn archive_intent_and_its_event_commit_together() {
 }
 
 #[test]
-fn a_batch_rolls_back_projects_draft_changes_and_deletions_if_folders_fail() {
+fn a_failed_batch_rolls_back_preferences_projects_and_drafts() {
     let temp = tempdir();
     let mut store = StateStore::open_at(&temp.path().join("state.sqlite3")).expect("store");
     let existing = draft(&mut store, temp.path(), "existing");
@@ -567,6 +567,7 @@ fn a_batch_rolls_back_projects_draft_changes_and_deletions_if_folders_fail() {
     let project = temp.path().join("new-project");
     std::fs::create_dir(&project).expect("project");
     let changes = SessionStateChanges {
+        harness_preference: Some((Backend::Codex, Some("work".into()))),
         projects: Some(projects::ProjectList {
             projects: vec![project.clone()],
             excluded_projects: vec![],
@@ -587,6 +588,8 @@ fn a_batch_rolls_back_projects_draft_changes_and_deletions_if_folders_fail() {
         )
         .expect("failure trigger");
     assert!(store.save_session_changes(&changes).is_err());
+    assert_eq!(store.load_preferred_harness(temp.path()).unwrap(), None);
+    assert_eq!(store.load_preferred_profile_id().unwrap(), None);
     let drafts = store.load_drafts().expect("drafts");
     assert!(drafts.contains(&existing));
     assert!(drafts.contains(&deleted));
@@ -602,6 +605,14 @@ fn a_batch_rolls_back_projects_draft_changes_and_deletions_if_folders_fail() {
         .execute_batch("DROP TRIGGER fail_folders")
         .expect("repair");
     store.save_session_changes(&changes).expect("retry");
+    assert_eq!(
+        store.load_preferred_harness(temp.path()).unwrap(),
+        Some(Backend::Codex)
+    );
+    assert_eq!(
+        store.load_preferred_profile_id().unwrap().as_deref(),
+        Some("work")
+    );
     let drafts = store.load_drafts().expect("drafts");
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0].title.as_deref(), Some("Unsaved title"));
