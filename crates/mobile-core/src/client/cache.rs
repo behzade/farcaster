@@ -23,19 +23,29 @@ struct State {
     recent: VecDeque<Arc<Tail>>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Encode, Decode)]
 pub(super) struct Tail {
+    #[cbor(n(0), with = "farcaster_pairing::storage::session_id")]
     session: MachineSessionId,
+    #[n(1)]
     revision: u64,
+    #[n(2)]
     first: usize,
+    #[cbor(n(3), with = "sessions::shared_rows")]
     rows: Vec<Arc<Row>>,
+    #[n(4)]
     context_percent: Option<u8>,
+    #[n(5)]
     settled: bool,
-    #[serde(skip, default = "Instant::now")]
-    last_saved: Instant,
+    #[cbor(skip)]
+    last_saved: Option<Instant>,
 }
 
 impl Tail {
+    pub(super) fn last(&self) -> Option<&Row> {
+        self.rows.last().map(Arc::as_ref)
+    }
+
     fn valid(&self, session: MachineSessionId) -> bool {
         self.session == session
             && self.rows.len() <= sessions::TRANSCRIPT_PAGE_SIZE
@@ -75,7 +85,7 @@ impl State {
 impl Cache {
     pub(super) fn new(directory: &Path) -> Self {
         Self {
-            root: directory.join("sessions-v1"),
+            root: directory.join("sessions-v2"),
             state: Mutex::default(),
         }
     }
@@ -100,14 +110,14 @@ impl Cache {
     }
 
     fn selection(&self, owner: DeviceId, id: i64) -> Option<Chat> {
-        read_json::<Chat>(&self.directory(owner).join("selection"))
+        storage::read::<Chat>(&self.directory(owner).join("selection"))
             .ok()?
             .filter(|chat| chat.id == id)
     }
 
     pub(super) fn catalog(&self, owner: DeviceId, selected: Option<i64>) -> Option<CatalogPage> {
         let directory = self.directory(owner);
-        let mut page = read_json::<CatalogPage>(&directory.join("catalog"))
+        let mut page = storage::read::<CatalogPage>(&directory.join("catalog"))
             .ok()
             .flatten();
         // Search and later pages can select an archived chat absent from page one.
@@ -141,7 +151,7 @@ impl Cache {
         if chat.drawer.archived || chat.drawer.awaiting_session {
             let directory = self.directory(owner);
             if fs::create_dir_all(&directory).is_ok() {
-                let _ = drafts::write(&directory.join("selection"), chat);
+                let _ = storage::write(&directory.join("selection"), chat);
             }
         } else {
             self.forget_selection(owner, chat.id);
@@ -154,11 +164,32 @@ impl Cache {
         }
     }
 
+    pub(super) fn projects(&self, owner: DeviceId) -> Vec<Project> {
+        storage::read(&self.directory(owner).join("projects"))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn save_projects(&self, owner: DeviceId, generation: u64, projects: &[Project]) {
+        self.save(owner, generation, "projects", projects);
+    }
+
     pub(super) fn save_catalog(&self, owner: DeviceId, generation: u64, page: &CatalogPage) {
+        self.save(owner, generation, "catalog", page);
+    }
+
+    fn save(
+        &self,
+        owner: DeviceId,
+        generation: u64,
+        name: &str,
+        data: &(impl Encode<()> + ?Sized),
+    ) {
         let state = self.state();
         let directory = self.directory(owner);
         if state.generation == generation && fs::create_dir_all(&directory).is_ok() {
-            let _ = drafts::write(&directory.join("catalog"), page);
+            let _ = storage::write(&directory.join(name), data);
         }
     }
 
@@ -167,7 +198,7 @@ impl Cache {
         let tail = match state.recent.iter().find(|entry| entry.session == session) {
             Some(tail) => tail.clone(),
             None => {
-                let tail = read_json::<Tail>(&self.path(session)).ok()??;
+                let tail = storage::read::<Tail>(&self.path(session)).ok()??;
                 if !tail.valid(session) {
                     return None;
                 }
@@ -220,7 +251,8 @@ impl Cache {
         let now = Instant::now();
         let checkpoint = !page.running
             || previous
-                .is_none_or(|tail| now.duration_since(tail.last_saved) >= CHECKPOINT_INTERVAL);
+                .and_then(|tail| tail.last_saved)
+                .is_none_or(|saved| now.duration_since(saved) >= CHECKPOINT_INTERVAL);
         let tail = Tail {
             session,
             revision,
@@ -230,7 +262,7 @@ impl Cache {
             context_percent: page.context_percent,
             last_saved: previous
                 .filter(|_| !checkpoint)
-                .map_or(now, |tail| tail.last_saved),
+                .map_or(Some(now), |tail| tail.last_saved),
         };
         let mut state = self.state();
         if state.generation != generation {
@@ -238,7 +270,8 @@ impl Cache {
         }
         if checkpoint {
             let dir = self.directory(session.machine);
-            if fs::create_dir_all(&dir).is_ok() && drafts::write(&self.path(session), &tail).is_ok()
+            if fs::create_dir_all(&dir).is_ok()
+                && storage::write(&self.path(session), &tail).is_ok()
             {
                 prune(&dir);
             }
@@ -293,7 +326,7 @@ impl Cache {
             page.counts = None;
         }
         page.next_offset = None;
-        let _ = drafts::write(&self.directory(session.machine).join("catalog"), &page);
+        let _ = storage::write(&self.directory(session.machine).join("catalog"), &page);
     }
 
     pub(super) fn invalidate(&self, owner: DeviceId, session: Option<i64>) {
@@ -308,7 +341,7 @@ impl Cache {
                 page.chats.retain(|chat| chat.id != id);
                 page.next_offset = None;
                 page.counts = None;
-                let _ = drafts::write(&self.directory(owner).join("catalog"), &page);
+                let _ = storage::write(&self.directory(owner).join("catalog"), &page);
             }
         } else {
             let _ = fs::remove_dir_all(self.directory(owner));

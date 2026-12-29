@@ -1,25 +1,28 @@
 use std::{
-    fs,
-    io::{self, Write as _},
+    fs, io,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
 };
 
-use farcaster_pairing::{DeviceId, Error, RelayUrl, sessions::parse_relay_url};
-use serde::{Deserialize, Serialize};
+use farcaster_pairing::{DeviceId, Error, RelayUrl, sessions::parse_relay_url, storage};
+use minicbor::{Decode, Encode};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt as _;
 
 use super::{directory, machines::read_machine, paired, relay::read_relay_url, saved_relay_url};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Encode, Decode)]
 struct Management {
+    #[n(0)]
     url: String,
+    #[n(1)]
     alias: String,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub(in crate::app) struct PendingRevocation {
     pub url: String,
     pub device: DeviceId,
@@ -39,15 +42,6 @@ impl PendingRevocation {
     }
 }
 
-fn write_json(base: &Path, path: &Path, value: &impl Serialize) -> Result<(), Error> {
-    let mut file = tempfile::NamedTempFile::new_in(base)?;
-    serde_json::to_writer(&mut file, value).map_err(io::Error::other)?;
-    file.flush()?;
-    file.as_file().sync_all()?;
-    file.persist(path).map_err(|error| error.error)?;
-    Ok(())
-}
-
 fn valid_alias(alias: &str) -> bool {
     !alias.is_empty()
         && alias.len() <= 253
@@ -58,8 +52,10 @@ fn valid_alias(alias: &str) -> bool {
 }
 
 fn management(base: &Path) -> Option<Management> {
-    let mut config: Management =
-        serde_json::from_slice(&fs::read(base.join("relay-management")).ok()?).ok()?;
+    let bytes = fs::read(base.join("relay-management")).ok()?;
+    let mut config: Management = storage::decode(&bytes)
+        .or_else(|_| serde_json::from_slice(&bytes))
+        .ok()?;
     config.url = parse_relay_url(&config.url).ok()??.to_string();
     valid_alias(&config.alias).then_some(config)
 }
@@ -87,11 +83,8 @@ pub(in crate::app) fn save_alias(alias: &str) -> Result<(), Error> {
         })
     };
     match config {
-        Some(config) => write_json(&base, &path, &config),
-        None => match fs::remove_file(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            result => Ok(result?),
-        },
+        Some(config) => Ok(storage::write_synced(&path, &config)?),
+        None => Ok(storage::remove(&path)?),
     }
 }
 
@@ -245,16 +238,16 @@ pub(super) async fn pending_update_notice() -> Option<String> {
 }
 
 fn new_update_notice(base: &Path, url: &RelayUrl, tag: &str) -> bool {
-    let path = base.join("relay-update-notice");
+    let path = base.join("relay-update-notice.cbor");
     let notice = (url.as_str(), tag);
-    if fs::read(&path)
+    if storage::read::<(String, String)>(&path)
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<(String, String)>(&bytes).ok())
+        .flatten()
         .is_some_and(|(url, tag)| (url.as_str(), tag.as_str()) == notice)
     {
         return false;
     }
-    write_json(base, &path, &notice).is_ok()
+    storage::write(&path, &notice).is_ok()
 }
 
 pub(in crate::app) async fn deployment(

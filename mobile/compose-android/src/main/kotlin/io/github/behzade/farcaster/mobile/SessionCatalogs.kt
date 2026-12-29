@@ -17,6 +17,12 @@ internal fun Chat.withArchived(archived: Boolean) = copy(
 )
 
 internal class SessionCatalogs(private val model: ChatModel, private val scope: CoroutineScope) {
+    sealed interface Connection {
+        data object Online : Connection
+        data object Offline : Connection
+        data class UpdateRequired(val reason: String) : Connection
+    }
+
     class Results(
         val query: String, val chats: List<Chat>, val next: UInt?,
         val counts: DrawerCounts? = null, val lastOffset: UInt = 0u,
@@ -25,7 +31,9 @@ internal class SessionCatalogs(private val model: ChatModel, private val scope: 
     class Catalog {
         var sessions by mutableStateOf<Results?>(null)
         var search by mutableStateOf<Results?>(null)
-        var online by mutableStateOf<Boolean?>(null)
+        var connection by mutableStateOf<Connection?>(null)
+        val online get() = connection?.let { it == Connection.Online }
+        val updateRequired get() = (connection as? Connection.UpdateRequired)?.reason
         var loading by mutableStateOf(false)
         var query by mutableStateOf("")
         var request: Job? = null
@@ -132,12 +140,15 @@ internal class SessionCatalogs(private val model: ChatModel, private val scope: 
                         }
                     }
                 }
-                handling({ if (catalog.request === coroutineContext[Job]) catalog.online = false }) {
+                fun failed(state: Connection) {
+                    if (catalog.request === coroutineContext[Job]) catalog.connection = state
+                }
+                handling({ failed(Connection.Offline) }, onUpdateRequired = { failed(Connection.UpdateRequired(it)) }) {
                     val previous = catalog.results(query)
                     val results = model.call { loadPages(machine, query, offset, previous) }
                     if (catalog.request === coroutineContext[Job]) {
                         if (query.isEmpty()) catalog.sessions = results else catalog.search = results
-                        catalog.online = true
+                        catalog.connection = Connection.Online
                     }
                 }
             } finally {

@@ -14,9 +14,11 @@ use farcaster_pairing::{
     DeviceId, Error, RelayUrl,
     sessions::{
         CheckoutCatalog, ProjectGitStatus, ProjectId, RelaySession, RemoteRequest, RemoteResponse,
+        Update,
     },
+    storage,
 };
-use serde::{Deserialize, Serialize};
+use minicbor::{Decode, Encode};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
@@ -31,18 +33,37 @@ const REQUEST_BYTES: u64 = 4096;
 const RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Serialize, Deserialize)]
+#[derive(Encode, Decode)]
+struct Call {
+    #[cbor(n(0), with = "storage::device_id")]
+    device: DeviceId,
+    #[n(1)]
+    query: Query,
+}
+
+#[derive(Clone, Copy, Encode, Decode)]
 enum Query {
+    #[n(0)]
     Checkouts,
-    GitStatus { project: ProjectId },
+    #[n(1)]
+    GitStatus {
+        #[n(0)]
+        project: ProjectId,
+    },
+    #[n(2)]
     RelayOffer,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Encode, Decode)]
 enum Reply {
-    Checkouts(CheckoutCatalog),
-    GitStatus(ProjectGitStatus),
-    RelayOffer(Option<String>),
+    #[n(0)]
+    Checkouts(#[n(0)] CheckoutCatalog),
+    #[n(1)]
+    GitStatus(#[n(0)] ProjectGitStatus),
+    #[n(2)]
+    RelayOffer(#[n(0)] Option<String>),
+    #[n(3)]
+    Update(#[n(0)] Update),
 }
 
 struct Registration {
@@ -76,7 +97,7 @@ pub(super) async fn request(
         if stream.peer_cred()?.uid() != owner {
             return Err(Error::Denied);
         }
-        let bytes = serde_json::to_vec(&(device, &query)).map_err(|_| Error::Protocol)?;
+        let bytes = minicbor::to_vec(Call { device, query }).map_err(|_| Error::Protocol)?;
         stream.write_all(&bytes).await?;
         stream.shutdown().await?;
         let mut reply = Vec::new();
@@ -87,8 +108,9 @@ pub(super) async fn request(
         if reply.is_empty() || reply.len() as u64 > RESPONSE_BYTES {
             return Err(Error::Connection);
         }
-        let reply = serde_json::from_slice(&reply).map_err(|_| Error::Protocol)?;
+        let reply = storage::decode(&reply).map_err(|_| Error::Protocol)?;
         match (query, reply) {
+            (_, Reply::Update(update)) => Err(Error::Incompatible(update)),
             (Query::Checkouts, Reply::Checkouts(catalog)) => {
                 Ok(RemoteResponse::ProjectCheckouts(catalog))
             }
@@ -178,26 +200,29 @@ async fn respond(
     if bytes.len() as u64 > REQUEST_BYTES {
         return Err(Error::Protocol);
     }
-    let (device, query): (DeviceId, Query) =
-        serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
+    let Call { device, query } = storage::decode(&bytes).map_err(|_| Error::Protocol)?;
     check_peer(base, settings, url, control, device).await?;
     let request = match &query {
         Query::Checkouts => RemoteRequest::ProjectCheckouts,
         Query::GitStatus { project } => RemoteRequest::ProjectGitStatus { project: *project },
         Query::RelayOffer => RemoteRequest::RelayOffer,
     };
-    let response = relay.connect(device).await?.request(request).await?;
+    let response = async { relay.connect(device).await?.request(request).await }.await;
     check_peer(base, settings, url, control, device).await?;
     control.note_activity(url);
     let response = match (query, response) {
-        (Query::Checkouts, RemoteResponse::ProjectCheckouts(catalog)) => Reply::Checkouts(catalog),
-        (Query::GitStatus { .. }, RemoteResponse::ProjectGitStatus(report)) => {
+        (_, Err(Error::Incompatible(update))) => Reply::Update(update),
+        (_, Err(error)) => return Err(error),
+        (Query::Checkouts, Ok(RemoteResponse::ProjectCheckouts(catalog))) => {
+            Reply::Checkouts(catalog)
+        }
+        (Query::GitStatus { .. }, Ok(RemoteResponse::ProjectGitStatus(report))) => {
             Reply::GitStatus(report)
         }
-        (Query::RelayOffer, RemoteResponse::RelayOffer(offer)) => Reply::RelayOffer(offer),
+        (Query::RelayOffer, Ok(RemoteResponse::RelayOffer(offer))) => Reply::RelayOffer(offer),
         _ => return Err(Error::Protocol),
     };
-    let reply = serde_json::to_vec(&response).map_err(|_| Error::Protocol)?;
+    let reply = minicbor::to_vec(&response).map_err(|_| Error::Protocol)?;
     if reply.len() as u64 > RESPONSE_BYTES {
         return Err(Error::Protocol);
     }

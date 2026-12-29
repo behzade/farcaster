@@ -263,7 +263,7 @@ internal fun ColumnScope.Conversation(
                     Text(it, Modifier.padding(horizontal = screenInset, vertical = 4.dp),
                         color = colors.muted, style = MaterialTheme.typography.bodySmall)
                 }
-                Problem(problem, Modifier.padding(horizontal = screenInset))
+                Problem(problem ?: connectionProblem, Modifier.padding(horizontal = screenInset))
                 LazyColumn(
                     state = list, reverseLayout = true, modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = screenInset, vertical = 12.dp),
@@ -361,7 +361,7 @@ internal fun ColumnScope.Conversation(
                 restoring = true
                 scope.launch {
                     try {
-                        handling({ restoreError = it }, restore)
+                        handling({ restoreError = it }, work = restore)
                     } finally { restoring = false }
                 }
             }) { Text("Restore") }
@@ -396,8 +396,9 @@ internal fun ColumnScope.Conversation(
             }
         }
     }
-    Problem(editor.savingError, Modifier.padding(horizontal = screenInset, vertical = 2.dp))
     val offline = connectionProblem != null || problem != null
+    val draftUpdate = editor.draftUpdateRequired.takeIf { editor.sharedDrafts && !offline }
+    Problem(editor.savingError ?: draftUpdate, Modifier.padding(horizontal = screenInset, vertical = 2.dp))
     val checking = key.id > 0 && !transcript.verified && !offline
     if (pinRun) {
         Row(Modifier.fillMaxWidth().padding(horizontal = screenInset), verticalAlignment = Alignment.CenterVertically) {

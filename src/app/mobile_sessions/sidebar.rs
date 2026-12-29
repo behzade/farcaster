@@ -14,7 +14,6 @@ pub(super) struct Catalog {
     rows: Sections<CatalogRow>,
     query: String,
     offset: usize,
-    sidebar: bool,
     counts: Option<link::SidebarCounts>,
 }
 
@@ -29,19 +28,15 @@ impl FarcasterApp {
         })
     }
 
-    pub(super) fn mobile_catalog(&self, query: String, offset: usize, sidebar: bool) -> Work {
+    pub(super) fn mobile_catalog(&self, query: String, offset: usize) -> Work {
         if query.len() > 1024 {
             return Work::Ready(reject("Search is too long."));
         }
         let query = query.trim().to_lowercase();
-        let drafts = self
-            .mobile_sidebar_drafts()
-            .filter(|draft| sidebar || draft.can_change_project())
-            .cloned()
-            .map(|mut draft| {
-                self.present_rail_draft(&mut draft);
-                draft
-            });
+        let drafts = self.mobile_sidebar_drafts().cloned().map(|mut draft| {
+            self.present_rail_draft(&mut draft);
+            draft
+        });
         let catalog = sidebar::catalog(
             self.sessions
                 .all
@@ -49,7 +44,7 @@ impl FarcasterApp {
                 .filter(|row| row.app_session_id > 0),
             drafts,
             &self.sessions.order,
-            sidebar,
+            true,
         );
         let rows = catalog
             .active
@@ -57,11 +52,7 @@ impl FarcasterApp {
             .chain(catalog.archived)
             .enumerate()
             .map(|(index, row)| {
-                let mut place = if sidebar {
-                    self.sidebar_placement(row.id())
-                } else {
-                    Placement::default()
-                };
+                let mut place = self.sidebar_placement(row.id());
                 place.archived = row.archived();
                 (index as u32, row, place)
             });
@@ -80,7 +71,7 @@ impl FarcasterApp {
                 .skip(skip)
                 .take(limit)
                 .filter_map(|(position, row, place)| {
-                    let item = sidebar.then(|| self.sidebar_item(&row, position, place));
+                    let item = self.sidebar_item(&row, position, place);
                     self.catalog_row(row, &waiting, item)
                 })
                 .collect()
@@ -94,7 +85,6 @@ impl FarcasterApp {
             },
             query,
             offset,
-            sidebar,
             counts,
         })
     }
@@ -103,7 +93,7 @@ impl FarcasterApp {
         &self,
         row: Row<'_>,
         waiting: &std::collections::HashSet<crate::sessions::SessionKey>,
-        item: Option<link::SidebarItem>,
+        item: link::SidebarItem,
     ) -> Option<CatalogRow> {
         let (mut session, status, project, search) = match row {
             Row::Session(row) => (
@@ -123,7 +113,7 @@ impl FarcasterApp {
             ),
         };
         session.status = Some(status);
-        session.sidebar = item;
+        session.sidebar = Some(item);
         Some(CatalogRow {
             session,
             project,
@@ -176,7 +166,7 @@ impl FarcasterApp {
                     return self.mobile_controls(id, None);
                 }
                 let Some(mut target) = MobileTarget::draft(&draft) else {
-                    return Work::Ready(reject(UNAVAILABLE));
+                    return Work::Ready(Response::Rejected(Rejection::SessionMissing));
                 };
                 target.info.status = Some(self.draft_rail_status(&draft));
                 (target.info, draft.archived, !draft.can_change_project())
@@ -226,7 +216,7 @@ impl FarcasterApp {
             None
         };
         let Some(target) = target else {
-            return Work::Ready(reject(UNAVAILABLE));
+            return Work::Ready(Response::Rejected(Rejection::SessionMissing));
         };
         match self.queue_archive_write(
             crate::runtime::ArchiveTarget::App(target),
@@ -268,7 +258,7 @@ impl FarcasterApp {
         cx: &mut Context<Self>,
     ) -> Work {
         let Some(id) = self.mobile_order_id(id) else {
-            return Work::Ready(reject(UNAVAILABLE));
+            return Work::Ready(Response::Rejected(Rejection::SessionMissing));
         };
         let saved = self.set_session_pinned(id, pinned, cx);
         self.confirm_mobile_order(saved)
@@ -284,7 +274,7 @@ impl FarcasterApp {
     ) -> Work {
         let (Some(id), Some(target)) = (self.mobile_order_id(id), self.mobile_order_id(target))
         else {
-            return Work::Ready(reject(UNAVAILABLE));
+            return Work::Ready(Response::Rejected(Rejection::SessionMissing));
         };
         if id == target
             || self
@@ -322,7 +312,6 @@ impl Catalog {
             mut rows,
             query,
             offset,
-            sidebar,
             counts,
         } = self;
         let mut store = crate::app::project::locations::open_store().ok();
@@ -363,14 +352,6 @@ impl Catalog {
         }
         let skip = if counts.is_some() { 0 } else { offset };
         let counts = counts.unwrap_or_else(|| section_counts(&rows));
-        let more = [
-            counts.pinned,
-            counts.active,
-            counts.working,
-            counts.archived,
-        ]
-        .into_iter()
-        .any(|count| count as usize > offset.saturating_add(CATALOG_PAGE_SIZE));
         let sessions = [rows.pinned, rows.active, rows.working, rows.archived]
             .into_iter()
             .flat_map(|section| section.into_iter().skip(skip).take(CATALOG_PAGE_SIZE))
@@ -379,8 +360,7 @@ impl Catalog {
         Response::Catalog {
             machine_name: machine_name(),
             sessions,
-            more,
-            counts: sidebar.then_some(counts),
+            counts,
         }
     }
 }

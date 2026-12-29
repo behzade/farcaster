@@ -1,25 +1,35 @@
+use minicbor::{Decode, Encode};
 use std::cmp::Reverse;
 
-use farcaster_pairing::sessions::{
-    CATALOG_PAGE_SIZE, RemoteSession, SidebarCounts, submission_key,
-};
+use farcaster_pairing::sessions::{RemoteSession, SidebarCounts, submission_key};
 use farcaster_sessions::sidebar::{Placement, Sections, folder_groups, project_groups};
 
-#[derive(Clone, Default, serde::Deserialize, serde::Serialize)]
-#[serde(default)]
+#[derive(Clone, Default, Encode, Decode)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct DrawerSession {
+    #[n(0)]
     pub updated_ms: Option<u64>,
+    #[n(1)]
     pub project_uid: Option<String>,
+    #[n(2)]
     pub project: String,
+    #[n(3)]
     pub draft: bool,
+    #[n(4)]
     pub position: Option<u32>,
+    #[n(5)]
     pub pin: Option<u32>,
+    #[n(6)]
     pub working: Option<u32>,
+    #[n(7)]
     pub archived: bool,
+    #[n(8)]
     pub awaiting_session: bool,
+    #[n(9)]
     pub folder: Option<String>,
+    #[n(10)]
     pub folder_position: Option<u32>,
+    #[n(11)]
     pub project_position: Option<u32>,
 }
 
@@ -62,12 +72,16 @@ impl DrawerSession {
     }
 }
 
-#[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, Default, Encode, Decode)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct DrawerCounts {
+    #[n(0)]
     pub pinned: u32,
+    #[n(1)]
     pub active: u32,
+    #[n(2)]
     pub working: u32,
+    #[n(3)]
     pub archived: u32,
 }
 
@@ -216,22 +230,6 @@ pub fn drawer_order(catalogs: Vec<DrawerCatalog>, grouped: bool) -> DrawerSectio
         working: sections.working.into_iter().map(Item::entry).collect(),
         archived: sections.archived.into_iter().map(Item::entry).collect(),
     }
-}
-
-/// A sidebar page covers the same range in each section. Older desktops
-/// return one flat page, which advances by the number of rows received.
-pub fn next_catalog_offset(
-    offset: u32,
-    rows: usize,
-    more: bool,
-    counts: Option<SidebarCounts>,
-) -> Option<u32> {
-    let step = if counts.is_some() {
-        CATALOG_PAGE_SIZE
-    } else {
-        rows
-    };
-    (more && step > 0).then(|| offset.saturating_add(step as u32))
 }
 
 #[cfg(test)]

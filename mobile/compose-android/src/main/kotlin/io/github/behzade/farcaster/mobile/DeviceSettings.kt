@@ -37,7 +37,7 @@ private class DeviceActions(private val scope: CoroutineScope) {
         busy = true
         error = null
         scope.launch {
-            try { handling({ error = it }, work) } finally { busy = false }
+            try { handling({ error = it }, work = work) } finally { busy = false }
         }
     }
 }
@@ -217,7 +217,7 @@ private fun DeviceStatus(model: ChatModel, machine: Machine) {
     val catalog = model.catalogs[machine.id]
     val route = model.routes[machine.id]
     val online = route != null && catalog.online == true
-    val status = when {
+    val status = catalog.updateRequired ?: when {
         !online && catalog.loading -> "Connecting…"
         !online -> "Offline"
         route is ConnectionRoute.Direct -> "Connected · Direct"

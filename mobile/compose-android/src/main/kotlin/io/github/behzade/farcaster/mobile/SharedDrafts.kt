@@ -68,6 +68,7 @@ internal class SharedDrafts(context: Context) {
                 wrote = true
                 host = model.call { syncComposerText(chat.machine, chat.id, SharedComposerDraft(host.revision, text)) }
             }
+            editor.draftUpdateRequired = null
             if (!editor.sharedDrafts || submission != editor.sharedSubmission || bases.getString(key(chat), null) != base) return
             if (editor.text.text.toString() != text || editor.staging) {
                 // A write may have succeeded while the user was typing. The next edit builds on it.

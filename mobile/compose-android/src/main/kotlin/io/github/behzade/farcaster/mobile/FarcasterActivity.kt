@@ -132,6 +132,7 @@ internal class Editor {
     val disk = Mutex()
     var sharedSubmission = 0L
     var sharedDrafts = false
+    var draftUpdateRequired by mutableStateOf<String?>(null)
     val syncLock = Mutex()
     var conflictingDraft by mutableStateOf<io.github.behzade.farcaster.mobile.core.SharedComposerDraft?>(null)
     var saveJob: Job? = null
@@ -323,14 +324,6 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
                 if (result is SendResult.Submitted) editor.receipts++
                 editor.disk.withLock {
                     handling({ editor.savingError = it }) {
-                        val cleared = (result as? SendResult.Submitted)?.clearedDraft
-                        val before = editor.text.toNativeDraft()
-                        if (editor.loaded && !editor.staging && cleared != null && before.text == cleared &&
-                            editor.lastSaved == before && local { draft(key.machine, key.id).text.isEmpty() } &&
-                            editor.text.toNativeDraft() == before
-                        ) {
-                            acknowledge(editor)
-                        }
                         refreshPending(key, editor)
                         if (problem != null) editor.savingError = problem
                     }
@@ -519,6 +512,8 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             try {
                 sharedDrafts.sync(key, editor, this@ChatModel)
+            } catch (error: MobileException.UpdateRequired) {
+                editor.draftUpdateRequired = error.reason
             } catch (_: MobileException) {
                 // Local drafts stay available. Retry on resume or the next refresh.
             }
@@ -542,7 +537,7 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
     }
 
     suspend fun discardDraftTab(tab: ProjectTab) {
-        val writer = projectWriter(tab.draftMachine, tab.draftBuffer)
+        val writer = projectWriter(tab.draftMachine, tab.id)
         writer.pending?.cancelAndJoin()
         writer.disk.withLock { local { discardProjectTab(tab.id) } }
     }
@@ -570,11 +565,10 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
 
     suspend fun queueProject(
         draftMachine: String,
-        draftProject: ByteArray,
         tabId: ByteArray,
-        options: LaunchOptions?,
+        options: LaunchOptions,
         draft: Draft,
-    ) = projectWriter(draftMachine, draftProject).let { writer ->
+    ) = projectWriter(draftMachine, tabId).let { writer ->
         writer.pending?.cancelAndJoin()
         writer.disk.withLock {
             withContext(NonCancellable) {
@@ -639,17 +633,9 @@ internal class ChatModel(application: Application) : AndroidViewModel(applicatio
                 if (editor.staging) return@withContext
                 val pendingIds = submissionIds.filter { id -> editor.pending.any { it.key == id } }
                 if (pendingIds.isEmpty()) return@withContext
-                val before = editor.text.toNativeDraft()
-                val file = editor.file
-                val receipt = local { confirmPending(key.machine, key.id, pendingIds) } ?: return@withContext
-                receipt.clearedDraft?.let { delivered ->
-                    if (!editor.staging && editor.text.toNativeDraft() == before && before.text == delivered &&
-                        editor.file === file
-                    ) acknowledge(editor)
-                    else editor.lastSaved = null
-                }
+                val pending = local { confirmPending(key.machine, key.id, pendingIds) } ?: return@withContext
                 if (!editor.staging) {
-                    editor.pending = receipt.pending
+                    editor.pending = pending
                     editor.savingError = null
                 }
             }
@@ -725,13 +711,21 @@ internal fun TextFieldState.restore(draft: Draft) = edit {
     )
 }
 
-internal suspend fun handling(onError: (String) -> Unit, work: suspend () -> Unit) {
+internal suspend fun handling(
+    onError: (String) -> Unit,
+    onUpdateRequired: (String) -> Unit = onError,
+    work: suspend () -> Unit,
+) {
     try {
         work()
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: MobileException.Failed) {
         onError(error.reason)
+    } catch (error: MobileException.UpdateRequired) {
+        onUpdateRequired(error.reason)
+    } catch (_: MobileException.SessionMissing) {
+        onError("This session is no longer available.")
     } catch (error: MobileException.DesktopUnavailable) {
         onError("The paired desktop is unavailable.")
     } catch (error: Exception) {

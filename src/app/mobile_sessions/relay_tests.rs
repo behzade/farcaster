@@ -1,7 +1,7 @@
 use super::*;
 use farcaster_pairing::{
     DeviceKey,
-    sessions::{CheckoutCatalog, Request, Response},
+    sessions::{CheckoutCatalog, Rejection, Request, Response},
 };
 use std::{
     ffi::OsStr,
@@ -212,6 +212,7 @@ async fn desktop_replica_forwards_through_the_relay_owner() {
             remote
                 .serve(
                     move |device| device == local,
+                    |_, _| {},
                     move |_, request| {
                         let (observed, wait_for_reply) = (observed.clone(), wait_for_reply.clone());
                         let url = url.clone();
@@ -326,7 +327,8 @@ async fn lan_and_relay_share_a_listener_owner_after_first_pairing() {
             reserved_lease.clone(),
         ));
         let dispatcher = tokio::spawn(async move {
-            while let Ok((device, origin, request, reply)) = incoming.recv().await {
+            while let Ok(Envelope::Request(device, origin, request, reply)) = incoming.recv().await
+            {
                 assert_eq!(device, phone_id);
                 assert!(matches!(request, Request::Identify { .. }));
                 let route = match origin {
@@ -334,7 +336,7 @@ async fn lan_and_relay_share_a_listener_owner_after_first_pairing() {
                     RequestOrigin::Relay(..) => "relay",
                 };
                 reply
-                    .send(Response::Rejected(format!("{label} {route}")))
+                    .send(Response::Rejected(format!("{label} {route}").into()))
                     .await
                     .unwrap();
             }
@@ -373,7 +375,9 @@ async fn lan_and_relay_share_a_listener_owner_after_first_pairing() {
                 break client;
             }
         };
-        let RemoteResponse::Rejected(lan_owner) = lan.request(identify()).await.unwrap() else {
+        let RemoteResponse::Rejected(Rejection::Message(lan_owner)) =
+            lan.request(identify()).await.unwrap()
+        else {
             panic!("expected the LAN dispatcher's label");
         };
         assert_eq!(lan_owner, "B LAN");
@@ -389,11 +393,11 @@ async fn lan_and_relay_share_a_listener_owner_after_first_pairing() {
         let client = relay.connect(desktop).await.unwrap();
         assert!(matches!(
             client.request(identify()).await.unwrap(),
-            RemoteResponse::Rejected(relay_owner) if relay_owner == "B relay"
+            RemoteResponse::Rejected(Rejection::Message(relay_owner)) if relay_owner == "B relay"
         ));
         assert!(matches!(
             lan.request(identify()).await.unwrap(),
-            RemoteResponse::Rejected(lan_owner) if lan_owner == "B LAN"
+            RemoteResponse::Rejected(Rejection::Message(lan_owner)) if lan_owner == "B LAN"
         ));
         fs::remove_dir(&identity_path).unwrap();
         fs::rename(&backup, &identity_path).unwrap();
@@ -407,7 +411,7 @@ async fn lan_and_relay_share_a_listener_owner_after_first_pairing() {
         let client = relay.connect(desktop).await.unwrap();
         assert!(matches!(
             client.request(identify()).await.unwrap(),
-            RemoteResponse::Rejected(relay_owner) if relay_owner == "A relay"
+            RemoteResponse::Rejected(Rejection::Message(relay_owner)) if relay_owner == "A relay"
         ));
         drop(a);
         relay.close().await;

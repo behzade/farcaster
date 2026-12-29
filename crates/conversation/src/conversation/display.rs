@@ -2,8 +2,6 @@
 //! attachment bytes and structured provider payloads.
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-
 use crate::{
     FileAttachment, ToolDetails, ToolExecutionState, ToolPresentation, ToolReview, ToolReviewState,
     TranscriptItem, TranscriptKind, activity::ActivityPart, markdown_structure::markdown_html,
@@ -11,13 +9,19 @@ use crate::{
 
 pub const ATTACHED_IMAGE_LABEL: &str = "Attached image";
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
 pub enum RowKind {
+    #[n(0)]
     User,
+    #[n(1)]
     Assistant,
+    #[n(2)]
     Thinking,
+    #[n(3)]
     Tool,
+    #[n(4)]
     Error,
+    #[n(5)]
     Notice,
 }
 
@@ -38,50 +42,59 @@ impl From<TranscriptKind> for RowKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
 pub struct Row {
+    #[n(0)]
     pub index: u64,
+    #[n(1)]
     pub kind: RowKind,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[n(2)]
     pub label: String,
+    #[n(3)]
     pub text: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[n(4)]
     pub attachments: Vec<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[n(5)]
     pub output: String,
+    #[n(6)]
     pub streaming: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(7)]
     pub html: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(8)]
     pub activity: Option<ActivityPart>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(9)]
     pub tool: Option<ActivityTool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(10)]
     pub submission_id: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, minicbor::Encode, minicbor::Decode)]
 pub enum ActivityToolStatus {
+    #[n(0)]
     AwaitingApproval,
+    #[n(1)]
     Rejected,
+    #[n(2)]
     Running,
+    #[n(3)]
     Succeeded,
+    #[n(4)]
     Failed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
 pub struct ActivityTool {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(0)]
     pub status: Option<ActivityToolStatus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(1)]
     pub command: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[n(2)]
     pub targets: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(3)]
     pub review_detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(4)]
     pub additions: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(5)]
     pub deletions: Option<u64>,
 }
 

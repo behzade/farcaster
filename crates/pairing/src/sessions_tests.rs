@@ -65,6 +65,7 @@ async fn dial_skips_off_network_addresses_and_races_eligible_routes() {
             let _ = ready.send(address);
         },
         move |device| device == phone_id,
+        |_, _| {},
         |_, _| async { Response::Identified },
     ));
     let live = address.await.expect("receive live host address");
@@ -123,71 +124,11 @@ fn subnet_matching_uses_the_actual_prefix_length() {
     assert!(Ipv4Subnet::new(Ipv4Addr::UNSPECIFIED, 0).is_none());
 }
 
-#[test]
-fn file_upload_preserves_binary_data_and_rejects_oversize_files() {
-    let bytes = [0, 0xff, 0x81, 0x02];
-    let file = FileUpload::new("trace.zip", &bytes).expect("construct fixture file upload");
-    let wire = serde_json::to_vec(&file).expect("serialize file upload");
-    let parsed: FileUpload = serde_json::from_slice(&wire).expect("deserialize file upload");
-    assert_eq!(parsed.name(), "trace.zip");
-    assert_eq!(parsed.bytes().expect("decode file upload"), bytes);
-    assert!(FileUpload::new("oversized", &vec![0; MAX_FILE_BYTES + 1]).is_none());
-}
-
-fn jpeg_payload(length: usize) -> Vec<u8> {
+pub(super) fn jpeg_payload(length: usize) -> Vec<u8> {
     let mut bytes = vec![42; length];
     bytes[..2].copy_from_slice(&[0xff, 0xd8]);
     bytes[length - 2..].copy_from_slice(&[0xff, 0xd9]);
     bytes
-}
-
-#[test]
-fn saved_uploads_default_to_links_and_preserve_explicit_inline_choices() -> serde_json::Result<()> {
-    let jpeg = jpeg_payload(40);
-    let image: Upload = serde_json::from_value(serde_json::json!(STANDARD.encode(&jpeg)))?;
-    let text: Upload =
-        serde_json::from_value(serde_json::json!({"name":"notes", "data":"dGV4dA=="}))?;
-    let request = |upload| {
-        Request::prompt(
-            1,
-            [1; 16],
-            Delivery::Queue,
-            String::new(),
-            false,
-            [None, Some(upload)],
-        )
-    };
-    let Request::FilePrompt { file, .. } = request(image.clone()) else {
-        panic!("default images must use file delivery");
-    };
-    assert_eq!(file.bytes(), Some(jpeg));
-    for original in [image, text] {
-        assert!(!original.inline());
-        let mut item = original.clone();
-        assert!(item.toggle_inline());
-        let mut saved: Upload = serde_json::from_slice(&serde_json::to_vec(&item)?)?;
-        assert!(saved.inline());
-        if matches!(original, Upload::Image(_)) {
-            assert!(matches!(
-                request(saved.clone()),
-                Request::ImagePrompt { .. }
-            ));
-        }
-        assert!(saved.toggle_inline() && saved == original);
-    }
-    Ok(())
-}
-
-#[test]
-fn image_attachment_rejects_invalid_or_oversize_data() {
-    assert!(ImageAttachment::jpeg(b"not a jpeg").is_none());
-    assert!(ImageAttachment::jpeg(&jpeg_payload(MAX_IMAGE_BYTES + 1)).is_none());
-    let bytes = jpeg_payload(MAX_IMAGE_BYTES);
-    let attachment = ImageAttachment::jpeg(&bytes).expect("construct maximum-size JPEG attachment");
-    assert_eq!(attachment.bytes().expect("decode JPEG attachment"), bytes);
-    let invalid: ImageAttachment =
-        serde_json::from_str(r#""invalid base64""#).expect("parse malformed attachment fixture");
-    assert!(invalid.bytes().is_none());
 }
 
 #[tokio::test]
@@ -214,6 +155,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
             let _ = ready.send(address);
         },
         move |peer| peer == phone_id && allow.load(Ordering::Relaxed),
+        |_, _| {},
         move |peer, request| {
             let entered = entered.clone();
             let release = release.clone();
@@ -225,21 +167,22 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                     Request::Catalog { query, offset, .. } => {
                         assert_eq!((query.as_str(), offset), ("farcaster", 0));
                         Response::Catalog {
-                            counts: None,
+                            counts: SidebarCounts::default(),
                             machine_name: "Desktop".into(),
                             sessions: vec![],
-                            more: false,
                         }
                     }
                     Request::Transcript {
                         session: 9,
-                        before: None,
-                        revision: Some(12),
+                        query:
+                            TranscriptQuery::Refresh {
+                                revision: 12,
+                                edit_last: false,
+                            },
                     } => Response::Current,
                     Request::Transcript {
                         session: 9,
-                        before: Some(1),
-                        revision: None,
+                        query: TranscriptQuery::Before(1),
                     } => {
                         let mut conversation = farcaster_conversation::ConversationState::default();
                         conversation.push_extension_notice("Actual transcript row".to_owned());
@@ -258,12 +201,13 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                             },
                         }
                     }
-                    Request::Prompt {
-                        session: 9,
+                    Request::Submit {
+                        target: SubmitTarget::Session(9),
+                        attachments,
                         mode: Delivery::Queue | Delivery::Steer,
                         text,
                         ..
-                    } => {
+                    } if attachments.is_empty() => {
                         if text == "Wait for Stop" {
                             waiting_prompt.notify_one();
                             finish_prompt.notified().await;
@@ -284,9 +228,8 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                         Response::Submitted
                     }
                     Request::Stop { session: 9 } => Response::StopRequested,
-                    Request::Dictate { pcm } if pcm.is_empty() => Response::DictationReady,
-                    Request::Dictate { pcm } => {
-                        let audio = decode_dictation(&pcm).expect("decode dictation audio");
+                    Request::CheckDictation => Response::DictationAvailable(true),
+                    Request::SaveVoicePart { pcm: audio, .. } => {
                         assert_eq!(audio.len(), 80_000);
                         assert!(
                             audio
@@ -295,14 +238,21 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                                 .iter()
                                 .all(|chunk| *chunk == [1, 2, 3, 4])
                         );
+                        Response::VoicePartSaved
+                    }
+                    Request::TranscribeVoicePart { .. } => {
                         entered.notify_one();
                         release.notified().await;
                         Response::Dictated {
                             text: "Fixture transcription".to_owned(),
                         }
                     }
-                    Request::StartChat { from, text, .. } => {
-                        assert_eq!((from, text.as_str()), (9, "Start a chat"));
+                    Request::Submit {
+                        target: SubmitTarget::Draft(from),
+                        text,
+                        ..
+                    } => {
+                        assert_eq!((from, text.as_str()), (-9, "Start a chat"));
                         Response::ChatStarted {
                             session: Session {
                                 sidebar: None,
@@ -319,35 +269,24 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                             },
                         }
                     }
-                    Request::ImagePrompt {
-                        session: 9,
+                    Request::Submit {
+                        target: SubmitTarget::Session(9),
                         mode: Delivery::Queue,
                         text,
-                        new_chat: false,
-                        image,
+                        attachments,
                         ..
                     } => {
                         assert!(text.is_empty());
-                        assert_eq!(
-                            image.bytes().expect("decode image prompt attachment"),
-                            jpeg_payload(320 * 1024)
-                        );
-                        Response::Submitted
-                    }
-                    Request::FilePrompt {
-                        session: 9,
-                        mode: Delivery::Queue,
-                        text,
-                        new_chat: false,
-                        file,
-                        ..
-                    } => {
-                        assert!(text.is_empty());
-                        assert_eq!(file.name(), "trace.zip");
-                        assert_eq!(
-                            file.bytes().expect("decode file prompt attachment"),
-                            [0, 0xff].repeat(300 * 1024)
-                        );
+                        match &attachments[..] {
+                            [Upload::Image(image)] => {
+                                assert_eq!(image.bytes(), jpeg_payload(320 * 1024))
+                            }
+                            [Upload::File(file)] => {
+                                assert_eq!(file.name(), "trace.zip");
+                                assert_eq!(file.bytes(), [0, 0xff].repeat(300 * 1024));
+                            }
+                            _ => panic!("one attachment expected"),
+                        }
                         Response::Submitted
                     }
                     _ => panic!("unexpected test request"),
@@ -358,11 +297,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     let address = address.await.expect("receive fixture server address");
     let peer = Peer::new(server_id, address).expect("construct fixture peer");
     let session_key = MachineSessionId::new(server_id, 9);
-    let catalog = || RemoteRequest::Catalog {
-        sidebar: false,
-        query: "farcaster".to_owned(),
-        offset: 0,
-    };
+    let catalog = || RemoteRequest::catalog("farcaster".to_owned(), 0);
     let stranger = Client::connect(DeviceKey::generate(), &peer)
         .await
         .expect("connect unpaired client to transport");
@@ -396,8 +331,10 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
         client
             .request(RemoteRequest::Transcript {
                 session: session_key,
-                before: None,
-                revision: Some(12)
+                query: TranscriptQuery::Refresh {
+                    revision: 12,
+                    edit_last: false
+                },
             })
             .await
             .expect("check current transcript revision"),
@@ -406,8 +343,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     let RemoteResponse::Transcript { revision, page } = client
         .request(RemoteRequest::Transcript {
             session: session_key,
-            before: Some(1),
-            revision: None,
+            query: TranscriptQuery::Before(1),
         })
         .await
         .expect("fetch earlier transcript page")
@@ -442,8 +378,9 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     for mode in [Delivery::Steer, Delivery::Queue] {
         assert!(matches!(
             client
-                .request(RemoteRequest::Prompt {
-                    session: session_key,
+                .request(RemoteRequest::Submit {
+                    target: SubmitTarget::Session(session_key),
+                    attachments: vec![],
                     mode,
                     id: submission_id().expect("generate prompt submission ID"),
                     text: "Review this".to_owned()
@@ -455,21 +392,22 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     }
     assert!(matches!(
         client
-            .request(RemoteRequest::dictation_probe())
+            .request(RemoteRequest::CheckDictation)
             .await
             .expect("probe dictation support"),
-        RemoteResponse::DictationReady
+        RemoteResponse::DictationAvailable(true)
     ));
     assert!(matches!(
         client
-            .request(RemoteRequest::ImagePrompt {
-                session: session_key,
+            .request(RemoteRequest::Submit {
+                target: SubmitTarget::Session(session_key),
                 id: submission_id().expect("generate image prompt submission ID"),
                 mode: Delivery::Queue,
                 text: String::new(),
-                new_chat: false,
-                image: ImageAttachment::jpeg(&jpeg_payload(320 * 1024))
-                    .expect("construct image prompt attachment"),
+                attachments: vec![Upload::Image(
+                    ImageAttachment::jpeg(&jpeg_payload(320 * 1024))
+                        .expect("construct image prompt attachment")
+                )],
             })
             .await
             .expect("submit image prompt"),
@@ -477,24 +415,32 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     ));
     assert!(matches!(
         client
-            .request(RemoteRequest::FilePrompt {
-                session: session_key,
+            .request(RemoteRequest::Submit {
+                target: SubmitTarget::Session(session_key),
                 id: submission_id().expect("generate file prompt submission ID"),
                 mode: Delivery::Queue,
                 text: String::new(),
-                new_chat: false,
-                file: FileUpload::new("trace.zip", &[0, 0xff].repeat(300 * 1024))
-                    .expect("construct file prompt attachment"),
+                attachments: vec![Upload::File(
+                    FileUpload::new("trace.zip", &[0, 0xff].repeat(300 * 1024))
+                        .expect("construct file prompt attachment")
+                )],
             })
             .await
             .expect("submit file prompt"),
         RemoteResponse::Submitted
     ));
     let clip = [1, 2, 3, 4].repeat(20_000); // 2.5 seconds of 16 kHz mono PCM.
+    assert!(matches!(
+        client
+            .request(RemoteRequest::voice_part([8; 16], 0, &clip).expect("create voice part"))
+            .await,
+        Ok(RemoteResponse::VoicePartSaved)
+    ));
     let (voice, during_voice) = tokio::join!(
-        client.request(
-            RemoteRequest::dictation(&clip).expect("construct full-clip dictation request")
-        ),
+        client.request(RemoteRequest::TranscribeVoicePart {
+            id: [8; 16],
+            index: 0
+        }),
         async {
             timeout(Duration::from_secs(5), voice_entered.notified())
                 .await
@@ -503,8 +449,10 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
                 Duration::from_secs(5),
                 client.request(RemoteRequest::Transcript {
                     session: session_key,
-                    before: None,
-                    revision: Some(12),
+                    query: TranscriptQuery::Refresh {
+                        revision: 12,
+                        edit_last: false,
+                    },
                 }),
             )
             .await;
@@ -519,8 +467,9 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     assert_eq!(text, "Fixture transcription");
     assert!(matches!(
         client
-            .request(RemoteRequest::Prompt {
-                session: session_key,
+            .request(RemoteRequest::Submit {
+                target: SubmitTarget::Session(session_key),
+                attachments: vec![],
                 id: submission_id().expect("generate dictated prompt submission ID"),
                 mode: Delivery::Queue,
                 text,
@@ -530,8 +479,7 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
         RemoteResponse::Submitted
     ));
     assert!(matches!(
-        client.request(RemoteRequest::StartChat {
-            from: session_key, id: submission_id().expect("generate start-chat submission ID"), text: "Start a chat".to_owned(),
+        client.request(RemoteRequest::Submit { target: SubmitTarget::Draft(session_key.with_local(-9)), mode: Delivery::Queue, attachments: vec![], id: submission_id().expect("generate start-chat submission ID"), text: "Start a chat".to_owned(),
         }).await.expect("start chat"),
         RemoteResponse::ChatStarted { session } if session.id == MachineSessionId::new(server_id, 12)
     ));
@@ -540,8 +488,9 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
         session: session_key,
     };
     let (prompt, interrupted) = tokio::join!(
-        client.request(RemoteRequest::Prompt {
-            session: session_key,
+        client.request(RemoteRequest::Submit {
+            target: SubmitTarget::Session(session_key),
+            attachments: vec![],
             id: submission_id().expect("generate interruptible prompt submission ID"),
             mode: Delivery::Queue,
             text: "Wait for Stop".into(),
@@ -569,25 +518,6 @@ async fn session_rpc_rejects_unpaired_keys_and_carries_authenticated_actions() {
     assert!(client.request(stop()).await.is_err());
     assert!(client.request(catalog()).await.is_err());
     host.abort();
-}
-
-#[test]
-fn full_voice_part_fits_the_wire_and_round_trips() {
-    let audio = vec![42; VOICE_PART_BYTES];
-    let request =
-        Request::voice_part([7; 16], 17, &audio).expect("build a full voice-part request");
-    let length = serde_json::to_vec(&request)
-        .expect("serialize voice-part request")
-        .len();
-    assert!(length <= request.wire_limit() && length <= MAX_WIRE_REQUEST_BYTES);
-    let Request::SaveVoicePart { pcm, index: 17, .. } = request else {
-        panic!("expected dictation")
-    };
-    assert_eq!(
-        decode_dictation(&pcm).expect("decode voice-part audio"),
-        audio
-    );
-    assert!(Request::voice_part([7; 16], 18, &vec![0; VOICE_PART_BYTES + 2]).is_err());
 }
 
 #[tokio::test]
@@ -625,125 +555,6 @@ async fn discovery_answers_only_for_its_own_machine_identity() {
     server.abort();
 }
 
-#[test]
-fn session_numbers_get_the_authenticated_host_in_catalogs_details_and_promotions() {
-    let a = DeviceKey::generate().public();
-    let b = DeviceKey::generate().public();
-    let entry = Session {
-        sidebar: None,
-        id: -7,
-        draft: true,
-        title: "New chat".into(),
-        project: String::new(),
-        backend: String::new(),
-        preview: String::new(),
-        running: false,
-        project_uid: None,
-        status: None,
-        updated_ms: Some(100),
-    };
-    for host in [a, b] {
-        let key = MachineSessionId::new(host, -7);
-        let RemoteResponse::Catalog { sessions, .. } = (Response::Catalog {
-            counts: None,
-            sessions: vec![entry.clone()],
-            more: false,
-            machine_name: "Desk".into(),
-        })
-        .on_machine(host) else {
-            unreachable!()
-        };
-        assert_eq!(sessions[0].id, key);
-        assert_eq!(sessions[0].updated_ms, Some(100));
-        let RemoteResponse::SessionInfo { session, .. } = (Response::SessionInfo {
-            session: entry.clone(),
-            controls: Default::default(),
-        })
-        .on_machine(host) else {
-            unreachable!()
-        };
-        assert_eq!(session.submission_target(), key);
-        let RemoteResponse::ChatStarted { session } = (Response::ChatStarted {
-            session: Session {
-                id: 7,
-                draft: false,
-                ..entry.clone()
-            },
-        })
-        .on_machine(host) else {
-            unreachable!()
-        };
-        assert_eq!(session.id, key.with_local(7));
-        let archive = || RemoteRequest::Archive {
-            session: session.id,
-        };
-        assert!(matches!(
-            archive().for_machine(host),
-            Ok(Request::Archive { session: 7 })
-        ));
-        assert!(
-            archive()
-                .for_machine(if host == a { b } else { a })
-                .is_err()
-        );
-        assert!(matches!(
-            RemoteRequest::SessionInfo { session: key }.for_machine(host),
-            Ok(Request::SessionInfo { session: -7 })
-        ));
-        assert!(
-            RemoteRequest::StartChat {
-                from: key,
-                id: [0; 16],
-                text: "hi".into()
-            }
-            .for_machine(if host == a { b } else { a })
-            .is_err()
-        );
-    }
-}
-
-#[test]
-fn sidebar_requests_reject_cross_machine_sources_and_destinations() {
-    let owner = DeviceKey::generate().public();
-    let foreign = DeviceKey::generate().public();
-    let session = MachineSessionId::new(owner, 5);
-    let other = MachineSessionId::new(foreign, 5);
-    let move_chat = |session, target| RemoteRequest::MoveSession {
-        session,
-        target,
-        after: false,
-        grouped: true,
-    };
-    for request in [
-        RemoteRequest::Restore { session: other },
-        RemoteRequest::SetPinned {
-            session: other,
-            pinned: true,
-        },
-        move_chat(other, session),
-        move_chat(session, other),
-    ] {
-        assert!(request.for_machine(owner).is_err());
-    }
-    assert!(matches!(
-        move_chat(session.with_local(-4), session).for_machine(owner),
-        Ok(Request::MoveSession {
-            session: -4,
-            target: 5,
-            ..
-        })
-    ));
-}
-
-#[test]
-fn older_catalog_requests_do_not_include_archived_chats() {
-    let legacy = br#"{"Catalog":{"query":"old","offset":0}}"#;
-    assert!(matches!(
-        serde_json::from_slice::<Request>(legacy),
-        Ok(Request::Catalog { sidebar: false, .. })
-    ));
-}
-
 #[tokio::test]
 async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
     const PROJECT: ProjectId = ProjectId([8; 16]);
@@ -763,19 +574,20 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                 let _ = ready.send(addr);
             },
             move |id| id == allowed,
+            |_, _| {},
             move |_, req| {
                 let received = received.clone();
                 async move {
                     match req {
                         Request::Projects => Response::Projects {
                             projects: vec![Project {
-                                locations: Some(ProjectLocations {
+                                locations: ProjectLocations {
                                     previous_ids: vec![],
                                     uid: ProjectId([23; 16]),
                                     new_directory: false,
                                     mode_revision: 0,
                                     directories: vec![],
-                                }),
+                                },
                                 id: PROJECT,
                                 label: "Shared project".into(),
                                 updated_ms: Some(42),
@@ -825,7 +637,13 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                             }],
                             preferred: Some(0),
                         },
-                        Request::NewProjectDraft { project: PROJECT } => Response::SessionInfo {
+                        Request::SetupChat {
+                            project: PROJECT,
+                            setup:
+                                ChatSetup::Launch {
+                                    expected_project, ..
+                                },
+                        } if expected_project == ProjectId([23; 16]) => Response::SessionInfo {
                             session: Session {
                                 sidebar: None,
                                 id: -7,
@@ -841,7 +659,11 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                             },
                             controls: Default::default(),
                         },
-                        Request::StartChat { from: -7, text, .. } => {
+                        Request::Submit {
+                            target: SubmitTarget::Draft(-7),
+                            text,
+                            ..
+                        } => {
                             received.send(text).expect("record new chat text");
                             Response::Submitted
                         }
@@ -861,8 +683,10 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
                             },
                             controls: Default::default(),
                         },
-                        Request::Prompt {
-                            session: 7, text, ..
+                        Request::Submit {
+                            target: SubmitTarget::Session(7),
+                            text,
+                            ..
                         } => {
                             received.send(text).expect("record prompt text");
                             Response::Submitted
@@ -893,14 +717,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
         else {
             panic!("missing projects");
         };
-        assert_eq!(
-            projects[0]
-                .locations
-                .as_ref()
-                .expect("shared project locations")
-                .uid,
-            ProjectId([23; 16])
-        );
+        assert_eq!(projects[0].locations.uid, ProjectId([23; 16]));
         assert_eq!(projects[0].id.local, PROJECT);
         assert_eq!(projects[0].id.machine, machine);
         assert_eq!(projects[0].updated_ms, Some(42));
@@ -938,8 +755,9 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
     assert_ne!(keys[0], keys[1]);
     let project_keys = [clients[0].2, clients[1].2];
     for (i, (client, own, project, incoming)) in clients.iter_mut().enumerate() {
-        let prompt = |session, text: &str| RemoteRequest::Prompt {
-            session,
+        let prompt = |session, text: &str| RemoteRequest::Submit {
+            target: SubmitTarget::Session(session),
+            attachments: vec![],
             mode: Delivery::Queue,
             id: [0; 16],
             text: text.into(),
@@ -959,12 +777,25 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
             incoming.try_recv().expect("receive host prompt"),
             "right host"
         );
+        let launch = |project| RemoteRequest::SetupChat {
+            project,
+            setup: ChatSetup::Launch {
+                expected_project: ProjectId([23; 16]),
+                settings: LaunchSettings {
+                    key: [4; 16],
+                    new_directory: false,
+                    mode_revision: 0,
+                    directory: None,
+                    backend: "opencode".into(),
+                    profile: None,
+                    provider: "example".into(),
+                    model: "model".into(),
+                    effort: None,
+                },
+            },
+        };
         assert!(matches!(
-            client
-                .request(RemoteRequest::NewProjectDraft {
-                    project: project_keys[1 - i],
-                })
-                .await,
+            client.request(launch(project_keys[1 - i])).await,
             Err(Error::Protocol)
         ));
         let harnesses = |project| RemoteRequest::SetupChat {
@@ -987,7 +818,7 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
             ["Laptop", "Desktop"][i]
         );
         let RemoteResponse::SessionInfo { session: draft, .. } = client
-            .request(RemoteRequest::NewProjectDraft { project: *project })
+            .request(launch(*project))
             .await
             .expect("create project draft")
         else {
@@ -996,8 +827,10 @@ async fn two_paired_hosts_receive_only_their_own_project_drafts_and_prompts() {
         assert_eq!(draft.id, own.with_local(-7));
         assert!(matches!(
             client
-                .request(RemoteRequest::StartChat {
-                    from: draft.submission_target(),
+                .request(RemoteRequest::Submit {
+                    target: SubmitTarget::Draft(draft.id),
+                    mode: Delivery::Queue,
+                    attachments: vec![],
                     id: [1; 16],
                     text: "first message on this host".into(),
                 })
@@ -1050,10 +883,38 @@ async fn next_request(connection: &Connection) -> (Request, SendStream) {
         .read_to_end(MAX_REQUEST_BYTES)
         .await
         .expect("request");
-    (
-        serde_json::from_slice(&bytes).expect("decode request"),
-        send,
-    )
+    (wire::decode_request(&bytes).expect("decode request"), send)
+}
+
+#[tokio::test]
+async fn unsupported_operations_do_not_retire_a_compatible_connection() {
+    let (client, _endpoint, connection) = rpc_pair().await;
+    let server = async {
+        let (_, send) = next_request(&connection).await;
+        send_response(send, Response::Rejected(Rejection::Unsupported)).await;
+        let (_, send) = next_request(&connection).await;
+        // A later peer added an operation with a new response variant.
+        send_frame(send, vec![0x82, 0x18, 99, 0x80]).await;
+        let (request, send) = next_request(&connection).await;
+        assert!(matches!(request, Request::Identify { .. }));
+        send_response(send, Response::Identified).await;
+    };
+    let caller = async {
+        for expected in [Update::ServerForFeature, Update::ClientForFeature] {
+            let result = client.request(RemoteRequest::Projects).await;
+            assert!(matches!(result, Err(Error::Incompatible(update)) if update == expected));
+            assert!(!expected.blocks_connection());
+        }
+        let result = client
+            .request(RemoteRequest::Identify {
+                name: "Phone".into(),
+            })
+            .await;
+        assert!(matches!(result, Ok(RemoteResponse::Identified)));
+    };
+    timeout(IO_TIMEOUT, async { tokio::join!(server, caller) })
+        .await
+        .expect("reuse one connection");
 }
 
 async fn next_history_read(connection: &Connection) -> SendStream {
@@ -1062,8 +923,10 @@ async fn next_history_read(connection: &Connection) -> SendStream {
         request,
         Request::Transcript {
             session: 9,
-            before: None,
-            revision: Some(31)
+            query: TranscriptQuery::Refresh {
+                revision: 31,
+                edit_last: false
+            },
         }
     ));
     send
@@ -1073,18 +936,22 @@ async fn refresh_history(client: &Client) -> Result<RemoteResponse, Error> {
     client
         .request(RemoteRequest::Transcript {
             session: MachineSessionId::new(client.machine(), 9),
-            before: None,
-            revision: Some(31),
+            query: TranscriptQuery::Refresh {
+                revision: 31,
+                edit_last: false,
+            },
         })
         .await
 }
 
 #[test]
-fn alert_wait_respects_legacy_and_bounded_request_deadlines() {
-    let legacy: Request = serde_json::from_str(r#"{"Alerts":{"revision":5}}"#).unwrap();
-    assert_eq!(legacy.handler_timeout(), HANDLER_TIMEOUT);
-    let oversized: Request =
-        serde_json::from_str(r#"{"Alerts":{"revision":5,"wait_secs":65535}}"#).unwrap();
+fn alert_wait_respects_bounded_request_deadlines() {
+    let request = Request::Alerts(AlertWatch {
+        revision: Some(5),
+        wait_secs: u16::MAX,
+    });
+    let oversized = wire::decode_request(&minicbor::to_vec(&request).expect("encode alert wait"))
+        .expect("decode alert wait");
     assert_eq!(
         oversized.handler_timeout(),
         Request::alerts(None).handler_timeout()
@@ -1157,6 +1024,7 @@ async fn cancelled_alert_watch_does_not_block_the_next_watch() {
     let desktop = serve_connection(
         alerts,
         |_| true,
+        |_, _| {},
         move |_, request| {
             let started = started.clone();
             async move {
@@ -1262,8 +1130,10 @@ async fn retiring_a_route_cancels_history_but_lets_a_single_submission_finish() 
     let (client, endpoint, ordinary) = rpc_pair().await;
     let started = AtomicBool::new(false);
     let send = client.request_tracked(
-        RemoteRequest::StartChat {
-            from: MachineSessionId::new(client.machine(), -1),
+        RemoteRequest::Submit {
+            target: SubmitTarget::Draft(MachineSessionId::new(client.machine(), -1)),
+            mode: Delivery::Queue,
+            attachments: vec![],
             id: [7; 16],
             text: "once".into(),
         },
@@ -1271,7 +1141,13 @@ async fn retiring_a_route_cancels_history_but_lets_a_single_submission_finish() 
     );
     let desktop = async {
         let (prompt, reply) = next_request(&ordinary).await;
-        assert!(matches!(prompt, Request::StartChat { .. }));
+        assert!(matches!(
+            prompt,
+            Request::Submit {
+                target: SubmitTarget::Draft(_),
+                ..
+            }
+        ));
         assert!(started.load(Ordering::Acquire));
         tokio::select! {
             _ = endpoint.accept() => panic!("a second connection was opened for the prompt"),
@@ -1307,11 +1183,12 @@ async fn first_submission_after_an_idle_close_reconnects_once_for_concurrent_req
             ready.send(addr).expect("publish reconnect fixture address");
         },
         move |id| id == allowed,
+        |_, _| {},
         move |_, message| {
             let receipts = receipts.clone();
             async move {
                 match message {
-                    Request::StartChat { id, .. } => {
+                    Request::Submit { id, .. } => {
                         receipts.send(id).expect("record submission receipt");
                         Response::Submitted
                     }
@@ -1329,8 +1206,10 @@ async fn first_submission_after_an_idle_close_reconnects_once_for_concurrent_req
         .await
         .expect("connect before simulating idle close");
     let send = |id| {
-        client.request(RemoteRequest::StartChat {
-            from: MachineSessionId::new(host, -1),
+        client.request(RemoteRequest::Submit {
+            target: SubmitTarget::Draft(MachineSessionId::new(host, -1)),
+            mode: Delivery::Queue,
+            attachments: vec![],
             id: [id; 16],
             text: "once".into(),
         })
@@ -1388,6 +1267,7 @@ async fn configured_relay_keeps_device_authorization_in_both_directions() {
         async move {
             a.serve(
                 move |device| device == second_id,
+                |_, _| {},
                 move |device, request| async move {
                     assert_eq!(device, second_id);
                     assert!(matches!(request, Request::Projects));
@@ -1402,6 +1282,7 @@ async fn configured_relay_keeps_device_authorization_in_both_directions() {
         async move {
             b.serve(
                 move |device| device == first_id,
+                |_, _| {},
                 move |device, request| async move {
                     assert_eq!(device, first_id);
                     assert!(matches!(request, Request::Projects));
@@ -1434,16 +1315,16 @@ async fn configured_relay_keeps_device_authorization_in_both_directions() {
         assert!(connection.paths().iter().any(|path| !path.is_ip()));
         assert!(matches!(
             client.request(RemoteRequest::Projects).await.expect("request projects over relay"),
-            RemoteResponse::Rejected(reason) if reason == expected
+            RemoteResponse::Rejected(Rejection::Message(reason)) if reason == expected
         ));
     }
     assert!(matches!(
         other.connect(first_id).await,
-        Err(Error::Connection)
+        Err(Error::Connection | Error::Timeout)
     ));
     assert!(matches!(
         other.connect(DeviceKey::generate().public()).await,
-        Err(Error::Connection)
+        Err(Error::Connection | Error::Timeout)
     ));
     serve_a.abort();
     serve_b.abort();

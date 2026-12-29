@@ -1879,6 +1879,7 @@ dependencies = [
  "base64 0.23.1",
  "farcaster-contracts",
  "farcaster-sessions",
+ "minicbor",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1907,6 +1908,7 @@ dependencies = [
  "farcaster-agent-protocol",
  "farcaster-utility",
  "markdown",
+ "minicbor",
  "serde",
  "serde_json",
  "sha2 0.11.2",
@@ -1932,8 +1934,7 @@ dependencies = [
  "gpui-pre-mobile",
  "jni 0.22.4",
  "log",
- "serde",
- "serde_json",
+ "minicbor",
  "tempfile",
 ]
 
@@ -1948,10 +1949,10 @@ dependencies = [
  "futures-lite",
  "jni 0.22.4",
  "log",
+ "minicbor",
  "quircs",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -1961,14 +1962,15 @@ name = "farcaster-pairing"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "blake3",
  "farcaster-agent-protocol",
  "farcaster-conversation",
  "getrandom 0.4.3",
  "iroh",
+ "minicbor",
  "miniz_oxide 0.8.9",
  "n0-error",
  "serde",
- "serde_json",
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
@@ -4516,6 +4518,26 @@ checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
 dependencies = [
  "mime",
  "unicase",
+]
+
+[[package]]
+name = "minicbor"
+version = "2.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7244eafd1e09e7c4e33043881997aa6ab6dffff3ed2cee3395a278980481d6e"
+dependencies = [
+ "minicbor-derive",
+]
+
+[[package]]
+name = "minicbor-derive"
+version = "0.19.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84f5ad8dfe10176465fe33f19ecfcf08783ba66630fdb40b2e4542547c1046f0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

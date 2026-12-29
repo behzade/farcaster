@@ -9,7 +9,7 @@ pub(in crate::app) fn seed_legacy_removal(base: &Path, device: DeviceId, url: &s
         device,
     };
     let path = record.path(base);
-    super::write_json(base, &path, &record).unwrap();
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
     path
 }
 
@@ -218,6 +218,23 @@ fn removes_delivered_and_expired_voice_parts_but_keeps_retryable_parts(
             assert!(unsent.is_dir());
         },
     );
+}
+
+#[test]
+fn saved_ssh_alias_survives_the_storage_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("relay-management");
+    fs::write(
+        &path,
+        serde_json::json!({"url": RELAY_A, "alias": "my-relay"}).to_string(),
+    )
+    .unwrap();
+    let previous = super::management(dir.path()).unwrap();
+    assert_eq!(previous.alias, "my-relay");
+    super::storage::write_synced(&path, &previous).unwrap();
+    let current = super::management(dir.path()).unwrap();
+    assert_eq!(current.url, RELAY_A);
+    assert_eq!(current.alias, previous.alias);
 }
 
 #[test]

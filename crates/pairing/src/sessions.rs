@@ -11,14 +11,13 @@ use std::{
     time::Duration,
 };
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 pub use farcaster_agent_protocol::{QuestionRequest, QuestionResponse};
 use farcaster_conversation::RunStatus;
 use iroh::{
     EndpointAddr,
     endpoint::{Connection, IncomingAddr, RecvStream, SendStream},
 };
-use serde::{Deserialize, Serialize};
+use minicbor::{Decode, Encode};
 use tokio::{sync::Semaphore, time::timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -27,11 +26,20 @@ use crate::{
     is_lan,
 };
 
+mod conditional;
 mod transcript;
+mod upload;
+mod wire;
 pub use farcaster_conversation::display::{
     ATTACHED_IMAGE_LABEL, ActivityTool, ActivityToolStatus, Row, RowKind,
 };
-pub use transcript::{Transcript, TranscriptCache};
+pub use transcript::{Transcript, TranscriptCache, TranscriptDelta, TranscriptQuery, shared_rows};
+pub use upload::{FileUpload, ImageAttachment, Upload};
+#[cfg(test)]
+use wire::decode_response;
+use wire::encode_response;
+pub(crate) use wire::{ALPN, LEGACY_ALPN};
+pub use wire::{Rejection, Update};
 
 pub const PAIRING_PORT: u16 = 7433;
 pub const SESSION_PORT: u16 = 7434;
@@ -41,40 +49,34 @@ pub const MAX_PROMPT_BYTES: usize = 32 * 1024;
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 pub const MAX_IMAGE_BYTES: usize = 768 * 1024;
 pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_IMAGE_DATA_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
-const MAX_FILE_DATA_BYTES: usize = MAX_FILE_BYTES.div_ceil(3) * 4;
-pub const MAX_AUDIO_BYTES: usize = 32 * 16_000 * 2;
 pub const VOICE_PART_BYTES: usize = 30 * 16_000 * 2;
 pub const PCM_WAV_HEADER_BYTES: usize = 44;
 pub const PCM_BYTES_PER_MILLISECOND: usize = 32;
-const MAX_AUDIO_DATA_BYTES: usize = MAX_AUDIO_BYTES.div_ceil(3) * 4;
-const MAX_WIRE_REQUEST_BYTES: usize = MAX_FILE_DATA_BYTES + MAX_REQUEST_BYTES;
-const MAX_ATTACHMENTS_REQUEST_BYTES: usize = MAX_FILE_DATA_BYTES * 2 + MAX_REQUEST_BYTES;
+const MAX_ATTACHMENTS_REQUEST_BYTES: usize = MAX_FILE_BYTES * 2 + MAX_REQUEST_BYTES;
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-pub(super) const ALPN: &[u8] = b"farcaster/sessions/2";
 const HISTORY_STALL: Duration = Duration::from_secs(2);
-pub const DESKTOP_REQUEST_TIMEOUT: &str = "The desktop did not finish the request in time.";
 const HANDLER_TIMEOUT: Duration = Duration::from_secs(20);
 const DICTATION_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// A session in a machine's database, including its negative draft IDs.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
-pub struct MachineSessionId {
-    #[serde(rename = "peer")]
+/// A database key is only meaningful on the machine that issued it.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct MachineKey<T> {
     pub machine: DeviceId,
-    #[serde(rename = "session")]
-    pub local: i64,
+    pub local: T,
 }
 
-impl MachineSessionId {
-    pub fn new(machine: DeviceId, local: i64) -> Self {
+impl<T> MachineKey<T> {
+    pub fn new(machine: DeviceId, local: T) -> Self {
         Self { machine, local }
     }
 
-    pub fn with_local(self, local: i64) -> Self {
+    pub fn with_local(self, local: T) -> Self {
         Self { local, ..self }
     }
 }
+
+pub type MachineSessionId = MachineKey<i64>;
+pub type MachineProjectId = MachineKey<ProjectId>;
 
 // Numbers on the wire belong exclusively to the authenticated serving machine.
 // Client callers use the qualified types in both directions.
@@ -85,301 +87,413 @@ pub type RemoteResponse = SessionResponse<MachineSessionId, MachineProjectId>;
 pub type Session = SessionRecord<i64>;
 pub type RemoteSession = SessionRecord<MachineSessionId>;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ProjectId(pub [u8; 16]);
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Encode, Decode)]
+#[cbor(transparent)]
+pub struct ProjectId(#[cbor(n(0), with = "minicbor::bytes")] pub [u8; 16]);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct MachineProjectId {
-    pub machine: DeviceId,
-    pub local: ProjectId,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Encode, Decode)]
 pub struct ProjectRecord<P> {
+    #[n(0)]
     pub id: P,
+    #[n(1)]
     pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub locations: Option<ProjectLocations>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(2)]
+    pub locations: ProjectLocations,
+    #[n(3)]
     pub updated_ms: Option<u64>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Encode, Decode)]
 pub struct ProjectLocations {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[n(0)]
     pub previous_ids: Vec<ProjectId>,
+    #[n(1)]
     pub uid: ProjectId,
+    #[n(2)]
     pub new_directory: bool,
+    #[n(3)]
     pub mode_revision: i64,
+    #[n(4)]
     pub directories: Vec<(ProjectId, String)>,
 }
 
 pub type Project = ProjectRecord<ProjectId>;
 pub type RemoteProject = ProjectRecord<MachineProjectId>;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Encode, Decode)]
 pub struct CheckoutCatalog {
+    #[n(0)]
     pub machine_name: String,
+    #[n(1)]
     pub projects: Vec<ProjectCheckouts>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Encode, Decode)]
 pub struct ProjectCheckouts {
+    #[n(0)]
     pub uid: ProjectId,
+    #[n(1)]
     pub name: String,
+    #[n(2)]
     pub default_path: String,
+    #[n(3)]
     pub paths: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Encode, Decode)]
 pub struct ProjectGitStatus {
+    #[n(0)]
     pub observed_at: u64,
+    #[n(1)]
     pub checkouts: Vec<CheckoutGitStatus>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Encode, Decode)]
 pub struct CheckoutGitStatus {
+    #[n(0)]
     pub path: String,
+    #[n(1)]
     pub branch: Option<String>,
+    #[n(2)]
     pub comparison: Option<CheckoutComparison>,
+    #[n(3)]
     pub tracks_upstream: bool,
+    #[n(4)]
     pub dirty: bool,
+    #[n(5)]
     pub operation_in_progress: bool,
+    #[n(6)]
     pub checked_at: Option<u64>,
+    #[n(7)]
     pub fetch_failed: bool,
+    #[n(8)]
     pub worktree_of: Option<String>,
-    #[serde(default)]
+    #[n(9)]
     pub linked_worktree: bool,
+    #[n(10)]
     pub managed_worktree: bool,
+    #[n(11)]
     pub unavailable: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Encode, Decode)]
 pub struct CheckoutComparison {
+    #[n(0)]
     pub reference: String,
+    #[n(1)]
     pub commit: String,
+    #[n(2)]
     pub ahead: u64,
+    #[n(3)]
     pub behind: u64,
 }
 
 pub const CHECKOUT_PAGE_SIZE: usize = 80;
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Encode, Decode)]
 pub enum CheckoutQuery {
-    Files { offset: usize },
-    Diff { key: [u8; 32] },
+    #[n(0)]
+    Files {
+        #[n(0)]
+        offset: usize,
+    },
+    #[n(2)]
+    Count,
+    #[n(1)]
+    Diff {
+        #[cbor(n(0), with = "minicbor::bytes")]
+        key: [u8; 32],
+    },
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Encode, Decode)]
 pub struct CheckoutFile {
+    #[cbor(n(0), with = "minicbor::bytes")]
     pub key: [u8; 32],
+    #[n(1)]
     pub path: String,
+    #[n(2)]
     pub status: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Encode, Decode)]
 pub struct CheckoutPage {
+    #[n(0)]
     pub branch: String,
+    #[n(1)]
     pub file_count: usize,
+    #[n(2)]
     pub files: Vec<CheckoutFile>,
+    #[n(3)]
     pub offset: usize,
+    #[n(4)]
     pub more: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct HarnessChoice {
+    #[n(0)]
     pub backend: String,
+    #[n(1)]
     pub profile: Option<String>,
+    #[n(2)]
     pub label: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Encode, Decode)]
 pub enum ChatSetup {
+    #[n(0)]
     Harnesses,
+    #[n(1)]
     SetMode {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        expected_project: Option<ProjectId>,
+        #[n(0)]
+        expected_project: ProjectId,
+        #[n(1)]
         new_directory: bool,
+        #[n(2)]
         revision: i64,
     },
+    #[n(2)]
     Launch {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        expected_project: Option<ProjectId>,
-        mode_revision: i64,
-        new_directory: bool,
-        key: [u8; 16],
-        directory: Option<ProjectId>,
-        backend: String,
-        profile: Option<String>,
-        provider: String,
-        model: String,
-        effort: Option<String>,
+        #[n(0)]
+        expected_project: ProjectId,
+        #[n(1)]
+        settings: LaunchSettings,
     },
+    #[n(3)]
     Models {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[n(0)]
         directory: Option<ProjectId>,
+        #[n(1)]
         backend: String,
+        #[n(2)]
         profile: Option<String>,
+        #[n(3)]
         refresh: bool,
-    },
-    Create {
-        backend: String,
-        profile: Option<String>,
-        provider: String,
-        model: String,
-        effort: Option<String>,
     },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Encode, Decode)]
+pub struct LaunchSettings {
+    #[n(0)]
+    pub mode_revision: i64,
+    #[n(1)]
+    pub new_directory: bool,
+    #[cbor(n(2), with = "minicbor::bytes")]
+    pub key: [u8; 16],
+    #[n(3)]
+    pub directory: Option<ProjectId>,
+    #[n(4)]
+    pub backend: String,
+    #[n(5)]
+    pub profile: Option<String>,
+    #[n(6)]
+    pub provider: String,
+    #[n(7)]
+    pub model: String,
+    #[n(8)]
+    pub effort: Option<String>,
+}
+
+#[derive(Encode, Decode)]
 pub struct AlertWatch {
+    #[n(0)]
     pub revision: Option<u64>,
-    #[serde(default)]
+
+    #[n(1)]
     wait_secs: u16,
 }
 
 impl AlertWatch {
     const MAX_SECS: u16 = 120;
 
-    // Older phones omit the wait and expect a reply after 15 seconds.
-    // Older desktops ignore the field and still answer on that schedule.
     pub fn wait(&self) -> Duration {
         Duration::from_secs(self.wait_secs.clamp(15, Self::MAX_SECS).into())
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Encode, Decode)]
 pub enum SessionRequest<I, P> {
+    #[n(0)]
     RelayOffer,
-    Alerts(AlertWatch),
+    #[n(1)]
+    Alerts(#[n(0)] AlertWatch),
+    #[n(2)]
     Identify {
+        #[n(0)]
         name: String,
     },
-    NewDraft {
-        from: Option<I>,
-    },
+    #[n(4)]
     Projects,
+    #[n(5)]
     ProjectCheckouts,
+    #[n(6)]
     ProjectGitStatus {
+        #[n(0)]
         project: ProjectId,
     },
+    #[n(7)]
     SetupChat {
+        #[n(0)]
         project: P,
+        #[n(1)]
         setup: ChatSetup,
     },
-    NewProjectDraft {
-        project: P,
-    },
+    #[n(9)]
     Checkout {
+        #[n(0)]
         session: I,
+        #[n(1)]
         query: CheckoutQuery,
     },
+    #[n(10)]
     SessionInfo {
+        #[n(0)]
         session: I,
     },
+    #[n(11)]
     Archive {
+        #[n(0)]
         session: I,
     },
+    #[n(12)]
     Restore {
+        #[n(0)]
         session: I,
     },
+    #[n(13)]
     SetPinned {
+        #[n(0)]
         session: I,
+        #[n(1)]
         pinned: bool,
     },
+    #[n(14)]
     MoveSession {
+        #[n(0)]
         session: I,
+        #[n(1)]
         target: I,
+        #[n(2)]
         after: bool,
+        #[n(3)]
         grouped: bool,
     },
+    #[n(15)]
     SetControls {
+        #[n(0)]
         session: I,
+        #[n(1)]
         provider: String,
+        #[n(2)]
         model: String,
+        #[n(3)]
         effort: Option<String>,
     },
+    #[n(16)]
     Catalog {
+        #[n(0)]
         query: String,
+        #[n(1)]
         offset: usize,
-        /// Older clients cannot distinguish archived chats from active ones.
-        #[serde(default)]
-        sidebar: bool,
-    },
-    Transcript {
-        session: I,
-        before: Option<usize>,
+        #[n(2)]
         revision: Option<u64>,
     },
-    AnswerQuestions {
+    #[n(17)]
+    Transcript {
+        #[n(0)]
         session: I,
+        #[n(1)]
+        query: TranscriptQuery,
+    },
+    #[n(18)]
+    AnswerQuestions {
+        #[n(0)]
+        session: I,
+        #[n(1)]
         response: QuestionResponse,
     },
+    #[n(19)]
     Stop {
+        #[n(0)]
         session: I,
     },
-    Prompt {
-        session: I,
+    #[n(20)]
+    Submit {
+        #[n(0)]
+        target: SubmitTarget<I>,
+        #[cbor(n(1), with = "minicbor::bytes")]
         id: [u8; 16],
+        #[n(2)]
         mode: Delivery,
+        #[n(3)]
         text: String,
+        #[cbor(n(4), decode_with = "upload::decode_attachments")]
+        attachments: Vec<Upload>,
     },
-    StartChat {
-        from: I,
-        id: [u8; 16],
-        text: String,
-    },
-    ImagePrompt {
-        session: I,
-        id: [u8; 16],
-        mode: Delivery,
-        text: String,
-        new_chat: bool,
-        image: ImageAttachment,
-    },
-    FilePrompt {
-        session: I,
-        id: [u8; 16],
-        mode: Delivery,
-        text: String,
-        new_chat: bool,
-        file: FileUpload,
-    },
-    CheckAttachments,
-    AttachmentsPrompt {
-        session: I,
-        id: [u8; 16],
-        mode: Delivery,
-        text: String,
-        new_chat: bool,
-        attachments: [Upload; 2],
-    },
+    #[n(21)]
     SaveVoicePart {
+        #[cbor(n(0), with = "minicbor::bytes")]
         id: [u8; 16],
+        #[n(1)]
         index: u64,
-        pcm: String,
+        #[cbor(
+            n(2),
+            encode_with = "minicbor::bytes::encode",
+            decode_with = "upload::decode_voice"
+        )]
+        pcm: Vec<u8>,
     },
+    #[n(22)]
     TranscribeVoicePart {
+        #[cbor(n(0), with = "minicbor::bytes")]
         id: [u8; 16],
+        #[n(1)]
         index: u64,
     },
-    Dictate {
-        pcm: String,
-    },
-    ComposerDraft {
+    #[n(23)]
+    CheckDictation,
+    #[n(24)]
+    ReadDraft {
+        #[n(0)]
         session: I,
-        change: Option<DraftEdit>,
+        #[n(1)]
+        revision: Option<u64>,
+    },
+    #[n(25)]
+    WriteDraft {
+        #[n(0)]
+        session: I,
+        #[n(1)]
+        change: DraftEdit,
     },
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
+pub enum SubmitTarget<I> {
+    #[n(0)]
+    Session(#[n(0)] I),
+    #[n(1)]
+    Draft(#[n(0)] I),
+}
+
+#[derive(Clone, Encode, Decode)]
 pub struct DraftEdit {
+    #[n(0)]
     pub revision: String,
+    #[n(1)]
     pub text: String,
 }
 
 impl<I, P> SessionRequest<I, P> {
+    pub fn catalog(query: String, offset: usize) -> Self {
+        Self::Catalog {
+            query,
+            offset,
+            revision: None,
+        }
+    }
+
     pub fn alerts(revision: Option<u64>) -> Self {
         Self::Alerts(AlertWatch {
             revision,
@@ -387,83 +501,29 @@ impl<I, P> SessionRequest<I, P> {
         })
     }
 
-    /// Drafts keep their previews. Convert to the wire representation only at send time.
-    pub fn prompt(
-        session: I,
-        id: [u8; 16],
-        mode: Delivery,
-        text: String,
-        new_chat: bool,
-        uploads: [Option<Upload>; 2],
-    ) -> Self {
-        match uploads.map(|upload| upload.map(Upload::into_prompt)) {
-            [Some(first), Some(second)] => Self::AttachmentsPrompt {
-                session,
-                id,
-                mode,
-                text,
-                new_chat,
-                attachments: [first, second],
-            },
-            [Some(Upload::Image(image)), None] | [None, Some(Upload::Image(image))] => {
-                Self::ImagePrompt {
-                    session,
-                    id,
-                    mode,
-                    text,
-                    new_chat,
-                    image,
-                }
-            }
-            [Some(Upload::File(file)), None] | [None, Some(Upload::File(file))] => {
-                Self::FilePrompt {
-                    session,
-                    id,
-                    mode,
-                    text,
-                    new_chat,
-                    file,
-                }
-            }
-            [None, None] if new_chat => Self::StartChat {
-                from: session,
-                id,
-                text,
-            },
-            [None, None] => Self::Prompt {
-                session,
-                id,
-                mode,
-                text,
-            },
-        }
-    }
-
     fn wire_limit(&self) -> usize {
         match self {
-            Self::ImagePrompt { .. } => MAX_IMAGE_DATA_BYTES + MAX_REQUEST_BYTES,
-            Self::FilePrompt { .. } => MAX_WIRE_REQUEST_BYTES,
-            Self::AttachmentsPrompt { .. } => MAX_ATTACHMENTS_REQUEST_BYTES,
-            Self::SaveVoicePart { .. } => VOICE_PART_BYTES.div_ceil(3) * 4 + 256,
-            Self::Dictate { .. } => MAX_AUDIO_DATA_BYTES + 128,
+            Self::Submit { attachments, .. } => {
+                MAX_REQUEST_BYTES + MAX_FILE_BYTES * attachments.len().min(2)
+            }
+            Self::SaveVoicePart { .. } => VOICE_PART_BYTES + 128,
             _ => MAX_REQUEST_BYTES,
         }
     }
 
     pub fn voice_part(id: [u8; 16], index: u64, audio: &[u8]) -> Result<Self, Error> {
-        if audio.is_empty() || audio.len() > VOICE_PART_BYTES || !audio.len().is_multiple_of(2) {
+        if !valid_voice_part(audio) {
             return Err(Error::Protocol);
         }
         Ok(Self::SaveVoicePart {
             id,
             index,
-            pcm: STANDARD.encode(audio),
+            pcm: audio.to_vec(),
         })
     }
 
     fn transcribes(&self) -> bool {
         matches!(self, Self::TranscribeVoicePart { .. })
-            || matches!(self, Self::Dictate { pcm } if !pcm.is_empty())
     }
 
     fn handler_timeout(&self) -> Duration {
@@ -474,314 +534,39 @@ impl<I, P> SessionRequest<I, P> {
         }
     }
 
-    /// Probe the paired host with the same request tag without sending any audio.
-    pub fn dictation_probe() -> Self {
-        Self::Dictate { pcm: String::new() }
-    }
-
-    pub fn dictation(audio: &[u8]) -> Result<Self, Error> {
-        if audio.is_empty() || audio.len() > MAX_AUDIO_BYTES || !audio.len().is_multiple_of(2) {
-            return Err(Error::Protocol);
+    fn requested_revision(&self) -> Option<u64> {
+        match self {
+            Self::Catalog { revision, .. } | Self::ReadDraft { revision, .. } => *revision,
+            _ => None,
         }
-        Ok(Self::Dictate {
-            pcm: STANDARD.encode(audio),
-        })
     }
-}
 
-impl RemoteRequest {
-    fn for_machine(self, machine: DeviceId) -> Result<Request, Error> {
-        let local = |key: MachineSessionId| {
-            if key.machine == machine {
-                Ok(key.local)
-            } else {
-                Err(Error::Protocol)
-            }
-        };
-        Ok(match self {
-            Self::RelayOffer => Request::RelayOffer,
-            Self::Alerts(watch) => Request::Alerts(watch),
-            Self::Identify { name } => Request::Identify { name },
-            Self::Catalog {
-                query,
-                offset,
-                sidebar,
-            } => Request::Catalog {
-                query,
-                offset,
-                sidebar,
-            },
-            Self::NewDraft { from } => Request::NewDraft {
-                from: from.map(local).transpose()?,
-            },
-            Self::Projects => Request::Projects,
-            Self::ProjectCheckouts => Request::ProjectCheckouts,
-            Self::ProjectGitStatus { project } => Request::ProjectGitStatus { project },
-            Self::NewProjectDraft { project } if project.machine == machine => {
-                Request::NewProjectDraft {
-                    project: project.local,
-                }
-            }
-            Self::SetupChat { project, setup } if project.machine == machine => {
-                Request::SetupChat {
-                    project: project.local,
-                    setup,
-                }
-            }
-            Self::SetupChat { .. } | Self::NewProjectDraft { .. } => return Err(Error::Protocol),
-            Self::Checkout { session, query } => Request::Checkout {
-                session: local(session)?,
-                query,
-            },
-            Self::SessionInfo { session } => Request::SessionInfo {
-                session: local(session)?,
-            },
-            Self::ComposerDraft { session, change } => Request::ComposerDraft {
-                session: local(session)?,
-                change,
-            },
-            Self::Archive { session } => Request::Archive {
-                session: local(session)?,
-            },
-            Self::Restore { session } => Request::Restore {
-                session: local(session)?,
-            },
-            Self::SetPinned { session, pinned } => Request::SetPinned {
-                session: local(session)?,
-                pinned,
-            },
-            Self::MoveSession {
-                session,
+    fn validate(&self, len: usize, local: impl Fn(&I) -> i64) -> Result<(), Rejection> {
+        if len > self.wire_limit() {
+            return Err(Rejection::TooLarge);
+        }
+        let valid = match self {
+            Self::Submit {
                 target,
-                after,
-                grouped,
-            } => Request::MoveSession {
-                session: local(session)?,
-                target: local(target)?,
-                after,
-                grouped,
-            },
-            Self::SetControls {
-                session,
-                provider,
-                model,
-                effort,
-            } => Request::SetControls {
-                session: local(session)?,
-                provider,
-                model,
-                effort,
-            },
-            Self::Transcript {
-                session,
-                before,
-                revision,
-            } => Request::Transcript {
-                session: local(session)?,
-                before,
-                revision,
-            },
-            Self::AnswerQuestions { session, response } => Request::AnswerQuestions {
-                session: local(session)?,
-                response,
-            },
-            Self::Stop { session } => Request::Stop {
-                session: local(session)?,
-            },
-            Self::Prompt {
-                session,
-                id,
-                mode,
-                text,
-            } => Request::Prompt {
-                session: local(session)?,
-                id,
-                mode,
-                text,
-            },
-            Self::StartChat { from, id, text } => Request::StartChat {
-                from: local(from)?,
-                id,
-                text,
-            },
-            Self::ImagePrompt {
-                session,
-                id,
-                mode,
-                text,
-                new_chat,
-                image,
-            } => Request::ImagePrompt {
-                session: local(session)?,
-                id,
-                mode,
-                text,
-                new_chat,
-                image,
-            },
-            Self::FilePrompt {
-                session,
-                id,
-                mode,
-                text,
-                new_chat,
-                file,
-            } => Request::FilePrompt {
-                session: local(session)?,
-                id,
-                mode,
-                text,
-                new_chat,
-                file,
-            },
-            Self::CheckAttachments => Request::CheckAttachments,
-            Self::AttachmentsPrompt {
-                session,
-                id,
-                mode,
-                text,
-                new_chat,
                 attachments,
-            } => Request::AttachmentsPrompt {
-                session: local(session)?,
-                id,
-                mode,
                 text,
-                new_chat,
-                attachments,
-            },
-            Self::SaveVoicePart { id, index, pcm } => Request::SaveVoicePart { id, index, pcm },
-            Self::TranscribeVoicePart { id, index } => Request::TranscribeVoicePart { id, index },
-            Self::Dictate { pcm } => Request::Dictate { pcm },
-        })
-    }
-}
-
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum Upload {
-    Image(ImageAttachment),
-    File(FileUpload),
-}
-
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-pub struct FileUpload {
-    name: Arc<str>,
-    data: Arc<str>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    inline: bool,
-}
-
-impl FileUpload {
-    pub fn new(name: &str, bytes: &[u8]) -> Option<Self> {
-        (bytes.len() <= MAX_FILE_BYTES).then(|| Self {
-            name: name.chars().take(128).collect::<String>().into(),
-            data: STANDARD.encode(bytes).into(),
-            inline: false,
-        })
-    }
-
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn bytes(&self) -> Option<Vec<u8>> {
-        if self.data.len() > MAX_FILE_DATA_BYTES {
-            return None;
-        }
-        STANDARD
-            .decode(self.data.as_bytes())
-            .ok()
-            .filter(|bytes| bytes.len() <= MAX_FILE_BYTES)
-    }
-}
-
-/// Keep the original string representation for saved JPEGs. An explicit
-/// inline choice travels with the upload through the draft and the outbox.
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ImageAttachment {
-    Jpeg(Arc<str>),
-    Inline { jpeg: Arc<str> },
-}
-
-impl ImageAttachment {
-    pub fn jpeg(bytes: &[u8]) -> Option<Self> {
-        valid_jpeg(bytes).then(|| Self::Jpeg(STANDARD.encode(bytes).into()))
-    }
-
-    pub fn bytes(&self) -> Option<Vec<u8>> {
-        let data = match self {
-            Self::Jpeg(data) | Self::Inline { jpeg: data } => data,
-        };
-        if data.len() > MAX_IMAGE_DATA_BYTES {
-            return None;
-        }
-        STANDARD
-            .decode(data.as_bytes())
-            .ok()
-            .filter(|bytes| valid_jpeg(bytes))
-    }
-}
-
-impl Upload {
-    /// Keep a JPEG in the phone's draft for previews. Send references over the
-    /// file channel so an older desktop cannot silently inline the picture.
-    fn into_prompt(self) -> Self {
-        match self {
-            Self::Image(ImageAttachment::Jpeg(data)) => Self::File(FileUpload {
-                name: "image.jpeg".into(),
-                data,
-                inline: false,
-            }),
-            other => other,
-        }
-    }
-
-    pub fn inline(&self) -> bool {
-        match self {
-            Self::Image(image) => matches!(image, ImageAttachment::Inline { .. }),
-            Self::File(file) => file.inline,
-        }
-    }
-
-    pub fn can_inline(&self) -> bool {
-        match self {
-            Self::Image(_) => true,
-            Self::File(file) => file
-                .bytes()
-                .is_some_and(|bytes| !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok()),
-        }
-    }
-
-    pub fn toggle_inline(&mut self) -> bool {
-        match self {
-            Self::Image(image) => {
-                *image = match image {
-                    ImageAttachment::Jpeg(data) => ImageAttachment::Inline { jpeg: data.clone() },
-                    ImageAttachment::Inline { jpeg } => ImageAttachment::Jpeg(jpeg.clone()),
+                ..
+            } => {
+                let valid_target = match target {
+                    SubmitTarget::Session(id) => local(id) > 0,
+                    SubmitTarget::Draft(id) => (i64::MIN + 1..0).contains(&local(id)),
                 };
+                valid_target && text.len() <= MAX_PROMPT_BYTES && attachments.len() <= 2
             }
-            Self::File(_) if !self.can_inline() => return false,
-            Self::File(file) => file.inline = !file.inline,
-        }
-        true
+            Self::SaveVoicePart { pcm, .. } => valid_voice_part(pcm),
+            _ => true,
+        };
+        valid.then_some(()).ok_or(Rejection::InvalidRequest)
     }
 }
 
-fn valid_jpeg(bytes: &[u8]) -> bool {
-    (4..=MAX_IMAGE_BYTES).contains(&bytes.len())
-        && bytes.starts_with(&[0xff, 0xd8])
-        && bytes.ends_with(&[0xff, 0xd9])
-}
-
-pub fn decode_dictation(pcm: &str) -> Option<Vec<u8>> {
-    if pcm.len() > MAX_AUDIO_DATA_BYTES {
-        return None;
-    }
-    STANDARD.decode(pcm).ok().filter(|audio| {
-        !audio.is_empty() && audio.len() <= MAX_AUDIO_BYTES && audio.len().is_multiple_of(2)
-    })
+fn valid_voice_part(pcm: &[u8]) -> bool {
+    !pcm.is_empty() && pcm.len() <= VOICE_PART_BYTES && pcm.len().is_multiple_of(2)
 }
 
 pub fn pcm_wav(audio: &[u8]) -> Vec<u8> {
@@ -804,97 +589,89 @@ pub fn pcm_wav(audio: &[u8]) -> Vec<u8> {
     wav
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Encode, Decode)]
 pub enum Delivery {
+    #[n(0)]
     Steer,
+    #[n(1)]
     Queue,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Encode, Decode)]
 pub struct SidebarItem {
     /// Ordinal in this machine's saved order, before splitting into sections.
+    #[n(0)]
     pub position: u32,
+    #[n(1)]
     pub pin: Option<u32>,
+    #[n(2)]
     pub working: Option<u32>,
+    #[n(3)]
     pub archived: bool,
     /// The desktop has submitted the draft but has no transcript ID yet.
-    #[serde(default)]
+    #[n(4)]
     pub awaiting_session: bool,
+    #[n(5)]
     pub folder: Option<SidebarFolder>,
+    #[n(6)]
     pub project_position: Option<u32>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Encode, Decode)]
 pub struct SidebarFolder {
+    #[n(0)]
     pub position: u32,
+    #[n(1)]
     pub name: String,
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Encode, Decode)]
 pub struct SidebarCounts {
+    #[n(0)]
     pub pinned: u32,
+    #[n(1)]
     pub active: u32,
+    #[n(2)]
     pub working: u32,
+    #[n(3)]
     pub archived: u32,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-pub struct SessionRecord<I> {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sidebar: Option<SidebarItem>,
-    #[serde(default)]
-    pub draft: bool,
-    pub id: I,
-    pub title: String,
-    pub project: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_uid: Option<ProjectId>,
-    pub backend: String,
-    pub preview: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<RunStatus>,
-    pub running: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_ms: Option<u64>,
+impl SidebarCounts {
+    /// Each section covers the same index range, even if they differ in length.
+    pub fn next_offset(self, offset: u32) -> Option<u32> {
+        let next = offset.checked_add(CATALOG_PAGE_SIZE as u32)?;
+        [self.pinned, self.active, self.working, self.archived]
+            .into_iter()
+            .any(|count| count > next)
+            .then_some(next)
+    }
 }
 
-impl Session {
-    pub fn submission_target(&self) -> i64 {
-        if self.draft {
-            self.id
-        } else {
-            self.id.saturating_abs()
-        }
-    }
-
-    fn on_machine(self, machine: DeviceId) -> RemoteSession {
-        let Self {
-            sidebar,
-            id,
-            draft,
-            title,
-            project,
-            project_uid,
-            backend,
-            preview,
-            status,
-            running,
-            updated_ms,
-        } = self;
-        RemoteSession {
-            id: MachineSessionId::new(machine, id),
-            sidebar,
-            draft,
-            title,
-            project,
-            project_uid,
-            backend,
-            preview,
-            status,
-            running,
-            updated_ms,
-        }
-    }
+#[derive(Clone, Encode, Decode)]
+pub struct SessionRecord<I> {
+    #[n(0)]
+    pub sidebar: Option<SidebarItem>,
+    #[n(1)]
+    pub draft: bool,
+    #[n(2)]
+    pub id: I,
+    #[n(3)]
+    pub title: String,
+    #[n(4)]
+    pub project: String,
+    #[n(5)]
+    pub project_uid: Option<ProjectId>,
+    #[n(6)]
+    pub backend: String,
+    #[n(7)]
+    pub preview: String,
+    #[n(8)]
+    pub status: Option<RunStatus>,
+    #[n(9)]
+    pub running: bool,
+    #[n(10)]
+    pub updated_ms: Option<u64>,
 }
 
 impl RemoteSession {
@@ -911,33 +688,33 @@ impl RemoteSession {
     pub fn can_edit(&self) -> bool {
         !self.archived() && !self.awaiting_session()
     }
-
-    /// Legacy local drafts use the positive ID of their source chat.
-    pub fn submission_target(&self) -> MachineSessionId {
-        if self.draft {
-            self.id
-        } else {
-            self.id.with_local(self.id.local.saturating_abs())
-        }
-    }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Encode, Decode)]
 pub struct Controls {
+    #[n(0)]
     pub models: Vec<ModelChoice>,
+    #[n(1)]
     pub selected: Option<(String, String)>,
+    #[n(2)]
     pub effort: Option<String>,
-    #[serde(default)]
+
+    #[n(3)]
     pub can_stop: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+
+    #[n(4)]
     pub composer_drafts: bool,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Encode, Decode)]
 pub struct ModelChoice {
+    #[n(0)]
     pub provider: String,
+    #[n(1)]
     pub id: String,
+    #[n(2)]
     pub name: String,
+    #[n(3)]
     pub efforts: Vec<Option<String>>,
 }
 
@@ -951,160 +728,130 @@ impl Controls {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Encode, Decode)]
 pub enum AlertKind {
+    #[n(0)]
     Question,
+    #[n(1)]
     Input,
+    #[n(2)]
     Completed,
+    #[n(3)]
     Failed,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode)]
 pub struct SessionAlert<I> {
+    #[n(0)]
     pub id: u64,
+    #[n(1)]
     pub session: I,
+    #[n(2)]
     pub kind: AlertKind,
+    #[n(3)]
     pub title: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Encode, Decode)]
 pub enum SessionResponse<I, P> {
-    RelayOffer(Option<String>),
+    #[n(0)]
+    RelayOffer(#[n(0)] Option<String>),
+    #[n(1)]
     Alerts {
+        #[n(0)]
         revision: u64,
+        #[n(1)]
         items: Vec<SessionAlert<I>>,
     },
+    #[n(2)]
     Harnesses {
+        #[n(0)]
         choices: Vec<HarnessChoice>,
+        #[n(1)]
         preferred: Option<usize>,
     },
-    ChatModels(Controls),
-    CheckoutFiles(CheckoutPage),
+    #[n(3)]
+    ChatModels(#[n(0)] Controls),
+    #[n(4)]
+    CheckoutCount(#[n(0)] usize),
+    #[n(5)]
+    CheckoutFiles(#[n(0)] CheckoutPage),
+    #[n(6)]
     CheckoutDiff {
+        #[n(0)]
         patch: String,
+        #[n(1)]
         truncated: bool,
     },
+    #[n(7)]
     Identified,
+    #[n(8)]
     SessionInfo {
+        #[n(0)]
         session: SessionRecord<I>,
+        #[n(1)]
         controls: Controls,
     },
+    #[n(9)]
     Projects {
+        #[n(0)]
         projects: Vec<ProjectRecord<P>>,
     },
-    ProjectCheckouts(CheckoutCatalog),
-    ProjectGitStatus(ProjectGitStatus),
+    #[n(10)]
+    ProjectCheckouts(#[n(0)] CheckoutCatalog),
+    #[n(11)]
+    ProjectGitStatus(#[n(0)] ProjectGitStatus),
 
+    #[n(12)]
     Catalog {
+        #[n(0)]
         sessions: Vec<SessionRecord<I>>,
-        more: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        counts: Option<SidebarCounts>,
-        #[serde(default)]
+        #[n(1)]
+        counts: SidebarCounts,
+        #[n(2)]
         machine_name: String,
     },
+    #[n(13)]
     Transcript {
+        #[n(0)]
         revision: u64,
+        #[n(1)]
         page: Transcript,
     },
+    #[n(14)]
+    TranscriptDelta(#[n(0)] TranscriptDelta),
+    #[n(15)]
     Current,
-    AttachmentsSupported,
+    #[n(16)]
     Submitted,
+    #[n(17)]
     Archived,
+    #[n(18)]
     SidebarUpdated,
+    #[n(19)]
     StopRequested,
+    #[n(20)]
     ChatStarted {
+        #[n(0)]
         session: SessionRecord<I>,
     },
+    #[n(21)]
     VoicePartSaved,
+    #[n(22)]
     VoicePartMissing,
-    DictationReady,
+    #[n(23)]
+    DictationAvailable(#[n(0)] bool),
+    #[n(24)]
     Dictated {
+        #[n(0)]
         text: String,
     },
-    ApprovalRequired(String),
-    Rejected(String),
-    ComposerDraft(DraftEdit),
-}
-
-impl Response {
-    fn on_machine(self, machine: DeviceId) -> RemoteResponse {
-        match self {
-            Self::RelayOffer(url) => RemoteResponse::RelayOffer(url),
-            Self::Alerts { revision, items } => RemoteResponse::Alerts {
-                revision,
-                items: items
-                    .into_iter()
-                    .map(|item| SessionAlert {
-                        session: MachineSessionId::new(machine, item.session),
-                        id: item.id,
-                        kind: item.kind,
-                        title: item.title,
-                    })
-                    .collect(),
-            },
-            Self::Harnesses { choices, preferred } => {
-                RemoteResponse::Harnesses { choices, preferred }
-            }
-            Self::ChatModels(controls) => RemoteResponse::ChatModels(controls),
-            Self::SessionInfo { session, controls } => RemoteResponse::SessionInfo {
-                session: session.on_machine(machine),
-                controls,
-            },
-            Self::Projects { projects } => RemoteResponse::Projects {
-                projects: projects
-                    .into_iter()
-                    .map(|project| ProjectRecord {
-                        id: MachineProjectId {
-                            machine,
-                            local: project.id,
-                        },
-                        label: project.label,
-                        locations: project.locations,
-                        updated_ms: project.updated_ms,
-                    })
-                    .collect(),
-            },
-            Self::ProjectCheckouts(catalog) => RemoteResponse::ProjectCheckouts(catalog),
-            Self::ProjectGitStatus(status) => RemoteResponse::ProjectGitStatus(status),
-            Self::Catalog {
-                sessions,
-                more,
-                counts,
-                machine_name,
-            } => RemoteResponse::Catalog {
-                sessions: sessions
-                    .into_iter()
-                    .map(|s| s.on_machine(machine))
-                    .collect(),
-                more,
-                counts,
-                machine_name,
-            },
-            Self::ChatStarted { session } => RemoteResponse::ChatStarted {
-                session: session.on_machine(machine),
-            },
-            Self::CheckoutFiles(page) => RemoteResponse::CheckoutFiles(page),
-            Self::CheckoutDiff { patch, truncated } => {
-                RemoteResponse::CheckoutDiff { patch, truncated }
-            }
-            Self::ComposerDraft(draft) => RemoteResponse::ComposerDraft(draft),
-            Self::Identified => RemoteResponse::Identified,
-            Self::Transcript { revision, page } => RemoteResponse::Transcript { revision, page },
-            Self::Current => RemoteResponse::Current,
-            Self::AttachmentsSupported => RemoteResponse::AttachmentsSupported,
-            Self::Submitted => RemoteResponse::Submitted,
-            Self::Archived => RemoteResponse::Archived,
-            Self::SidebarUpdated => RemoteResponse::SidebarUpdated,
-            Self::StopRequested => RemoteResponse::StopRequested,
-            Self::VoicePartSaved => RemoteResponse::VoicePartSaved,
-            Self::VoicePartMissing => RemoteResponse::VoicePartMissing,
-            Self::DictationReady => RemoteResponse::DictationReady,
-            Self::Dictated { text } => RemoteResponse::Dictated { text },
-            Self::ApprovalRequired(e) => RemoteResponse::ApprovalRequired(e),
-            Self::Rejected(e) => RemoteResponse::Rejected(e),
-        }
-    }
+    #[n(25)]
+    ApprovalRequired(#[n(0)] String),
+    #[n(26)]
+    Rejected(#[n(0)] Rejection),
+    #[n(27)]
+    ComposerDraft(#[n(0)] DraftEdit),
 }
 
 pub fn submission_id() -> Result<[u8; 16], Error> {
@@ -1130,6 +877,7 @@ type ConnectionSlot = tokio::sync::Mutex<Option<Connection>>;
 pub struct Client {
     endpoint: iroh::Endpoint,
     machine: DeviceId,
+    reads: conditional::Cache,
     initial: ConnectionSlot,
     connection: ConnectionSlot,
     ordinary_request: tokio::sync::Mutex<()>,
@@ -1181,13 +929,11 @@ impl Client {
     }
 
     async fn connect_target(endpoint: iroh::Endpoint, target: EndpointAddr) -> Result<Self, Error> {
-        let connection = timeout(IO_TIMEOUT, endpoint.connect(target.clone(), ALPN))
-            .await
-            .map_err(|_| Error::Connection)?
-            .map_err(|_| Error::Connection)?;
+        let connection = wire::connect(&endpoint, &target).await?;
         Ok(Self {
             endpoint,
             machine: connection.remote_id(),
+            reads: conditional::Cache::default(),
             initial: ConnectionSlot::new(Some(connection)),
             connection: ConnectionSlot::default(),
             ordinary_request: tokio::sync::Mutex::new(()),
@@ -1223,6 +969,7 @@ impl Client {
         while let Some(dial) = dials.join_next().await {
             match dial {
                 Ok(Ok(client)) => return Ok(client),
+                Ok(Err(error @ Error::Incompatible(_))) => return Err(error),
                 Ok(Err(error)) => failure = error,
                 Err(error) => failure = Error::Runtime(error.to_string()),
             }
@@ -1276,10 +1023,7 @@ impl Client {
     }
 
     async fn reconnect(&self) -> Result<Connection, Error> {
-        timeout(IO_TIMEOUT, self.endpoint.connect(self.target.clone(), ALPN))
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Connection)
+        wire::connect(&self.endpoint, &self.target).await
     }
 
     async fn request_stream(
@@ -1325,6 +1069,7 @@ impl Client {
         (mut send, mut receive): (SendStream, RecvStream),
         bytes: &[u8],
         started: &AtomicBool,
+        read: Option<conditional::Read>,
     ) -> Result<RemoteResponse, Error> {
         if self.retired.is_cancelled() {
             return Err(Error::Connection);
@@ -1336,7 +1081,16 @@ impl Client {
             .read_to_end(MAX_RESPONSE_BYTES)
             .await
             .map_err(|_| Error::Connection)?;
-        decode_response(&response).map(|r| r.on_machine(self.machine()))
+        let reply = match read {
+            Some(read) => self.reads.decode(self.machine(), read, response)?,
+            None => wire::decode_remote(self.machine(), &response)?,
+        };
+        match reply {
+            RemoteResponse::Rejected(Rejection::Unsupported) => {
+                Err(Error::Incompatible(Update::ServerForFeature))
+            }
+            _ => Ok(reply),
+        }
     }
 
     // Count only stream data. Keepalives and acknowledgements can arrive
@@ -1371,7 +1125,7 @@ impl Client {
         let retry = async {
             let connection = self.reconnect().await?;
             let streams = connection.open_bi().await.map_err(|_| Error::Connection)?;
-            let response = self.exchange(streams, bytes, started).await?;
+            let response = self.exchange(streams, bytes, started, None).await?;
             if let Ok(mut lane) = self.transcript_connection.try_lock() {
                 *lane = Some(connection);
             }
@@ -1400,19 +1154,19 @@ impl Client {
     /// Marks the point after which the desktop might receive request bytes.
     pub async fn request_tracked(
         &self,
-        request: RemoteRequest,
+        mut request: RemoteRequest,
         started: &AtomicBool,
     ) -> Result<RemoteResponse, Error> {
         if self.retired.is_cancelled() {
             return Err(Error::Connection);
         }
-        let request = request.for_machine(self.machine())?;
+        let read = self.reads.prepare(&mut request);
         // The desktop handles streams in order. Long reads get their own connections.
         // Stop and overlapping requests bypass a busy or locally cancelled send.
         let (lane, _ordinary) = match request {
-            Request::Transcript { .. } => (Some(&self.transcript_connection), None),
-            Request::Alerts(_) => (Some(&self.alert_connection), None),
-            Request::Stop { .. } => (None, None),
+            RemoteRequest::Transcript { .. } => (Some(&self.transcript_connection), None),
+            RemoteRequest::Alerts(_) => (Some(&self.alert_connection), None),
+            RemoteRequest::Stop { .. } => (None, None),
             _ => match self.ordinary_request.try_lock() {
                 Ok(guard) => (Some(&self.connection), Some(guard)),
                 Err(_) => (None, None),
@@ -1420,21 +1174,18 @@ impl Client {
         };
         let deadline = request.handler_timeout() + IO_TIMEOUT;
         timeout(deadline, async {
-            let bytes = serde_json::to_vec(&request).map_err(|_| Error::Protocol)?;
-            if bytes.len() > request.wire_limit() {
-                return Err(Error::Protocol);
-            }
+            let bytes = wire::encode_remote(self.machine(), &request)?;
             let first = async {
                 let streams = self.request_stream(lane).await?;
-                self.exchange(streams, &bytes, started).await
+                self.exchange(streams, &bytes, started, read).await
             };
             match request {
-                Request::Transcript { before: None, .. } => {
+                RemoteRequest::Transcript { query, .. } if query.before().is_none() => {
                     self.retired
                         .run_until_cancelled(self.latest_history(first, &bytes, started))
                         .await
                 }
-                Request::Alerts(_) => self.retired.run_until_cancelled(first).await,
+                RemoteRequest::Alerts(_) => self.retired.run_until_cancelled(first).await,
                 _ => return first.await,
             }
             .unwrap_or(Err(Error::Connection))
@@ -1507,6 +1258,7 @@ pub async fn serve<F, Reply, Authorize>(
     address: SocketAddrV4,
     ready: impl FnOnce(SocketAddrV4),
     authorize: Authorize,
+    notify: impl Fn(DeviceId, Update) + Clone + Send + 'static,
     handle: F,
 ) -> Result<(), Error>
 where
@@ -1532,13 +1284,14 @@ where
         tokio_util::task::AbortOnDropHandle::new(tokio::spawn(serve_discovery(address, id)))
     });
     ready(bound);
-    serve_endpoint(&endpoint, None, authorize, handle).await
+    serve_endpoint(&endpoint, None, authorize, notify, handle).await
 }
 
 async fn serve_endpoint<F, Reply, Authorize>(
     endpoint: &iroh::Endpoint,
     relay: Option<&RelayUrl>,
     authorize: Authorize,
+    notify: impl Fn(DeviceId, Update) + Clone + Send + 'static,
     handle: F,
 ) -> Result<(), Error>
 where
@@ -1577,10 +1330,11 @@ where
         };
         let handle = handle.clone();
         let authorize = authorize.clone();
+        let notify = notify.clone();
         connections.spawn(async move {
             let _permit = permit;
             if let Ok(Ok(connection)) = timeout(IO_TIMEOUT, incoming).await {
-                serve_connection(connection, authorize, handle).await;
+                serve_connection(connection, authorize, notify, handle).await;
             }
         });
     }
@@ -1647,6 +1401,7 @@ impl RelaySession {
     pub async fn serve<F, Reply, Authorize>(
         &self,
         authorize: Authorize,
+        notify: impl Fn(DeviceId, Update) + Clone + Send + 'static,
         handle: F,
     ) -> Result<(), Error>
     where
@@ -1654,7 +1409,14 @@ impl RelaySession {
         Reply: Future<Output = Response> + Send,
         Authorize: Fn(DeviceId) -> bool + Clone + Send + 'static,
     {
-        serve_endpoint(&self.transport.endpoint, Some(&self.url), authorize, handle).await
+        serve_endpoint(
+            &self.transport.endpoint,
+            Some(&self.url),
+            authorize,
+            notify,
+            handle,
+        )
+        .await
     }
 
     pub async fn close(&self) {
@@ -1691,10 +1453,10 @@ pub fn parse_relay_url(input: &str) -> Result<Option<RelayUrl>, Error> {
 
 /// Prefer a quick LAN connection without making a relay wait for the full
 /// discovery timeout. Only race connection setup, never a request.
-pub async fn with_relay_fallback<E>(
-    direct: impl Future<Output = Result<Client, E>>,
-    relay: impl Future<Output = Result<Option<Client>, E>>,
-) -> Result<Client, E> {
+pub async fn with_relay_fallback(
+    direct: impl Future<Output = Result<Client, Error>>,
+    relay: impl Future<Output = Result<Option<Client>, Error>>,
+) -> Result<Client, Error> {
     // UniFFI can poll this future outside a Tokio runtime.
     let head_start = crate::run(async {
         tokio::time::sleep(Duration::from_millis(350)).await;
@@ -1705,6 +1467,7 @@ pub async fn with_relay_fallback<E>(
         biased;
         result = &mut direct => match result {
             Ok(client) => Ok(client),
+            Err(error @ Error::Incompatible(_)) => Err(error),
             Err(error) => relay.await?.ok_or(error),
         },
         result = async {
@@ -1713,7 +1476,11 @@ pub async fn with_relay_fallback<E>(
         } => match result {
             Ok(Some(client)) => Ok(client),
             Ok(None) => direct.await,
-            Err(error) => direct.await.or(Err(error)),
+            Err(error @ Error::Incompatible(_)) => Err(error),
+            Err(error) => match direct.await {
+                Err(incompatible @ Error::Incompatible(_)) => Err(incompatible),
+                other => other.or(Err(error)),
+            },
         },
     }
 }
@@ -1725,6 +1492,7 @@ mod tests;
 async fn serve_connection<F, Reply, Authorize>(
     connection: Connection,
     authorize: Authorize,
+    notify: impl Fn(DeviceId, Update) + Clone + Send + 'static,
     handle: F,
 ) where
     F: Fn(DeviceId, Request) -> Reply + Clone + Send + 'static,
@@ -1738,6 +1506,7 @@ async fn serve_connection<F, Reply, Authorize>(
     }
     connection.set_max_concurrent_bi_streams(2u32.into());
     let mut voice = tokio::task::JoinSet::new();
+    let mut reported = false;
     loop {
         let accepted = tokio::select! {
             accepted = timeout(Duration::from_secs(60), connection.accept_bi()) => accepted,
@@ -1760,10 +1529,24 @@ async fn serve_connection<F, Reply, Authorize>(
         if !authorize(device) {
             break;
         }
-        let request = match serde_json::from_slice::<Request>(&bytes) {
-            Ok(request) if bytes.len() <= request.wire_limit() => request,
-            _ => {
-                send_response(send, Response::Rejected("Invalid request.".into())).await;
+        if connection.alpn() == LEGACY_ALPN {
+            // Merely opening a connection (route discovery, cancellation)
+            // must not prompt either user. Require an authenticated request.
+            if !reported && !bytes.is_empty() {
+                notify(device, Update::Client);
+                reported = true;
+            }
+            send_frame(send, wire::LEGACY_REJECTION.to_vec()).await;
+            continue;
+        }
+        let request = match wire::decode_request(&bytes) {
+            Ok(request) => request,
+            Err(reason) => {
+                if !reported && reason == Rejection::Unsupported {
+                    notify(device, Update::ServerForFeature);
+                    reported = true;
+                }
+                send_response(send, Response::Rejected(reason)).await;
                 continue;
             }
         };
@@ -1792,68 +1575,39 @@ async fn serve_connection<F, Reply, Authorize>(
             }
             continue;
         }
-        let timed_out = match &request {
-            Request::Prompt { .. }
-            | Request::StartChat { .. }
-            | Request::ImagePrompt { .. }
-            | Request::FilePrompt { .. }
-            | Request::AttachmentsPrompt { .. } => {
-                "Delivery is unknown. Check the transcript before sending again."
-            }
-            _ => DESKTOP_REQUEST_TIMEOUT,
+        let previous = request.requested_revision();
+        let timed_out = if matches!(request, Request::Submit { .. }) {
+            Rejection::DeliveryUnknown
+        } else {
+            Rejection::TimedOut
         };
         // A cancelled watch must not hold the next one behind its full timeout.
         // Keep processing submissions even if the caller goes away.
         let response = tokio::select! {
             _ = send.stopped(), if matches!(request, Request::Alerts(_)) => continue,
             result = timeout(request.handler_timeout(), handle(device, request)) => {
-                result.unwrap_or_else(|_| Response::Rejected(timed_out.into()))
+                result.unwrap_or(Response::Rejected(timed_out))
             }
         };
         if !authorize(device) {
             break;
         }
-        send_response(send, response).await;
+        send_frame(send, conditional::encode(&response, previous)).await;
     }
     connection.close(0u32.into(), b"");
 }
 
-// A zero byte can't start JSON. Only compress large history and catalog pages,
-// and enforce the same limit on both the received and expanded frames.
-fn decode_response(bytes: &[u8]) -> Result<Response, Error> {
-    let expanded;
-    let json = if let Some(frame) = bytes.strip_prefix(&[0]) {
-        expanded = miniz_oxide::inflate::decompress_to_vec_with_limit(frame, MAX_RESPONSE_BYTES)
-            .map_err(|_| Error::Protocol)?;
-        expanded.as_slice()
-    } else {
-        bytes
-    };
-    serde_json::from_slice(json).map_err(|_| Error::Protocol)
+// Both peers compute these cache tags, including across Rust versions and
+// CPU architectures. Transcript revisions themselves stay opaque to readers.
+fn fingerprint(hash: blake3::Hash) -> [u8; 8] {
+    *hash.as_bytes().first_chunk().expect("BLAKE3 has 32 bytes")
 }
 
-fn encode_response(response: &Response) -> Vec<u8> {
-    let bytes = match serde_json::to_vec(response) {
-        Ok(bytes) if bytes.len() <= MAX_RESPONSE_BYTES => bytes,
-        _ => br#"{"Rejected":"The paired device could not return this data."}"#.to_vec(),
-    };
-    if bytes.len() >= 4096
-        && matches!(
-            response,
-            Response::Transcript { .. } | Response::Catalog { .. }
-        )
-    {
-        let mut frame = miniz_oxide::deflate::compress_to_vec(&bytes, 1);
-        if frame.len() + 1 < bytes.len() {
-            frame.insert(0, 0);
-            return frame;
-        }
-    }
-    bytes
+async fn send_response(send: iroh::endpoint::SendStream, response: Response) {
+    send_frame(send, encode_response(&response)).await;
 }
 
-async fn send_response(mut send: iroh::endpoint::SendStream, response: Response) {
-    let bytes = encode_response(&response);
+async fn send_frame(mut send: iroh::endpoint::SendStream, bytes: Vec<u8>) {
     if matches!(
         timeout(IO_TIMEOUT, send.write_all(&bytes)).await,
         Ok(Ok(()))

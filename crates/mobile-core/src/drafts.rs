@@ -3,30 +3,37 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs,
     future::Future,
-    io::{self, Write as _},
+    io,
     path::{Path, PathBuf},
     pin::Pin,
     sync::mpsc,
 };
 
+use farcaster_pairing::{DeviceId, storage};
 use farcaster_sessions::{ComposerPersistence, ComposerRecord, ComposerSessions, ComposerSnapshot};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use minicbor::{Decode, Encode};
 
-use crate::{ConfirmedPeer, LegacyDraft, Upload};
+use crate::Upload;
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default, Encode, Decode)]
 struct DraftText {
+    #[n(0)]
     text: String,
+    #[n(1)]
     cursor: usize,
+    #[n(2)]
     selection_start: usize,
+    #[n(3)]
     selection_end: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(4)]
     promoted_from: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Encode, Decode)]
 struct Promotion {
+    #[n(0)]
     from: String,
+    #[n(1)]
     to: String,
 }
 
@@ -132,22 +139,20 @@ impl Drafts {
 }
 
 pub fn open(
-    checkpoint: Option<&Path>,
-    peer: Option<&ConfirmedPeer>,
+    root: Option<&Path>,
+    owner: Option<DeviceId>,
     session: Option<farcaster_pairing::sessions::MachineSessionId>,
-    legacy: &mut Option<LegacyDraft>,
 ) -> Drafts {
     let target = session
-        .filter(|key| Some(key.machine) == peer.and_then(ConfirmedPeer::device_id))
+        .filter(|key| Some(key.machine) == owner)
         .map_or(0, |key| key.local)
         .to_string();
-    let directory = checkpoint
-        .zip(peer)
-        .map(|(path, peer)| path.with_file_name("composer-drafts").join(&peer.peer_id));
-    let journal = checkpoint.zip(peer).map(|(path, peer)| {
-        path.with_file_name("composer-promotions")
-            .join(&peer.peer_id)
-    });
+    let directory = root
+        .zip(owner)
+        .map(|(root, id)| root.join("drafts").join(id.to_string()));
+    let journal = directory
+        .as_ref()
+        .map(|directory| directory.join("promotions"));
     let (saved, pending): (Vec<_>, Vec<_>) = journal
         .as_deref()
         .map_or_else(Vec::new, load_promotions)
@@ -158,44 +163,12 @@ pub fn open(
                 .is_some_and(|dir| promotion_saved(dir, promotion))
         });
     let mut records = directory.as_deref().map_or_else(Vec::new, load);
-    let mut uploads = HashMap::new();
     let mut loaded = HashSet::new();
-    if let Some(previous) = legacy.as_ref()
-        && previous.peer_id.as_deref() == peer.map(|peer| peer.peer_id.as_str())
-    {
-        let previous_target = previous.session.to_string();
-        let saved = directory.as_deref().is_some_and(|directory| {
-            read::<DraftText>(&directory.join(&previous_target).with_extension("draft")).is_some()
-        });
-        if saved {
-            *legacy = None;
-        } else {
-            let cursor = previous.text.len();
-            let record = ComposerRecord {
-                target: previous_target,
-                text: previous.text.clone(),
-                cursor,
-                selection_start: cursor,
-                selection_end: cursor,
-                attachments: previous.upload.iter().cloned().collect(),
-                ..Default::default()
-            };
-            if let Some(directory) = directory.as_deref() {
-                match save_record(directory, &record, None, &mut uploads) {
-                    Ok(()) => *legacy = None,
-                    Err(error) => log::warn!("Could not migrate mobile draft: {error}"),
-                }
-            }
-            records.retain(|existing| existing.target != record.target);
-            loaded.insert(record.target.clone());
-            records.push(record);
-        }
-    }
     let store = directory
         .clone()
         .zip(journal.clone())
         .map_or_else(DraftStore::default, |(directory, journal)| {
-            DraftStore::start(directory, journal, uploads)
+            DraftStore::start(directory, journal)
         });
     for promotion in saved {
         records.retain(|record| record.target != promotion.from);
@@ -216,15 +189,12 @@ pub fn open(
 }
 
 impl DraftStore {
-    fn start(
-        directory: PathBuf,
-        journal: PathBuf,
-        mut uploads: HashMap<String, Vec<Upload>>,
-    ) -> Self {
+    fn start(directory: PathBuf, journal: PathBuf) -> Self {
         let (send, receive) = mpsc::channel();
         let worker = std::thread::Builder::new()
             .name("farcaster-mobile-drafts".into())
             .spawn(move || {
+                let mut uploads = HashMap::new();
                 let mut pending = VecDeque::new();
                 for update in receive {
                     let reply = match update {
@@ -383,7 +353,7 @@ fn record_promotion(journal: &Path, promotion: &Promotion) -> io::Result<()> {
     if path.is_file() {
         return Ok(());
     }
-    write(&path, promotion)
+    storage::write(&path, promotion)
 }
 
 fn load_promotions(journal: &Path) -> Vec<Promotion> {
@@ -420,7 +390,7 @@ fn finish_promotion(
     promotion: &Promotion,
 ) -> io::Result<()> {
     delete_record(directory, &promotion.from, uploads)?;
-    remove(&promotion_path(journal, &promotion.to))
+    storage::remove(&promotion_path(journal, &promotion.to))
 }
 
 fn load(directory: &Path) -> Vec<ComposerRecord<Upload>> {
@@ -473,14 +443,14 @@ fn save_record(
     if record.attachments != uploads[&record.target] {
         let path = path.with_extension("uploads");
         if record.attachments.is_empty() {
-            remove(&path)?;
+            storage::remove(&path)?;
             uploads.insert(record.target.clone(), Vec::new());
         } else {
-            write(&path, &record.attachments)?;
+            storage::write(&path, &record.attachments)?;
             uploads.insert(record.target.clone(), record.attachments.clone());
         }
     }
-    write(
+    storage::write(
         &path.with_extension("draft"),
         &DraftText {
             text: record.text.clone(),
@@ -493,11 +463,7 @@ fn save_record(
 }
 
 fn load_uploads(directory: &Path, target: &str) -> io::Result<Vec<Upload>> {
-    match fs::read(directory.join(target).with_extension("uploads")) {
-        Ok(data) => Ok(serde_json::from_slice(&data)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error),
-    }
+    Ok(storage::read(&directory.join(target).with_extension("uploads"))?.unwrap_or_default())
 }
 
 fn delete_record(
@@ -506,36 +472,17 @@ fn delete_record(
     uploads: &mut HashMap<String, Vec<Upload>>,
 ) -> io::Result<()> {
     let path = directory.join(target);
-    remove(&path.with_extension("draft"))?;
-    remove(&path.with_extension("uploads"))?;
+    storage::remove(&path.with_extension("draft"))?;
+    storage::remove(&path.with_extension("uploads"))?;
     uploads.remove(target);
     Ok(())
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
-}
-
-pub fn write(path: &Path, value: &(impl Serialize + ?Sized)) -> io::Result<()> {
-    let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    {
-        let mut writer = io::BufWriter::new(&mut temporary);
-        serde_json::to_writer(&mut writer, value)?;
-        writer.flush()?;
-    }
-    temporary.persist(path)?;
-    Ok(())
+fn read<T: for<'b> Decode<'b, ()>>(path: &Path) -> Option<T> {
+    storage::read(path).ok().flatten()
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 #[path = "drafts_tests.rs"]
 mod tests;
-
-fn remove(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
-}

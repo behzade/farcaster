@@ -9,151 +9,40 @@ use farcaster_pairing::sessions::{
 
 use super::*;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Encode, Decode)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct Appearance {
+    #[n(0)]
     pub theme: String,
+    #[n(1)]
     pub group_by_project: bool,
+    #[n(2)]
     pub device_name: String,
-    #[serde(default)]
+    #[n(3)]
     pub relay_url: Option<String>,
+    #[n(4)]
     pub machine: Option<String>,
+    #[n(5)]
     pub session: Option<i64>,
-    #[serde(default)]
+    #[n(6)]
     pub project_tabs: Vec<ProjectTab>,
-    #[serde(default)]
+    #[cbor(n(7), with = "minicbor::bytes")]
     pub active_project_tab: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Encode, Decode)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct ProjectTab {
+    #[cbor(n(0), with = "minicbor::bytes")]
     pub id: Vec<u8>,
+    #[n(1)]
     pub machine: String,
+    #[n(2)]
     pub project: Project,
+    #[n(3)]
     pub drawer: crate::catalog::DrawerSession,
+    #[n(4)]
     pub draft_machine: String,
-    pub draft_buffer: Vec<u8>,
-    pub launch_buffer: Vec<u8>,
-    pub legacy_machine: Option<String>,
-}
-
-impl ProjectTab {
-    fn matches(&self, machine: &str, project: &Project) -> bool {
-        match (&self.project.locations, &project.locations) {
-            (Some(saved), Some(current)) => saved.uid == current.uid,
-            _ => self.machine == machine && self.project.id == project.id,
-        }
-    }
-}
-
-impl Appearance {
-    pub(super) fn legacy(legacy: &LegacyCheckpoint, peers: &[ConfirmedPeer]) -> Self {
-        let active = legacy
-            .authenticated_peer
-            .as_ref()
-            .and_then(|peer| peers.iter().find(|saved| saved.peer_id == peer.peer_id))
-            .or_else(|| peers.first());
-        let session = active.and_then(|peer| {
-            let owner = peer.device_id()?;
-            legacy
-                .remote_session_id
-                .filter(|_| {
-                    legacy
-                        .authenticated_peer
-                        .as_ref()
-                        .is_some_and(|active| active.peer_id == peer.peer_id)
-                })
-                .or_else(|| {
-                    legacy
-                        .machines
-                        .iter()
-                        .find(|saved| saved.peer.peer_id == peer.peer_id)?
-                        .selected
-                })?
-                .resolve(owner)
-        });
-        Self {
-            theme: legacy.theme.clone(),
-            group_by_project: legacy.group_sessions_by_project,
-            device_name: legacy.device_name.clone(),
-            relay_url: None,
-            machine: active.map(|peer| peer.peer_id.clone()),
-            session,
-            project_tabs: Vec::new(),
-            active_project_tab: None,
-        }
-    }
-}
-
-pub(super) fn import_pending(
-    directory: &Path,
-    legacy: &LegacyCheckpoint,
-    peers: &[ConfirmedPeer],
-) -> Result<(), MobileError> {
-    let root = directory.join("compose-outbox");
-    let migrated = root.join("legacy-imported");
-    if migrated.exists() {
-        return Ok(());
-    }
-    for peer in peers {
-        let Some(owner) = peer.device_id() else {
-            continue;
-        };
-        let active = legacy
-            .authenticated_peer
-            .as_ref()
-            .is_some_and(|active| active.peer_id == peer.peer_id);
-        let pending = legacy.machines.iter()
-            .filter(|saved| saved.peer.peer_id == peer.peer_id)
-            .flat_map(|saved| &saved.pending)
-            .chain(legacy.pending_prompts.iter().filter(|prompt| {
-                active || matches!(prompt.session, SavedSession::Qualified(key) if key.machine == owner)
-            }));
-        let mut seen = std::collections::HashSet::new();
-        for (index, prompt) in pending.enumerate() {
-            let Some(session) = prompt.session.resolve(owner) else {
-                continue;
-            };
-            if !seen.insert(prompt.id) {
-                continue;
-            }
-            let folder = legacy_pending_folder(&root, owner, session);
-            let path = folder.join(format!(
-                "{index:016}-{}.json",
-                sessions::submission_key(prompt.id)
-            ));
-            let active = root.join(owner.to_string()).join(format!("{session}.json"));
-            if read_json::<PendingSend>(&active)?.is_some_and(|send| send.id == prompt.id) {
-                continue;
-            }
-            fs::create_dir_all(folder)?;
-            drafts::write(
-                &path,
-                &PendingSend {
-                    id: prompt.id,
-                    text: prompt.text.clone(),
-                    steer: false,
-                    attachment: prompt.attachment.clone(),
-                    composer_attachment: None,
-                    voice: false,
-                    voice_source: None,
-                    detached_draft: false,
-                    waiting_for_connection: false,
-                    retry_requested: false,
-                    failed: false,
-                    failure_reason: None,
-                },
-            )?;
-        }
-    }
-    fs::create_dir_all(root)?;
-    drafts::write(&migrated, &true)?;
-    Ok(())
-}
-
-pub(super) fn legacy_pending_folder(root: &Path, owner: DeviceId, session: i64) -> PathBuf {
-    root.join(owner.to_string()).join(session.to_string())
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
@@ -277,19 +166,25 @@ pub struct ChatDetails {
     pub controls: ChatControls,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Encode, Decode)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct CheckoutOption {
+    #[cbor(n(0), with = "minicbor::bytes")]
     pub id: Vec<u8>,
+    #[n(1)]
     pub path: String,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Encode, Decode)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct ProjectLocations {
+    #[cbor(n(0), with = "minicbor::bytes")]
     pub uid: Vec<u8>,
+    #[n(1)]
     pub new_directory: bool,
+    #[n(2)]
     pub revision: i64,
+    #[n(3)]
     pub directories: Vec<CheckoutOption>,
 }
 
@@ -322,110 +217,90 @@ pub struct Harness {
 pub struct HarnessList {
     pub choices: Vec<Harness>,
     pub preferred: Option<u32>,
-    pub legacy: bool,
 }
 
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Eq, PartialEq, Encode, Decode)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct LaunchOptions {
+    #[cbor(n(0), with = "minicbor::bytes")]
     pub project_uid: Vec<u8>,
+    #[n(1)]
     pub mode_revision: i64,
+    #[n(2)]
     pub new_directory: bool,
+    #[cbor(n(3), with = "minicbor::bytes")]
     pub directory: Option<Vec<u8>>,
-    pub key: Vec<u8>,
+    #[n(4)]
     pub backend: String,
+    #[n(5)]
     pub profile: Option<String>,
+    #[n(6)]
     pub provider: String,
+    #[n(7)]
     pub model: String,
+    #[n(8)]
     pub effort: Option<String>,
 }
 
-fn launch_setup(options: LaunchOptions) -> Result<ChatSetup, MobileError> {
-    Ok(if options.project_uid.is_empty() {
-        ChatSetup::Create {
-            backend: options.backend,
-            profile: options.profile,
-            provider: options.provider,
-            model: options.model,
-            effort: options.effort,
+impl ProjectTab {
+    fn check_launch(&self, options: &LaunchOptions) -> Result<(), MobileError> {
+        if self.project.locations.uid != options.project_uid {
+            return Err(MobileError::message(
+                "The repository for this draft changed. Select the project again.",
+            ));
         }
-    } else {
-        ChatSetup::Launch {
-            expected_project: Some(project_id(options.project_uid)?),
+        Ok(())
+    }
+}
+
+fn launch_setup(options: LaunchOptions, key: [u8; 16]) -> Result<ChatSetup, MobileError> {
+    Ok(ChatSetup::Launch {
+        expected_project: project_id(options.project_uid)?,
+        settings: sessions::LaunchSettings {
             mode_revision: options.mode_revision,
             new_directory: options.new_directory,
-            key: options
-                .key
-                .try_into()
-                .map_err(|_| MobileError::message("Invalid request ID."))?,
+            key,
             directory: options.directory.map(project_id).transpose()?,
             backend: options.backend,
             profile: options.profile,
             provider: options.provider,
             model: options.model,
             effort: options.effort,
-        }
+        },
     })
 }
 
-#[derive(Deserialize)]
-pub(super) struct LegacyProjectDraft {
-    #[serde(default)]
-    draft: String,
-    #[serde(default)]
-    upload: Option<[u8; 16]>,
-    #[serde(default)]
-    recording: Option<[u8; 16]>,
-    #[serde(default)]
-    launch: Option<LegacyProjectLaunch>,
-}
-
-#[derive(Clone, Deserialize)]
-struct LegacyProjectLaunch {
-    machine: DeviceId,
-    setup: ChatSetup,
-}
-
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Encode, Decode)]
 struct ProjectLaunch {
-    options: Option<LaunchOptions>,
+    #[n(0)]
+    options: LaunchOptions,
+    #[cbor(n(1), with = "minicbor::bytes")]
     submission: [u8; 16],
-    #[serde(default)]
-    draft: Option<Draft>,
-    #[serde(default)]
-    attachment: Option<Upload>,
-    #[serde(default)]
+    #[n(2)]
     destination: Option<i64>,
-    #[serde(default)]
-    staged: bool,
-    #[serde(default)]
-    missing_attachment: bool,
-    #[serde(default)]
-    queued: bool,
-    #[serde(default)]
-    resolve_options: bool,
-    #[serde(default)]
-    failure_reason: Option<String>,
-    #[serde(default)]
-    unkeyed_attempt: bool,
-    #[serde(default)]
-    local_session: Option<i64>,
+    #[n(3)]
+    issue: Option<String>,
+}
+
+// New tabs have a random 128-bit ID. It is also the idempotency key for
+// creating the desktop draft and submitting the first message.
+const PROJECT_SESSION_MASK: i64 = (1 << 48) - 1;
+
+fn project_session(id: [u8; 16]) -> i64 {
+    i64::MIN + (u128::from_le_bytes(id) as i64 & PROJECT_SESSION_MASK)
+}
+
+pub(super) fn is_project_session(id: i64) -> bool {
+    id <= i64::MIN + PROJECT_SESSION_MASK
 }
 
 impl ProjectLaunch {
-    fn can_reconfigure(&self) -> bool {
-        self.local_session.is_some()
-            && self.destination.is_none()
-            && !self.queued
-            && !self.unkeyed_attempt
-            && self.failure_reason.is_some()
+    fn session(&self) -> i64 {
+        project_session(self.submission)
     }
 
-    fn finish_staging(&mut self) {
-        self.staged = true;
-        // The local session's outbox owns the message and its attachment from this point.
-        self.draft = None;
-        self.attachment = None;
+    fn can_reconfigure(&self) -> bool {
+        self.destination.is_none() && self.issue.is_some()
     }
 }
 
@@ -442,7 +317,7 @@ impl AttachmentDetails {
         Self {
             name: upload_label(&upload),
             image: match &upload {
-                Upload::Image(image) => image.bytes(),
+                Upload::Image(image) => Some(image.bytes().to_vec()),
                 Upload::File(_) => None,
             },
             inline: upload.can_inline().then(|| upload.inline()),
@@ -484,21 +359,9 @@ impl AttachmentChange {
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
-pub struct ProjectRecovery {
-    pub options: Option<LaunchOptions>,
-    pub draft: Option<Draft>,
-    pub attachment: Option<String>,
-    pub missing_attachment: bool,
-    pub queued: bool,
-    pub failure_reason: Option<String>,
-    pub can_reconfigure: bool,
-}
-
-#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct WaitingProjectLaunch {
     pub machine: String,
     pub tab_id: Vec<u8>,
-    pub key: String,
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
@@ -522,8 +385,6 @@ pub enum ProjectLaunchDelivery {
 pub struct ProjectStart {
     pub chat: Chat,
     pub issue: Option<String>,
-    pub queued_message: Option<String>,
-    pub tab_retired: bool,
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
@@ -555,13 +416,9 @@ impl MobileClient {
         if appearance.session.is_none()
             && let Some(id) = &appearance.active_project_tab
             && let Some(tab) = appearance.project_tabs.iter().find(|tab| &tab.id == id)
-            && let Some(owner) = store
-                .peers
-                .iter()
-                .find(|peer| peer.peer_id == tab.machine)
-                .and_then(ConfirmedPeer::device_id)
+            && let Some(owner) = store.peer(&tab.machine).map(|peer| peer.peer_id)
         {
-            appearance.session = self.local_project_session(owner, &tab.launch_buffer)?;
+            appearance.session = self.local_project_session(owner, &tab.id)?;
         }
         Ok(appearance)
     }
@@ -676,79 +533,57 @@ impl MobileClient {
     ) -> Result<Appearance, MobileError> {
         let _launch = self.launch.lock().await;
         let owner = self.machine_id(&machine)?;
-        project_id(project.id.clone())?;
-        let project_uid = project
-            .locations
-            .as_ref()
-            .map(|location| {
-                project_id(location.uid.clone()).map(|id| sessions::submission_key(id.0))
-            })
-            .transpose()?;
+        project_id(&project.id)?;
+        let project_uid = sessions::submission_key(project_id(&project.locations.uid)?.0);
         self.edit_appearance(|state| {
-            let (id, draft_machine, draft_buffer, legacy_machine, updated_ms) = if let Some(id) =
-                tab_id
-            {
+            let (id, draft_machine, updated_ms) = if let Some(id) = tab_id {
                 let slot = state
                     .project_tabs
                     .iter()
-                    .position(|tab| tab.id == id && tab.matches(&machine, &project))
+                    .position(|tab| {
+                        tab.id == id && tab.project.locations.uid == project.locations.uid
+                    })
                     .ok_or_else(|| MobileError::message("This draft is no longer available."))?;
                 let tab = state.project_tabs.remove(slot);
-                (
-                    id,
-                    tab.draft_machine,
-                    tab.draft_buffer,
-                    tab.legacy_machine,
-                    tab.drawer.updated_ms,
-                )
+                // A staged launch already owns an outbox on its chosen desktop.
+                if (tab.machine != machine || tab.project.id != project.id)
+                    && self
+                        .local_project_session(
+                            tab.machine.parse().map_err(|_| state_error())?,
+                            &id,
+                        )?
+                        .is_some()
+                {
+                    return Err(MobileError::message(
+                        "This chat is already queued for its original desktop.",
+                    ));
+                }
+                (id, tab.draft_machine, tab.drawer.updated_ms)
             } else {
-                let legacy_available = !state.project_tabs.iter().any(|tab| {
-                    tab.legacy_machine.as_deref() == Some(machine.as_str())
-                        && tab.matches(&machine, &project)
-                });
-                let id = sessions::submission_id()?.to_vec();
-                let draft_buffer = if legacy_available {
-                    project
-                        .locations
-                        .as_ref()
-                        .map_or_else(|| project.id.clone(), |location| location.uid.clone())
-                } else {
-                    id.clone()
-                };
                 (
-                    id,
+                    sessions::submission_id()?.to_vec(),
                     machine.clone(),
-                    draft_buffer,
-                    legacy_available.then(|| machine.clone()),
                     SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .ok()
                         .map(|duration| duration.as_millis() as u64),
                 )
             };
-            let launch_buffer = if legacy_machine.as_deref() == Some(machine.as_str()) {
-                project.id.clone()
-            } else {
-                id.clone()
-            };
             state.active_project_tab = Some(id.clone());
             state.machine = Some(machine.clone());
-            state.session = self.local_project_session(owner, &launch_buffer)?;
+            state.session = self.local_project_session(owner, &id)?;
             state.project_tabs.push(ProjectTab {
                 id,
                 machine,
                 drawer: crate::catalog::DrawerSession {
                     updated_ms,
-                    project_uid,
+                    project_uid: Some(project_uid),
                     project: project.name.clone(),
                     draft: true,
                     ..Default::default()
                 },
                 project,
                 draft_machine,
-                draft_buffer,
-                launch_buffer,
-                legacy_machine,
             });
             Ok(state.clone())
         })
@@ -764,24 +599,14 @@ impl MobileClient {
         else {
             return Ok(());
         };
-        let draft = Draft {
-            text: String::new(),
-            selection_start: 0,
-            selection_end: 0,
-        };
-        self.save_project_draft(tab.draft_machine.clone(), tab.draft_buffer.clone(), draft)?;
-        let draft_buffer = project_id(tab.draft_buffer)?;
+        let buffer = project_id(&tab.id)?;
         let owner = self.machine_id(&tab.machine)?;
-        let local_session = self.local_project_session(owner, &tab.launch_buffer)?;
+        let local_session = self.local_project_session(owner, &tab.id)?;
         if let Some(session) = local_session {
             let queue = self.send_queue(owner, session)?;
             let _state = queue.state.lock().await;
             for path in self.pending_paths(owner, session)? {
-                match fs::remove_file(&path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
+                storage::remove(&path)?;
             }
             self.with_draft(&tab.machine, session, |drafts| {
                 drafts.capture_current(ComposerSnapshot::default());
@@ -790,9 +615,7 @@ impl MobileClient {
             })?;
             voice::clear(&self.voice_session_directory(owner, session))?;
         }
-        self.write_project_upload(&tab.draft_machine, draft_buffer, None)?;
-        self.clear_project_voice(&tab.draft_machine, draft_buffer)?;
-        self.clear_project_launch(&tab.machine, project_id(tab.launch_buffer)?)?;
+        self.clear_project_tab(&tab, owner, buffer)?;
         self.update_appearance(|state| {
             state.project_tabs.retain(|tab| tab.id != id);
             if state.active_project_tab.as_ref() == Some(&id) {
@@ -829,6 +652,7 @@ impl MobileClient {
     }
 
     pub fn name_machine(&self, id: String, name: String) -> Result<(), MobileError> {
+        let id = id.parse::<DeviceId>().map_err(|_| state_error())?;
         let mut store = self.store()?;
         let mut peers = store.peers.clone();
         let peer = peers
@@ -854,10 +678,10 @@ impl MobileClient {
         let fallback = {
             let mut store = self.store()?;
             let mut peers = store.peers.clone();
-            peers.retain(|peer| peer.peer_id != id);
+            peers.retain(|peer| peer.peer_id != owner);
             self.save_peers(&peers)?;
             store.peers = peers;
-            store.peers.first().map(|peer| peer.peer_id.clone())
+            store.peers.first().map(|peer| peer.peer_id.to_string())
         };
         let previous = if fallback.is_none() {
             relay.take()
@@ -913,32 +737,9 @@ impl MobileClient {
         match self.chat_details(machine.clone(), session).await {
             Ok(details) => {
                 self.cache.save_selection(owner, generation, &details.chat);
-                self.clear_legacy_draft(MachineSessionId::new(
-                    self.machine_id(&machine)?,
-                    session,
-                ))?;
                 return Ok(details);
             }
-            Err(MobileError::Failed { reason })
-                if session < 0
-                    && (reason == "Invalid request."
-                        || reason == "This session is no longer available."
-                            && self
-                                .legacy_draft_marker(MachineSessionId::new(
-                                    self.machine_id(&machine)?,
-                                    session,
-                                ))
-                                .exists()) =>
-            {
-                let client = self.connected(&machine).await?;
-                let chat = self.legacy_draft(client, session.saturating_abs()).await?;
-                return Ok(ChatDetails {
-                    chat: chat.into(),
-                    controls: sessions::Controls::default().into(),
-                });
-            }
-            Err(MobileError::Failed { reason })
-                if session < 0 && reason == "This session is no longer available." => {}
+            Err(MobileError::SessionMissing) if session < 0 => {}
             other => return other,
         }
         let promoted = session.saturating_abs();
@@ -1036,6 +837,20 @@ impl MobileClient {
         .await
     }
 
+    pub async fn checkout_file_count(
+        &self,
+        machine: String,
+        session: i64,
+    ) -> Result<u32, MobileError> {
+        match self
+            .checkout(&machine, session, CheckoutQuery::Count)
+            .await?
+        {
+            Response::CheckoutCount(count) => Ok(count as u32),
+            other => Err(MobileError::from_response(other)),
+        }
+    }
+
     pub async fn checkout_files(
         &self,
         machine: String,
@@ -1105,12 +920,6 @@ impl MobileClient {
                     })
                     .collect(),
                 preferred: preferred.map(|choice| choice as u32),
-                legacy: false,
-            }),
-            Response::Rejected(reason) if reason == "Invalid request." => Ok(HarnessList {
-                choices: vec![],
-                preferred: None,
-                legacy: true,
             }),
             other => Err(MobileError::from_response(other)),
         }
@@ -1161,7 +970,7 @@ impl MobileClient {
                 &machine,
                 project,
                 ChatSetup::SetMode {
-                    expected_project: Some(project_id),
+                    expected_project: project_id,
                     revision,
                     new_directory,
                 },
@@ -1172,7 +981,7 @@ impl MobileClient {
                 .projects(machine)
                 .await?
                 .into_iter()
-                .filter_map(|project| project.locations)
+                .map(|project| project.locations)
                 .find(|locations| locations.uid == project_id.0)
                 .ok_or_else(|| {
                     MobileError::message("The project checkout changed. Choose it again.")
@@ -1181,43 +990,10 @@ impl MobileClient {
         }
     }
 
-    pub async fn create_chat(
-        &self,
-        machine: String,
-        project: Vec<u8>,
-        options: LaunchOptions,
-    ) -> Result<Chat, MobileError> {
-        match self
-            .setup(&machine, project, launch_setup(options)?)
-            .await?
-        {
-            Response::SessionInfo { session, .. } | Response::ChatStarted { session } => {
-                self.clear_legacy_draft(session.id)?;
-                Ok(session.into())
-            }
-            other => Err(MobileError::from_response(other)),
-        }
-    }
-
     pub fn project_draft(&self, machine: String, project: Vec<u8>) -> Result<Draft, MobileError> {
         let project = project_id(project)?;
-        let path = self.project_path(&machine, project, "draft.json")?;
-        if let Some(draft) = read_json(&path)? {
-            return Ok(draft);
-        }
-        let text = self
-            .store()?
-            .legacy
-            .project_preferences
-            .get(&sessions::submission_key(project.0))
-            .map(|state| state.draft.clone())
-            .unwrap_or_default();
-        let cursor = text.encode_utf16().count() as u32;
-        Ok(Draft {
-            text,
-            selection_start: cursor,
-            selection_end: cursor,
-        })
+        let path = self.project_path(&machine, project, "draft.cbor")?;
+        Ok(storage::read(&path)?.unwrap_or_default())
     }
 
     pub fn save_project_draft(
@@ -1226,9 +1002,12 @@ impl MobileClient {
         project: Vec<u8>,
         draft: Draft,
     ) -> Result<(), MobileError> {
-        let path = self.project_path(&machine, project_id(project)?, "draft.json")?;
+        let path = self.project_path(&machine, project_id(project)?, "draft.cbor")?;
+        if draft.text.is_empty() {
+            return Ok(storage::remove(&path)?);
+        }
         fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
-        Ok(drafts::write(&path, &draft)?)
+        Ok(storage::write(&path, &draft)?)
     }
 
     pub fn project_attachment(
@@ -1253,38 +1032,16 @@ impl MobileClient {
         Ok(upload.map(AttachmentDetails::new))
     }
 
-    pub fn pending_project_launch(
+    pub fn failed_project_setup(
         &self,
-        machine: String,
-        project: Vec<u8>,
-        draft_project: Vec<u8>,
-        import_legacy: bool,
-    ) -> Result<Option<ProjectRecovery>, MobileError> {
+        tab_id: Vec<u8>,
+    ) -> Result<Option<LaunchOptions>, MobileError> {
+        let tab = self.project_tab(&tab_id)?;
+        let owner = self.machine_id(&tab.machine)?;
         Ok(self
-            .project_launch(
-                &machine,
-                project_id(project)?,
-                project_id(draft_project)?,
-                import_legacy,
-            )?
-            .map(|launch| ProjectRecovery {
-                can_reconfigure: launch.can_reconfigure(),
-                options: launch.options,
-                draft: launch.draft,
-                attachment: launch.attachment.as_ref().map(upload_label),
-                missing_attachment: launch.missing_attachment,
-                queued: launch.queued,
-                failure_reason: launch.failure_reason,
-            }))
-    }
-
-    pub async fn edit_project_launch(
-        &self,
-        machine: String,
-        project: Vec<u8>,
-    ) -> Result<(), MobileError> {
-        let _launch = self.launch.lock().await;
-        self.clear_project_launch(&machine, project_id(project)?)
+            .project_launch(owner, project_id(tab_id)?)?
+            .filter(ProjectLaunch::can_reconfigure)
+            .map(|launch| launch.options))
     }
 
     pub async fn reconfigure_project_launch(
@@ -1294,106 +1051,59 @@ impl MobileClient {
     ) -> Result<(), MobileError> {
         let _launch = self.launch.lock().await;
         let tab = self.project_tab(&tab_id)?;
-        let buffer = project_id(tab.launch_buffer)?;
-        let path = self.project_path(&tab.machine, buffer, "launch.json")?;
-        let mut attempt = read_json::<ProjectLaunch>(&path)?
+        let owner = self.machine_id(&tab.machine)?;
+        let mut attempt = self
+            .project_launch(owner, project_id(tab_id)?)?
             .filter(ProjectLaunch::can_reconfigure)
             .ok_or_else(|| {
                 MobileError::message("This chat setup is no longer available to edit.")
             })?;
-        if !self.project_has_messages(&tab.machine, &attempt)? {
+        if !self.project_has_messages(owner, &attempt)? {
             return Err(MobileError::message("There are no messages left to send."));
         }
-        attempt.options = Some(options);
-        attempt.queued = true;
-        attempt.resolve_options = true;
-        attempt.failure_reason = None;
-        self.write_project_launch(&tab.machine, buffer, &attempt)
+        tab.check_launch(&options)?;
+        attempt.options = options;
+        attempt.issue = None;
+        self.write_project_launch(owner, &attempt)
     }
 
     pub async fn queue_project_chat(
         &self,
         tab_id: Vec<u8>,
-        mut options: Option<LaunchOptions>,
+        options: LaunchOptions,
         draft: Draft,
     ) -> Result<QueuedProject, MobileError> {
         let _launch = self.launch.lock().await;
         let tab = self.project_tab(&tab_id)?;
-        let buffer = project_id(tab.launch_buffer.clone())?;
-        let draft_buffer = project_id(tab.draft_buffer.clone())?;
-        if let Some(options) = &mut options {
-            options.key.clear();
-        }
-        let mut attempt = self
-            .project_launch(
-                &tab.machine,
-                buffer,
-                draft_buffer,
-                tab.legacy_machine.as_deref() == Some(tab.machine.as_str()),
-            )?
-            .unwrap_or(ProjectLaunch {
-                options,
-                submission: sessions::submission_id()?,
-                draft: None,
-                attachment: None,
-                destination: None,
-                staged: false,
-                missing_attachment: false,
-                queued: false,
-                resolve_options: true,
-                failure_reason: None,
-                unkeyed_attempt: false,
-                local_session: None,
-            });
-        if let Some(session) = attempt.local_session
-            && attempt.staged
-        {
-            return Ok(QueuedProject {
-                session,
-                message: sessions::submission_key(attempt.submission),
-            });
-        }
-        if attempt.missing_attachment {
-            return Err(MobileError::message(
-                "Edit the saved message to replace or remove its missing attachment.",
-            ));
-        }
-        if attempt.draft.is_none() {
-            let attachment = self.read_project_upload(&tab.draft_machine, draft_buffer)?;
-            if (draft.text.trim().is_empty() && attachment.is_none())
-                || draft.text.len() > sessions::MAX_PROMPT_BYTES
-            {
-                return Err(MobileError::message("Enter a message of up to 32 KB."));
-            }
-            self.save_project_draft(tab.draft_machine.clone(), tab.draft_buffer, draft.clone())?;
-            attempt.draft = Some(draft);
-            attempt.attachment = attachment;
-        }
-        attempt.failure_reason = None;
-        attempt.unkeyed_attempt = false;
-        attempt.queued = true;
+        tab.check_launch(&options)?;
+        let buffer = project_id(tab_id)?;
         let owner = self.machine_id(&tab.machine)?;
-        let session = attempt.local_session.unwrap_or_else(|| {
-            let nonce = u128::from_le_bytes(attempt.submission);
-            i64::MIN + (nonce & ((1 << 48) - 1)) as i64
-        });
-        attempt.local_session = Some(session);
-        let reservation = self.project_outbox_path(owner, session);
-        fs::create_dir_all(reservation.parent().ok_or_else(state_error)?)?;
-        if let Some(reserved) = read_json::<Vec<u8>>(&reservation)?
-            && reserved != tab.id
-        {
-            return Err(MobileError::message("Could not reserve a local draft."));
-        }
-        drafts::write(&reservation, &tab.id)?;
-        self.write_project_launch(&tab.machine, buffer, &attempt)?;
+        let session = project_session(buffer.0);
         let queue = self.send_queue(owner, session)?;
         let _state = queue.state.lock().await;
-        let key = sessions::submission_key(attempt.submission);
-        if !attempt.staged {
-            self.stage_project_first(owner, session, &attempt)?;
-            attempt.finish_staging();
-            self.write_project_launch(&tab.machine, buffer, &attempt)?;
+        let key = sessions::submission_key(buffer.0);
+        let prior = self.project_launch(owner, buffer)?;
+        let empty = self.pending_paths(owner, session)?.is_empty();
+        if prior.is_none() && (!empty || self.promoted_session(owner, session)?.is_some()) {
+            return Err(MobileError::message("Could not reserve a local draft."));
+        }
+        if empty && prior.is_none_or(|attempt| attempt.destination.is_none()) {
+            let attachment = self.read_project_upload(&tab.draft_machine, buffer)?;
+            let pending = PendingSend::message(buffer.0, draft.text, false, attachment)?;
+            // Publish setup first. A setup without an outbox entry is still an
+            // editable draft. Only the outbox ever stores the submitted body.
+            self.write_project_launch(
+                owner,
+                &ProjectLaunch {
+                    options,
+                    submission: buffer.0,
+                    destination: None,
+                    issue: None,
+                },
+            )?;
+            let path = self.next_pending_path(owner, session, &key)?;
+            fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
+            storage::write(&path, &pending)?;
         }
         self.update_appearance(|state| {
             if state.active_project_tab.as_ref() == Some(&tab.id) {
@@ -1410,16 +1120,14 @@ impl MobileClient {
         let mut waiting = Vec::new();
         let tabs = self.store()?.appearance.project_tabs.clone();
         for tab in tabs {
-            let buffer = project_id(tab.launch_buffer)?;
-            let path = self.project_path(&tab.machine, buffer, "launch.json")?;
-            match read_json::<ProjectLaunch>(&path) {
+            let owner = self.machine_id(&tab.machine)?;
+            match self.project_launch(owner, project_id(&tab.id)?) {
                 Ok(Some(attempt))
-                    if attempt.queued && self.project_has_messages(&tab.machine, &attempt)? =>
+                    if attempt.issue.is_none() && self.project_has_messages(owner, &attempt)? =>
                 {
                     waiting.push(WaitingProjectLaunch {
                         machine: tab.machine,
                         tab_id: tab.id,
-                        key: sessions::submission_key(attempt.submission),
                     })
                 }
                 Ok(_) => {}
@@ -1433,182 +1141,48 @@ impl MobileClient {
         &self,
         waiting: WaitingProjectLaunch,
     ) -> Result<ProjectLaunchDelivery, MobileError> {
-        let Some((tab, _, attempt)) = self.waiting_project(&waiting)? else {
-            return Ok(ProjectLaunchDelivery::Changed);
-        };
-        let queue = if let Some(session) = attempt.local_session {
-            Some(self.send_queue(self.machine_id(&tab.machine)?, session)?)
-        } else {
-            None
-        };
-        let _delivery = match &queue {
-            Some(queue) => Some(queue.delivery.lock().await),
-            None => None,
-        };
-        let (tab, buffer, mut attempt) = {
+        let owner = self.machine_id(&waiting.machine)?;
+        let buffer = project_id(waiting.tab_id)?;
+        let queue = self.send_queue(owner, project_session(buffer.0))?;
+        let _delivery = queue.delivery.lock().await;
+        let (tab, mut attempt) = {
             let _launch = self.launch.lock().await;
-            let Some((tab, buffer, mut attempt)) = self.waiting_project(&waiting)? else {
+            let Some(current) = self.waiting_project(owner, buffer)? else {
                 return Ok(ProjectLaunchDelivery::Changed);
             };
-            if let Some(session) = attempt.local_session
-                && !attempt.staged
-            {
-                let owner = self.machine_id(&tab.machine)?;
-                let queue = self.send_queue(owner, session)?;
-                let _state = queue.state.lock().await;
-                self.stage_project_first(owner, session, &attempt)?;
-                attempt.finish_staging();
-                self.write_project_launch(&tab.machine, buffer, &attempt)?;
-            }
-            (tab, buffer, attempt)
+            current
         };
         let result = if let Some(id) = attempt.destination {
             self.chat_details(tab.machine.clone(), id)
                 .await
                 .map(|details| details.chat)
         } else {
-            self.create_queued_project(&waiting, &tab, buffer, &mut attempt)
+            self.create_queued_project(owner, &tab, buffer, &mut attempt)
                 .await
         };
         let _launch = self.launch.lock().await;
-        if self.waiting_project(&waiting)?.is_none() {
+        if self.waiting_project(owner, buffer)?.is_none() {
             return Ok(ProjectLaunchDelivery::Changed);
         }
         match result {
             Ok(chat) => {
+                if chat.id == 0 || is_project_session(chat.id) {
+                    return Err(state_error());
+                }
                 attempt.destination = Some(chat.id);
-                self.write_project_launch(&tab.machine, buffer, &attempt)?;
+                self.write_project_launch(owner, &attempt)?;
                 let start = self
-                    .finish_project_launch(
-                        tab.machine,
-                        buffer,
-                        (tab.draft_machine, tab.draft_buffer),
-                        Some(tab.id),
-                        &mut attempt,
-                        chat,
-                    )
+                    .finish_project_launch(tab, buffer, &attempt, chat)
                     .await?;
                 Ok(ProjectLaunchDelivery::Started { start })
             }
             Err(MobileError::DesktopUnavailable) => Ok(ProjectLaunchDelivery::Waiting),
             Err(error) => {
-                attempt.queued = false;
-                attempt.failure_reason = Some(error.to_string());
-                self.write_project_launch(&tab.machine, buffer, &attempt)?;
-                if let Some(session) = attempt.local_session {
-                    let owner = self.machine_id(&tab.machine)?;
-                    let queue = self.send_queue(owner, session)?;
-                    let _state = queue.state.lock().await;
-                    if let Some((path, mut pending)) = self.pending_send(owner, session)? {
-                        pending.unconfirmed(&path, error.to_string(), true)?;
-                    }
-                }
+                attempt.issue = Some(error.to_string());
+                self.write_project_launch(owner, &attempt)?;
                 Ok(ProjectLaunchDelivery::Changed)
             }
         }
-    }
-
-    pub async fn start_project_chat(
-        &self,
-        machine: String,
-        project: Vec<u8>,
-        draft_project: Vec<u8>,
-        tab_id: Option<Vec<u8>>,
-        mut options: Option<LaunchOptions>,
-        draft: Draft,
-    ) -> Result<ProjectStart, MobileError> {
-        let _launch = self.launch.lock().await;
-        let (local, draft_machine, import_legacy) = match &tab_id {
-            Some(id) => {
-                let store = self.store()?;
-                let tab = store
-                    .appearance
-                    .project_tabs
-                    .iter()
-                    .find(|tab| {
-                        tab.id == *id
-                            && tab.machine == machine
-                            && tab.project.id == project
-                            && tab.draft_buffer == draft_project
-                    })
-                    .ok_or_else(|| MobileError::message("This draft is no longer available."))?;
-                (
-                    project_id(tab.launch_buffer.clone())?,
-                    tab.draft_machine.clone(),
-                    tab.legacy_machine.as_deref() == Some(machine.as_str()),
-                )
-            }
-            None => (project_id(project.clone())?, machine.clone(), true),
-        };
-        let path = self.project_path(&machine, local, "launch.json")?;
-        let draft_id = project_id(draft_project.clone())?;
-        if let Some(options) = &mut options {
-            options.key.clear();
-        }
-        let mut attempt = match self.project_launch(&machine, local, draft_id, import_legacy)? {
-            Some(attempt) if attempt.options == options => attempt,
-            Some(_) => {
-                return Err(MobileError::message(
-                    "Retry or edit the saved first message.",
-                ));
-            }
-            None => ProjectLaunch {
-                options: options.clone(),
-                submission: sessions::submission_id()?,
-                draft: None,
-                attachment: None,
-                destination: None,
-                staged: false,
-                missing_attachment: false,
-                queued: false,
-                resolve_options: false,
-                failure_reason: None,
-                unkeyed_attempt: false,
-                local_session: None,
-            },
-        };
-        if attempt.missing_attachment {
-            return Err(MobileError::message(
-                "Edit the saved message to replace or remove its missing attachment.",
-            ));
-        }
-        if attempt.draft.is_none() {
-            let attachment = self.read_project_upload(&draft_machine, draft_id)?;
-            if (draft.text.trim().is_empty() && attachment.is_none())
-                || draft.text.len() > sessions::MAX_PROMPT_BYTES
-            {
-                return Err(MobileError::message("Enter a message of up to 32 KB."));
-            }
-            self.save_project_draft(draft_machine.clone(), draft_project.clone(), draft.clone())?;
-            attempt.draft = Some(draft);
-            attempt.attachment = attachment;
-        }
-        fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
-        drafts::write(&path, &attempt)?;
-        let chat = match attempt.destination {
-            Some(id) => self.chat_details(machine.clone(), id).await?.chat,
-            None => {
-                let chat = match attempt.options.clone() {
-                    Some(mut setup) => {
-                        setup.key = attempt.submission.to_vec();
-                        self.create_chat(machine.clone(), project, setup).await?
-                    }
-                    None => self.new_chat(machine.clone(), Some(project)).await?,
-                };
-                attempt.destination = Some(chat.id);
-                drafts::write(&path, &attempt)?;
-                chat
-            }
-        };
-        self.finish_project_launch(
-            machine,
-            local,
-            (draft_machine, draft_project),
-            tab_id,
-            &mut attempt,
-            chat,
-        )
-        .await
     }
 
     pub async fn answer_questions(
@@ -1663,36 +1237,25 @@ impl MobileClient {
 impl MobileClient {
     fn project_outbox_path(&self, owner: DeviceId, session: i64) -> PathBuf {
         self.directory
-            .join("compose-project-outbox")
+            .join("project-outbox")
             .join(owner.to_string())
-            .join(format!("{session}.json"))
+            .join(format!("{session}.cbor"))
     }
 
-    pub(super) fn project_outbox_tab(
+    fn project_launch(
         &self,
         owner: DeviceId,
-        session: i64,
-    ) -> Result<Option<Vec<u8>>, MobileError> {
-        if session >= 0 {
-            return Ok(None);
+        tab: sessions::ProjectId,
+    ) -> Result<Option<ProjectLaunch>, MobileError> {
+        let path = self.project_outbox_path(owner, project_session(tab.0));
+        let launch = storage::read::<ProjectLaunch>(&path)?;
+        if launch
+            .as_ref()
+            .is_some_and(|attempt| attempt.submission != tab.0)
+        {
+            return Err(MobileError::message("Could not reserve a local draft."));
         }
-        Ok(read_json(&self.project_outbox_path(owner, session))?)
-    }
-
-    pub(super) fn queued_project_submission(
-        &self,
-        owner: DeviceId,
-        session: i64,
-    ) -> Result<Option<[u8; 16]>, MobileError> {
-        let Some(tab_id) = self.project_outbox_tab(owner, session)? else {
-            return Ok(None);
-        };
-        let tab = self.project_tab(&tab_id)?;
-        let buffer = project_id(tab.launch_buffer)?;
-        let path = self.project_path_for(owner, buffer, "launch.json");
-        Ok(read_json::<ProjectLaunch>(&path)?
-            .filter(|attempt| attempt.queued && attempt.local_session == Some(session))
-            .map(|attempt| attempt.submission))
+        Ok(launch)
     }
 
     fn local_project_session(
@@ -1700,87 +1263,65 @@ impl MobileClient {
         owner: DeviceId,
         buffer: &[u8],
     ) -> Result<Option<i64>, MobileError> {
-        let buffer = project_id(buffer.to_vec())?;
-        let path = self.project_path_for(owner, buffer, "launch.json");
-        Ok(read_json::<ProjectLaunch>(&path)?.and_then(|attempt| attempt.local_session))
+        let Some(attempt) = self.project_launch(owner, project_id(buffer)?)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .project_has_messages(owner, &attempt)?
+            .then(|| attempt.session()))
     }
 
     fn project_has_messages(
         &self,
-        machine: &str,
+        owner: DeviceId,
         attempt: &ProjectLaunch,
     ) -> Result<bool, MobileError> {
-        if let Some(session) = attempt.local_session
-            && attempt.staged
-        {
-            let owner = self.machine_id(machine)?;
-            return Ok(
-                attempt.destination.is_some() || self.pending_send(owner, session)?.is_some()
-            );
+        Ok(attempt.destination.is_some()
+            || !self.pending_paths(owner, attempt.session())?.is_empty())
+    }
+
+    pub(super) fn project_issue(
+        &self,
+        owner: DeviceId,
+        session: i64,
+    ) -> Result<Option<String>, MobileError> {
+        if !is_project_session(session) {
+            return Ok(None);
         }
-        Ok(true)
+        Ok(
+            storage::read::<ProjectLaunch>(&self.project_outbox_path(owner, session))?
+                .and_then(|attempt| attempt.issue),
+        )
     }
 
     pub(super) async fn retry_local_project(
         &self,
         owner: DeviceId,
         session: i64,
-        tab_id: Vec<u8>,
         key: &str,
     ) -> Result<bool, MobileError> {
+        if !is_project_session(session) {
+            return Ok(false);
+        }
         let _launch = self.launch.lock().await;
         if self.promoted_session(owner, session)?.is_some() {
             return Ok(false);
         }
-        let tab = self.project_tab(&tab_id)?;
-        let buffer = project_id(tab.launch_buffer)?;
-        let path = self.project_path(&tab.machine, buffer, "launch.json")?;
-        let Some(mut attempt) = read_json::<ProjectLaunch>(&path)? else {
-            return Ok(true);
-        };
-        if attempt.queued {
-            return Ok(true);
-        }
         let queue = self.send_queue(owner, session)?;
         let _state = queue.state.lock().await;
-        if let Some((path, mut pending)) = self.pending_by_key(owner, session, key)? {
-            pending.waiting_for_connection = true;
-            drafts::write(&path, &pending)?;
-            attempt.queued = true;
-            attempt.failure_reason = None;
-            attempt.unkeyed_attempt = false;
-            self.write_project_launch(&tab.machine, buffer, &attempt)?;
+        let path = self.project_outbox_path(owner, session);
+        if let Some(mut attempt) = storage::read::<ProjectLaunch>(&path)?
+            && attempt.session() == session
+            && attempt.issue.take().is_some()
+            && self
+                .pending_paths(owner, session)?
+                .first()
+                .and_then(|path| staged_key(path))
+                == Some(key)
+        {
+            self.write_project_launch(owner, &attempt)?;
         }
         Ok(true)
-    }
-
-    fn stage_project_first(
-        &self,
-        owner: DeviceId,
-        session: i64,
-        attempt: &ProjectLaunch,
-    ) -> Result<(), MobileError> {
-        let key = sessions::submission_key(attempt.submission);
-        if self.pending_by_key(owner, session, &key)?.is_none() {
-            let path = self.next_pending_path(owner, session, &key)?;
-            let pending = PendingSend {
-                id: attempt.submission,
-                text: attempt.draft.as_ref().ok_or_else(state_error)?.text.clone(),
-                steer: false,
-                attachment: attempt.attachment.clone(),
-                composer_attachment: None,
-                voice: false,
-                voice_source: None,
-                detached_draft: true,
-                waiting_for_connection: true,
-                retry_requested: false,
-                failed: false,
-                failure_reason: None,
-            };
-            fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
-            drafts::write(&path, &pending)?;
-        }
-        Ok(())
     }
 
     fn project_tab(&self, id: &[u8]) -> Result<ProjectTab, MobileError> {
@@ -1795,169 +1336,80 @@ impl MobileClient {
 
     fn waiting_project(
         &self,
-        waiting: &WaitingProjectLaunch,
-    ) -> Result<Option<(ProjectTab, sessions::ProjectId, ProjectLaunch)>, MobileError> {
+        owner: DeviceId,
+        buffer: sessions::ProjectId,
+    ) -> Result<Option<(ProjectTab, ProjectLaunch)>, MobileError> {
+        let machine = owner.to_string();
         let Some(tab) = self
             .store()?
             .appearance
             .project_tabs
             .iter()
-            .find(|tab| tab.id == waiting.tab_id && tab.machine == waiting.machine)
+            .find(|tab| tab.id == buffer.0 && tab.machine == machine)
             .cloned()
         else {
             return Ok(None);
         };
-        let buffer = project_id(tab.launch_buffer.clone())?;
-        let path = self.project_path(&tab.machine, buffer, "launch.json")?;
-        let launch = read_json::<ProjectLaunch>(&path)?.filter(|attempt| {
-            attempt.queued && sessions::submission_key(attempt.submission) == waiting.key
-        });
-        match launch {
-            Some(attempt) if self.project_has_messages(&tab.machine, &attempt)? => {
-                Ok(Some((tab, buffer, attempt)))
-            }
-            _ => Ok(None),
+        let Some(attempt) = self.project_launch(owner, buffer)? else {
+            return Ok(None);
+        };
+        if attempt.issue.is_some() || !self.project_has_messages(owner, &attempt)? {
+            return Ok(None);
         }
+        tab.check_launch(&attempt.options)?;
+        Ok(Some((tab, attempt)))
     }
 
     fn write_project_launch(
         &self,
-        machine: &str,
-        buffer: sessions::ProjectId,
+        owner: DeviceId,
         attempt: &ProjectLaunch,
     ) -> Result<(), MobileError> {
-        let path = self.project_path(machine, buffer, "launch.json")?;
+        let path = self.project_outbox_path(owner, attempt.session());
         fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
-        Ok(drafts::write(&path, attempt)?)
+        Ok(storage::write(&path, attempt)?)
     }
 
     async fn create_queued_project(
         &self,
-        waiting: &WaitingProjectLaunch,
+        owner: DeviceId,
         tab: &ProjectTab,
         buffer: sessions::ProjectId,
         attempt: &mut ProjectLaunch,
     ) -> Result<Chat, MobileError> {
-        if attempt.unkeyed_attempt {
-            return Err(MobileError::message(
-                "Chat creation could not be confirmed. Check the session list before retrying.",
-            ));
-        }
         let client = self.connected(&tab.machine).await?;
-        if attempt.resolve_options {
-            if attempt
-                .options
-                .as_ref()
-                .is_none_or(|options| options.backend.is_empty() || options.model.is_empty())
-            {
-                attempt.options = self
-                    .project_launch_defaults(tab, attempt.options.take())
-                    .await?;
-            }
-            attempt.resolve_options = false;
+        if attempt.options.backend.is_empty() || attempt.options.model.is_empty() {
+            self.resolve_project_options(tab, &mut attempt.options)
+                .await?;
         }
-        let project = MachineProjectId {
-            machine: client.machine(),
-            local: project_id(tab.project.id.clone())?,
+        let request = Request::SetupChat {
+            project: MachineProjectId {
+                machine: client.machine(),
+                local: project_id(&tab.project.id)?,
+            },
+            setup: launch_setup(attempt.options.clone(), attempt.submission)?,
         };
-        let request = match attempt.options.clone() {
-            Some(mut options) => {
-                options.key = attempt.submission.to_vec();
-                Request::SetupChat {
-                    project,
-                    setup: launch_setup(options)?,
-                }
-            }
-            None => Request::NewProjectDraft { project },
-        };
-        let keyed = matches!(
-            &request,
-            Request::SetupChat {
-                setup: ChatSetup::Launch { .. },
-                ..
-            }
-        );
         {
             let _launch = self.launch.lock().await;
-            if self.waiting_project(waiting)?.is_none() {
+            if self.waiting_project(owner, buffer)?.is_none() {
                 return Err(MobileError::message("This draft is no longer available."));
             }
-            attempt.unkeyed_attempt = !keyed;
-            self.write_project_launch(&tab.machine, buffer, attempt)?;
+            self.write_project_launch(owner, attempt)?;
         }
-        let started = Arc::new(AtomicBool::new(false));
-        let response = farcaster_pairing::run({
-            let (client, started) = (client.clone(), started.clone());
-            async move { client.request_tracked(request, &started).await }
-        })
-        .await;
-        match response {
-            Ok(Response::SessionInfo { session, .. } | Response::ChatStarted { session }) => {
-                self.clear_legacy_draft(session.id)?;
-                Ok(session.into())
-            }
-            Ok(other) => {
-                if matches!(other, Response::Rejected(_) | Response::ApprovalRequired(_)) {
-                    attempt.unkeyed_attempt = false;
-                }
-                Err(MobileError::from_response(other))
-            }
-            Err(error) => {
-                let error: MobileError = error.into();
-                if matches!(error, MobileError::DesktopUnavailable) {
-                    self.forget_connection(&client).await;
-                    if !keyed && started.load(Ordering::Acquire) {
-                        return Err(MobileError::message(
-                            "Chat creation could not be confirmed. Check the session list before retrying.",
-                        ));
-                    }
-                    let _launch = self.launch.lock().await;
-                    if self.waiting_project(waiting)?.is_some() {
-                        attempt.unkeyed_attempt = false;
-                        self.write_project_launch(&tab.machine, buffer, attempt)?;
-                    }
-                }
-                Err(error)
-            }
+        match self.rpc(client, request).await? {
+            Response::SessionInfo { session, .. } => Ok(session.into()),
+            other => Err(MobileError::from_response(other)),
         }
     }
 
-    async fn project_launch_defaults(
+    async fn resolve_project_options(
         &self,
         tab: &ProjectTab,
-        selection: Option<LaunchOptions>,
-    ) -> Result<Option<LaunchOptions>, MobileError> {
+        options: &mut LaunchOptions,
+    ) -> Result<(), MobileError> {
         let harnesses = self
             .harnesses(tab.machine.clone(), tab.project.id.clone())
             .await?;
-        if harnesses.legacy {
-            return Ok(None);
-        }
-        let mut options = selection.unwrap_or_else(|| LaunchOptions {
-            project_uid: tab
-                .project
-                .locations
-                .as_ref()
-                .map(|value| value.uid.clone())
-                .unwrap_or_default(),
-            mode_revision: tab
-                .project
-                .locations
-                .as_ref()
-                .map_or(0, |value| value.revision),
-            new_directory: tab
-                .project
-                .locations
-                .as_ref()
-                .is_some_and(|value| value.new_directory),
-            directory: None,
-            key: Vec::new(),
-            backend: String::new(),
-            profile: None,
-            provider: String::new(),
-            model: String::new(),
-            effort: None,
-        });
         let index = if options.backend.is_empty() {
             harnesses
                 .preferred
@@ -2006,226 +1458,65 @@ impl MobileClient {
         if !model.efforts.contains(&options.effort) {
             options.effort = model.efforts.first().cloned().flatten();
         }
-        Ok(Some(options))
+        Ok(())
     }
 
     async fn finish_project_launch(
         &self,
-        machine: String,
-        local: sessions::ProjectId,
-        (draft_machine, draft_project): (String, Vec<u8>),
-        tab_id: Option<Vec<u8>>,
-        attempt: &mut ProjectLaunch,
+        tab: ProjectTab,
+        buffer: sessions::ProjectId,
+        attempt: &ProjectLaunch,
         chat: Chat,
     ) -> Result<ProjectStart, MobileError> {
-        let path = self.project_path(&machine, local, "launch.json")?;
-        let draft_id = project_id(draft_project.clone())?;
-        let owner = self.machine_id(&machine)?;
-        let source = attempt
-            .local_session
-            .map(|id| self.send_queue(owner, id))
-            .transpose()?;
-        let _source = match &source {
-            Some(source) => Some(source.state.lock().await),
-            None => None,
-        };
+        let owner = self.machine_id(&tab.machine)?;
+        let source = attempt.session();
+        let original = self.send_queue(owner, source)?;
+        let _source = original.state.lock().await;
         let queue = self.send_queue(owner, chat.id)?;
         let _state = queue.state.lock().await;
-        let key = sessions::submission_key(attempt.submission);
-        let staged = if let Some(source) = attempt.local_session {
-            if self.promoted_session(owner, source)?.is_none() {
-                if let Some((path, mut pending)) = self.pending_send(owner, source)?
-                    && pending.failed
-                {
-                    pending.failed = false;
-                    pending.failure_reason = None;
-                    pending.waiting_for_connection = true;
-                    drafts::write(&path, &pending)?;
-                }
-                self.with_draft_buffer(&machine, source, false, |drafts| {
-                    drafts.promote(&source.to_string(), chat.id.to_string());
-                    futures_lite::future::block_on(drafts.flush()).map_err(MobileError::message)?;
-                    self.move_pending(owner, source, chat.id, None)
-                })?;
-            }
-            self.pending_by_key(owner, chat.id, &key)?.is_some()
-        } else if attempt.staged {
-            self.pending_by_key(owner, chat.id, &key)?.is_some()
-        } else {
-            self.stage_project_first(owner, chat.id, attempt)?;
-            attempt.staged = true;
-            drafts::write(&path, &attempt)?;
-            true
-        };
+        if self.promoted_session(owner, source)?.is_none() {
+            self.with_draft_buffer(&tab.machine, source, false, |drafts| {
+                drafts.promote(&source.to_string(), chat.id.to_string());
+                futures_lite::future::block_on(drafts.flush()).map_err(MobileError::message)?;
+                self.move_pending(owner, source, chat.id, None)
+            })?;
+        }
         self.update_appearance(|state| {
-            if let Some(id) = &tab_id {
-                state.project_tabs.retain(|tab| tab.id != *id);
-            }
-            if tab_id.is_none() || state.active_project_tab == tab_id {
-                state.machine = Some(machine.clone());
+            state.project_tabs.retain(|saved| saved.id != tab.id);
+            if state.active_project_tab.as_ref() == Some(&tab.id) {
+                state.machine = Some(tab.machine.clone());
                 state.session = Some(chat.id);
                 state.active_project_tab = None;
             }
         })?;
-        let empty = Draft {
-            text: String::new(),
-            selection_start: 0,
-            selection_end: 0,
-        };
-        let cleanup = self
-            .save_project_draft(draft_machine.clone(), draft_project, empty)
-            .and_then(|_| self.write_project_upload(&draft_machine, draft_id, None))
-            .and_then(|_| self.clear_project_voice(&draft_machine, draft_id))
-            .and_then(|_| self.mark_project_launch_imported(&machine, local))
-            .and_then(|_| fs::remove_file(path).map_err(MobileError::from));
+        let cleanup = self.clear_project_tab(&tab, owner, buffer);
         Ok(ProjectStart {
             chat,
             issue: cleanup.err().map(|error| error.to_string()),
-            queued_message: staged.then_some(key),
-            tab_retired: tab_id.is_some(),
         })
     }
 
-    fn clear_project_launch(
+    fn clear_project_tab(
         &self,
-        machine: &str,
-        project: sessions::ProjectId,
+        tab: &ProjectTab,
+        owner: DeviceId,
+        buffer: sessions::ProjectId,
     ) -> Result<(), MobileError> {
-        let path = self.project_path(machine, project, "launch.json")?;
-        self.mark_project_launch_imported(machine, project)?;
-        match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error.into()),
+        for name in ["draft.cbor", "attachment.cbor"] {
+            storage::remove(&self.project_path(&tab.draft_machine, buffer, name)?)?;
         }
+        self.clear_project_voice(&tab.draft_machine, buffer)?;
+        storage::remove(&self.project_outbox_path(owner, project_session(buffer.0)))?;
+        Ok(())
     }
 
-    fn project_launch(
-        &self,
-        machine: &str,
-        project: sessions::ProjectId,
-        draft_project: sessions::ProjectId,
-        import_legacy: bool,
-    ) -> Result<Option<ProjectLaunch>, MobileError> {
-        let path = self.project_path(machine, project, "launch.json")?;
-        if let Some(launch) = read_json(&path)? {
-            return Ok(Some(launch));
-        }
-        if !import_legacy
-            || self
-                .project_path(machine, project, "launch-imported")?
-                .exists()
-        {
-            return Ok(None);
-        }
-        let owner = self.machine_id(machine)?;
-        let preference = {
-            let store = self.store()?;
-            store
-                .legacy
-                .project_preferences
-                .get(&sessions::submission_key(draft_project.0))
-                .and_then(|pref| Some((pref.draft.clone(), pref.upload, pref.launch.clone()?)))
-        };
-        let Some((
-            text,
-            saved_upload,
-            LegacyProjectLaunch {
-                machine: launch_machine,
-                setup,
-            },
-        )) = preference
-        else {
-            return Ok(None);
-        };
-        if launch_machine != owner {
-            return Ok(None);
-        }
-        let ChatSetup::Launch {
-            expected_project,
-            mode_revision,
-            new_directory,
-            key,
-            directory,
-            backend,
-            profile,
-            provider,
-            model,
-            effort,
-        } = setup
-        else {
-            return Ok(None);
-        };
-        let attachment = self.read_project_upload(machine, draft_project)?;
-        let missing_attachment = saved_upload.is_some() && attachment.is_none();
-        let cursor = text.encode_utf16().count() as u32;
-        Ok(Some(ProjectLaunch {
-            options: Some(LaunchOptions {
-                project_uid: expected_project
-                    .map(|project| project.0.to_vec())
-                    .unwrap_or_default(),
-                mode_revision,
-                new_directory,
-                directory: directory.map(|id| id.0.to_vec()),
-                key: vec![],
-                backend,
-                profile,
-                provider,
-                model,
-                effort,
-            }),
-            submission: key,
-            draft: Some(Draft {
-                text,
-                selection_start: cursor,
-                selection_end: cursor,
-            }),
-            attachment,
-            destination: None,
-            staged: false,
-            missing_attachment,
-            queued: false,
-            resolve_options: false,
-            failure_reason: None,
-            unkeyed_attempt: false,
-            local_session: None,
-        }))
-    }
-
-    fn mark_project_launch_imported(
-        &self,
-        machine: &str,
-        project: sessions::ProjectId,
-    ) -> Result<(), MobileError> {
-        let path = self.project_path(machine, project, "launch-imported")?;
-        fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
-        Ok(drafts::write(&path, &true)?)
-    }
-
-    fn read_project_upload(
+    pub(super) fn read_project_upload(
         &self,
         machine: &str,
         project: sessions::ProjectId,
     ) -> Result<Option<Upload>, MobileError> {
-        let path = self.project_path(machine, project, "attachment.json")?;
-        if let Some(upload) = read_json(&path)? {
-            return Ok(upload);
-        }
-        let legacy = self
-            .store()?
-            .legacy
-            .project_preferences
-            .get(&sessions::submission_key(project.0))
-            .and_then(|state| state.upload);
-        match legacy {
-            Some(id) => Ok(read_json(
-                &self
-                    .directory
-                    .join("project-drafts")
-                    .join(sessions::submission_key(id)),
-            )?),
-            None => Ok(None),
-        }
+        let path = self.project_path(machine, project, "attachment.cbor")?;
+        Ok(storage::read(&path)?)
     }
 
     fn write_project_upload(
@@ -2234,29 +1525,14 @@ impl MobileClient {
         project: sessions::ProjectId,
         upload: Option<Upload>,
     ) -> Result<(), MobileError> {
-        let path = self.project_path(machine, project, "attachment.json")?;
-        fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
-        Ok(drafts::write(&path, &upload)?)
-    }
-
-    pub(super) fn project_legacy_recording(
-        &self,
-        project: sessions::ProjectId,
-    ) -> Result<Option<([u8; 16], PathBuf)>, MobileError> {
-        let id = self
-            .store()?
-            .legacy
-            .project_preferences
-            .get(&sessions::submission_key(project.0))
-            .and_then(|state| state.recording);
-        Ok(id.map(|id| {
-            (
-                id,
-                self.directory
-                    .join("project-drafts")
-                    .join(sessions::submission_key(id)),
-            )
-        }))
+        let path = self.project_path(machine, project, "attachment.cbor")?;
+        if let Some(upload) = upload {
+            fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
+            storage::write(&path, &upload)?;
+        } else {
+            storage::remove(&path)?;
+        }
+        Ok(())
     }
 
     pub(super) fn project_path(
@@ -2276,7 +1552,7 @@ impl MobileClient {
         name: &str,
     ) -> PathBuf {
         self.directory
-            .join("compose-projects")
+            .join("projects")
             .join(owner.to_string())
             .join(sessions::submission_key(project.0))
             .join(name)
@@ -2296,7 +1572,7 @@ impl MobileClient {
         let mut store = self.store()?;
         let mut appearance = store.appearance.clone();
         let result = update(&mut appearance)?;
-        drafts::write(&self.directory.join("compose-settings.json"), &appearance)?;
+        storage::write(&self.directory.join("compose-settings.cbor"), &appearance)?;
         store.appearance = appearance;
         Ok(result)
     }
@@ -2317,8 +1593,11 @@ impl MobileClient {
     pub(super) async fn identified(&self, machine: &str) -> Result<Arc<Client>, MobileError> {
         let client = self.connected(machine).await?;
         let name = self.store()?.appearance.device_name.clone();
-        if !name.is_empty() {
-            let _ = self.rpc(client.clone(), Request::Identify { name }).await;
+        if !name.is_empty()
+            && let Err(error @ Error::Incompatible(_)) =
+                self.rpc(client.clone(), Request::Identify { name }).await
+        {
+            return Err(error.into());
         }
         Ok(client)
     }
@@ -2393,9 +1672,10 @@ impl MobileClient {
     }
 }
 
-pub(super) fn project_id(bytes: Vec<u8>) -> Result<sessions::ProjectId, MobileError> {
+pub(super) fn project_id(bytes: impl AsRef<[u8]>) -> Result<sessions::ProjectId, MobileError> {
     Ok(sessions::ProjectId(
         bytes
+            .as_ref()
             .try_into()
             .map_err(|_| MobileError::message("Invalid project."))?,
     ))

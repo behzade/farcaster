@@ -28,15 +28,16 @@ fn catalog(
     offset: usize,
 ) -> (Vec<Session>, link::SidebarCounts, bool) {
     let Response::Catalog {
-        sessions,
-        counts: Some(counts),
-        more,
-        ..
-    } = block_on(app.mobile_catalog(query.to_owned(), offset, true).finish())
+        sessions, counts, ..
+    } = block_on(app.mobile_catalog(query.to_owned(), offset).finish())
     else {
         panic!("expected a sidebar catalog");
     };
-    (sessions, counts, more)
+    (
+        sessions,
+        counts,
+        counts.next_offset(offset as u32).is_some(),
+    )
 }
 
 #[gpui::test]
@@ -101,20 +102,7 @@ fn each_section_is_paged_and_searched_independently(cx: &mut gpui::TestAppContex
             assert_eq!((counts.archived, counts.active), (1, 0));
             assert_eq!(matches[0].id, 109);
             assert!(catalog(app, "", usize::MAX).0.is_empty());
-            let Response::Catalog {
-                sessions,
-                counts: None,
-                ..
-            } = block_on(app.mobile_catalog(String::new(), 0, false).finish())
-            else {
-                panic!("expected legacy catalog");
-            };
-            assert_eq!(sessions.len(), CATALOG_PAGE_SIZE);
-            assert!(
-                sessions
-                    .iter()
-                    .all(|row| row.id <= 108 && row.sidebar.is_none())
-            );
+            assert!(tail.iter().all(|row| row.sidebar.is_some()));
         },
     );
 }
@@ -274,8 +262,7 @@ fn archived_chats_allow_read_and_restore_only_and_failed_restore_rolls_back(
                     device,
                     Request::Transcript {
                         session: 42,
-                        before: None,
-                        revision: None
+                        query: Default::default(),
                     },
                     cx
                 ),
@@ -287,12 +274,13 @@ fn archived_chats_allow_read_and_restore_only_and_failed_restore_rolls_back(
                     session: 42,
                     pinned: false,
                 },
-                Request::ComposerDraft {
+                Request::ReadDraft {
                     session: 42,
-                    change: None,
+                    revision: None,
                 },
-                Request::Prompt {
-                    session: 42,
+                Request::Submit {
+                    target: link::SubmitTarget::Session(42),
+                    attachments: vec![],
                     id: [7; 16],
                     mode: Delivery::Queue,
                     text: "hello".into(),

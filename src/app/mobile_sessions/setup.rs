@@ -1,7 +1,7 @@
 use super::*;
 use crate::agents::{AgentLaunchConfig, ConfigurationCatalog};
 use gpui::AppContext as _;
-use link::{ChatSetup, HarnessChoice};
+use link::{ChatSetup, HarnessChoice, LaunchSettings};
 
 pub(super) fn projects(paths: Vec<(PathBuf, Option<u64>)>) -> Result<Response, String> {
     let mut store = crate::app::project::locations::open_store()?;
@@ -39,7 +39,7 @@ pub(super) fn projects(paths: Vec<(PathBuf, Option<u64>)>) -> Result<Response, S
             } else {
                 label
             },
-            locations: Some(link::ProjectLocations {
+            locations: link::ProjectLocations {
                 previous_ids: store
                     .previous_project_ids(record.uid)?
                     .into_iter()
@@ -49,7 +49,7 @@ pub(super) fn projects(paths: Vec<(PathBuf, Option<u64>)>) -> Result<Response, S
                 new_directory: record.new_directory,
                 mode_revision: record.mode_revision,
                 directories,
-            }),
+            },
         });
     }
     Ok(Response::Projects { projects })
@@ -145,6 +145,10 @@ pub(super) fn known_mobile_catalog(
     }
 }
 
+fn launch_id(device: DeviceId, key: [u8; 16]) -> String {
+    format!("mobile-{device}-{}", link::submission_key(key))
+}
+
 impl FarcasterApp {
     pub(super) fn setup_mobile_chat(
         &mut self,
@@ -153,36 +157,31 @@ impl FarcasterApp {
         setup: ChatSetup,
         cx: &mut Context<Self>,
     ) -> Result<Work, String> {
-        let launch_id = match &setup {
-            ChatSetup::Launch { key, .. } => {
-                Some(format!("mobile-{device}-{}", link::submission_key(*key)))
+        let existing = match &setup {
+            ChatSetup::Launch {
+                expected_project,
+                settings,
+            } => {
+                let id = launch_id(device, settings.key);
+                self.sessions
+                    .drafts
+                    .iter()
+                    .find(|draft| draft.id == id)
+                    .map(|draft| (draft.clone(), *expected_project))
             }
             _ => None,
         };
-        let existing = launch_id
-            .as_ref()
-            .and_then(|id| self.sessions.drafts.iter().find(|d| &d.id == id))
-            .cloned();
-        let task = if let Some(draft) = existing {
-            let ChatSetup::Launch {
-                expected_project, ..
-            } = setup
-            else {
-                unreachable!()
-            };
+        let task = if let Some((draft, expected_project)) = existing {
             cx.background_spawn(async move {
                 if !draft.can_change_project() || draft.archived {
                     return Err("This chat has already started.".into());
                 }
-                if let Some(expected) = expected_project {
-                    let actual = crate::app::project::locations::open_store()?
-                        .project_location(&draft.project)?;
-                    if actual.uid != expected.0 {
-                        return Err(
-                            "The repository for this draft changed. Select the project again."
-                                .into(),
-                        );
-                    }
+                let actual = crate::app::project::locations::open_store()?
+                    .project_location(&draft.project)?;
+                if actual.uid != expected_project.0 {
+                    return Err(
+                        "The repository for this draft changed. Select the project again.".into(),
+                    );
                 }
                 if let Some(harness) = draft.harness
                     && !trusted(&draft.project, harness)
@@ -194,7 +193,7 @@ impl FarcasterApp {
                 Ok(SetupAnswer::Replay(draft))
             })
         } else {
-            let request = self.mobile_setup_request(project, setup, launch_id)?;
+            let request = self.mobile_setup_request(device, project, setup)?;
             cx.background_spawn(async move { request.run() })
         };
         let (reply, received) = async_channel::bounded(1);
@@ -207,7 +206,9 @@ impl FarcasterApp {
                     ),
                 Err(error) => Err(error),
             };
-            let _ = reply.send(result.unwrap_or_else(Response::Rejected)).await;
+            let _ = reply
+                .send(result.unwrap_or_else(|message| Response::Rejected(message.into())))
+                .await;
         })
         .detach();
         Ok(Work::Launch(received))
@@ -215,9 +216,9 @@ impl FarcasterApp {
 
     pub(super) fn mobile_setup_request(
         &self,
+        device: DeviceId,
         project: link::ProjectId,
         setup: ChatSetup,
-        launch_id: Option<String>,
     ) -> Result<MobileSetup, String> {
         let project = self
             .project
@@ -235,7 +236,7 @@ impl FarcasterApp {
             snapshot: self.snapshot.clone(),
             project,
             setup,
-            launch_id,
+            device,
         })
     }
 
@@ -281,8 +282,13 @@ impl FarcasterApp {
                 if let Some(message) = approval {
                     return Ok(Response::ApprovalRequired(message));
                 }
-                let session = self.mobile_target(-id.get()).ok_or(UNAVAILABLE)?.info;
-                Ok(Response::SessionInfo { session, controls })
+                let Some(target) = self.mobile_target(-id.get()) else {
+                    return Ok(Response::Rejected(Rejection::SessionMissing));
+                };
+                Ok(Response::SessionInfo {
+                    session: target.info,
+                    controls,
+                })
             }
         }
     }
@@ -307,7 +313,7 @@ pub(super) struct MobileSetup {
     snapshot: Arc<RuntimeSnapshot>,
     project: PathBuf,
     setup: ChatSetup,
-    launch_id: Option<String>,
+    device: DeviceId,
 }
 
 impl MobileSetup {
@@ -318,7 +324,7 @@ impl MobileSetup {
             snapshot,
             project,
             setup,
-            launch_id,
+            device,
         } = self;
         let mut store = crate::app::project::locations::open_store()?;
         let location = store.project_location(&project)?;
@@ -328,7 +334,7 @@ impl MobileSetup {
             }
             | ChatSetup::SetMode {
                 expected_project, ..
-            } => *expected_project,
+            } => Some(*expected_project),
             _ => None,
         };
         if expected.is_some_and(|id| id.0 != location.uid) {
@@ -348,7 +354,11 @@ impl MobileSetup {
         let mut new_directory = false;
         let mut launch_path = location.default_path.clone();
         let directory = match &setup {
-            ChatSetup::Models { directory, .. } | ChatSetup::Launch { directory, .. } => *directory,
+            ChatSetup::Models { directory, .. }
+            | ChatSetup::Launch {
+                settings: LaunchSettings { directory, .. },
+                ..
+            } => *directory,
             _ => None,
         };
         if let Some(id) = directory {
@@ -363,38 +373,25 @@ impl MobileSetup {
                 );
             }
         }
-        let setup = match setup {
-            ChatSetup::Launch {
-                key: _,
-                expected_project: _,
-                directory,
-                backend,
-                profile,
-                provider,
-                model,
-                effort,
-                mode_revision,
-                new_directory: chosen_mode,
-            } => {
-                if directory.is_none() {
-                    store.set_project_mode(location.uid, chosen_mode, mode_revision)?;
-                    new_directory = chosen_mode;
-                }
-                ChatSetup::Create {
-                    backend,
-                    profile,
-                    provider,
-                    model,
-                    effort,
-                }
-            }
-            setup => setup,
-        };
+        if let ChatSetup::Launch {
+            settings:
+                LaunchSettings {
+                    directory: None,
+                    new_directory: chosen_mode,
+                    mode_revision,
+                    ..
+                },
+            ..
+        } = &setup
+        {
+            store.set_project_mode(location.uid, *chosen_mode, *mode_revision)?;
+            new_directory = *chosen_mode;
+        }
         drop(store);
         let project = launch_path.clone();
         let choices = mobile_harnesses(&profiles)?;
         let (backend, profile) = match &setup {
-            ChatSetup::SetMode { .. } | ChatSetup::Launch { .. } => unreachable!(),
+            ChatSetup::SetMode { .. } => unreachable!(),
             ChatSetup::Harnesses => {
                 let (backend, profile) = preferred;
                 let preferred = choices.iter().position(|c| {
@@ -408,8 +405,12 @@ impl MobileSetup {
             ChatSetup::Models {
                 backend, profile, ..
             }
-            | ChatSetup::Create {
-                backend, profile, ..
+            | ChatSetup::Launch {
+                settings:
+                    LaunchSettings {
+                        backend, profile, ..
+                    },
+                ..
             } => (backend, profile),
         };
         if !choices
@@ -451,11 +452,16 @@ impl MobileSetup {
                 }
                 .load()?,
             )),
-            ChatSetup::Create {
-                profile,
-                provider,
-                model,
-                effort,
+            ChatSetup::Launch {
+                settings:
+                    LaunchSettings {
+                        key,
+                        profile,
+                        provider,
+                        model,
+                        effort,
+                        ..
+                    },
                 ..
             } => {
                 let mut controls = link::Controls {
@@ -479,9 +485,7 @@ impl MobileSetup {
                 );
                 controls.selected = Some((provider, model.id.clone()));
                 controls.effort = effort;
-                if let Some(id) = launch_id {
-                    draft.id = id;
-                }
+                draft.id = launch_id(device, key);
                 let model = model.clone();
                 if new_directory {
                     draft.project =
@@ -512,7 +516,7 @@ impl MobileSetup {
                     }
                 }
             }
-            ChatSetup::Harnesses | ChatSetup::Launch { .. } | ChatSetup::SetMode { .. } => {
+            ChatSetup::Harnesses | ChatSetup::SetMode { .. } => {
                 unreachable!()
             }
         }

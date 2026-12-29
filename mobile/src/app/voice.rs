@@ -11,8 +11,9 @@ use farcaster_conversation::{TranscriptItem, TranscriptKind};
 use farcaster_pairing::sessions::{
     self, Delivery, MachineSessionId, RemoteRequest as Request, RemoteResponse as Response,
 };
+use farcaster_pairing::storage;
 use gpui::{Context, Pixels, ScrollEvent, Task, Window, px};
-use serde::{Deserialize, Serialize};
+use minicbor::{Decode, Encode};
 
 use super::DictationStatus;
 use super::state_writer::{Receipt, StateWriter};
@@ -20,43 +21,61 @@ use super::{SessionScreen, remote, row_swipe::RowSwipe};
 
 pub(crate) type VoiceId = [u8; 16];
 
-#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Default, Decode, Eq, PartialEq, Encode)]
+#[cbor(index_only)]
 enum DeliveryState {
     #[default]
+    #[n(0)]
     Unsent,
+    #[n(1)]
     Sending,
+    #[n(2)]
     Sent,
+    #[n(3)]
     Unknown,
+    #[n(4)]
     Failed,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Encode, Decode)]
 pub(super) struct VoiceMessage {
-    #[serde(default)]
-    desktop_draft: bool,
-    #[serde(default)]
+    #[n(0)]
     capturing: bool,
-    #[serde(default)]
-    parted: bool,
-    #[serde(default)]
+    #[n(1)]
     audio_bytes: u64,
-    #[serde(default)]
+    #[n(2)]
     uploaded_parts: u64,
+    #[cbor(n(3), with = "minicbor::bytes")]
     id: VoiceId,
-    #[serde(flatten)]
+    #[cbor(n(4), with = "farcaster_pairing::storage::session_id")]
     session: MachineSessionId,
+    #[n(5)]
     mode: Delivery,
-    duration_ms: usize,
+    #[cbor(n(6), with = "transcript_text")]
     text: Option<Arc<str>>,
+    #[n(7)]
     delivery: DeliveryState,
+    #[n(8)]
     linked_row: Option<usize>,
 }
 
-impl VoiceMessage {
-    fn set_length(&mut self, bytes: u64) {
-        self.audio_bytes = bytes;
-        self.duration_ms = usize::try_from(bytes / sessions::PCM_BYTES_PER_MILLISECOND as u64)
-            .unwrap_or(usize::MAX);
+mod transcript_text {
+    use std::sync::Arc;
+
+    pub fn encode<C, W: minicbor::encode::Write>(
+        text: &Option<Arc<str>>,
+        encoder: &mut minicbor::Encoder<W>,
+        _: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        encoder.encode(text.as_deref())?;
+        Ok(())
+    }
+
+    pub fn decode<C>(
+        decoder: &mut minicbor::Decoder<'_>,
+        _: &mut C,
+    ) -> Result<Option<Arc<str>>, minicbor::decode::Error> {
+        Ok(decoder.decode::<Option<&str>>()?.map(Arc::from))
     }
 }
 
@@ -91,14 +110,16 @@ pub(crate) enum VoiceAction {
 impl VoiceMessages {
     pub(super) fn load(checkpoint: Option<&Path>) -> Self {
         let messages = checkpoint
-            .and_then(|path| std::fs::read(path.with_file_name("voice-messages.json")).ok())
-            .and_then(|data| serde_json::from_slice(&data).ok())
+            .and_then(|path| {
+                storage::read(&path.with_file_name("voice-messages.cbor"))
+                    .ok()
+                    .flatten()
+            })
             .unwrap_or_default();
         let mut voice = Self::restore(messages);
         if let Some(checkpoint) = checkpoint {
             let path = checkpoint.to_owned();
-            let mut audio: HashMap<_, _> =
-                voice.messages.iter().map(|m| (m.id, m.parted)).collect();
+            let mut audio = voice.messages.iter().map(|m| m.id).collect();
             let writer = StateWriter::new(move |messages: &Vec<VoiceMessage>| {
                 persist_voice_messages(&path, messages, &mut audio)
             });
@@ -111,10 +132,10 @@ impl VoiceMessages {
                     if !m.capturing {
                         return true;
                     }
-                    match finish_parts(&recording_path(checkpoint, m.id, true)) {
+                    match finish_parts(&recording_path(checkpoint, m.id)) {
                         Ok(bytes) => {
                             m.capturing = false;
-                            m.set_length(bytes);
+                            m.audio_bytes = bytes;
                             bytes > 0
                         }
                         Err(e) => {
@@ -364,11 +385,7 @@ impl SessionScreen {
     }
 
     fn voice_path(&self, message: &VoiceMessage) -> Option<PathBuf> {
-        Some(recording_path(
-            self.checkpoint_path.as_deref()?,
-            message.id,
-            message.parted,
-        ))
+        Some(recording_path(self.checkpoint_path.as_deref()?, message.id))
     }
 
     #[cfg(target_os = "android")]
@@ -403,7 +420,6 @@ impl SessionScreen {
         {
             return;
         }
-        let desktop_draft = self.remote.selected.as_ref().is_some_and(|s| s.draft);
         let mode = if self.remote.running {
             Delivery::Steer
         } else {
@@ -414,13 +430,10 @@ impl SessionScreen {
             let message = VoiceMessage {
                 id,
                 session,
-                desktop_draft,
                 mode,
                 capturing: true,
-                parted: true,
                 audio_bytes: 0,
                 uploaded_parts: 0,
-                duration_ms: 0,
                 text: None,
                 delivery: DeliveryState::Unsent,
                 linked_row: None,
@@ -489,7 +502,7 @@ impl SessionScreen {
                     Ok(bytes) => {
                         if let Some(m) = screen.voice.messages.iter_mut().find(|m| m.id == id) {
                             m.capturing = false;
-                            m.set_length(bytes);
+                            m.audio_bytes = bytes;
                         }
                     }
                     Err(e) => log::warn!("Could not finish recording: {e}"),
@@ -525,7 +538,6 @@ impl SessionScreen {
                     screen.voice.messages.iter().find_map(|m| {
                         if m.session.machine != peer
                             || m.delivery == DeliveryState::Sent
-                            || !m.parted
                             || skipped.contains(&m.id)
                             || (!m.capturing
                                 && m.uploaded_parts
@@ -577,7 +589,6 @@ impl SessionScreen {
                             }
                         });
                     }
-                    Ok(Some(Response::Rejected(reason))) if reason == "Invalid request." => break,
                     Ok(Some(_)) => {
                         skipped.insert(id);
                     }
@@ -697,36 +708,19 @@ impl SessionScreen {
                     });
                     return;
                 }
-                let target = if message.session.local < 0 && !message.desktop_draft {
-                    message
-                        .session
-                        .with_local(message.session.local.saturating_abs())
+                let (text, attachment) = if text.len() > sessions::MAX_PROMPT_BYTES {
+                    let file = sessions::FileUpload::new("Voice transcript.txt", text.as_bytes())
+                        .expect("checked attachment size");
+                    (String::new(), Some(sessions::Upload::File(file)))
                 } else {
-                    message.session
+                    (text.to_string(), None)
                 };
-                let request = if text.len() > sessions::MAX_PROMPT_BYTES {
-                    Request::FilePrompt {
-                        session: target,
-                        id,
-                        mode: message.mode,
-                        text: String::new(),
-                        new_chat: message.session.local < 0,
-                        file: sessions::FileUpload::new("Voice transcript.txt", text.as_bytes())
-                            .expect("checked attachment size"),
-                    }
-                } else if message.session.local < 0 {
-                    Request::StartChat {
-                        from: target,
-                        id,
-                        text: text.to_string(),
-                    }
-                } else {
-                    Request::Prompt {
-                        session: message.session,
-                        id,
-                        mode: message.mode,
-                        text: text.to_string(),
-                    }
+                let request = Request::Submit {
+                    target: farcaster_mobile_core::remote::submission_target(message.session),
+                    id,
+                    mode: message.mode,
+                    text,
+                    attachments: attachment.into_iter().collect(),
                 };
                 let result = remote::request(client, request).await;
                 let _ = weak.update(cx, |screen, cx| {
@@ -736,11 +730,14 @@ impl SessionScreen {
                             (DeliveryState::Sent, Some(session))
                         }
                         Ok(Response::Submitted) => (DeliveryState::Sent, None),
-                        Ok(Response::Rejected(error))
-                            if !error.starts_with("Delivery is unknown")
-                                && error != "This message has already been submitted." =>
-                        {
+                        Ok(Response::Rejected(error)) if !error.delivery_uncertain() => {
                             (DeliveryState::Failed, None)
+                        }
+                        Err(farcaster_pairing::Error::Incompatible(update)) => {
+                            if same_peer {
+                                screen.remote.error = Some(update.to_string());
+                            }
+                            (DeliveryState::Unknown, None)
                         }
                         _ => (DeliveryState::Unknown, None),
                     };
@@ -801,36 +798,31 @@ impl SessionScreen {
 }
 
 // Keep audio until delivery or explicit dismissal has been saved. The index
-// keeps the transcript and duration after the recording itself is removed.
+// keeps the transcript after the recording itself is removed.
 fn persist_voice_messages(
     checkpoint: &Path,
     messages: &[VoiceMessage],
-    audio: &mut HashMap<VoiceId, bool>,
+    audio: &mut HashSet<VoiceId>,
 ) -> io::Result<()> {
     for message in messages {
         if message.delivery != DeliveryState::Sent {
-            if message.capturing && !audio.contains_key(&message.id) {
-                std::fs::create_dir_all(recording_path(checkpoint, message.id, true))?;
+            if message.capturing && !audio.contains(&message.id) {
+                std::fs::create_dir_all(recording_path(checkpoint, message.id))?;
             }
-            audio.insert(message.id, message.parted);
+            audio.insert(message.id);
         }
     }
-    super::drafts::write(&checkpoint.with_file_name("voice-messages.json"), &messages)?;
+    storage::write(&checkpoint.with_file_name("voice-messages.cbor"), messages)?;
     let needed: HashSet<_> = messages
         .iter()
         .filter(|m| m.delivery != DeliveryState::Sent)
         .map(|m| m.id)
         .collect();
-    audio.retain(|id, parted| {
+    audio.retain(|id| {
         if needed.contains(id) {
             return true;
         }
-        let path = recording_path(checkpoint, *id, *parted);
-        let result = if *parted {
-            std::fs::remove_dir_all(path)
-        } else {
-            std::fs::remove_file(path)
-        };
+        let result = std::fs::remove_dir_all(recording_path(checkpoint, *id));
         match result {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
                 log::warn!("Could not remove local voice audio: {e}");

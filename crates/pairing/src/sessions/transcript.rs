@@ -5,29 +5,241 @@ use std::{
 };
 
 use farcaster_conversation::{RunStatus, TranscriptItem, display::Row};
-use serde::{Deserialize, Serialize};
+use minicbor::{Decode, Encode};
 
-use super::{MAX_RESPONSE_BYTES, QuestionRequest, Response};
+use super::{Error, MAX_RESPONSE_BYTES, QuestionRequest, Response, fingerprint};
 
 // Leave space for the response envelope and the final pagination index.
 const PAGE_BUDGET: usize = MAX_RESPONSE_BYTES - 128;
-// Includes the escaped label and submission id of a Row::oversized placeholder.
+// Includes the label and submission id of a Row::oversized placeholder.
 const MIN_ROW_BUDGET: usize = 4 * 1024;
 
-#[derive(Serialize, Deserialize)]
-pub struct Transcript<R = Arc<Row>> {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+#[derive(Clone, Copy, Default, Encode, Decode)]
+pub enum TranscriptQuery {
+    #[default]
+    #[n(0)]
+    Latest,
+    #[n(1)]
+    Before(#[n(0)] usize),
+    #[n(2)]
+    Refresh {
+        #[n(0)]
+        revision: u64,
+        /// Only a reader holding the last row can apply an edit to it.
+        #[n(1)]
+        edit_last: bool,
+    },
+}
+
+impl TranscriptQuery {
+    pub fn before(self) -> Option<usize> {
+        match self {
+            Self::Before(end) => Some(end),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Encode, Decode)]
+pub struct Transcript<R = Row> {
+    #[n(0)]
     pub question: Option<QuestionRequest>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(1)]
     pub context_percent: Option<u8>,
+    #[n(2)]
     pub first: usize,
+    #[n(3)]
     pub total: usize,
-    pub rows: Vec<R>,
+    #[cbor(
+        n(4),
+        with = "shared_rows",
+        encode_bound = "R: Encode<Ctx>",
+        decode_bound = "R: Decode<'bytes, Ctx>"
+    )]
+    pub rows: Vec<Arc<R>>,
+    #[n(5)]
     pub running: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(6)]
     pub status: Option<RunStatus>,
+    #[n(7)]
     pub steering: u32,
+    #[n(8)]
     pub queued: u32,
+}
+
+#[derive(Encode, Decode)]
+pub struct TranscriptDelta {
+    #[n(0)]
+    base: u64,
+    #[n(1)]
+    revision: u64,
+    #[n(2)]
+    first: usize,
+    #[cbor(n(3), with = "minicbor::bytes")]
+    checksum: [u8; 8],
+    #[n(4)]
+    running: bool,
+    #[n(5)]
+    status: Option<RunStatus>,
+    #[n(6)]
+    context_percent: Option<u8>,
+    #[n(7)]
+    steering: u32,
+    #[n(8)]
+    queued: u32,
+    #[n(9)]
+    streaming: bool,
+    #[n(10)]
+    text: Edit,
+    #[n(11)]
+    output: Edit,
+    #[n(12)]
+    html: Option<Edit>,
+}
+
+#[derive(Encode, Decode)]
+struct Edit {
+    #[n(0)]
+    keep: usize,
+    #[n(1)]
+    suffix: String,
+}
+
+impl Edit {
+    fn between(old: &str, new: &str) -> Self {
+        if let Some(suffix) = new.strip_prefix(old) {
+            return Self {
+                keep: old.len(),
+                suffix: suffix.to_owned(),
+            };
+        }
+        let bytes = old
+            .bytes()
+            .zip(new.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let keep = new.floor_char_boundary(bytes);
+        Self {
+            keep,
+            suffix: new[keep..].to_owned(),
+        }
+    }
+
+    fn apply(mut self, old: &str) -> Result<String, Error> {
+        let prefix = old.get(..self.keep).ok_or(Error::Protocol)?;
+        self.suffix.insert_str(0, prefix);
+        Ok(self.suffix)
+    }
+}
+
+// Plain paragraphs omit their HTML. If formatting starts halfway through
+// a reply, the existing text still supplies the start of the paragraph.
+fn html_base(row: &Row) -> std::borrow::Cow<'_, str> {
+    match &row.html {
+        Some(html) => html.as_str().into(),
+        None => format!("<p>{}", row.text).into(),
+    }
+}
+
+impl TranscriptDelta {
+    fn between(base: u64, old: &Row, tail: &Tail, page: &Transcript) -> Option<Self> {
+        let [new] = page.rows.as_slice() else {
+            return None;
+        };
+        // Questions, new rows and changes to tool state use the regular page.
+        if page.question.is_some()
+            || old.index != new.index
+            || old.kind != new.kind
+            || old.label != new.label
+            || old.attachments != new.attachments
+            || old.activity != new.activity
+            || old.tool != new.tool
+            || old.submission_id != new.submission_id
+        {
+            return None;
+        }
+        let text = Edit::between(&old.text, &new.text);
+        let output = Edit::between(&old.output, &new.output);
+        let html = new
+            .html
+            .as_ref()
+            .map(|markup| Edit::between(&html_base(old), markup));
+        if text.keep + output.keep + html.as_ref().map_or(0, |edit| edit.keep) == 0 {
+            return None;
+        }
+        Some(Self {
+            base,
+            revision: tail.revision,
+            first: page.first,
+            checksum: tail.rows.last()?.fingerprint,
+            running: page.running,
+            status: page.status,
+            context_percent: page.context_percent,
+            steering: page.steering,
+            queued: page.queued,
+            streaming: new.streaming,
+            text,
+            output,
+            html,
+        })
+    }
+
+    pub fn expand(self, revision: u64, old: &Row) -> Result<(u64, Transcript), Error> {
+        if self.base != revision {
+            return Err(Error::Protocol);
+        }
+        let total = usize::try_from(old.index)
+            .ok()
+            .and_then(|i| i.checked_add(1))
+            .ok_or(Error::Protocol)?;
+        let row = Row {
+            index: old.index,
+            kind: old.kind,
+            label: old.label.clone(),
+            attachments: old.attachments.clone(),
+            activity: old.activity.clone(),
+            tool: old.tool.clone(),
+            submission_id: old.submission_id.clone(),
+            streaming: self.streaming,
+            text: self.text.apply(&old.text)?,
+            output: self.output.apply(&old.output)?,
+            html: self
+                .html
+                .map(|edit| edit.apply(&html_base(old)))
+                .transpose()?,
+        };
+        let (bytes, checksum) = measure_row(&row)?;
+        let mut page = Transcript {
+            first: self.first,
+            total,
+            rows: Vec::new(),
+            question: None,
+            context_percent: self.context_percent,
+            running: self.running,
+            status: self.status,
+            steering: self.steering,
+            queued: self.queued,
+        };
+        let metadata = metadata_bytes(&page)?;
+        if bytes + metadata.len() > PAGE_BUDGET || checksum != self.checksum {
+            return Err(Error::Protocol);
+        }
+        page.rows.push(Arc::new(row));
+        Ok((self.revision, page))
+    }
+}
+
+fn metadata_bytes(page: &Transcript) -> Result<Vec<u8>, Error> {
+    minicbor::to_vec(page).map_err(|_| Error::Protocol)
+}
+
+// Measure the actual CBOR row without copying a growing reply. An older
+// reader that dropped new fields can still fall back to a full page.
+fn measure_row(row: &Row) -> Result<(usize, [u8; 8]), Error> {
+    let mut hash = blake3::Hasher::new();
+    minicbor::encode(row, minicbor::encode::write::Writer::new(&mut hash))
+        .map_err(|_| Error::Protocol)?;
+    Ok((hash.count() as usize, fingerprint(hash.finalize())))
 }
 
 #[derive(Clone)]
@@ -35,11 +247,11 @@ struct CachedRow {
     source: Weak<TranscriptItem>,
     row: Arc<Row>,
     bytes: usize,
-    fingerprint: u64,
+    fingerprint: [u8; 8],
 }
 
 impl CachedRow {
-    fn project(index: usize, item: &Arc<TranscriptItem>) -> Result<Self, serde_json::Error> {
+    fn project(index: usize, item: &Arc<TranscriptItem>) -> Result<Self, Error> {
         // Avoid parsing megabytes of Markdown when the plain text alone
         // already exceeds the wire limit.
         let text_len = item.text.len() + item.stream_chunks.iter().map(|s| s.len()).sum::<usize>();
@@ -52,15 +264,13 @@ impl CachedRow {
         Self::new(Arc::downgrade(item), row)
     }
 
-    fn new(source: Weak<TranscriptItem>, row: Row) -> Result<Self, serde_json::Error> {
-        let bytes = serde_json::to_vec(&row)?;
-        let mut hash = DefaultHasher::new();
-        bytes.hash(&mut hash);
+    fn new(source: Weak<TranscriptItem>, row: Row) -> Result<Self, Error> {
+        let (bytes, fingerprint) = measure_row(&row)?;
         Ok(Self {
             source,
             row: Arc::new(row),
-            bytes: bytes.len(),
-            fingerprint: hash.finish(),
+            bytes,
+            fingerprint,
         })
     }
 }
@@ -81,9 +291,9 @@ impl Tail {
 
     fn project(
         session: i64,
-        source: Transcript<Arc<TranscriptItem>>,
+        source: Transcript<TranscriptItem>,
         previous: Option<&Self>,
-    ) -> Result<(Self, Transcript), serde_json::Error> {
+    ) -> Result<(Self, Transcript), Error> {
         let mut page = Transcript {
             first: source.first,
             total: source.total,
@@ -97,7 +307,7 @@ impl Tail {
         };
         // Budget the full page even for a delta, so its revision and the next
         // pagination boundary don't depend on which rows the client already has.
-        let mut metadata = serde_json::to_vec(&page)?;
+        let mut metadata = metadata_bytes(&page)?;
         // Never ask the phone to approve a truncated command or set of choices.
         let reserve = if source.rows.is_empty() {
             0
@@ -110,7 +320,7 @@ impl Tail {
             if request.blocking {
                 page.status = Some(RunStatus::NeedsInput);
             }
-            metadata = serde_json::to_vec(&page)?;
+            metadata = metadata_bytes(&page)?;
         }
         let mut remaining = PAGE_BUDGET.saturating_sub(metadata.len());
         let mut prepared = Vec::with_capacity(source.rows.len());
@@ -133,7 +343,7 @@ impl Tail {
         prepared.reverse();
         if prepared.len() < source.rows.len() {
             page.first += source.rows.len() - prepared.len();
-            metadata = serde_json::to_vec(&page)?;
+            metadata = metadata_bytes(&page)?;
         }
         let mut hash = DefaultHasher::new();
         session.hash(&mut hash);
@@ -179,9 +389,16 @@ impl TranscriptCache {
     pub fn respond(
         &self,
         session: i64,
-        source: Transcript<Arc<TranscriptItem>>,
-        revision: Option<u64>,
-    ) -> Result<Response, serde_json::Error> {
+        source: Transcript<TranscriptItem>,
+        query: TranscriptQuery,
+    ) -> Result<Response, Error> {
+        let (revision, edit_last) = match query {
+            TranscriptQuery::Refresh {
+                revision,
+                edit_last,
+            } => (Some(revision), edit_last),
+            _ => (None, false),
+        };
         let previous = self
             .0
             .lock()
@@ -193,16 +410,26 @@ impl TranscriptCache {
         let response = if revision == Some(current) {
             Response::Current
         } else {
-            let retained = previous
-                .filter(|old| latest && Some(old.revision) == revision)
-                .map_or(0, |old| tail.retained_prefix(&old));
+            let previous = previous
+                .as_deref()
+                .filter(|old| latest && Some(old.revision) == revision);
+            let retained = previous.map_or(0, |old| tail.retained_prefix(old));
             page.rows = tail.rows[retained..]
                 .iter()
                 .map(|row| row.row.clone())
                 .collect();
-            Response::Transcript {
-                revision: current,
-                page,
+            if edit_last
+                && let Some(previous) = previous
+                && let Some(old) = previous.rows.last()
+                && let Some(delta) =
+                    TranscriptDelta::between(previous.revision, &old.row, &tail, &page)
+            {
+                Response::TranscriptDelta(delta)
+            } else {
+                Response::Transcript {
+                    revision: current,
+                    page,
+                }
             }
         };
         // Reseed even an unchanged page after desktop restart or eviction.
@@ -218,3 +445,33 @@ impl TranscriptCache {
 #[cfg(test)]
 #[path = "transcript_tests.rs"]
 mod tests;
+
+// Arc is local ownership. Encode just the array items, with no wire wrapper.
+pub mod shared_rows {
+    use super::*;
+    pub fn encode<C, T: Encode<C>, W: minicbor::encode::Write>(
+        rows: &[Arc<T>],
+        encoder: &mut minicbor::Encoder<W>,
+        ctx: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        encoder.array(rows.len() as u64)?;
+        for row in rows {
+            encoder.encode_with(row.as_ref(), ctx)?;
+        }
+        Ok(())
+    }
+
+    pub fn decode<'b, C, T: Decode<'b, C>>(
+        decoder: &mut minicbor::Decoder<'b>,
+        ctx: &mut C,
+    ) -> Result<Vec<Arc<T>>, minicbor::decode::Error> {
+        let mut rows = Vec::new();
+        for row in decoder.array_iter_with::<C, T>(ctx)? {
+            if rows.len() == crate::sessions::TRANSCRIPT_PAGE_SIZE {
+                return Err(minicbor::decode::Error::message("too many transcript rows"));
+            }
+            rows.push(Arc::new(row?));
+        }
+        Ok(rows)
+    }
+}

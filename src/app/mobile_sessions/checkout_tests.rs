@@ -28,6 +28,15 @@ fn checkout_reports_each_file_once_and_reads_the_selected_layer() {
         };
         page
     };
+    let count = || {
+        let Response::CheckoutCount(count) =
+            read(cwd, BackendPreference::Git, CheckoutQuery::Count).unwrap()
+        else {
+            panic!("expected only the count")
+        };
+        count
+    };
+    assert_eq!(count(), 0);
     assert_eq!(page().file_count, 0);
     fs::write(cwd.join("tracked.txt"), "original\n").unwrap();
     git(&["add", "tracked.txt"]);
@@ -47,6 +56,7 @@ fn checkout_reports_each_file_once_and_reads_the_selected_layer() {
     let page = page();
     assert_eq!(page.branch, "phone-test");
     assert_eq!(page.file_count, 2);
+    assert_eq!(count(), page.file_count);
     assert_eq!(page.files.len(), 3);
     for file in page.files {
         let Response::CheckoutDiff { patch, .. } = read(

@@ -50,7 +50,7 @@ fn groups_checkouts_by_project_across_local_and_cached_machines(cx: &mut gpui::T
                             machine_name: "Studio".into(),
                             projects: vec![project(1, "Shared", "/studio/shared")],
                         }),
-                        online: true,
+                        status: MachineStatus::Online,
                     });
                     settings.rebuild_rows();
                     assert_eq!(settings.rows.len(), 3);
@@ -75,13 +75,29 @@ fn groups_checkouts_by_project_across_local_and_cached_machines(cx: &mut gpui::T
                     assert!(shared.matches("/laptop/shared"));
                     assert!(settings.rows[0].matches("remote only"));
                     assert_eq!(settings.rows[0].machines[0].machine, Some(laptop.id()));
-                    assert_eq!(settings.unavailable_machines(), ["Laptop"]);
+                    assert_eq!(settings.machine_problems(), ["Unavailable: Laptop"]);
+                    settings.machines[0].status = MachineStatus::Incompatible(Update::Server);
+                    settings.rebuild_rows();
+                    assert_eq!(
+                        settings.machine_problems(),
+                        ["Update Farcaster on Laptop to connect."]
+                    );
+                    assert_eq!(
+                        settings.rows[0].machines[0].label(),
+                        "Laptop · Update required"
+                    );
+                    assert!(!settings.rows[0].machines[0].is_online());
+                    settings.machines[0].status = MachineStatus::Incompatible(Update::Client);
+                    assert_eq!(
+                        settings.machine_problems(),
+                        ["Update Farcaster here to connect to Laptop."]
+                    );
                     crate::app::mobile_sessions::forget_device(laptop.id()).unwrap();
                     cache_machine(laptop.id(), &catalog).unwrap();
                     assert!(
                         !directory()
                             .unwrap()
-                            .join(format!("checkouts-{}.json", laptop.id()))
+                            .join(format!("checkouts-{}.cbor", laptop.id()))
                             .exists()
                     );
                     app.remove_project_catalog_machine(laptop.id());

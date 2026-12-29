@@ -41,16 +41,19 @@ pub(super) fn read(
         .ok_or("This project has no repository.")?;
     let mut snapshot = backend.snapshot().map_err(|e| e.to_string())?;
     match query {
-        CheckoutQuery::Files { offset } => {
-            snapshot
-                .changes
-                .sort_by(|a, b| (&a.relative_path, a.layer).cmp(&(&b.relative_path, b.layer)));
+        CheckoutQuery::Count | CheckoutQuery::Files { .. } => {
             let file_count = snapshot
                 .changes
                 .iter()
                 .map(|change| &change.relative_path)
                 .collect::<HashSet<_>>()
                 .len();
+            let CheckoutQuery::Files { offset } = query else {
+                return Ok(Response::CheckoutCount(file_count));
+            };
+            snapshot
+                .changes
+                .sort_by(|a, b| (&a.relative_path, a.layer).cmp(&(&b.relative_path, b.layer)));
             let offset = offset.min(
                 snapshot.changes.len().saturating_sub(1) / CHECKOUT_PAGE_SIZE * CHECKOUT_PAGE_SIZE,
             );

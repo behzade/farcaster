@@ -6,15 +6,16 @@ use farcaster_pairing::sessions::{
     RemoteRequest as Request, RemoteResponse as Response, RemoteSession as Session, SidebarCounts,
 };
 use gpui::{App, Context, Task, Window};
-use serde::{Deserialize, Serialize};
+use minicbor::{Decode, Encode};
 use std::sync::Arc;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Encode, Decode)]
 pub(super) struct SavedMachine {
+    #[n(0)]
     pub(super) peer: ConfirmedPeer,
-    selected: Option<super::checkpoint::SavedSession>,
-    #[serde(default)]
-    desktop_draft: bool,
+    #[cbor(n(1), with = "farcaster_pairing::storage::session_id::optional")]
+    selected: Option<farcaster_pairing::sessions::MachineSessionId>,
+    #[n(2)]
     pending: Vec<SavedPrompt>,
 }
 
@@ -40,27 +41,12 @@ impl SessionList {
             self.next_offset = None;
             0
         };
-        let request = Request::Catalog {
-            query: query.to_owned(),
-            offset: offset as usize,
-            sidebar: true,
-        };
+        let request = Request::catalog(query.to_owned(), offset as usize);
         Some((offset, request))
     }
 
-    pub(super) fn update(
-        &mut self,
-        offset: u32,
-        sessions: Vec<Session>,
-        more: bool,
-        counts: Option<SidebarCounts>,
-    ) {
-        self.next_offset = farcaster_mobile_core::catalog::next_catalog_offset(
-            offset,
-            sessions.len(),
-            more,
-            counts,
-        );
+    pub(super) fn update(&mut self, offset: u32, sessions: Vec<Session>, counts: SidebarCounts) {
+        self.next_offset = counts.next_offset(offset);
         if offset == 0 {
             self.rows = Arc::new(sessions);
         } else {
@@ -70,7 +56,7 @@ impl SessionList {
 }
 
 pub(crate) struct MachineGroup {
-    pub(crate) key: String,
+    pub(crate) key: farcaster_pairing::DeviceId,
     pub(crate) name: String,
     pub(crate) status: &'static str,
     pub(crate) active: bool,
@@ -78,14 +64,19 @@ pub(crate) struct MachineGroup {
     pub(crate) sessions: Arc<Vec<Session>>,
 }
 
-impl Machine {
+impl SavedMachine {
     pub(super) fn new(peer: ConfirmedPeer) -> Self {
-        Self::from_saved(SavedMachine {
+        Self {
             peer,
             selected: None,
-            desktop_draft: false,
             pending: Vec::new(),
-        })
+        }
+    }
+}
+
+impl Machine {
+    pub(super) fn new(peer: ConfirmedPeer) -> Self {
+        Self::from_saved(SavedMachine::new(peer))
     }
     fn from_saved(saved: SavedMachine) -> Self {
         Self {
@@ -101,18 +92,18 @@ impl Machine {
 pub(super) fn restore(saved: Vec<SavedMachine>, active: Option<&ConfirmedPeer>) -> Vec<Machine> {
     let mut ids = std::collections::HashSet::new();
     if let Some(p) = active {
-        ids.insert(p.peer_id.clone());
+        ids.insert(p.peer_id);
     }
     saved
         .into_iter()
-        .filter(|m| m.peer.clone().validate().is_some() && ids.insert(m.peer.peer_id.clone()))
         .filter_map(|mut saved| {
-            let owner = saved.peer.device_id()?;
-            saved.selected = saved
-                .selected
-                .and_then(|s| s.resolve(owner))
-                .map(super::checkpoint::SavedSession::Qualified);
-            saved.pending.retain_mut(|p| p.qualify(owner));
+            saved.peer = saved.peer.validate()?;
+            if !ids.insert(saved.peer.peer_id) {
+                return None;
+            }
+            let owner = saved.peer.peer_id;
+            saved.selected = saved.selected.filter(|key| key.machine == owner);
+            saved.pending.retain(|p| p.session.machine == owner);
             Some(Machine::from_saved(saved))
         })
         .collect()
@@ -134,14 +125,13 @@ impl SessionScreen {
             self.machines.push(Machine {
                 saved: SavedMachine {
                     peer,
-                    selected: selected.map(super::checkpoint::SavedSession::Qualified),
-                    desktop_draft: self.remote.desktop_draft(),
+                    selected,
                     pending: self.remote.saved_prompts(),
                 },
                 sessions: self.remote.sessions.clone(),
                 drafts: Some(std::mem::replace(
                     &mut self.drafts,
-                    drafts::open(None, None, None, &mut None),
+                    drafts::open(None, None, None),
                 )),
                 online: Some(self.remote.connected()),
                 lookup: None,
@@ -151,7 +141,7 @@ impl SessionScreen {
     }
     pub(crate) fn switch_machine(
         &mut self,
-        key: &str,
+        key: farcaster_pairing::DeviceId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -164,7 +154,7 @@ impl SessionScreen {
 
     pub(super) fn activate_machine(
         &mut self,
-        key: &str,
+        key: farcaster_pairing::DeviceId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -188,21 +178,17 @@ impl SessionScreen {
         self.pairing_task = None;
         let next = self.machines.remove(i);
         self.park_machine(cx);
-        let owner = next.saved.peer.device_id();
-        let selected = owner.and_then(|id| next.saved.selected?.resolve(id));
-        self.remote = Remote::new(
-            owner,
-            selected,
-            next.saved.desktop_draft,
-            next.saved.pending,
-        );
+        let owner = Some(next.saved.peer.peer_id);
+        let selected = next.saved.selected;
+        self.remote = Remote::new(owner, selected, next.saved.pending);
         self.remote.sessions = next.sessions;
         self.drafts = next.drafts.unwrap_or_else(|| {
             drafts::open(
-                self.checkpoint_path.as_deref(),
-                Some(&next.saved.peer),
+                self.checkpoint_path
+                    .as_deref()
+                    .and_then(std::path::Path::parent),
+                owner,
                 selected,
-                &mut self.legacy_draft,
             )
         });
         let draft = self.drafts.current();
@@ -234,7 +220,7 @@ impl SessionScreen {
             .confirmed_peer()
             .into_iter()
             .chain(self.machines.iter().map(|machine| &machine.saved.peer))
-            .find(|peer| peer.device_id() == Some(id))
+            .find(|peer| peer.peer_id == id)
     }
     pub(crate) fn rename_device(&mut self, cx: &mut Context<Self>) {
         let name = self
@@ -284,7 +270,7 @@ impl SessionScreen {
             .machines
             .iter()
             .map(|m| MachineGroup {
-                key: m.saved.peer.peer_id.clone(),
+                key: m.saved.peer.peer_id,
                 name: m.saved.peer.label(),
                 active: false,
                 status: match m.online {
@@ -298,7 +284,7 @@ impl SessionScreen {
             .collect::<Vec<_>>();
         if let Some(peer) = self.pairing.confirmed_peer() {
             groups.push(MachineGroup {
-                key: peer.peer_id.clone(),
+                key: peer.peer_id,
                 name: peer.label(),
                 status: if self.remote.connected() {
                     "Online"
@@ -331,7 +317,7 @@ impl SessionScreen {
                 continue;
             };
             let peer = machine.saved.peer.clone();
-            let id = machine.saved.peer.peer_id.clone();
+            let id = machine.saved.peer.peer_id;
             let path = path.clone();
             machine.lookup = Some(cx.spawn(async move |weak, cx| {
                 if !append {
@@ -359,7 +345,6 @@ impl SessionScreen {
                         Response::Catalog {
                             counts,
                             sessions,
-                            more,
                             machine_name,
                         },
                     )) = result
@@ -368,7 +353,7 @@ impl SessionScreen {
                             machine.saved.peer.add_address(*addr.ip());
                         }
                         machine.saved.peer.name = machine_name;
-                        machine.sessions.update(offset, sessions, more, counts);
+                        machine.sessions.update(offset, sessions, counts);
                         machine.online = Some(true);
                         this.save();
                     } else {

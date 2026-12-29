@@ -104,7 +104,7 @@ internal fun SessionDrawer(
         working = true
         scope.launch {
             try {
-                handling({ actionError = it }, action)
+                handling({ actionError = it }, work = action)
             } finally {
                 pendingAction = null
                 working = false
@@ -166,13 +166,18 @@ internal fun SessionDrawer(
             var archivedExpanded by rememberSaveable(query.isNotEmpty()) { mutableStateOf(query.isNotEmpty()) }
             val reorder = remember(list, sections) { DrawerReorder(list, sections.movable) }
             val totals = catalogsForQuery.mapNotNull { it?.counts }
+            val updates = machines.mapNotNull { machine ->
+                val reason = catalogs[machine.id].updateRequired ?: return@mapNotNull null
+                machine.id to if (machines.size == 1) reason else "${machine.label} · $reason"
+            }
             val archivedCount = maxOf(sections.archived.size, totals.sumOf { it.archived.toInt() })
             val workingCount = maxOf(sections.working.size, totals.sumOf { it.working.toInt() })
-            fun more(flat: Boolean = false, section: (DrawerCounts) -> UInt) = machineIds.filter { id ->
+            fun more(section: (DrawerCounts) -> UInt) = machineIds.filter { id ->
                 val catalog = catalogs[id]
                 val result = catalog.results(query) ?: return@filter false
                 val next = result.next ?: return@filter false
-                catalog.online == true && (result.counts?.let { section(it) > next } ?: flat)
+                val counts = result.counts ?: return@filter false
+                catalog.online == true && section(counts) > next
             }
             fun LazyListScope.loadMore(ids: List<String>, label: String) {
                 if (ids.isNotEmpty()) item(key = label) {
@@ -247,6 +252,9 @@ internal fun SessionDrawer(
                             EmptyChat("Pair with another Farcaster device", Modifier.fillParentMaxSize(),
                                 action = "Open pairing", perform = settings)
                         }
+                        for ((id, reason) in updates) item("update-$id") {
+                            Problem(reason, Modifier.padding(8.dp))
+                        }
                         if (sections.pinned.isNotEmpty()) {
                             item("pinned") { SectionHeading("Pinned", R.drawable.fc_push_pin,
                                 maxOf(sections.pinned.size, totals.sumOf { it.pinned.toInt() })) }
@@ -254,7 +262,7 @@ internal fun SessionDrawer(
                             item("after-pins") { HorizontalDivider(Modifier.padding(8.dp)) }
                         }
                         chats(sections.active, draggable = true)
-                        if (sections.empty && paired) {
+                        if (sections.empty && paired && updates.isEmpty()) {
                             val searched = machineIds.map { catalogs[it] }
                             val message = when {
                                 query.isEmpty() -> "No sessions loaded"
@@ -264,7 +272,7 @@ internal fun SessionDrawer(
                             }
                             item { Text(message, Modifier.padding(12.dp), color = colors.muted) }
                         }
-                        loadMore(more(flat = true) {
+                        loadMore(more {
                             maxOf(it.active, it.pinned, if (grouped) it.working else 0u)
                         }, "More sessions")
                     }

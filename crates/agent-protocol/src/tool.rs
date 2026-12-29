@@ -29,15 +29,24 @@ impl CommonTool {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[derive(minicbor::Encode, minicbor::Decode)]
 pub enum ToolCategory {
+    #[n(0)]
     Read,
+    #[n(1)]
     Search,
+    #[n(2)]
     List,
+    #[n(3)]
     Change,
+    #[n(4)]
     Execute,
+    #[n(5)]
     Fetch,
+    #[n(6)]
     Delegate,
     #[serde(other)]
+    #[n(7)]
     Other,
 }
 

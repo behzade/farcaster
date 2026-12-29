@@ -233,7 +233,7 @@ pub(in crate::app) fn paired_status(
 
 fn peer_cache_file(device: DeviceId, project: ProjectId) -> String {
     format!(
-        "git-status-{device}-{:032x}.json",
+        "git-status-{device}-{:032x}.cbor",
         u128::from_be_bytes(project.0)
     )
 }
@@ -242,8 +242,7 @@ fn cached_peer_status(device: DeviceId, project: ProjectId) -> Option<ProjectGit
     let path = crate::app::mobile_sessions::directory()
         .ok()?
         .join(peer_cache_file(device, project));
-    let data = std::fs::read(path).ok()?;
-    serde_json::from_slice(&data).ok()
+    farcaster_pairing::storage::read(&path).ok().flatten()
 }
 
 fn cache_peer_status(device: DeviceId, project: ProjectId, report: &ProjectGitStatus) {
@@ -398,6 +397,9 @@ impl FarcasterApp {
                             Ok(report) => {
                                 git.reports.insert(key, report);
                                 git.unavailable.remove(&key);
+                            }
+                            Err(Error::Incompatible(update)) => {
+                                git.unavailable.insert(key, update.to_string());
                             }
                             Err(_) => {
                                 git.unavailable

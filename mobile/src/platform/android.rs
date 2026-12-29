@@ -133,7 +133,7 @@ fn android_main(app: AndroidApp) {
     jni::install_panic_hook();
     let checkpoint_path = app
         .internal_data_path()
-        .map(|path| path.join("replay.json"));
+        .map(|path| path.join("replay.cbor"));
     jni::run_activity(&app, |platform| {
         Application::with_platform(platform.into_rc())
             .with_assets(MobileAssets)

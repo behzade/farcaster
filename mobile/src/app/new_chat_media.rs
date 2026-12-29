@@ -7,7 +7,7 @@ use std::path::PathBuf;
 impl SessionScreen {
     fn composing_project(&self) -> Option<String> {
         let p = self.new_chat.as_ref()?;
-        Some(NewChatProject::Registered(p.options.as_ref()?.project.clone()).key(p.machine))
+        Some(project_key(&p.options.as_ref()?.project))
     }
 
     pub(super) fn media_path(&self, id: [u8; 16]) -> Option<PathBuf> {
@@ -32,9 +32,9 @@ impl SessionScreen {
                 .is_some_and(|p| p.recording.is_some());
             p.attachment = None;
             if let Some(file) = file {
-                p.attachment = std::fs::read(file)
+                p.attachment = farcaster_pairing::storage::read(&file)
                     .ok()
-                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .flatten()
                     .and_then(DraftAttachment::load);
                 if p.attachment.is_none() {
                     p.error = Some("The saved attachment could not be opened.".into());
@@ -76,7 +76,7 @@ impl SessionScreen {
         };
         let mut upload = file.upload.clone();
         if upload.toggle_inline() {
-            match farcaster_mobile_core::drafts::write(&path, &upload) {
+            match farcaster_pairing::storage::write(&path, &upload) {
                 Ok(()) => file.upload = upload,
                 Err(error) => picker.error = Some(error.to_string()),
             }
@@ -125,11 +125,7 @@ impl SessionScreen {
                     .ok_or("Could not read the selected attachment.")?;
                     std::fs::create_dir_all(file.parent().ok_or("Missing app storage.")?)
                         .map_err(|e| e.to_string())?;
-                    std::fs::write(
-                        &file,
-                        serde_json::to_vec(&upload).map_err(|e| e.to_string())?,
-                    )
-                    .map_err(|e| e.to_string())?;
+                    farcaster_pairing::storage::write(&file, &upload).map_err(|e| e.to_string())?;
                     Ok::<_, String>(DraftAttachment::load(upload))
                 })
                 .await;

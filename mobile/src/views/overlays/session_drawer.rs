@@ -281,7 +281,7 @@ pub(crate) fn render_session_drawer(
     let swipe = screen.clone();
     let close_btn = screen.clone();
     let new_chat = screen.clone();
-    let owner = pairing.confirmed_peer().and_then(|peer| peer.device_id());
+    let owner = pairing.confirmed_peer().map(|peer| peer.peer_id);
     let open_settings = screen.clone();
     let open_connection = screen.clone();
     let load_more = screen.clone();

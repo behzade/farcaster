@@ -33,20 +33,20 @@ pub(crate) fn render_new_chat(
     let origins = picker.origins.clone();
     let mut counts = std::collections::HashMap::new();
     for project in projects.iter() {
-        *counts.entry(project.label()).or_insert(0) += 1;
+        *counts.entry(project.label.as_str()).or_insert(0) += 1;
     }
     let labels: Vec<_> = projects
         .iter()
         .zip(origins.iter())
         .map(|(p, origin)| {
-            let label = p.label();
+            let label = p.label.as_str();
             if counts[label] == 1 {
                 return label.to_owned();
             }
             let id = origin.to_string();
             let name = machines
                 .iter()
-                .find(|m| m.key == id)
+                .find(|m| m.key == *origin)
                 .map(|m| m.name.as_str());
             match name {
                 Some(name) if machines.iter().filter(|m| m.name == name).count() == 1 => {
@@ -117,8 +117,7 @@ pub(crate) fn render_new_chat(
                                 .gap(px(6.))
                                 .overflow_x_scroll()
                                 .children(machines.into_iter().filter_map(|group| {
-                                    let key =
-                                        group.key.parse::<farcaster_pairing::DeviceId>().ok()?;
+                                    let key = group.key;
                                     if !picker.supports_machine(key) {
                                         return None;
                                     }
@@ -268,7 +267,8 @@ pub(crate) fn render_new_chat(
                             );
                             sheet
                         })
-                        .when_some(options.project.locations.as_ref(), |sheet, l| {
+                        .map(|sheet| {
+                            let l = &options.project.locations;
                             let mut labels = vec![
                                 "Open in default".to_owned(),
                                 "Open in new directory".to_owned(),
@@ -338,14 +338,6 @@ pub(crate) fn render_new_chat(
                                 },
                             ))
                         })
-                        .when(options.legacy, |s| {
-                            s.child(
-                                div()
-                                    .text_size(px(13.))
-                                    .text_color(colors.muted)
-                                    .child("Update the desktop to choose a harness and model."),
-                            )
-                        })
                         .when(picker.error.is_some() && !creating, |s| {
                             s.child(
                                 Button::new("retry-chat-options")
@@ -366,7 +358,7 @@ pub(crate) fn render_new_chat(
                                             && picker.attachment.is_none())
                                         || picker.input.read(cx).value().len()
                                             > farcaster_pairing::sessions::MAX_PROMPT_BYTES
-                                        || (!options.legacy && chosen.is_none()),
+                                        || chosen.is_none(),
                                 )
                                 .on_click(cx.listener(|screen, _, window, cx| {
                                     screen.open_configured_chat(window, cx)

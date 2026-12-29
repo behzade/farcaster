@@ -20,19 +20,20 @@ use farcaster_conversation::{
     activity::{ActivityPart, activity_header_for_parts},
     transcript_loading::TranscriptRead,
 };
+use farcaster_pairing::storage;
 use farcaster_pairing::{
     DeviceId, Error, Invite, PairingEndpoint, PendingConfirmation, load_or_create_identity,
     sessions::{
-        self, Client, Delivery, Ipv4Subnet, MachineProjectId, MachineSessionId, RelaySession,
-        RemoteRequest as Request, RemoteResponse as Response, RemoteSession, parse_relay_url,
-        with_relay_fallback,
+        self, Client, Delivery, Ipv4Subnet, MachineProjectId, MachineSessionId, Rejection,
+        RelaySession, RemoteRequest as Request, RemoteResponse as Response, RemoteSession,
+        parse_relay_url, with_relay_fallback,
     },
 };
 use farcaster_sessions::ComposerSnapshot;
-use serde::{Deserialize, Serialize};
+use minicbor::{Decode, Encode};
 
 use crate::{
-    ConfirmedPeer, LegacyDraft, Upload,
+    ConfirmedPeer, Upload,
     drafts::{self, Drafts},
     remote::{self, RemoteFailure},
 };
@@ -42,6 +43,10 @@ use crate::{
 pub enum MobileError {
     #[error("{reason}")]
     Failed { reason: String },
+    #[error("{reason}")]
+    UpdateRequired { reason: String },
+    #[error("This session is no longer available.")]
+    SessionMissing,
     #[error("The paired desktop is unavailable.")]
     DesktopUnavailable,
     #[error("This message is being sent.")]
@@ -57,7 +62,8 @@ impl MobileError {
 
     fn from_response(response: Response) -> Self {
         match response {
-            Response::Rejected(reason) => Self::message(reason),
+            Response::Rejected(Rejection::SessionMissing) => Self::SessionMissing,
+            Response::Rejected(reason) => Self::message(reason.to_string()),
             Response::ApprovalRequired(reason) => Self::message(reason),
             _ => Self::message("Unexpected response from the paired desktop."),
         }
@@ -68,6 +74,9 @@ impl From<Error> for MobileError {
     fn from(error: Error) -> Self {
         match error {
             Error::Connection | Error::Timeout => Self::DesktopUnavailable,
+            Error::Incompatible(update) => Self::UpdateRequired {
+                reason: update.to_string(),
+            },
             Error::Io(ref error)
                 if matches!(
                     error.kind(),
@@ -147,16 +156,25 @@ pub struct LanRoute {
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
-#[derive(Serialize, Deserialize)]
+#[derive(Encode, Decode)]
 pub struct Chat {
+    #[n(0)]
     pub id: i64,
+    #[n(1)]
     pub title: String,
+    #[n(2)]
     pub project: String,
+    #[n(3)]
     pub backend: String,
+    #[n(4)]
     pub drawer: crate::catalog::DrawerSession,
+    #[n(5)]
     pub preview: String,
+    #[n(6)]
     pub draft: bool,
+    #[n(7)]
     pub running: bool,
+    #[n(8)]
     pub status: Option<String>,
 }
 
@@ -177,23 +195,26 @@ impl From<RemoteSession> for Chat {
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Encode, Decode)]
 pub struct CatalogPage {
+    #[n(0)]
     pub chats: Vec<Chat>,
+    #[n(1)]
     pub next_offset: Option<u32>,
-    #[serde(default)]
+    #[n(2)]
     pub counts: Option<crate::catalog::DrawerCounts>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Encode, Decode)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct Project {
+    #[cbor(n(0), with = "minicbor::bytes")]
     pub id: Vec<u8>,
+    #[n(1)]
     pub name: String,
-    pub locations: Option<ProjectLocations>,
-    pub legacy: bool,
-    pub recent_session: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(2)]
+    pub locations: ProjectLocations,
+    #[n(3)]
     pub updated_ms: Option<u64>,
 }
 
@@ -219,7 +240,6 @@ pub struct ChatAlert {
 #[cfg_attr(feature = "bindings", derive(uniffi::Enum))]
 pub enum AlertUpdate {
     Current,
-    Unsupported,
     Changed {
         revision: u64,
         items: Vec<ChatAlert>,
@@ -347,11 +367,14 @@ pub enum HistoryUpdate {
     Page { page: HistoryPage },
 }
 
-#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Encode, Decode)]
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 pub struct Draft {
+    #[n(0)]
     pub text: String,
+    #[n(1)]
     pub selection_start: u32,
+    #[n(2)]
     pub selection_end: u32,
 }
 
@@ -389,34 +412,89 @@ impl From<Draft> for ComposerSnapshot {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Encode, Decode)]
 struct PendingSend {
+    #[cbor(n(0), with = "minicbor::bytes")]
     id: [u8; 16],
+    #[n(1)]
     text: String,
+    #[n(2)]
     steer: bool,
-    #[serde(default)]
+    #[n(3)]
     attachment: Option<Upload>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[n(4)]
     composer_attachment: Option<Upload>,
-    #[serde(default)]
-    voice: bool,
-    #[serde(default)]
+    #[n(5)]
     voice_source: Option<i64>,
-    #[serde(default)]
-    detached_draft: bool,
-    #[serde(default)]
-    waiting_for_connection: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    retry_requested: bool,
-    #[serde(default)]
-    failed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    failure_reason: Option<String>,
+    #[n(6)]
+    state: PendingState,
+}
+
+// A crash in Sending may follow a successful submission. Only an explicit
+// retry can queue that message again, and it keeps the original ID.
+#[derive(Encode, Decode)]
+enum PendingState {
+    #[n(0)]
+    Queued,
+    #[n(1)]
+    Sending,
+    #[n(2)]
+    Unconfirmed {
+        #[n(0)]
+        reason: String,
+        #[n(1)]
+        retry: bool,
+    },
+    #[n(3)]
+    Failed {
+        #[n(0)]
+        reason: String,
+        #[n(1)]
+        retry: bool,
+    },
 }
 
 impl PendingSend {
+    fn message(
+        id: [u8; 16],
+        text: String,
+        steer: bool,
+        attachment: Option<Upload>,
+    ) -> Result<Self, MobileError> {
+        if (text.trim().is_empty() && attachment.is_none())
+            || text.len() > sessions::MAX_PROMPT_BYTES
+        {
+            return Err(MobileError::message("Enter a message of up to 32 KB."));
+        }
+        Ok(Self {
+            id,
+            text,
+            steer,
+            attachment,
+            composer_attachment: None,
+            voice_source: None,
+            state: PendingState::Queued,
+        })
+    }
+
     fn queued(&self) -> bool {
-        self.waiting_for_connection || self.retry_requested
+        matches!(
+            self.state,
+            PendingState::Queued
+                | PendingState::Unconfirmed { retry: true, .. }
+                | PendingState::Failed { retry: true, .. }
+        )
+    }
+
+    fn failed(&self) -> bool {
+        matches!(self.state, PendingState::Failed { .. })
+    }
+
+    fn uncertain(&self) -> bool {
+        matches!(
+            self.state,
+            PendingState::Sending | PendingState::Unconfirmed { .. }
+        )
     }
 
     fn unconfirmed(
@@ -425,11 +503,18 @@ impl PendingSend {
         reason: String,
         failed: bool,
     ) -> Result<SendResult, MobileError> {
-        self.waiting_for_connection = false;
-        self.retry_requested = false;
-        self.failed = failed;
-        self.failure_reason = Some(reason.clone());
-        drafts::write(path, self)?;
+        self.state = if failed {
+            PendingState::Failed {
+                reason: reason.clone(),
+                retry: false,
+            }
+        } else {
+            PendingState::Unconfirmed {
+                reason: reason.clone(),
+                retry: false,
+            }
+        };
+        storage::write(path, self)?;
         Ok(SendResult::Unconfirmed { reason })
     }
 }
@@ -440,16 +525,10 @@ impl PendingSend {
     reason = "UniFFI exposes the chat as a record on Started"
 )]
 pub enum SendResult {
-    Submitted { cleared_draft: Option<String> },
+    Submitted,
     Started { chat: Chat },
     WaitingForConnection,
     Unconfirmed { reason: String },
-}
-
-#[cfg_attr(feature = "bindings", derive(uniffi::Record))]
-pub struct PendingReceipt {
-    pub cleared_draft: Option<String>,
-    pub pending: Vec<PendingMessage>,
 }
 
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
@@ -471,69 +550,15 @@ pub struct WaitingMessage {
     pub key: String,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(untagged)]
-enum SavedSession {
-    Qualified(MachineSessionId),
-    Local(i64),
-}
-
-impl SavedSession {
-    fn resolve(self, owner: DeviceId) -> Option<i64> {
-        match self {
-            Self::Local(id) => Some(id),
-            Self::Qualified(id) => (id.machine == owner).then_some(id.local),
-        }
-    }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct LegacyCheckpoint {
-    authenticated_peer: Option<ConfirmedPeer>,
-    machines: Vec<LegacyMachine>,
-    legacy_draft: Option<LegacyDraft>,
-    remote_session_id: Option<SavedSession>,
-    desktop_draft: bool,
-    draft: String,
-    #[serde(alias = "draft_image")]
-    draft_attachment: Option<Upload>,
-    theme: String,
-    group_sessions_by_project: bool,
-    device_name: String,
-    pending_prompts: Vec<LegacyPrompt>,
-    project_preferences: HashMap<String, LegacyProjectDraft>,
-}
-
-#[derive(Deserialize)]
-struct LegacyMachine {
-    peer: ConfirmedPeer,
-    #[serde(default)]
-    selected: Option<SavedSession>,
-    #[serde(default)]
-    desktop_draft: bool,
-    #[serde(default)]
-    pending: Vec<LegacyPrompt>,
-}
-
-#[derive(Deserialize)]
-struct LegacyPrompt {
-    session: SavedSession,
-    id: [u8; 16],
-    text: String,
-    #[serde(default, alias = "image")]
-    attachment: Option<Upload>,
-}
-
 struct Store {
     peers: Vec<ConfirmedPeer>,
     drafts: HashMap<DeviceId, Drafts>,
-    legacy: LegacyCheckpoint,
     appearance: Appearance,
 }
 
 impl Store {
     fn peer(&self, id: &str) -> Option<&ConfirmedPeer> {
+        let id = id.parse::<DeviceId>().ok()?;
         self.peers.iter().find(|peer| peer.peer_id == id)
     }
 }
@@ -549,7 +574,6 @@ struct DeliveryAttempt {
     key: String,
     path: PathBuf,
     phase: tokio::sync::watch::Sender<DeliveryPhase>,
-    prior_uncertain: bool,
 }
 
 #[derive(Default)]
@@ -595,26 +619,12 @@ impl MobileClient {
     }
 
     fn open_with_cache(directory: PathBuf, cache: &Path) -> Result<Self, MobileError> {
-        let legacy: LegacyCheckpoint =
-            read_json(&directory.join("replay.json"))?.unwrap_or_default();
-        let machines_path = directory.join("compose-machines.json");
-        let saved = read_json::<Vec<serde_json::Value>>(&machines_path)?;
-        let migrate = saved.as_ref().is_none_or(|peers| {
-            peers.iter().any(|peer| {
-                ["host", "previous_addresses", "disabled_addresses"]
-                    .iter()
-                    .any(|field| peer.get(field).is_some())
-            })
-        });
+        let machines_path = directory.join("compose-machines.cbor");
+        let saved = storage::read::<Vec<ConfirmedPeer>>(&machines_path)?;
+        let import = saved.is_none();
         let peers = match saved {
-            Some(peers) => serde_json::from_value::<Vec<ConfirmedPeer>>(peers.into())
-                .map_err(io::Error::from)?,
-            None => legacy
-                .authenticated_peer
-                .iter()
-                .cloned()
-                .chain(legacy.machines.iter().map(|machine| machine.peer.clone()))
-                .collect(),
+            Some(peers) => peers,
+            None => crate::previous::machines(&directory)?,
         };
         let mut valid = Vec::<ConfirmedPeer>::new();
         for mut peer in peers.into_iter().filter_map(ConfirmedPeer::validate) {
@@ -628,24 +638,29 @@ impl MobileClient {
                 valid.push(peer);
             }
         }
-        let mut appearance = read_json(&directory.join("compose-settings.json"))?
-            .unwrap_or_else(|| Appearance::legacy(&legacy, &valid));
+        if import {
+            storage::write_synced(&machines_path, &valid)?;
+        }
+        let settings_path = directory.join("compose-settings.cbor");
+        let mut appearance = match storage::read(&settings_path)? {
+            Some(appearance) => appearance,
+            None => {
+                let appearance = crate::previous::appearance(&directory, &valid)?;
+                storage::write(&settings_path, &appearance)?;
+                appearance
+            }
+        };
         if let Some(saved) = &appearance.relay_url
             && let Ok(url) = parse_relay_url(saved)
         {
             appearance.relay_url = url.map(|url| url.to_string());
         }
-        features::import_pending(&directory, &legacy, &valid)?;
-        if migrate && !valid.is_empty() {
-            drafts::write(&machines_path, &valid)?;
-        }
-        let client = Self {
+        Ok(Self {
             directory,
             cache: cache::Cache::new(cache),
             store: Mutex::new(Store {
                 peers: valid,
                 drafts: HashMap::new(),
-                legacy,
                 appearance,
             }),
             clients: Default::default(),
@@ -656,9 +671,7 @@ impl MobileClient {
             transcriptions: Default::default(),
             sends: Default::default(),
             launch: Default::default(),
-        };
-        client.import_synthetic_drafts()?;
-        Ok(client)
+        })
     }
 }
 
@@ -689,46 +702,6 @@ impl MobileClient {
         if let Some(previous) = previous {
             previous.close().await;
         }
-    }
-
-    fn import_synthetic_drafts(&self) -> Result<(), MobileError> {
-        let root = self.directory.join("compose-legacy-drafts");
-        let imported = root.join("imported");
-        if imported.is_file() {
-            return Ok(());
-        }
-        let store = self.store()?;
-        let legacy = &store.legacy;
-        for peer in &store.peers {
-            let Some(owner) = peer.device_id() else {
-                continue;
-            };
-            let selected = if legacy
-                .authenticated_peer
-                .as_ref()
-                .is_some_and(|active| active.peer_id == peer.peer_id)
-                && legacy.remote_session_id.is_some()
-            {
-                (!legacy.desktop_draft)
-                    .then_some(legacy.remote_session_id)
-                    .flatten()
-            } else {
-                legacy
-                    .machines
-                    .iter()
-                    .find(|saved| saved.peer.peer_id == peer.peer_id && !saved.desktop_draft)
-                    .and_then(|saved| saved.selected)
-            };
-            if let Some(session) = selected
-                .and_then(|selected| selected.resolve(owner))
-                .filter(|&session| session < 0)
-            {
-                self.mark_legacy_draft(MachineSessionId::new(owner, session))?;
-            }
-        }
-        fs::create_dir_all(&root)?;
-        drafts::write(&imported, &true)?;
-        Ok(())
     }
 
     pub fn machines(&self) -> Result<Vec<Machine>, MobileError> {
@@ -821,17 +794,15 @@ impl MobileClient {
         let mut clients = self.clients.lock().await;
         let mut store = self.store()?;
         let mut peers = store.peers.clone();
-        let confirmed = if let Some(saved) = peers
-            .iter_mut()
-            .find(|saved| saved.device_id() == Some(peer.id()))
-        {
-            saved.add_address(*peer.address().ip());
-            saved.clone()
-        } else {
-            let confirmed = ConfirmedPeer::from_peer(&peer);
-            peers.push(confirmed.clone());
-            confirmed
-        };
+        let confirmed =
+            if let Some(saved) = peers.iter_mut().find(|saved| saved.peer_id == peer.id()) {
+                saved.add_address(*peer.address().ip());
+                saved.clone()
+            } else {
+                let confirmed = ConfirmedPeer::from_peer(&peer);
+                peers.push(confirmed.clone());
+                confirmed
+            };
         self.save_peers(&peers)?;
         store.peers = peers;
         self.retire_clients(&mut clients, |client| client.machine() == peer.id());
@@ -870,10 +841,6 @@ impl MobileClient {
                     .collect(),
             }),
             Response::Current => Ok(AlertUpdate::Current),
-            // Older desktops reject unknown request variants.
-            Response::Rejected(reason) if reason == "Invalid request." => {
-                Ok(AlertUpdate::Unsupported)
-            }
             other => Err(MobileError::from_response(other)),
         }
     }
@@ -889,26 +856,18 @@ impl MobileClient {
         let owner = client.machine();
         let initial = query.is_empty() && offset == 0;
         match self
-            .rpc(
-                client,
-                Request::Catalog {
-                    sidebar: true,
-                    query,
-                    offset: offset as usize,
-                },
-            )
+            .rpc(client, Request::catalog(query, offset as usize))
             .await?
         {
             Response::Catalog {
                 sessions,
-                more,
                 counts,
                 machine_name,
             } => {
                 if !machine_name.is_empty() {
                     let mut store = self.store()?;
                     let mut peers = store.peers.clone();
-                    if let Some(peer) = peers.iter_mut().find(|peer| peer.peer_id == machine)
+                    if let Some(peer) = peers.iter_mut().find(|peer| peer.peer_id == owner)
                         && peer.name != machine_name
                     {
                         peer.name = machine_name;
@@ -917,14 +876,9 @@ impl MobileClient {
                     }
                 }
                 let page = CatalogPage {
-                    next_offset: crate::catalog::next_catalog_offset(
-                        offset,
-                        sessions.len(),
-                        more,
-                        counts,
-                    ),
+                    next_offset: counts.next_offset(offset),
                     chats: sessions.into_iter().map(Chat::from).collect(),
-                    counts: counts.map(Into::into),
+                    counts: Some(counts.into()),
                 };
                 if initial {
                     self.cache.save_catalog(owner, generation, &page);
@@ -937,125 +891,27 @@ impl MobileClient {
 
     pub async fn projects(&self, machine: String) -> Result<Vec<Project>, MobileError> {
         let owner = self.machine_id(&machine)?;
+        let generation = self.cache.generation();
         let client = self.connected(&machine).await?;
-        let projects = match self.rpc(client.clone(), Request::Projects).await? {
+        let projects: Vec<Project> = match self.rpc(client, Request::Projects).await? {
             Response::Projects { projects } => Ok(projects
                 .into_iter()
                 .map(|project| Project {
                     id: project.id.local.0.to_vec(),
                     name: project.label,
-                    locations: project.locations.map(ProjectLocations::from),
-                    legacy: false,
-                    recent_session: None,
+                    locations: project.locations.into(),
                     updated_ms: project.updated_ms,
                 })
                 .collect()),
-            Response::Rejected(reason) if reason == "Invalid request." => {
-                match self
-                    .rpc(
-                        client,
-                        Request::Catalog {
-                            sidebar: false,
-                            query: String::new(),
-                            offset: 0,
-                        },
-                    )
-                    .await?
-                {
-                    Response::Catalog { sessions, .. } => {
-                        let mut seen = std::collections::HashSet::new();
-                        let mut projects = sessions
-                            .into_iter()
-                            .filter(|session| {
-                                session.id.local > 0 && seen.insert(session.project.clone())
-                            })
-                            .map(|session| Project {
-                                id: vec![],
-                                name: session.project,
-                                locations: None,
-                                legacy: true,
-                                recent_session: Some(session.id.local),
-                                updated_ms: session.updated_ms,
-                            })
-                            .collect::<Vec<_>>();
-                        if projects.is_empty() {
-                            projects.push(Project {
-                                id: vec![],
-                                name: "Current project".into(),
-                                locations: None,
-                                legacy: true,
-                                recent_session: None,
-                                updated_ms: None,
-                            });
-                        }
-                        Ok(projects)
-                    }
-                    other => Err(MobileError::from_response(other)),
-                }
-            }
             other => Err(MobileError::from_response(other)),
         }?;
-        if let Err(error) = drafts::write(&self.project_catalog_path(owner), &projects) {
-            log::warn!("Could not cache the mobile project list: {error}");
-        }
+        self.cache.save_projects(owner, generation, &projects);
         Ok(projects)
     }
 
     pub fn cached_projects(&self, machine: String) -> Result<Vec<Project>, MobileError> {
         let owner = self.machine_id(&machine)?;
-        Ok(read_json(&self.project_catalog_path(owner))?.unwrap_or_default())
-    }
-
-    pub async fn new_legacy_project_chat(
-        &self,
-        machine: String,
-        recent_session: Option<i64>,
-    ) -> Result<Chat, MobileError> {
-        let client = self.connected(&machine).await?;
-        let from = recent_session.map(|id| MachineSessionId::new(client.machine(), id));
-        let session = match self.rpc(client.clone(), Request::NewDraft { from }).await? {
-            Response::SessionInfo { session, .. } => {
-                self.clear_legacy_draft(session.id)?;
-                session
-            }
-            Response::Rejected(reason)
-                if reason == "Invalid request." && recent_session.is_some() =>
-            {
-                self.legacy_draft(client, recent_session.ok_or_else(state_error)?)
-                    .await?
-            }
-            other => return Err(MobileError::from_response(other)),
-        };
-        self.select_chat(Some(machine), Some(session.id.local))?;
-        Ok(session.into())
-    }
-
-    pub async fn new_chat(
-        &self,
-        machine: String,
-        project: Option<Vec<u8>>,
-    ) -> Result<Chat, MobileError> {
-        let client = self.connected(&machine).await?;
-        let request = match project {
-            Some(project) => Request::NewProjectDraft {
-                project: MachineProjectId {
-                    machine: client.machine(),
-                    local: sessions::ProjectId(
-                        project
-                            .try_into()
-                            .map_err(|_| MobileError::message("Invalid project."))?,
-                    ),
-                },
-            },
-            None => Request::NewDraft { from: None },
-        };
-        match self.rpc(client, request).await? {
-            Response::SessionInfo { session, .. } => {
-                self.clear_legacy_draft(session.id)?;
-                Ok(session.into())
-            }
-            other => Err(MobileError::from_response(other)),
-        }
+        Ok(self.cache.projects(owner))
     }
 
     pub fn cached_history(
@@ -1085,6 +941,7 @@ impl MobileClient {
             session,
             before.map(|start| start as usize),
             revision.filter(|_| previous.is_some()),
+            previous.as_deref().and_then(cache::Tail::last),
         )
         .await
         {
@@ -1103,10 +960,12 @@ impl MobileClient {
                 })
             }
             Err(RemoteFailure::Connection(error)) => {
-                self.forget_connection(&client).await;
+                if error.connection_failed() {
+                    self.forget_connection(&client).await;
+                }
                 Err(error.into())
             }
-            Err(RemoteFailure::Rejected(reason)) => Err(MobileError::message(reason)),
+            Err(RemoteFailure::Rejected(reason)) => Err(MobileError::message(reason.to_string())),
             Err(RemoteFailure::Unexpected) => {
                 Err(MobileError::message("Unexpected transcript response."))
             }
@@ -1126,7 +985,16 @@ impl MobileClient {
             text: draft.text,
         });
         match self
-            .rpc(client, Request::ComposerDraft { session, change })
+            .rpc(
+                client,
+                match change {
+                    Some(change) => Request::WriteDraft { session, change },
+                    None => Request::ReadDraft {
+                        session,
+                        revision: None,
+                    },
+                },
+            )
             .await?
         {
             Response::ComposerDraft(draft) => Ok(SharedComposerDraft {
@@ -1170,7 +1038,7 @@ impl MobileClient {
         machine: String,
         session: i64,
         submission_ids: Vec<String>,
-    ) -> Result<Option<PendingReceipt>, MobileError> {
+    ) -> Result<Option<Vec<PendingMessage>>, MobileError> {
         if submission_ids.is_empty() {
             return Ok(None);
         }
@@ -1182,7 +1050,6 @@ impl MobileClient {
         let active = state.upgrade();
         let matches = |key: &str| submission_ids.iter().any(|id| id == key);
         let mut confirmed = false;
-        let mut cleared_draft = None;
         for path in self.pending_paths(owner, session)? {
             if staged_key(&path).is_some_and(|key| !matches(key)) {
                 continue;
@@ -1193,19 +1060,14 @@ impl MobileClient {
                     .as_ref()
                     .is_none_or(|attempt| attempt.key != sessions::submission_key(pending.id))
             {
-                if self.settle_send(&machine, session, &path, &pending, None)? {
-                    cleared_draft = Some(pending.text);
-                }
+                self.settle_send(&machine, session, &path, &pending, None)?;
                 confirmed = true;
             }
         }
         if !confirmed {
             return Ok(None);
         }
-        Ok(Some(PendingReceipt {
-            cleared_draft,
-            pending: self.pending_messages_for(owner, session)?,
-        }))
+        Ok(Some(self.pending_messages_for(owner, session)?))
     }
 
     pub async fn discard_pending(
@@ -1249,25 +1111,19 @@ impl MobileClient {
         if let Some(active) = active {
             active.phase.send_replace(DeliveryPhase::Dismissed);
         }
+        let blocked = self.project_issue(owner, session)?.is_some()
+            && self.pending_paths(owner, session)?.first() == Some(&path);
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
         }
-        if pending.voice {
-            self.finish_voice_delivery(
-                &machine,
-                pending.voice_source.unwrap_or(session),
-                pending.id,
-            )?;
+        if let Some(source) = pending.voice_source {
+            self.finish_voice_delivery(&machine, source, pending.id)?;
         }
         drop(state);
-        if pending.failed
-            && let Some(tab) = self.project_outbox_tab(owner, session)?
-            && let Some((_, next)) = self.pending_send(owner, session)?
-            && next.queued()
-        {
-            self.retry_local_project(owner, session, tab, &sessions::submission_key(next.id))
+        if blocked && let Some((_, next)) = self.pending_send(owner, session)? {
+            self.retry_local_project(owner, session, &sessions::submission_key(next.id))
                 .await?;
         }
         Ok(())
@@ -1280,53 +1136,29 @@ impl MobileClient {
         draft: Draft,
         steer: bool,
     ) -> Result<String, MobileError> {
-        let owner = self.machine_id(&machine)?;
-        let queue = self.send_queue(owner, session)?;
-        let _state = queue.state.lock().await;
-        let session = self.promoted_session(owner, session)?.unwrap_or(session);
-        let target = self.send_queue(owner, session)?;
-        let _target = if Arc::ptr_eq(&queue, &target) {
-            None
-        } else {
-            Some(target.state.lock().await)
-        };
-        let id = sessions::submission_id()?;
-        let key = sessions::submission_key(id);
-        let path = self.next_pending_path(owner, session, &key)?;
-        self.with_draft(&machine, session, |drafts| {
-            let attachment = drafts.current_upload();
-            if (draft.text.trim().is_empty() && attachment.is_none())
-                || draft.text.len() > sessions::MAX_PROMPT_BYTES
-            {
-                return Err(MobileError::message("Enter a message of up to 32 KB."));
-            }
-            let pending = PendingSend {
-                id,
-                text: draft.text.clone(),
-                steer,
-                attachment: attachment.clone(),
-                composer_attachment: None,
-                voice: false,
-                voice_source: None,
-                detached_draft: true,
-                waiting_for_connection: true,
-                retry_requested: false,
-                failed: false,
-                failure_reason: None,
-            };
-            fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
-            drafts::write(&path, &pending)?;
-            drafts.capture_current(ComposerSnapshot::default());
-            drafts.set_upload(None);
-            if let Err(error) = futures_lite::future::block_on(drafts.flush())
-                && fs::remove_file(&path).is_ok()
-            {
-                drafts.capture_current(draft.into());
-                drafts.set_upload(attachment);
-                return Err(MobileError::message(error));
-            }
-            Ok(key)
+        self.with_send_target(&machine, session, |owner, session| {
+            let id = sessions::submission_id()?;
+            let key = sessions::submission_key(id);
+            let path = self.next_pending_path(owner, session, &key)?;
+            self.with_draft(&machine, session, |drafts| {
+                let attachment = drafts.current_upload();
+                let pending =
+                    PendingSend::message(id, draft.text.clone(), steer, attachment.clone())?;
+                fs::create_dir_all(path.parent().ok_or_else(state_error)?)?;
+                storage::write(&path, &pending)?;
+                drafts.capture_current(ComposerSnapshot::default());
+                drafts.set_upload(None);
+                if let Err(error) = futures_lite::future::block_on(drafts.flush())
+                    && fs::remove_file(&path).is_ok()
+                {
+                    drafts.capture_current(draft.into());
+                    drafts.set_upload(attachment);
+                    return Err(MobileError::message(error));
+                }
+                Ok(key)
+            })
         })
+        .await
     }
 
     pub async fn request_retry(
@@ -1336,9 +1168,7 @@ impl MobileClient {
         key: String,
     ) -> Result<(), MobileError> {
         let owner = self.machine_id(&machine)?;
-        if let Some(tab) = self.project_outbox_tab(owner, session)?
-            && self.retry_local_project(owner, session, tab, &key).await?
-        {
+        if self.retry_local_project(owner, session, &key).await? {
             return Ok(());
         }
         let queue = self.send_queue(owner, session)?;
@@ -1351,8 +1181,19 @@ impl MobileClient {
             return Ok(());
         };
         if !pending.queued() && state.upgrade().is_none_or(|attempt| attempt.key != key) {
-            pending.retry_requested = true;
-            drafts::write(&path, &pending)?;
+            match &mut pending.state {
+                PendingState::Queued => return Ok(()),
+                PendingState::Sending => {
+                    pending.state = PendingState::Unconfirmed {
+                        reason: "Delivery could not be confirmed.".into(),
+                        retry: true,
+                    }
+                }
+                PendingState::Unconfirmed { retry, .. } | PendingState::Failed { retry, .. } => {
+                    *retry = true
+                }
+            }
+            storage::write(&path, &pending)?;
         }
         Ok(())
     }
@@ -1363,13 +1204,8 @@ impl MobileClient {
         let store = self.store()?;
         let mut waiting = Vec::new();
         for peer in &store.peers {
-            let Some(owner) = peer.device_id() else {
-                continue;
-            };
-            let root = self
-                .directory
-                .join("compose-outbox")
-                .join(owner.to_string());
+            let owner = peer.peer_id;
+            let root = self.directory.join("outbox").join(owner.to_string());
             let entries = match fs::read_dir(root) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -1388,8 +1224,8 @@ impl MobileClient {
                 }
             }
             for session in sessions {
-                if self.promoted_session(owner, session)?.is_some()
-                    || self.project_outbox_tab(owner, session)?.is_some()
+                if features::is_project_session(session)
+                    || self.promoted_session(owner, session)?.is_some()
                 {
                     continue;
                 }
@@ -1399,7 +1235,7 @@ impl MobileClient {
                     };
                     if send.queued() {
                         waiting.push(WaitingMessage {
-                            machine: peer.peer_id.clone(),
+                            machine: peer.peer_id.to_string(),
                             session,
                             key: sessions::submission_key(send.id),
                         });
@@ -1422,6 +1258,9 @@ impl MobileClient {
             session,
             key,
         } = message;
+        if features::is_project_session(session) {
+            return Ok(None);
+        }
         let owner = self.machine_id(&machine)?;
         let queue = self.send_queue(owner, session)?;
         let _owner = queue.delivery.lock().await;
@@ -1458,7 +1297,6 @@ impl MobileClient {
                 key,
                 path,
                 phase: tokio::sync::watch::Sender::new(DeliveryPhase::Preparing),
-                prior_uncertain: !pending.waiting_for_connection && !pending.failed,
             });
             *state = Arc::downgrade(&attempt);
             (pending, attempt)
@@ -1467,7 +1305,7 @@ impl MobileClient {
         let prepared = tokio::select! {
             biased;
             _ = phase.wait_for(|phase| *phase == DeliveryPhase::Dismissed) => return Ok(None),
-            prepared = self.prepare_delivery(&machine, session, &mut pending) => prepared,
+            prepared = self.prepare_delivery(&machine, &mut pending) => prepared,
         };
         let client = {
             let _state = queue.state.lock().await;
@@ -1481,16 +1319,16 @@ impl MobileClient {
                 }
                 Err(error) => {
                     return pending
-                        .unconfirmed(&attempt.path, error.to_string(), !attempt.prior_uncertain)
+                        .unconfirmed(&attempt.path, error.to_string(), !pending.uncertain())
                         .map(Some);
                 }
             };
             // Only work that could not have reached the desktop may resume automatically.
-            pending.waiting_for_connection = false;
-            pending.retry_requested = false;
-            pending.failed = false;
-            pending.failure_reason = None;
-            drafts::write(&attempt.path, &pending)?;
+            // Keep the queued state in memory so a failed pre-send connection
+            // can restore the full retry reason. A restart sees only Sending.
+            let queued = std::mem::replace(&mut pending.state, PendingState::Sending);
+            storage::write(&attempt.path, &pending)?;
+            pending.state = queued;
             attempt.phase.send_replace(DeliveryPhase::Sending);
             client
         };
@@ -1510,67 +1348,6 @@ impl MobileClient {
 }
 
 impl MobileClient {
-    fn project_catalog_path(&self, owner: DeviceId) -> PathBuf {
-        self.directory
-            .join(format!("compose-projects-{owner}.json"))
-    }
-
-    fn legacy_draft_marker(&self, draft: MachineSessionId) -> PathBuf {
-        self.directory
-            .join("compose-legacy-drafts")
-            .join(draft.machine.to_string())
-            .join(format!("{}.json", draft.local))
-    }
-
-    fn clear_legacy_draft(&self, draft: MachineSessionId) -> Result<(), MobileError> {
-        if draft.local < 0 {
-            match fs::remove_file(self.legacy_draft_marker(draft)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Ok(())
-    }
-
-    fn mark_legacy_draft(&self, draft: MachineSessionId) -> Result<(), MobileError> {
-        let marker = self.legacy_draft_marker(draft);
-        fs::create_dir_all(marker.parent().ok_or_else(state_error)?)?;
-        drafts::write(&marker, &true)?;
-        Ok(())
-    }
-
-    async fn legacy_draft(
-        &self,
-        client: Arc<Client>,
-        source: i64,
-    ) -> Result<RemoteSession, MobileError> {
-        let response = self
-            .rpc(
-                client,
-                Request::Catalog {
-                    sidebar: false,
-                    query: String::new(),
-                    offset: 0,
-                },
-            )
-            .await?;
-        let Response::Catalog { sessions, .. } = response else {
-            return Err(MobileError::from_response(response));
-        };
-        let Some(mut chat) = sessions.into_iter().find(|chat| chat.id.local == source) else {
-            return Err(MobileError::message("This session is no longer available."));
-        };
-        chat.id = chat.id.with_local(-source);
-        chat.title = "New chat".into();
-        chat.preview.clear();
-        chat.running = false;
-        chat.draft = true;
-        chat.status = None;
-        self.mark_legacy_draft(chat.id)?;
-        Ok(chat)
-    }
-
     fn store(&self) -> Result<std::sync::MutexGuard<'_, Store>, MobileError> {
         self.store.lock().map_err(|_| state_error())
     }
@@ -1585,16 +1362,35 @@ impl MobileClient {
             .clone())
     }
 
+    // A project send can move to a desktop draft, then to a started chat.
+    // Hold the source lock while resolving the destination and editing its outbox.
+    async fn with_send_target<T>(
+        &self,
+        machine: &str,
+        session: i64,
+        edit: impl FnOnce(DeviceId, i64) -> Result<T, MobileError>,
+    ) -> Result<T, MobileError> {
+        let owner = self.machine_id(machine)?;
+        let queue = self.send_queue(owner, session)?;
+        let _source = queue.state.lock().await;
+        let Some(target) = self.promoted_session(owner, session)? else {
+            return edit(owner, session);
+        };
+        let queue = self.send_queue(owner, target)?;
+        let _target = queue.state.lock().await;
+        edit(owner, target)
+    }
+
     fn machine_id(&self, id: &str) -> Result<DeviceId, MobileError> {
         self.store()?
             .peer(id)
-            .and_then(ConfirmedPeer::device_id)
+            .map(|peer| peer.peer_id)
             .ok_or_else(|| MobileError::message("This desktop is no longer paired."))
     }
 
     fn save_peers(&self, peers: &[ConfirmedPeer]) -> Result<(), MobileError> {
-        Ok(drafts::write(
-            &self.directory.join("compose-machines.json"),
+        Ok(storage::write_synced(
+            &self.directory.join("compose-machines.cbor"),
             peers,
         )?)
     }
@@ -1668,6 +1464,7 @@ impl MobileClient {
             _ => None,
         };
         let key = self.directory.join("pairing.key");
+        let owner = self.machine_id(id)?;
         let direct = async {
             farcaster_pairing::run(async move {
                 let identity = load_or_create_identity(&key)?;
@@ -1686,17 +1483,14 @@ impl MobileClient {
                 peer.connect_on(identity, subnets.as_deref()).await
             })
             .await
-            .map_err(MobileError::from)
         };
         let relay = async {
             let Some(relay) = self.configured_relay().await? else {
                 return Ok(None);
             };
-            let owner = self.machine_id(id)?;
             farcaster_pairing::run(async move { relay.connect(owner).await })
                 .await
                 .map(Some)
-                .map_err(MobileError::from)
         };
         let client = Arc::new(if use_relay {
             with_relay_fallback(direct, relay).await?
@@ -1706,7 +1500,6 @@ impl MobileClient {
         if !matches!(dial, Dial::Automatic) {
             match remote::request(client.clone(), Request::Projects).await? {
                 Response::Projects { .. } => {}
-                Response::Rejected(message) if message == "Invalid request." => {}
                 response => return Err(MobileError::from_response(response)),
             }
         }
@@ -1747,7 +1540,7 @@ impl MobileClient {
         let mut peers = store.peers.clone();
         let peer = peers
             .iter_mut()
-            .find(|peer| peer.device_id() == Some(client.machine()))
+            .find(|peer| peer.peer_id == client.machine())
             .ok_or_else(state_error)?;
         if client
             .lan_address()
@@ -1762,12 +1555,17 @@ impl MobileClient {
         Ok(())
     }
 
-    async fn configured_relay(&self) -> Result<Option<RelaySession>, MobileError> {
+    async fn configured_relay(&self) -> Result<Option<RelaySession>, Error> {
         let mut endpoint = self.relay.lock().await;
         if let Some(endpoint) = &*endpoint {
             return Ok(Some(endpoint.clone()));
         }
-        let configured = self.store()?.appearance.relay_url.clone();
+        let configured = self
+            .store()
+            .map_err(|e| Error::Runtime(e.to_string()))?
+            .appearance
+            .relay_url
+            .clone();
         let Some(url) = parse_relay_url(configured.as_deref().unwrap_or_default())? else {
             return Ok(None);
         };
@@ -1801,7 +1599,7 @@ impl MobileClient {
 
     async fn rpc(&self, client: Arc<Client>, request: Request) -> Result<Response, Error> {
         let response = remote::request(client.clone(), request).await;
-        if matches!(response, Err(Error::Connection | Error::Timeout)) {
+        if response.as_ref().is_err_and(Error::connection_failed) {
             self.forget_connection(&client).await;
         }
         response
@@ -1824,65 +1622,21 @@ impl MobileClient {
         f: impl FnOnce(&mut Drafts) -> Result<T, MobileError>,
     ) -> Result<T, MobileError> {
         let mut store = self.store()?;
-        let peer = store.peer(id).cloned().ok_or_else(state_error)?;
-        let owner = peer.device_id().ok_or_else(state_error)?;
+        let owner = store
+            .peer(id)
+            .map(|peer| peer.peer_id)
+            .ok_or_else(state_error)?;
         let session = if follow_promotion {
             self.promoted_session(owner, session)?.unwrap_or(session)
         } else {
             session
         };
-        let Store {
-            drafts: by_machine,
-            legacy,
-            ..
-        } = &mut *store;
-        let drafts = by_machine.entry(owner).or_insert_with(|| {
-            let marker = self
-                .directory
-                .join("compose-draft-imports")
-                .join(owner.to_string());
-            let mut old = if marker.is_file() {
-                None
-            } else {
-                legacy
-                    .legacy_draft
-                    .clone()
-                    .filter(|draft| draft.peer_id.as_deref() == Some(id))
-                    .or_else(|| {
-                        let peer = legacy
-                            .authenticated_peer
-                            .as_ref()
-                            .filter(|peer| peer.peer_id == id)?;
-                        let session = match legacy.remote_session_id.as_ref()? {
-                            SavedSession::Qualified(key) if key.machine == owner => key.local,
-                            SavedSession::Local(id) => *id,
-                            _ => return None,
-                        };
-                        Some(LegacyDraft {
-                            peer_id: Some(peer.peer_id.clone()),
-                            session,
-                            text: legacy.draft.clone(),
-                            upload: legacy.draft_attachment.clone(),
-                        })
-                        .filter(|draft| !draft.text.is_empty() || draft.upload.is_some())
-                    })
-            };
-            let importing = old.is_some();
-            let drafts = drafts::open(
-                Some(&self.directory.join("replay.json")),
-                Some(&peer),
+        let drafts = store.drafts.entry(owner).or_insert_with(|| {
+            drafts::open(
+                Some(&self.directory),
+                Some(owner),
                 Some(MachineSessionId::new(owner, session)),
-                &mut old,
-            );
-            if importing
-                && old.is_none()
-                && let Some(folder) = marker.parent()
-                && let Err(error) =
-                    fs::create_dir_all(folder).and_then(|()| drafts::write(&marker, &true))
-            {
-                log::warn!("Could not record mobile draft migration: {error}");
-            }
-            drafts
+            )
         });
         if drafts.current_buffer() != session.to_string() {
             drafts.switch_to(session.to_string(), drafts.current());
@@ -1891,15 +1645,11 @@ impl MobileClient {
         f(drafts)
     }
 
-    fn pending_path(&self, owner: DeviceId, session: i64) -> PathBuf {
-        self.directory
-            .join("compose-outbox")
-            .join(owner.to_string())
-            .join(format!("{session}.json"))
-    }
-
     fn pending_folder(&self, owner: DeviceId, session: i64) -> PathBuf {
-        features::legacy_pending_folder(&self.directory.join("compose-outbox"), owner, session)
+        self.directory
+            .join("outbox")
+            .join(owner.to_string())
+            .join(session.to_string())
     }
 
     fn next_pending_path(
@@ -1928,7 +1678,7 @@ impl MobileClient {
         let stamp = now.max(last.saturating_add(1));
         Ok(self
             .pending_folder(owner, session)
-            .join(format!("q-{stamp:039}-{key}.json")))
+            .join(format!("q-{stamp:039}-{key}.cbor")))
     }
 
     fn pending_send(
@@ -1967,28 +1717,28 @@ impl MobileClient {
         session: i64,
     ) -> Result<Vec<PendingMessage>, MobileError> {
         let mut messages = Vec::new();
+        let mut issue = self.project_issue(owner, session)?;
         for path in self.pending_paths(owner, session)? {
             match read_pending(&path) {
                 Ok(Some(send)) => {
-                    let project_queued = send.failed
-                        && self
-                            .queued_project_submission(owner, session)
-                            .ok()
-                            .flatten()
-                            == Some(send.id);
+                    let setup = issue.take();
                     messages.push(PendingMessage {
                         key: sessions::submission_key(send.id),
-                        waiting_for_connection: project_queued || send.queued(),
-                        voice: send.voice,
-                        failed: send.failed && !project_queued,
+                        waiting_for_connection: setup.is_none() && send.queued(),
+                        voice: send.voice_source.is_some(),
+                        failed: setup.is_some() || send.failed(),
                         can_retry: true,
-                        failure_reason: send.failure_reason.filter(|_| !project_queued),
+                        failure_reason: setup.or(match send.state {
+                            PendingState::Failed { reason, .. }
+                            | PendingState::Unconfirmed { reason, .. } => Some(reason),
+                            _ => None,
+                        }),
                         attachment: send
                             .composer_attachment
                             .as_ref()
                             .or(send.attachment.as_ref())
                             .map(features::upload_label),
-                        text: if send.voice
+                        text: if send.voice_source.is_some()
                             && send.text.is_empty()
                             && (send.attachment.is_none() || send.composer_attachment.is_some())
                         {
@@ -2015,51 +1765,34 @@ impl MobileClient {
     }
 
     fn pending_paths(&self, owner: DeviceId, session: i64) -> Result<Vec<PathBuf>, MobileError> {
-        let mut pending = vec![self.pending_path(owner, session)];
         let entries = match fs::read_dir(self.pending_folder(owner, session)) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(pending),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error.into()),
         };
-        let mut files = entries
-            .map(|entry| entry.map(|entry| entry.path()))
-            .collect::<Result<Vec<_>, _>>()?;
-        files.sort_by(|left, right| {
-            let queued = |path: &Path| staged_key(path).is_some();
-            (queued(left), left).cmp(&(queued(right), right))
-        });
-        pending.extend(
-            files
-                .into_iter()
-                .filter(|path| path.extension().is_some_and(|ext| ext == "json")),
-        );
+        let mut pending = Vec::new();
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "cbor") {
+                pending.push(path);
+            }
+        }
+        pending.sort_unstable();
         Ok(pending)
     }
 
     async fn prepare_delivery(
         &self,
         machine: &str,
-        local: i64,
         pending: &mut PendingSend,
     ) -> Result<Arc<Client>, MobileError> {
         let client = self.connected(machine).await?;
-        if pending.voice && pending.text.is_empty() && pending.attachment.is_none() {
-            self.transcribe_pending_voice(client.clone(), machine, local, pending)
+        if let Some(source) = pending.voice_source
+            && pending.text.is_empty()
+            && pending.attachment.is_none()
+        {
+            self.transcribe_pending_voice(client.clone(), machine, source, pending)
                 .await?;
-        }
-        if pending.attachment.is_some() && pending.composer_attachment.is_some() {
-            match self.rpc(client.clone(), Request::CheckAttachments).await {
-                Ok(Response::AttachmentsSupported) => {}
-                Ok(Response::Rejected(reason)) if reason == "Invalid request." => {
-                    return Err(MobileError::message(
-                        "Update Farcaster on the desktop to send the recording and attachment together.",
-                    ));
-                }
-                Err(Error::Connection | Error::Timeout) => {
-                    return Err(MobileError::DesktopUnavailable);
-                }
-                response => return Err(MobileError::from_response(response?)),
-            }
         }
         Ok(client)
     }
@@ -2080,42 +1813,48 @@ impl MobileClient {
         } else {
             Delivery::Queue
         };
-        let target = if local < 0 && self.legacy_draft_marker(session).exists() {
-            session.with_local(local.saturating_abs())
-        } else {
-            session
-        };
-        let request = Request::prompt(
-            target,
+        let request = Request::Submit {
+            target: remote::submission_target(session),
             id,
             mode,
-            pending.text.clone(),
-            local < 0,
-            [
-                pending.attachment.clone(),
-                pending.composer_attachment.clone(),
-            ],
-        );
+            text: pending.text.clone(),
+            attachments: pending
+                .attachment
+                .iter()
+                .chain(&pending.composer_attachment)
+                .cloned()
+                .collect(),
+        };
         let started = Arc::new(AtomicBool::new(false));
         let response = farcaster_pairing::run({
             let (client, started) = (client.clone(), started.clone());
             async move { client.request_tracked(request, &started).await }
         })
         .await;
-        let disconnected = matches!(response, Err(Error::Connection | Error::Timeout));
-        if disconnected {
+        if response.as_ref().is_err_and(Error::connection_failed) {
             self.forget_connection(&client).await;
         }
-        let already_submitted = matches!(&response, Ok(Response::Rejected(reason)) if reason == "This message has already been submitted.")
-            && local > 0
+        if let Err(Error::Incompatible(update)) = &response {
+            let _state = queue.state.lock().await;
+            // The desktop either refused the handshake or explicitly rejected
+            // this operation. An unreadable reply can follow an accepted send.
+            let refused = update.on_server() || !started.load(Ordering::Acquire);
+            return pending.unconfirmed(
+                &attempt.path,
+                update.to_string(),
+                refused && !pending.uncertain(),
+            );
+        }
+        let disconnected = matches!(response, Err(Error::Connection | Error::Timeout));
+        let already_submitted = matches!(
+            &response,
+            Ok(Response::Rejected(Rejection::AlreadySubmitted))
+        ) && local > 0
             && transcript_contains(&client, session, id).await;
         let _state = queue.state.lock().await;
         let path = &attempt.path;
         if disconnected && !started.load(Ordering::Acquire) {
-            pending.waiting_for_connection = !attempt.prior_uncertain;
-            pending.retry_requested = attempt.prior_uncertain;
-            pending.failed = false;
-            drafts::write(path, &pending)?;
+            storage::write(path, &pending)?;
             return Ok(SendResult::WaitingForConnection);
         }
         let promoted = match response {
@@ -2125,11 +1864,11 @@ impl MobileClient {
             Ok(Response::ApprovalRequired(reason)) => {
                 return pending.unconfirmed(path, reason, false);
             }
-            Ok(Response::Rejected(reason)) if delivery_unknown(&reason) => {
-                return pending.unconfirmed(path, reason, false);
+            Ok(Response::Rejected(reason)) if reason.delivery_uncertain() => {
+                return pending.unconfirmed(path, reason.to_string(), false);
             }
             Ok(Response::Rejected(reason)) => {
-                return pending.unconfirmed(path, reason, !attempt.prior_uncertain);
+                return pending.unconfirmed(path, reason.to_string(), !pending.uncertain());
             }
             _ => {
                 return pending.unconfirmed(path, "Delivery could not be confirmed.".into(), false);
@@ -2144,14 +1883,12 @@ impl MobileClient {
             Some(target) => Some(target.state.lock().await),
             None => None,
         };
-        let cleared = self.settle_send(machine, local, path, &pending, promoted_id)?;
+        self.settle_send(machine, local, path, &pending, promoted_id)?;
         Ok(match promoted {
             Some(session) => SendResult::Started {
                 chat: session.into(),
             },
-            None => SendResult::Submitted {
-                cleared_draft: cleared.then_some(pending.text),
-            },
+            None => SendResult::Submitted,
         })
     }
 
@@ -2162,43 +1899,28 @@ impl MobileClient {
         path: &Path,
         pending: &PendingSend,
         promoted: Option<i64>,
-    ) -> Result<bool, MobileError> {
-        let promotion = promoted
-            .map(|id| self.machine_id(machine).map(|owner| (owner, id)))
-            .transpose()?;
-        let cleared = self.with_draft_buffer(machine, local, false, |drafts| {
-            let cleared = !pending.voice
-                && !pending.detached_draft
-                && drafts.current().text == pending.text
-                && drafts.current_upload() == pending.attachment;
-            if cleared {
-                drafts.capture_current(ComposerSnapshot::default());
-                drafts.set_upload(None);
-            }
-            if let Some(id) = promoted {
-                drafts.promote(&local.to_string(), id.to_string());
-            }
-            futures_lite::future::block_on(drafts.flush()).map_err(MobileError::message)?;
-            if let Some((owner, id)) = promotion {
-                self.move_pending(owner, local, id, Some(path))?;
-            }
-            Ok(cleared)
-        })?;
+    ) -> Result<(), MobileError> {
         if let Some(id) = promoted {
+            let owner = self.machine_id(machine)?;
+            self.with_draft_buffer(machine, local, false, |drafts| {
+                drafts.promote(&local.to_string(), id.to_string());
+                futures_lite::future::block_on(drafts.flush()).map_err(MobileError::message)?;
+                self.move_pending(owner, local, id, Some(path))
+            })?;
             self.select_promoted(machine, local, id)?;
         }
-        if pending.voice {
-            self.finish_voice_delivery(machine, pending.voice_source.unwrap_or(local), pending.id)?;
+        if let Some(source) = pending.voice_source {
+            self.finish_voice_delivery(machine, source, pending.id)?;
         }
         fs::remove_file(path)?;
-        Ok(cleared)
+        Ok(())
     }
 
     fn promotion_path(&self, owner: DeviceId, session: i64) -> PathBuf {
         self.directory
-            .join("compose-promoted-drafts")
+            .join("promoted-drafts")
             .join(owner.to_string())
-            .join(format!("{session}.json"))
+            .join(format!("{session}.cbor"))
     }
 
     fn promoted_session(&self, owner: DeviceId, session: i64) -> Result<Option<i64>, MobileError> {
@@ -2208,7 +1930,7 @@ impl MobileClient {
             if current >= 0 {
                 break;
             }
-            let Some(target) = read_json(&self.promotion_path(owner, current))? else {
+            let Some(target) = storage::read(&self.promotion_path(owner, current))? else {
                 break;
             };
             if target == session || target == current {
@@ -2233,7 +1955,7 @@ impl MobileClient {
             if accepted == Some(path.as_path()) {
                 continue;
             }
-            let mut pending = match read_pending(&path) {
+            let pending = match read_pending(&path) {
                 Ok(Some(pending)) => pending,
                 Ok(None) => continue,
                 Err(_) => {
@@ -2247,10 +1969,6 @@ impl MobileClient {
                 }
             };
             let key = sessions::submission_key(pending.id);
-            if pending.voice && pending.voice_source.is_none() {
-                pending.voice_source = Some(from);
-                drafts::write(&path, &pending)?;
-            }
             if self.pending_by_key(owner, to, &key)?.is_some() {
                 fs::remove_file(path)?;
             } else {
@@ -2261,20 +1979,20 @@ impl MobileClient {
         }
         let marker = self.promotion_path(owner, from);
         fs::create_dir_all(marker.parent().ok_or_else(state_error)?)?;
-        drafts::write(&self.promoted_voice_path(owner, to), &from)?;
-        Ok(drafts::write(&marker, &to)?)
+        storage::write(&self.promoted_voice_path(owner, to), &from)?;
+        Ok(storage::write(&marker, &to)?)
     }
 
     fn promoted_voice_path(&self, owner: DeviceId, session: i64) -> PathBuf {
         self.directory
-            .join("compose-promoted-drafts")
+            .join("promoted-drafts")
             .join(owner.to_string())
-            .join(format!("voice-{session}.json"))
+            .join(format!("voice-{session}.cbor"))
     }
 }
 
 fn read_pending(path: &Path) -> Result<Option<PendingSend>, io::Error> {
-    let result = read_json(path);
+    let result = storage::read(path);
     if let Err(error) = &result {
         log::warn!(
             "Could not read saved outbox entry at {}: {error}",
@@ -2303,21 +2021,12 @@ async fn transcript_contains(
     id: [u8; 16],
 ) -> bool {
     let submission = sessions::submission_key(id);
-    match remote::read(client, session, None, None).await {
+    match remote::read(client, session, None, None, None).await {
         Ok(TranscriptRead::Page(_, page)) => page.rows.iter().any(|row| {
             row.kind == RowKind::User && row.submission_id.as_deref() == Some(&submission)
         }),
         _ => false,
     }
-}
-
-fn delivery_unknown(reason: &str) -> bool {
-    matches!(
-        reason,
-        sessions::DESKTOP_REQUEST_TIMEOUT
-            | "This message has already been submitted."
-            | "Delivery is unknown. Check the transcript before sending again."
-    )
 }
 
 fn state_error() -> MobileError {
@@ -2328,17 +2037,9 @@ fn network_changed() -> MobileError {
     MobileError::DesktopUnavailable
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, io::Error> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
 fn machine(peer: &ConfirmedPeer) -> Machine {
     Machine {
-        id: peer.peer_id.clone(),
+        id: peer.peer_id.to_string(),
         label: peer.label(),
     }
 }

@@ -130,7 +130,7 @@ impl SessionAlerts {
             if Some(updates.borrow().0) == watch.revision {
                 tokio::select! {
                     _ = wait => return Response::Current,
-                    changed = updates.changed() => if changed.is_err() { return reject(UNAVAILABLE); }
+                    changed = updates.changed() => if changed.is_err() { return Response::Rejected(Rejection::SessionMissing); }
                 }
             }
             let (revision, items) = updates.borrow().clone();

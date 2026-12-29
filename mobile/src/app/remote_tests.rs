@@ -6,18 +6,13 @@ fn interrupted_send_restores_a_visible_prompt_without_resending_it() {
     let key = MachineSessionId::new(machine, 19);
     let saved = SavedPrompt {
         id: [8; 16],
-        session: SavedSession::Legacy(19),
+        session: key,
         text: "Keep this message".into(),
         attachment: None,
         error: None,
     };
-    let bytes = serde_json::to_vec(&vec![saved]).unwrap();
-    let restored = Remote::new(
-        Some(machine),
-        Some(key),
-        false,
-        serde_json::from_slice(&bytes).unwrap(),
-    );
+    let bytes = minicbor::to_vec(&vec![saved]).unwrap();
+    let restored = Remote::new(Some(machine), Some(key), minicbor::decode(&bytes).unwrap());
     let prompt = &restored.pending[0];
     assert_eq!(prompt.session, key);
     assert_eq!(prompt.submission, sessions::submission_key([8; 16]));
@@ -35,20 +30,13 @@ fn saved_outbox_refuses_a_different_owner_with_the_same_session_number() {
     let key = MachineSessionId::new(a, -7);
     let saved = SavedPrompt {
         id: [1; 16],
-        session: SavedSession::Qualified(key),
+        session: key,
         text: "local draft".into(),
         attachment: None,
         error: None,
     };
-    let data = serde_json::to_vec(&vec![saved]).unwrap();
-    let restore = |owner| {
-        Remote::new(
-            Some(owner),
-            Some(key),
-            true,
-            serde_json::from_slice(&data).unwrap(),
-        )
-    };
+    let data = minicbor::to_vec(&vec![saved]).unwrap();
+    let restore = |owner| Remote::new(Some(owner), Some(key), minicbor::decode(&data).unwrap());
     let wrong_owner = restore(b);
     assert!(wrong_owner.restore_id.is_none());
     assert!(wrong_owner.pending.is_empty());

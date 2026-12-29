@@ -30,7 +30,7 @@ impl DraftAttachment {
         let preview = match &upload {
             Upload::Image(image) => Some(Arc::new(Image::from_bytes(
                 ImageFormat::Jpeg,
-                image.bytes()?,
+                image.bytes().to_vec(),
             ))),
             Upload::File(_) => None,
         };

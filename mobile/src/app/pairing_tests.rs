@@ -10,14 +10,6 @@ fn restores_only_a_valid_lan_peer() {
     assert!(
         ConfirmedPeer {
             addresses: vec!["8.8.8.8".parse().unwrap()],
-            ..saved.clone()
-        }
-        .validate()
-        .is_none()
-    );
-    assert!(
-        ConfirmedPeer {
-            peer_id: "invalid".to_owned(),
             ..saved
         }
         .validate()
@@ -26,12 +18,10 @@ fn restores_only_a_valid_lan_peer() {
 }
 
 #[test]
-fn legacy_peer_keeps_its_public_id_when_the_name_and_route_change() {
+fn paired_peer_keeps_its_public_id_when_the_name_and_route_change() {
     let id = DeviceKey::generate().public();
-    let mut saved: ConfirmedPeer = serde_json::from_value(
-        serde_json::json!({"host":"192.168.1.2:7433","peer_id":id.to_string()}),
-    )
-    .unwrap();
+    let mut saved =
+        ConfirmedPeer::from_peer(&Peer::new(id, "192.168.1.2:7433".parse().unwrap()).unwrap());
     saved.add_address("10.0.1.8".parse().unwrap());
     saved.name = "Office".into();
     saved.alias = "Work".into();
@@ -71,8 +61,7 @@ fn returning_to_a_network_keeps_other_verified_addresses_across_restart() {
         assert!(saved.add_address(format!("10.0.0.{last}").parse().unwrap()));
     }
     assert!(!saved.add_address("10.0.0.3".parse().unwrap()));
-    let restored: ConfirmedPeer =
-        serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    let restored: ConfirmedPeer = minicbor::decode(&minicbor::to_vec(&saved).unwrap()).unwrap();
     assert_eq!(restored, saved);
     assert_eq!(restored.addresses.len(), 6);
 }

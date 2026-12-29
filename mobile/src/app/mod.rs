@@ -13,7 +13,7 @@ mod attachment;
 pub(crate) use attachment::DraftAttachment;
 mod checkout;
 mod checkpoint;
-mod drafts;
+use farcaster_mobile_core::drafts;
 mod machines;
 mod state_writer;
 pub(crate) use machines::MachineGroup;
@@ -31,7 +31,7 @@ mod transcript;
 mod voice;
 pub(crate) use voice::{VoiceAction, VoiceRow};
 
-use checkpoint::{Checkpoint, LegacyDraft};
+use checkpoint::Checkpoint;
 pub(crate) use pairing::{ConfirmedPeer, PairingStatus};
 pub(crate) use transcript::Disclosure;
 
@@ -108,7 +108,6 @@ pub(crate) struct SessionScreen {
     settings_open_id: usize,
     checkpoint_path: Option<PathBuf>,
     checkpoint_writer: Option<state_writer::StateWriter<Checkpoint>>,
-    legacy_draft: Option<LegacyDraft>,
     #[cfg(target_os = "android")]
     android_insets: Option<gpui::Edges<i32>>,
     _subscriptions: Vec<Subscription>,
@@ -116,7 +115,7 @@ pub(crate) struct SessionScreen {
 
 impl SessionScreen {
     pub(crate) fn machine_id(&self) -> Option<farcaster_pairing::DeviceId> {
-        self.pairing.confirmed_peer()?.device_id()
+        Some(self.pairing.confirmed_peer()?.peer_id)
     }
 
     pub(crate) fn remote_selected_key(
@@ -130,8 +129,7 @@ impl SessionScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut checkpoint = Checkpoint::load(checkpoint_path.as_deref());
-        let mut legacy_draft = checkpoint.take_legacy_draft();
+        let checkpoint = Checkpoint::load(checkpoint_path.as_deref());
         let voice = voice::VoiceMessages::load(checkpoint_path.as_deref());
 
         let theme = find_theme(&checkpoint.theme);
@@ -188,13 +186,14 @@ impl SessionScreen {
                         .unwrap_or_default(),
                 )
         });
-        let owner = pairing.confirmed_peer().and_then(ConfirmedPeer::device_id);
-        let restore = owner.and_then(|owner| checkpoint.remote_session_id?.resolve(owner));
+        let owner = pairing.confirmed_peer().map(|peer| peer.peer_id);
+        let restore = checkpoint
+            .remote_session_id
+            .filter(|key| Some(key.machine) == owner);
         let drafts = drafts::open(
-            checkpoint_path.as_deref(),
-            pairing.confirmed_peer(),
+            checkpoint_path.as_deref().and_then(std::path::Path::parent),
+            owner,
             restore,
-            &mut legacy_draft,
         );
         let draft = drafts.current();
         let selection = draft.restore_range();
@@ -251,12 +250,7 @@ impl SessionScreen {
         });
 
         let mut screen = Self {
-            remote: remote::Remote::new(
-                owner,
-                restore,
-                checkpoint.desktop_draft,
-                checkpoint.pending_prompts,
-            ),
+            remote: remote::Remote::new(owner, restore, checkpoint.pending_prompts),
             theme,
             rows,
             #[cfg(target_os = "android")]
@@ -302,7 +296,6 @@ impl SessionScreen {
                 state_writer::StateWriter::new(move |snapshot: &Checkpoint| snapshot.save(&path))
             }),
             checkpoint_path,
-            legacy_draft,
             #[cfg(target_os = "android")]
             android_insets: None,
             _subscriptions: vec![draft_sub, search_sub, pairing_sub],
@@ -612,7 +605,7 @@ impl SessionScreen {
         self.settings_swipe = None;
         self.settings_open_id += 1;
         self.overlay = Overlay::Settings(SettingsTab::Connection);
-        let previous = self.pairing.confirmed_peer().map(|p| p.peer_id.clone());
+        let previous = self.pairing.confirmed_peer().map(|p| p.peer_id);
         self.park_machine(cx);
         self.pairing = PairingStatus::Connecting;
         self.save();
@@ -653,7 +646,7 @@ impl SessionScreen {
                 match result {
                     Ok(Some(peer)) => {
                         let confirmed = ConfirmedPeer::from_peer(&peer);
-                        let key = confirmed.peer_id.clone();
+                        let key = confirmed.peer_id;
                         if let Some(saved) = screen
                             .machines
                             .iter_mut()
@@ -663,12 +656,12 @@ impl SessionScreen {
                         } else {
                             screen.machines.push(machines::Machine::new(confirmed));
                         }
-                        screen.switch_machine(&key, window, cx);
+                        screen.switch_machine(key, window, cx);
                     }
                     Ok(None) => return,
                     Err(error) => {
                         screen.pairing = PairingStatus::Unpaired;
-                        if let Some(key) = previous.as_ref() {
+                        if let Some(key) = previous {
                             screen.switch_machine(key, window, cx);
                         }
                         screen.pairing_error = Some(pairing_error_message(error));
@@ -702,11 +695,11 @@ impl SessionScreen {
         self.capture_draft(cx);
         self.clear_remote();
         self.pairing = PairingStatus::Unpaired;
-        self.drafts = drafts::open(None, None, None, &mut None);
+        self.drafts = drafts::open(None, None, None);
         self.clear_composer(window, cx);
         self.pairing_error = None;
-        if let Some(key) = self.machines.first().map(|m| m.saved.peer.peer_id.clone()) {
-            self.switch_machine(&key, window, cx);
+        if let Some(key) = self.machines.first().map(|m| m.saved.peer.peer_id) {
+            self.switch_machine(key, window, cx);
         }
         self.save();
         self.pairing_input.update(cx, |input, cx| {
@@ -788,19 +781,14 @@ impl SessionScreen {
         };
         let checkpoint = Checkpoint {
             project_preferences: self.project_preferences.clone(),
-            draft: String::new(),
-            draft_attachment: None,
-            legacy_draft: self.legacy_draft.clone(),
             theme: self.theme.name.clone(),
             group_sessions_by_project: self.group_sessions_by_project,
-            desktop_draft: self.remote.desktop_draft(),
             remote_session_id: self
                 .remote
                 .selected
                 .as_ref()
                 .map(|session| session.id)
-                .or(self.remote.restore_id)
-                .map(checkpoint::SavedSession::Qualified),
+                .or(self.remote.restore_id),
             authenticated_peer: self.pairing.confirmed_peer().cloned(),
             device_name: self.device_name.clone(),
             machines: self.machines.iter().map(|m| m.saved.clone()).collect(),

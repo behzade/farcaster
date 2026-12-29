@@ -186,7 +186,7 @@ fn details(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>) -> AnyElement {
             .iter()
             .find(|row| row.uid == selected)
     });
-    let unavailable = app.project.catalog.unavailable_machines();
+    let machine_problems = app.project.catalog.machine_problems();
     let close = entity.clone();
     let gutter = theme().space.md + theme().space.sm;
     div()
@@ -269,9 +269,7 @@ fn details(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>) -> AnyElement {
                             },
                         )
                 })
-                .when(!unavailable.is_empty(), |detail| {
-                    detail.child(muted(format!("Unavailable: {}", unavailable.join(", "))))
-                }),
+                .children(machine_problems.into_iter().map(muted)),
         )
         .child(raised_edge_shadow(RaisedEdge::Left, false))
         .into_any_element()

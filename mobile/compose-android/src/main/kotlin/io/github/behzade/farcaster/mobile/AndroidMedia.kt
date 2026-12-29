@@ -321,7 +321,6 @@ private suspend fun uploadVoiceParts(uploadPart: suspend (ULong) -> VoicePart) {
         when (result) {
             VoicePart.UPLOADED -> index++
             VoicePart.RECORDING -> delay(1_000)
-            VoicePart.UNSUPPORTED -> return
             null -> delay(5_000)
         }
     }

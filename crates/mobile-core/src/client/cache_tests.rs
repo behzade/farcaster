@@ -195,6 +195,32 @@ fn late_responses_cannot_revive_deleted_or_forgotten_chats() {
 }
 
 #[test]
+fn projects_expire_with_the_machine_and_ignore_late_responses() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Cache::new(dir.path());
+    let owner = key().machine;
+    let projects = [Project {
+        id: vec![1; 16],
+        name: "test".into(),
+        locations: ProjectLocations {
+            uid: vec![2; 16],
+            new_directory: false,
+            revision: 1,
+            directories: Vec::new(),
+        },
+        updated_ms: None,
+    }];
+    let generation = cache.generation();
+    cache.save_projects(owner, generation, &projects);
+    assert_eq!(cache.projects(owner)[0].name, "test");
+    fs::write(cache.directory(owner).join("projects"), [0xff]).unwrap();
+    assert!(cache.projects(owner).is_empty());
+    cache.invalidate(owner, None);
+    cache.save_projects(owner, generation, &projects);
+    assert!(!cache.directory(owner).exists());
+}
+
+#[test]
 fn damaged_or_misplaced_cache_files_are_misses() {
     let dir = tempfile::tempdir().unwrap();
     let cache = Cache::new(dir.path());

@@ -587,6 +587,7 @@ async fn serve_relay(
                 && !relay_control::peer_paused(&paired_path, device)
                 && settings_match(&config_file, &configured_url)
         },
+        super::update_notice(requests.clone()),
         move |device, request| {
             dispatch_request(
                 requests.clone(),

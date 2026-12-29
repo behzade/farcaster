@@ -31,10 +31,8 @@ pub(super) struct Checkout {
 
 fn unavailable(result: Result<Response, farcaster_pairing::Error>) -> String {
     match result {
-        Ok(Response::Rejected(error)) if error == "Invalid request." => {
-            "Update Farcaster on the desktop to view changes.".into()
-        }
-        Ok(Response::Rejected(error)) => error,
+        Ok(Response::Rejected(error)) => error.to_string(),
+        Err(farcaster_pairing::Error::Incompatible(update)) => update.to_string(),
         _ => "Could not load changes from the desktop.".into(),
     }
 }
@@ -102,7 +100,7 @@ impl SessionScreen {
             return;
         }
         let selected = session.id;
-        let session = session.submission_target();
+        let session = session.id;
         self.remote.checkout.task = Some(cx.spawn(async move |weak, cx| {
             let mut offset = offset;
             loop {
@@ -155,7 +153,7 @@ impl SessionScreen {
             return;
         };
         let selected = session.id;
-        let session = session.submission_target();
+        let session = session.id;
         let key = file.key;
         self.overlay = Overlay::CheckoutDiff;
         let state = &mut self.remote.checkout;

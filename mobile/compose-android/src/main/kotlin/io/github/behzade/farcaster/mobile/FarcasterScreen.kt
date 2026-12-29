@@ -80,7 +80,7 @@ internal fun Farcaster(model: ChatModel) {
     val chat = transcript?.details?.chat ?: current?.summary ?: listed
     val activeTabId = activeDraft?.id?.toList()
     var setupRevision by remember { mutableIntStateOf(0) }
-    var failedSetup by remember(activeTabId, chatKey) { mutableStateOf<ProjectRecovery?>(null) }
+    var failedSetup by remember(activeTabId, chatKey) { mutableStateOf<LaunchOptions?>(null) }
     var editingSetup by remember(activeTabId, chatKey) { mutableStateOf(false) }
     var connectionProblem by remember(chatKey) { mutableStateOf<String?>(null) }
     var connecting by remember(chatKey) { mutableStateOf(false) }
@@ -212,7 +212,7 @@ internal fun Farcaster(model: ChatModel) {
                 return@collect
             }
             val tab = projectTabs.firstOrNull { it.id.contentEquals(update.tabId) }
-            if (result.tabRetired && tab != null) {
+            if (tab != null) {
                 projectTabs = projectTabs.filterNot { it.id.contentEquals(update.tabId) }
                 draftState.removeState("${tab.machine}/${tab.id.joinToString(",")}")
             }
@@ -233,9 +233,7 @@ internal fun Farcaster(model: ChatModel) {
         val draft = activeDraft ?: return@LaunchedEffect
         val key = chatKey ?: return@LaunchedEffect
         handling({ problem = it }) {
-            failedSetup = model.local {
-                pendingProjectLaunch(draft.machine, draft.launchBuffer, draft.draftBuffer, false)
-            }?.takeIf { it.canReconfigure }
+            failedSetup = model.local { failedProjectSetup(draft.id) }
             model.reloadPending(key)
         }
     }
@@ -262,6 +260,7 @@ internal fun Farcaster(model: ChatModel) {
     }
 
     val online = machineId?.let { model.catalogs[it].online }
+    val updateRequired = machineId?.let { model.catalogs[it].updateRequired }
     LaunchedEffect(machineId, online) {
         if (online == true) handling({ problem = it }) { reloadMachines() }
     }
@@ -294,7 +293,7 @@ internal fun Farcaster(model: ChatModel) {
             } finally { connecting = false }
             if (id > 0 && transcript.details?.chat?.drawer?.archived != true) {
                 while (true) {
-                    handling({ count = null }) { count = model.call { checkoutFiles(machineId, id, 0u) }.count }
+                    handling({ count = null }) { count = model.call { checkoutFileCount(machineId, id) } }
                     delay(12_000)
                 }
             }
@@ -449,6 +448,7 @@ internal fun Farcaster(model: ChatModel) {
                             settings == null && problem == null -> "Connecting to the paired device…"
                             machines.isEmpty() -> "Pair with another Farcaster device"
                             online == null || reconnecting -> "Connecting to the paired device…"
+                            updateRequired != null -> updateRequired
                             online == false -> "Paired device unavailable"
                             else -> "Choose a session"
                         }
@@ -516,27 +516,7 @@ internal fun Farcaster(model: ChatModel) {
             Sheet.NewChat -> NewChatSheet(
                 projects, dismiss = { sheet = null }, reload = { projectReload++ },
                 open = { entry ->
-                    if (entry.project.legacy) {
-                        val next = model.call { newLegacyProjectChat(entry.machine.id, entry.project.recentSession) }
-                        activeDraft = null
-                        selected = Selection(entry.machine, next.id, next)
-                        refresh++
-                    } else {
-                        val saved = projects.groups[entry.key].orEmpty().firstOrNull { choice ->
-                            val claimed = projectTabs.any { tab ->
-                                tab.legacyMachine == choice.machine.id &&
-                                    ProjectChoice(choice.machine, tab.project).key == choice.key
-                            }
-                            if (claimed) return@firstOrNull false
-                            model.call {
-                                pendingProjectLaunch(
-                                    choice.machine.id, choice.project.id, choice.project.locations?.uid ?: choice.project.id,
-                                    true,
-                                )
-                            } != null
-                        }
-                        openDraft(saved ?: entry)
-                    }
+                    openDraft(entry)
                     sheet = null
                 },
             )

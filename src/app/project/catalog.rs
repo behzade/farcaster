@@ -1,10 +1,13 @@
 use super::*;
 use crate::app::mobile_sessions::{
-    RelayAccess, cache_machine_data, directory, machine_name, request_machine, saved_machines,
+    RelayAccess, cache_machine_data, cached_checkouts, directory, machine_name, request_machine,
+    saved_machines,
 };
 use farcaster_pairing::{
     DeviceId, Error,
-    sessions::{CheckoutCatalog, ProjectCheckouts, ProjectId, RemoteRequest, RemoteResponse},
+    sessions::{
+        CheckoutCatalog, ProjectCheckouts, ProjectId, RemoteRequest, RemoteResponse, Update,
+    },
 };
 use std::net::Ipv4Addr;
 
@@ -24,7 +27,14 @@ struct MachineCatalog {
     device: DeviceId,
     address: Option<Ipv4Addr>,
     catalog: Option<CheckoutCatalog>,
-    online: bool,
+    status: MachineStatus,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum MachineStatus {
+    Online,
+    Offline,
+    Incompatible(Update),
 }
 
 pub(in crate::app) struct CatalogProject {
@@ -37,20 +47,21 @@ pub(in crate::app) struct CatalogProject {
 pub(in crate::app) struct ProjectMachineCheckouts {
     pub(in crate::app) machine: Option<DeviceId>,
     pub(in crate::app) name: String,
-    online: bool,
+    status: MachineStatus,
     pub(in crate::app) checkouts: ProjectCheckouts,
 }
 
 impl ProjectMachineCheckouts {
     pub(in crate::app) fn is_online(&self) -> bool {
-        self.online
+        self.status == MachineStatus::Online
     }
 
     pub(in crate::app) fn label(&self) -> String {
-        match (self.machine, self.online) {
+        match (self.machine, self.status) {
             (None, _) => format!("{} · This machine", self.name),
-            (_, false) => format!("{} · Last seen", self.name),
-            _ => self.name.clone(),
+            (_, MachineStatus::Offline) => format!("{} · Last seen", self.name),
+            (_, MachineStatus::Incompatible(_)) => format!("{} · Update required", self.name),
+            (_, MachineStatus::Online) => self.name.clone(),
         }
     }
 }
@@ -79,15 +90,18 @@ impl CatalogProject {
 impl ProjectCatalog {
     pub(super) fn rebuild_rows(&mut self) {
         let mut rows = HashMap::<_, CatalogProject>::new();
-        let local = self.local.iter().map(|catalog| (None, true, catalog));
+        let local = self
+            .local
+            .iter()
+            .map(|catalog| (None, MachineStatus::Online, catalog));
         let remote = self.machines.iter().filter_map(|machine| {
             Some((
                 Some(machine.device),
-                machine.online,
+                machine.status,
                 machine.catalog.as_ref()?,
             ))
         });
-        for (machine, online, catalog) in local.chain(remote) {
+        for (machine, status, catalog) in local.chain(remote) {
             for checkouts in &catalog.projects {
                 let row = rows.entry(checkouts.uid).or_insert_with(|| CatalogProject {
                     uid: checkouts.uid,
@@ -97,7 +111,7 @@ impl ProjectCatalog {
                 row.machines.push(ProjectMachineCheckouts {
                     machine,
                     name: catalog.machine_name.clone(),
-                    online,
+                    status,
                     checkouts: checkouts.clone(),
                 });
             }
@@ -122,22 +136,45 @@ impl ProjectCatalog {
             .local_checkout()
     }
 
-    pub(in crate::app) fn unavailable_machines(&self) -> Vec<String> {
-        self.machines
-            .iter()
-            .filter(|machine| !machine.online && !self.refreshes.contains_key(&machine.device))
-            .map(|machine| {
-                machine.catalog.as_ref().map_or_else(
-                    || {
-                        machine.address.map_or_else(
-                            || machine.device.to_string(),
-                            |address| address.to_string(),
-                        )
-                    },
-                    |catalog| catalog.machine_name.clone(),
-                )
-            })
-            .collect()
+    pub(in crate::app) fn machine_problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let mut offline = Vec::new();
+        for machine in &self.machines {
+            if machine.status == MachineStatus::Online
+                || self.refreshes.contains_key(&machine.device)
+            {
+                continue;
+            }
+            let name = machine.catalog.as_ref().map_or_else(
+                || {
+                    machine.address.map_or_else(
+                        || machine.device.fmt_short().to_string(),
+                        |address| address.to_string(),
+                    )
+                },
+                |catalog| catalog.machine_name.clone(),
+            );
+            match machine.status {
+                MachineStatus::Incompatible(Update::Server) => {
+                    problems.push(format!("Update Farcaster on {name} to connect."))
+                }
+                MachineStatus::Incompatible(Update::Client) => {
+                    problems.push(format!("Update Farcaster here to connect to {name}."))
+                }
+                MachineStatus::Incompatible(Update::ServerForFeature) => {
+                    problems.push(format!("Update Farcaster on {name} to see its projects."))
+                }
+                MachineStatus::Incompatible(Update::ClientForFeature) => {
+                    problems.push(format!("Update Farcaster here to see projects on {name}."))
+                }
+                MachineStatus::Offline => offline.push(name),
+                MachineStatus::Online => {}
+            }
+        }
+        if !offline.is_empty() {
+            problems.push(format!("Unavailable: {}", offline.join(", ")));
+        }
+        problems
     }
 }
 
@@ -189,20 +226,19 @@ fn cached_machines() -> Vec<MachineCatalog> {
         .map(|(device, peer)| {
             let catalog = base
                 .as_ref()
-                .and_then(|base| std::fs::read(base.join(format!("checkouts-{device}.json"))).ok())
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                .and_then(|base| cached_checkouts(base, device));
             MachineCatalog {
                 device,
                 address: peer.addresses.first().copied(),
                 catalog,
-                online: false,
+                status: MachineStatus::Offline,
             }
         })
         .collect()
 }
 
 fn cache_machine(device: DeviceId, catalog: &CheckoutCatalog) -> Result<(), Error> {
-    cache_machine_data(device, format!("checkouts-{device}.json"), catalog)
+    cache_machine_data(device, format!("checkouts-{device}.cbor"), catalog)
 }
 
 async fn remote_checkout_catalog(
@@ -301,13 +337,21 @@ impl FarcasterApp {
                         if let Some(machine) =
                             catalog.machines.iter_mut().find(|m| m.device == device)
                         {
-                            machine.online = result.is_ok();
-                            if let Ok((address, feed)) = result {
-                                app.apply_paired_project_catalog(device, address, feed, window, cx);
-                            } else {
-                                catalog.rebuild_rows();
-                                app.refresh_project_picker(window, cx);
-                                app.refresh_project_panel(window, cx);
+                            match result {
+                                Ok((address, feed)) => app.apply_paired_project_catalog(
+                                    device, address, feed, window, cx,
+                                ),
+                                Err(error) => {
+                                    machine.status = match error {
+                                        Error::Incompatible(update) => {
+                                            MachineStatus::Incompatible(update)
+                                        }
+                                        _ => MachineStatus::Offline,
+                                    };
+                                    catalog.rebuild_rows();
+                                    app.refresh_project_picker(window, cx);
+                                    app.refresh_project_panel(window, cx);
+                                }
                             }
                         }
                         cx.notify();
@@ -335,7 +379,7 @@ impl FarcasterApp {
             .iter_mut()
             .find(|machine| machine.device == device)
         {
-            machine.online = true;
+            machine.status = MachineStatus::Online;
             machine.address = address;
             machine.catalog = Some(feed);
         } else {
@@ -343,7 +387,7 @@ impl FarcasterApp {
                 device,
                 address,
                 catalog: Some(feed),
-                online: true,
+                status: MachineStatus::Online,
             });
         }
         catalog.rebuild_rows();
@@ -375,7 +419,7 @@ impl FarcasterApp {
             .iter_mut()
             .find(|machine| machine.device == device && machine.address == Some(address))
         {
-            machine.online = false;
+            machine.status = MachineStatus::Offline;
         }
         catalog.rebuild_rows();
         self.refresh_project_picker(window, cx);

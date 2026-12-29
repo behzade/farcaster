@@ -76,8 +76,12 @@ internal class AlertRetries(private val id: String, private val networks: Flow<U
         pauseMs = (pauseMs * 2).coerceIn(1_000L, MAX_RETRY_MS)
     }
 
-    fun received(update: AlertUpdate) {
-        pauseMs = if (update is AlertUpdate.Unsupported) MAX_RETRY_MS else 0
+    fun updateRequired() {
+        pauseMs = MAX_RETRY_MS
+    }
+
+    fun received() {
+        pauseMs = 0
     }
 }
 
@@ -148,13 +152,13 @@ class SessionAlertService : Service() {
             while (isActive) {
                 retries.awaitNetwork()
                 if (!alertsEnabled) break
-                handling({ retries.failed() }) {
+                handling({ retries.failed() }, onUpdateRequired = { retries.updateRequired() }) {
                     val update = application.callMobile { sessionAlerts(id, revision) }
                     if (update is AlertUpdate.Changed) {
                         deliver(machine, update.items)
                         revision = update.revision
                     }
-                    retries.received(update)
+                    retries.received()
                 }
             }
             if (isActive) stopSelf()

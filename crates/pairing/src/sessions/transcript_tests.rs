@@ -5,7 +5,7 @@ use crate::{
 };
 use farcaster_conversation::TranscriptKind;
 
-fn history_page(first: usize, messages: &[&str]) -> Transcript<Arc<TranscriptItem>> {
+fn history_page(first: usize, messages: &[&str]) -> Transcript<TranscriptItem> {
     // Consecutive notices in one conversation merge into a single row.
     let rows = messages
         .iter()
@@ -28,14 +28,232 @@ fn history_page(first: usize, messages: &[&str]) -> Transcript<Arc<TranscriptIte
     }
 }
 
-fn bounded_page(mut source: Transcript<Arc<TranscriptItem>>) -> Transcript {
+fn query(revision: Option<u64>) -> TranscriptQuery {
+    revision.map_or(TranscriptQuery::Latest, |revision| {
+        TranscriptQuery::Refresh {
+            revision,
+            edit_last: false,
+        }
+    })
+}
+
+fn follow(revision: u64) -> TranscriptQuery {
+    TranscriptQuery::Refresh {
+        revision,
+        edit_last: true,
+    }
+}
+
+#[test]
+fn streamed_edits_reconstruct_the_exact_display_row_and_controls() {
+    let cache = TranscriptCache::default();
+    let mut previous: Option<(u64, Arc<Row>)> = None;
+    for (i, text) in [
+        "سلام 🙂",
+        "سلام 🚀",
+        "سلام 🚀 **bold**",
+        "سلام 🚀 **edit**",
+        "سلام",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut source = history_page(17, &["unchanged", text]);
+        let item = Arc::make_mut(&mut source.rows[1]);
+        item.kind = TranscriptKind::Assistant;
+        item.streaming = i != 4;
+        source.running = item.streaming;
+        source.status = Some(if source.running {
+            RunStatus::Working
+        } else {
+            RunStatus::Done
+        });
+        source.queued = i as u32;
+        source.steering = 1;
+        source.context_percent = Some(42);
+        let expected = Row::from_item(18, item);
+        let read = previous
+            .as_ref()
+            .map_or_else(TranscriptQuery::default, |(stamp, _)| follow(*stamp));
+        let reply = cache.respond(7, source, read).expect("respond");
+        let (revision, page) = match (previous.take(), decode_response(&encode_response(&reply))) {
+            (None, Ok(Response::Transcript { revision, page })) => (revision, page),
+            (Some((stamp, row)), Ok(Response::TranscriptDelta(edit))) => {
+                let (revision, page) = edit.expand(stamp, &row).expect("apply edit");
+                assert_eq!(page.rows.len(), 1);
+                (revision, page)
+            }
+            _ => panic!("expected one initial page and then compact edits"),
+        };
+        assert_eq!((page.first, page.total), (17, 19));
+        assert_eq!(page.running, i != 4);
+        assert_eq!(
+            page.status,
+            Some(if i != 4 {
+                RunStatus::Working
+            } else {
+                RunStatus::Done
+            })
+        );
+        assert_eq!(
+            (page.queued, page.steering, page.context_percent),
+            (i as u32, 1, Some(42))
+        );
+        let row = page.rows.last().expect("last row");
+        assert_eq!(row.as_ref(), &expected);
+        previous = Some((revision, row.clone()));
+    }
+}
+
+#[test]
+fn a_growing_tool_log_sends_only_the_new_bytes_and_checks_its_base() {
+    let cache = TranscriptCache::default();
+    let source = |output: &str| {
+        let mut page = history_page(8, &["cargo test"]);
+        let item = Arc::make_mut(&mut page.rows[0]);
+        item.kind = TranscriptKind::Tool;
+        item.streaming = true;
+        item.tool_output = output.into();
+        page
+    };
+    let log = (0..1000)
+        .map(|i| format!("test case_{i} ... ok\n"))
+        .collect::<String>();
+    let Response::Transcript { revision, page } =
+        cache.respond(1, source(&log), query(None)).expect("seed")
+    else {
+        panic!("initial page")
+    };
+    let row = &page.rows[0];
+    let updated = format!("{log}end\n");
+    let full = cache
+        .respond(2, source(&updated), query(None))
+        .expect("full row");
+    let reply = cache
+        .respond(1, source(&updated), follow(revision))
+        .expect("edit");
+    let frame = encode_response(&reply);
+    assert!(frame.len() * 10 < encode_response(&full).len());
+    let decode = || {
+        let Response::TranscriptDelta(edit) = decode_response(&frame).expect("decode") else {
+            panic!("expected edit")
+        };
+        edit
+    };
+    let (_, page) = decode().expand(revision, row).expect("apply");
+    assert_eq!(page.rows[0].output, updated);
+    assert!(decode().expand(revision.wrapping_add(1), row).is_err());
+    let mut wrong = row.as_ref().clone();
+    wrong.output.replace_range(..4, "oops");
+    assert!(decode().expand(revision, &wrong).is_err());
+    let mut edit = decode();
+    edit.output.keep = usize::MAX;
+    assert!(edit.expand(revision, row).is_err());
+    let mut trailing = frame;
+    trailing.push(0);
+    assert!(decode_response(&trailing).is_err());
+}
+
+#[test]
+fn compressed_edits_must_fit_the_page_budget_after_joining_the_prefix() {
+    let cache = TranscriptCache::default();
+    let prefix = "الف".repeat(256);
+    let Response::Transcript { revision, page } = cache
+        .respond(1, history_page(0, &[&prefix]), query(None))
+        .expect("seed")
+    else {
+        panic!("initial page")
+    };
+    let old = &page.rows[0];
+    let text = format!("{prefix}{}", "xyz".repeat(512));
+    let reply = cache
+        .respond(1, history_page(0, &[&text]), follow(revision))
+        .expect("edit");
+    let frame = encode_response(&reply);
+    assert_eq!(frame[0], 0);
+    let Response::TranscriptDelta(edit) = decode_response(&frame).expect("compressed edit") else {
+        panic!("expected edit")
+    };
+    let (_, updated) = edit.expand(revision, old).expect("reconstruct");
+    assert_eq!(updated.rows[0].text, text);
+
+    let Response::TranscriptDelta(mut edit) = reply else {
+        unreachable!()
+    };
+    edit.text.suffix = "x".repeat(MAX_RESPONSE_BYTES - 512);
+    let mut oversized = old.as_ref().clone();
+    oversized.text.push_str(&edit.text.suffix);
+    edit.checksum = measure_row(&oversized).expect("measure").1;
+    assert!(matches!(edit.expand(revision, old), Err(Error::Protocol)));
+}
+
+#[test]
+fn edits_require_opt_in_and_a_matching_latest_page_without_questions() {
+    for case in [
+        "no last row",
+        "stale",
+        "earlier",
+        "question",
+        "changed label",
+    ] {
+        let cache = TranscriptCache::default();
+        let Response::Transcript { revision, .. } = cache
+            .respond(7, history_page(0, &["a"]), query(None))
+            .expect("seed")
+        else {
+            panic!("expected page")
+        };
+        let mut read = follow(revision);
+        let mut source = history_page(0, &["ab"]);
+        match case {
+            "no last row" => read = query(Some(revision)),
+            "stale" => read = follow(revision.wrapping_add(1)),
+            "earlier" => {
+                read = TranscriptQuery::Before(1);
+                source.total = 2;
+            }
+            "question" => {
+                source.question = Some(QuestionRequest {
+                    id: "prompt".into(),
+                    blocking: true,
+                    questions: vec![],
+                })
+            }
+            _ => Arc::make_mut(&mut source.rows[0]).label = "new".into(),
+        }
+        let Response::Transcript { page, .. } = cache.respond(7, source, read).expect("respond")
+        else {
+            panic!("expected a regular page for {case}")
+        };
+        assert_eq!(page.rows[0].text, "ab");
+        assert_eq!(page.question.is_some(), case == "question");
+    }
+}
+
+#[test]
+fn cbor_preserves_status_tags_across_releases() {
+    use RunStatus::*;
+    for (tag, status) in [
+        Draft, Done, Working, Compacting, Retrying, NeedsInput, Waiting, Stopped, Failed, Invalid,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            minicbor::to_vec(status).expect("status tag"),
+            [0x82, tag as u8, 0x80]
+        );
+    }
+}
+
+fn bounded_page(mut source: Transcript<TranscriptItem>) -> Transcript {
     // A window from the middle of a longer transcript.
     source.total = 26;
     let response = TranscriptCache::default()
-        .respond(7, source, None)
+        .respond(7, source, query(None))
         .expect("project transcript");
     assert!(
-        serde_json::to_vec(&response)
+        minicbor::to_vec(&response)
             .expect("serialize response")
             .len()
             <= MAX_RESPONSE_BYTES
@@ -79,8 +297,7 @@ fn oversized_permission_keeps_history_and_defers_to_desktop() {
         questions: vec![farcaster_agent_protocol::Question {
             id: "choice".into(),
             header: "Allow write?".into(),
-            // JSON escaping takes the prompt over the limit.
-            prompt: "\n".repeat(MAX_RESPONSE_BYTES / 2),
+            prompt: "x".repeat(MAX_RESPONSE_BYTES),
             options: vec![],
             allow_free_text: false,
             secret: false,
@@ -96,7 +313,7 @@ fn oversized_permission_keeps_history_and_defers_to_desktop() {
 fn compressed_transcripts_round_trip_with_bounded_expansion() {
     let output = "test output".repeat(4_000);
     let response = TranscriptCache::default()
-        .respond(3, history_page(0, &[&output]), None)
+        .respond(3, history_page(0, &[&output]), query(None))
         .expect("project");
     let bytes = encode_response(&response);
     assert!(bytes.len() < output.len());
@@ -104,10 +321,19 @@ fn compressed_transcripts_round_trip_with_bounded_expansion() {
         panic!("expected transcript")
     };
     assert_eq!(page.rows[0].text, output);
-    let mut expanded = serde_json::to_vec(&Response::Current).expect("valid response");
+    let mut trailing = bytes.clone();
+    trailing.push(42);
+    assert!(matches!(decode_response(&trailing), Err(Error::Protocol)));
+    let mut wrong_size = bytes;
+    wrong_size[1..5].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(matches!(decode_response(&wrong_size), Err(Error::Protocol)));
+    let mut expanded = minicbor::to_vec(&Response::Current).expect("valid response");
     expanded.resize(MAX_RESPONSE_BYTES + 1, b' ');
     let mut oversized = miniz_oxide::deflate::compress_to_vec(&expanded, 1);
-    oversized.insert(0, 0);
+    oversized.splice(
+        ..0,
+        std::iter::once(0).chain((MAX_RESPONSE_BYTES as u32).to_be_bytes()),
+    );
     assert!(matches!(decode_response(&oversized), Err(Error::Protocol)));
 }
 
@@ -116,7 +342,7 @@ fn transcript_updates_keep_only_a_verified_contiguous_prefix() {
     let cache = TranscriptCache::default();
     let read = |first, rows: &[&str], revision| {
         let response = cache
-            .respond(7, history_page(first, rows), revision)
+            .respond(7, history_page(first, rows), query(revision))
             .expect("respond");
         let Response::Transcript { revision, page } = response else {
             panic!("expected update")
@@ -130,13 +356,13 @@ fn transcript_updates_keep_only_a_verified_contiguous_prefix() {
         )
     };
     let Response::Transcript { revision: a, .. } = TranscriptCache::default()
-        .respond(7, history_page(8, &["a", "b", "c"]), None)
+        .respond(7, history_page(8, &["a", "b", "c"]), query(None))
         .expect("first desktop")
     else {
         panic!("expected full page")
     };
     assert!(matches!(
-        cache.respond(7, history_page(8, &["a", "b", "c"]), Some(a)),
+        cache.respond(7, history_page(8, &["a", "b", "c"]), query(Some(a))),
         Ok(Response::Current)
     ));
     let (b, streamed) = read(8, &["a", "b", "cc"], Some(a));
@@ -175,7 +401,7 @@ fn metadata_changes_arrive_without_resending_messages() {
         let Response::Transcript {
             revision: next,
             page,
-        } = cache.respond(7, source, revision).expect("respond")
+        } = cache.respond(7, source, query(revision)).expect("respond")
         else {
             panic!("expected update")
         };

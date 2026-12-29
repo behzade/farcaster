@@ -73,18 +73,29 @@ const STREAM_TAIL_MAX_BYTES: usize = STREAM_CHUNK_BYTES;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
+#[derive(minicbor::Encode, minicbor::Decode)]
 pub enum RunStatus {
+    #[n(0)]
     Draft,
+    #[n(1)]
     Done,
+    #[n(2)]
     Working,
+    #[n(3)]
     Compacting,
+    #[n(4)]
     Retrying,
+    #[n(5)]
     NeedsInput,
+    #[n(6)]
     Waiting,
+    #[n(7)]
     Stopped,
+    #[n(8)]
     Failed,
     #[default]
     #[serde(other)]
+    #[n(9)]
     Invalid,
 }
 

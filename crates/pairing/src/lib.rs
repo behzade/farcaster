@@ -9,6 +9,7 @@ mod offer;
 mod peer;
 mod qr;
 pub mod sessions;
+pub mod storage;
 
 use std::{
     future::Future,
@@ -65,12 +66,26 @@ pub enum Error {
     Connection,
     #[error("Enter an HTTPS relay URL without credentials, a query, or a fragment")]
     InvalidRelayUrl,
+    #[error(transparent)]
+    Incompatible(sessions::Update),
     #[error("The peer sent an invalid pairing message")]
     Protocol,
     #[error("Pairing could not access local state: {0}")]
     Io(#[from] io::Error),
     #[error("The pairing task stopped: {0}")]
     Runtime(String),
+}
+
+impl Error {
+    /// An unsupported action on an otherwise compatible connection leaves
+    /// all other streams usable.
+    pub fn connection_failed(&self) -> bool {
+        match self {
+            Self::Connection | Self::Timeout => true,
+            Self::Incompatible(update) => update.blocks_connection(),
+            _ => false,
+        }
+    }
 }
 
 /// An authenticated device ID and the direct address seen during pairing.
@@ -133,7 +148,10 @@ async fn bind_session_endpoint(
     alpn: Option<&[u8]>,
     relay: Option<RelayUrl>,
 ) -> Result<Endpoint, Error> {
-    let alpns = alpn.into_iter().map(<[u8]>::to_vec).collect();
+    let alpns = match alpn {
+        Some(sessions::ALPN) => vec![sessions::ALPN.to_vec(), sessions::LEGACY_ALPN.to_vec()],
+        _ => alpn.into_iter().map(<[u8]>::to_vec).collect(),
+    };
     let transport = QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(u32::from(alpn.is_some()).into())
         .max_concurrent_uni_streams(0u32.into())

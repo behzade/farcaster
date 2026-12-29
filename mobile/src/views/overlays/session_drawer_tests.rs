@@ -7,7 +7,7 @@ use farcaster_pairing::{
 fn group(name: &str, sessions: &[(&str, Option<u64>)]) -> MachineGroup {
     let machine = DeviceKey::generate().public();
     MachineGroup {
-        key: machine.to_string(),
+        key: machine,
         name: name.to_owned(),
         status: "Online",
         active: name == "Desk",

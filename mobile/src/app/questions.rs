@@ -310,7 +310,7 @@ impl SessionScreen {
                     other => {
                         form.sending = false;
                         form.error = Some(match other {
-                            Ok(RemoteResponse::Rejected(error)) => error,
+                            Ok(RemoteResponse::Rejected(error)) => error.to_string(),
                             Err(error) => remote::connection_error(error),
                             _ if cancelled => "Could not cancel the question.".into(),
                             _ => "Could not send the answer.".into(),

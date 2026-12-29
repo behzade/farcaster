@@ -110,20 +110,14 @@ fn shared_project_ids_merge_but_equal_folder_names_on_two_hosts_do_not() {
 }
 
 #[test]
-fn old_cached_drafts_default_to_active_and_both_catalog_formats_page_correctly() {
-    let old: DrawerSession =
-        serde_json::from_str(r#"{"project":"old","updated_ms":42}"#).expect("old draft");
-    assert!(!old.archived && old.working.is_none() && old.pin.is_none());
-    assert_eq!(next_catalog_offset(12, 8, true, None), Some(20));
-    let size = CATALOG_PAGE_SIZE as u32;
-    let counts = Some(SidebarCounts {
+fn sections_page_independently() {
+    let size = farcaster_pairing::sessions::CATALOG_PAGE_SIZE as u32;
+    let counts = SidebarCounts {
         active: size + 5,
         archived: 40,
         ..Default::default()
-    });
-    assert_eq!(
-        next_catalog_offset(0, CATALOG_PAGE_SIZE + 40, true, counts),
-        Some(size)
-    );
-    assert_eq!(next_catalog_offset(size, 5, false, counts), None);
+    };
+    assert_eq!(counts.next_offset(0), Some(size));
+    assert_eq!(counts.next_offset(size), None);
+    assert_eq!(counts.next_offset(u32::MAX), None);
 }

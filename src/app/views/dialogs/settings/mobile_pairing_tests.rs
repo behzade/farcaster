@@ -1,4 +1,6 @@
 use super::*;
+use farcaster_pairing::sessions::CheckoutCatalog;
+use std::fs;
 
 #[gpui::test]
 fn either_forget_button_removes_both_local_entries(cx: &mut gpui::TestAppContext) {
@@ -16,7 +18,7 @@ fn either_forget_button_removes_both_local_entries(cx: &mut gpui::TestAppContext
                 let id = farcaster_pairing::DeviceKey::generate().public();
                 std::fs::write(base.join(format!("peer-{id}")), address).unwrap();
                 save_machine(&Peer::new(id, address.parse().unwrap()).unwrap()).unwrap();
-                std::fs::write(base.join(format!("checkouts-{id}.json")), "{}").unwrap();
+                std::fs::write(base.join(format!("checkouts-{id}.cbor")), "{}").unwrap();
                 relay_management::tests::seed_legacy_removal(
                     &base,
                     id,
@@ -58,7 +60,7 @@ fn either_forget_button_removes_both_local_entries(cx: &mut gpui::TestAppContext
                     let paired = peers.iter().any(|peer| peer.id() == device);
                     assert_eq!(machines.iter().any(|(id, _)| *id == device), paired);
                     assert_eq!(
-                        base.join(format!("checkouts-{device}.json")).is_file(),
+                        base.join(format!("checkouts-{device}.cbor")).is_file(),
                         paired
                     );
                 }
@@ -207,13 +209,12 @@ fn relay_setup_inputs_use_known_phone_and_desktop_names(cx: &mut gpui::TestAppCo
             save_device_name(&format!("name-{phone}"), "Travel phone").unwrap();
             save_machine(&Peer::new(desktop, "192.168.10.4:7434".parse().unwrap()).unwrap())
                 .unwrap();
-            fs::write(
-                base.join(format!("checkouts-{desktop}.json")),
-                serde_json::to_vec(&CheckoutCatalog {
+            farcaster_pairing::storage::write(
+                &base.join(format!("checkouts-{desktop}.cbor")),
+                &CheckoutCatalog {
                     machine_name: "Studio desktop".into(),
                     projects: Vec::new(),
-                })
-                .unwrap(),
+                },
             )
             .unwrap();
 

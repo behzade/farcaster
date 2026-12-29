@@ -4,17 +4,22 @@ use crate::{
     DeviceId, DeviceKey, Error, Peer,
     sessions::{Client, Ipv4Subnet, SESSION_PORT},
 };
-use serde::{Deserialize, Serialize};
+use minicbor::{Decode, Encode};
+use serde::Deserialize;
 
 /// A paired identity and the LAN addresses at which it can be reached.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Encode, Decode)]
 #[serde(from = "SavedPeer")]
 pub struct ConfirmedPeer {
+    #[n(0)]
     pub addresses: Vec<Ipv4Addr>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[n(1)]
     pub disabled_addresses: Vec<Ipv4Addr>,
-    pub peer_id: String,
+    #[cbor(n(2), with = "crate::storage::device_id")]
+    pub peer_id: DeviceId,
+    #[n(3)]
     pub name: String,
+    #[n(4)]
     pub alias: String,
 }
 
@@ -27,7 +32,7 @@ struct SavedPeer {
     previous_addresses: Vec<Ipv4Addr>,
     #[serde(default)]
     disabled_addresses: Vec<Ipv4Addr>,
-    peer_id: String,
+    peer_id: DeviceId,
     #[serde(default)]
     name: String,
     #[serde(default)]
@@ -59,24 +64,20 @@ impl ConfirmedPeer {
         Self {
             addresses: vec![*peer.address().ip()],
             disabled_addresses: Vec::new(),
-            peer_id: peer.id().to_string(),
+            peer_id: peer.id(),
             alias: String::new(),
             name: String::new(),
         }
     }
 
     pub fn validate(mut self) -> Option<Self> {
-        let id = self.device_id()?;
+        let id = self.peer_id;
         let mut seen = std::collections::HashSet::new();
         self.addresses.retain(|ip| {
             Peer::new(id, SocketAddrV4::new(*ip, SESSION_PORT)).is_ok() && seen.insert(*ip)
         });
         self.disabled_addresses.retain(|ip| seen.remove(ip));
         (!self.addresses.is_empty()).then_some(self)
-    }
-
-    pub fn device_id(&self) -> Option<DeviceId> {
-        self.peer_id.parse().ok()
     }
 
     pub fn label(&self) -> String {
@@ -90,9 +91,7 @@ impl ConfirmedPeer {
     }
 
     fn routes(&self) -> Vec<Peer> {
-        let Some(id) = self.device_id() else {
-            return Vec::new();
-        };
+        let id = self.peer_id;
         self.addresses
             .iter()
             .filter(|ip| self.is_address_enabled(ip))
@@ -137,7 +136,7 @@ impl ConfirmedPeer {
         if !self.is_address_enabled(&ip) {
             return None;
         }
-        Peer::new(self.device_id()?, SocketAddrV4::new(ip, SESSION_PORT)).ok()
+        Peer::new(self.peer_id, SocketAddrV4::new(ip, SESSION_PORT)).ok()
     }
 
     pub fn address_from_input(input: &str) -> Option<Ipv4Addr> {
@@ -151,10 +150,7 @@ impl ConfirmedPeer {
     }
 
     pub fn short_peer_id(&self) -> String {
-        let peer_id = &self.peer_id;
-        if peer_id.len() <= 12 {
-            return peer_id.clone();
-        }
+        let peer_id = self.peer_id.to_string();
         format!("{}…{}", &peer_id[..6], &peer_id[peer_id.len() - 4..])
     }
 }

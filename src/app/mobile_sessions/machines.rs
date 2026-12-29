@@ -7,7 +7,8 @@ use std::{
 
 use farcaster_pairing::{
     ConfirmedPeer, DeviceId, DeviceKey, Error, Peer, load_or_create_identity,
-    sessions::{Client, Ipv4Subnet, RemoteRequest, RemoteResponse},
+    sessions::{CheckoutCatalog, Client, Ipv4Subnet, RemoteRequest, RemoteResponse},
+    storage,
 };
 
 use super::{DeviceRoute, directory, relay_control, remove_pairing_file};
@@ -30,22 +31,27 @@ fn edit_machine<T>(edit: impl FnOnce(&Path) -> Result<T, Error>) -> Result<T, Er
 }
 
 pub(super) fn read_machine(base: &Path, id: DeviceId) -> Result<ConfirmedPeer, Error> {
-    let contents = fs::read_to_string(base.join(format!("machine-{id}")))?;
-    let peer = if let Ok(address) = contents.trim().parse::<SocketAddrV4>() {
-        ConfirmedPeer::from_peer(&Peer::new(id, address)?)
-    } else {
-        serde_json::from_str::<ConfirmedPeer>(&contents).map_err(io::Error::other)?
+    let bytes = fs::read(base.join(format!("machine-{id}")))?;
+    let peer = match storage::decode(&bytes) {
+        Ok(peer) => peer,
+        Err(error) => {
+            // Existing pairings must survive an upgrade. Never infer a different
+            // identity from a route or accept an ID that differs from the file.
+            let text = std::str::from_utf8(&bytes).map_err(|_| error)?;
+            if let Ok(address) = text.trim().parse::<SocketAddrV4>() {
+                ConfirmedPeer::from_peer(&Peer::new(id, address)?)
+            } else {
+                serde_json::from_str::<ConfirmedPeer>(text).map_err(io::Error::other)?
+            }
+        }
     };
     peer.validate()
-        .filter(|peer| peer.device_id() == Some(id))
+        .filter(|peer| peer.peer_id == id)
         .ok_or(Error::InvalidAddress)
 }
 
 fn write_machine(base: &Path, id: DeviceId, peer: &ConfirmedPeer) -> io::Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(base)?;
-    serde_json::to_writer(&mut file, peer).map_err(io::Error::other)?;
-    file.as_file().sync_all()?;
-    file.persist(base.join(format!("machine-{id}")))?;
+    storage::write_synced(&base.join(format!("machine-{id}")), peer)?;
     MACHINES_REVISION.fetch_add(1, Ordering::Release);
     Ok(())
 }
@@ -109,14 +115,13 @@ pub(super) fn remove_machine(device: DeviceId) -> Result<(), Error> {
     edit_machine(|base| {
         remove_pairing_file(format!("machine-{device}"))?;
         MACHINES_REVISION.fetch_add(1, Ordering::Release);
+        remove_pairing_file(format!("checkouts-{device}.cbor"))?;
         remove_pairing_file(format!("checkouts-{device}.json"))?;
         let prefix = format!("git-status-{device}-");
         for entry in fs::read_dir(base)?.filter_map(Result::ok) {
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json"))
-            {
+            if entry.file_name().to_str().is_some_and(|name| {
+                name.starts_with(&prefix) && (name.ends_with(".cbor") || name.ends_with(".json"))
+            }) {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -124,19 +129,22 @@ pub(super) fn remove_machine(device: DeviceId) -> Result<(), Error> {
     })
 }
 
+pub(in crate::app) fn cached_checkouts(base: &Path, device: DeviceId) -> Option<CheckoutCatalog> {
+    storage::read(&base.join(format!("checkouts-{device}.cbor")))
+        .ok()
+        .flatten()
+}
+
 pub(in crate::app) fn cache_machine_data(
     device: DeviceId,
     file_name: String,
-    data: &impl serde::Serialize,
+    data: &impl minicbor::Encode<()>,
 ) -> Result<(), Error> {
     edit_machine(|base| {
         if !base.join(format!("machine-{device}")).is_file() {
             return Ok(());
         }
-        let mut file = tempfile::NamedTempFile::new_in(base)?;
-        serde_json::to_writer(&mut file, data).map_err(io::Error::other)?;
-        file.persist(base.join(file_name))
-            .map_err(|error| error.error)?;
+        storage::write(&base.join(file_name), data)?;
         Ok(())
     })
 }
@@ -184,6 +192,7 @@ pub(in crate::app) async fn request_machine(
             client.lan_address().map(|address| *address.ip()),
             client.request(request).await?,
         ),
+        Err(error @ Error::Incompatible(_)) => return Err(error),
         Err(error) if manual.is_none() => {
             (None, relay.request(&base, id, request).await?.ok_or(error)?)
         }
@@ -218,6 +227,7 @@ pub(in crate::app) async fn fetch_relay_offer(
     let subnets = active_subnets();
     let response = match peer.connect_on(key, Some(&subnets)).await {
         Ok(client) => client.request(RemoteRequest::RelayOffer).await?,
+        Err(error @ Error::Incompatible(_)) => return Err(error),
         Err(error) => relay
             .request(&base, id, RemoteRequest::RelayOffer)
             .await?

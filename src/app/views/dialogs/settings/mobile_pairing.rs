@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, HashSet},
-    fs, io,
+    io,
     path::PathBuf,
     time::Duration,
 };
@@ -8,7 +8,7 @@ use std::{
 use farcaster_pairing::{
     ConfirmedPeer, DeviceId, Error, Invite, PairingEndpoint, Peer, PendingApproval, QrMatrix,
     RelayUrl,
-    sessions::{CheckoutCatalog, PAIRING_PORT, RemoteRequest, RemoteResponse},
+    sessions::{PAIRING_PORT, RemoteRequest, RemoteResponse},
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _,
@@ -26,10 +26,10 @@ use crate::app::{
     FarcasterApp,
     agent_tasks::SETUP_RELAY,
     mobile_sessions::{
-        DevicePairing, directory, fetch_relay_offer, forget_device, lan_address, machine_name,
-        machines_revision, offered_relay, peer_name, relay_management, request_machine,
-        save_device_name, save_machine, saved_machines, saved_peers, saved_relay_url,
-        set_machine_address, share_relay, verify_relay_offer,
+        DevicePairing, cached_checkouts, directory, fetch_relay_offer, forget_device, lan_address,
+        machine_name, machines_revision, offered_relay, peer_name, relay_management,
+        request_machine, save_device_name, save_machine, saved_machines, saved_peers,
+        saved_relay_url, set_machine_address, share_relay, verify_relay_offer,
     },
     ui::{
         primitives::ButtonPressExt as _,
@@ -44,8 +44,7 @@ fn relay_setup_inputs() -> Result<serde_json::Value, Error> {
     for (device, machine) in saved_machines() {
         let label = peer_name(device)
             .or_else(|| {
-                let bytes = fs::read(base.join(format!("checkouts-{device}.json"))).ok()?;
-                let catalog: CheckoutCatalog = serde_json::from_slice(&bytes).ok()?;
+                let catalog = cached_checkouts(&base, device)?;
                 (!catalog.machine_name.trim().is_empty()).then_some(catalog.machine_name)
             })
             .unwrap_or_else(|| machine.label());

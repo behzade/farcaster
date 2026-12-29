@@ -21,11 +21,7 @@ import kotlinx.coroutines.launch
 private data class DirectoryChoice(val label: String, val id: ByteArray?, val create: Boolean)
 internal data class ProjectChoice(val machine: Machine, val project: Project) {
     val key: String
-        get() = project.locations?.uid?.joinToString(",") ?: if (project.legacy) {
-            "${machine.id}/${project.recentSession ?: "current"}"
-        } else {
-            "${machine.id}/${project.id.joinToString(",")}"
-        }
+        get() = project.locations.uid.joinToString(",")
 }
 
 internal data class ProjectChoices(
@@ -153,89 +149,65 @@ internal fun ColumnScope.ProjectDraftSession(
     canSaveDraft: () -> Boolean,
     busyChanged: (Boolean) -> Unit,
     queued: (QueuedProject) -> Unit,
-    repair: ProjectRecovery? = null,
+    repair: LaunchOptions? = null,
     closeRepair: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val project = tab.project
     var locations by remember { mutableStateOf(project.locations) }
     val repairing = repair != null
-    val savedOptions = repair?.options
-    var directoryId by rememberSaveable { mutableStateOf(savedOptions?.directory) }
-    var repairDirectoryMode by rememberSaveable { mutableStateOf(savedOptions?.newDirectory) }
-    val directory = directoryId?.let { id -> locations?.directories?.firstOrNull { it.id.contentEquals(id) } }
+    var directoryId by rememberSaveable { mutableStateOf(repair?.directory) }
+    var repairDirectoryMode by rememberSaveable { mutableStateOf(repair?.newDirectory) }
+    val directory = directoryId?.let { id -> locations.directories.firstOrNull { it.id.contentEquals(id) } }
     var harnesses by remember { mutableStateOf<HarnessList?>(null) }
     var harness by remember { mutableStateOf<Harness?>(null) }
-    var harnessBackend by rememberSaveable { mutableStateOf(savedOptions?.backend) }
-    var harnessProfile by rememberSaveable { mutableStateOf(savedOptions?.profile) }
+    var harnessBackend by rememberSaveable { mutableStateOf(repair?.backend) }
+    var harnessProfile by rememberSaveable { mutableStateOf(repair?.profile) }
     var controls by remember { mutableStateOf<ChatControls?>(null) }
     var chosen by remember { mutableStateOf<ModelOption?>(null) }
     var effort by remember { mutableStateOf<String?>(null) }
-    var modelProvider by rememberSaveable { mutableStateOf(savedOptions?.provider) }
-    var modelId by rememberSaveable { mutableStateOf(savedOptions?.model) }
-    var pickedEffort by rememberSaveable { mutableStateOf(savedOptions?.effort) }
+    var modelProvider by rememberSaveable { mutableStateOf(repair?.provider) }
+    var modelId by rememberSaveable { mutableStateOf(repair?.model) }
+    var pickedEffort by rememberSaveable { mutableStateOf(repair?.effort) }
     val text = remember { TextFieldState() }
     var file by remember { mutableStateOf<AttachmentDetails?>(null) }
     var recording by remember { mutableStateOf(false) }
     var applyingDictation by remember { mutableStateOf(false) }
     var draftReady by remember { mutableStateOf(repairing) }
     var submitting by remember { mutableStateOf(false) }
-    var recovery by remember { mutableStateOf<ProjectRecovery?>(null) }
-    var confirmRetry by remember { mutableStateOf(false) }
-    var dismissQueued by remember { mutableStateOf(false) }
-    var showDeliveryDetails by remember { mutableStateOf(false) }
     var changing by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var reload by remember { mutableIntStateOf(0) }
 
-    val draftProject = tab.draftBuffer
+    val draftProject = tab.id
     val draftProjectKey = draftProject.toList()
     val draftMachine = tab.draftMachine
-    val importLegacy = tab.legacyMachine == machine.id
-    suspend fun savedMessage() = model.local {
-        pendingProjectLaunch(machine.id, tab.launchBuffer, draftProject, importLegacy)
-    }
-    LaunchedEffect(model, machine.id, tab.id.toList(), draftProjectKey, repairing) {
-        if (repairing) return@LaunchedEffect
-        model.projectOutboxUpdates.collect { update ->
-            if (update.machine == machine.id && update.tabId.contentEquals(tab.id) &&
-                update.start == null && update.queuedSession == null
-            ) {
-                handling({ problem = it }) { recovery = savedMessage() }
-            }
-        }
-    }
     LaunchedEffect(latestProject) {
         val latest = latestProject?.locations
-        if (latest != null && latest.revision >= (locations?.revision ?: Long.MIN_VALUE)) locations = latest
+        if (latest != null && latest.revision >= locations.revision) locations = latest
     }
     LaunchedEffect(project) {
         if (repairing) return@LaunchedEffect
         handling({ problem = it }) {
             text.restore(model.loadProjectDraft(draftMachine, draftProject))
             file = model.local { projectAttachment(draftMachine, draftProject) }
-            val saved = savedMessage()
-            recovery = saved
-            saved?.draft?.let {
-                text.restore(it)
-            }
             draftReady = true
         }
     }
     DisposableEffect(model, draftMachine, draftProjectKey) {
         onDispose {
-            if (!repairing && draftReady && !submitting && recovery == null && canSaveDraft()) {
+            if (!repairing && draftReady && !submitting && canSaveDraft()) {
                 model.saveProjectDraft(draftMachine, draftProject, text.toNativeDraft(), immediately = true) {
                     android.util.Log.w("Farcaster", "Could not save the project draft.")
                 }
             }
         }
     }
-    LaunchedEffect(draftReady, submitting, recovery != null) {
-        if (!repairing && draftReady && !submitting && recovery == null) {
+    LaunchedEffect(draftReady, submitting) {
+        if (!repairing && draftReady && !submitting) {
             snapshotFlow { text.toNativeDraft() }.collect { draft ->
-                if (!submitting && recovery == null && canSaveDraft()) {
+                if (!submitting && canSaveDraft()) {
                     model.saveProjectDraft(draftMachine, draftProject, draft) { problem = it }
                 }
             }
@@ -278,7 +250,7 @@ internal fun ColumnScope.ProjectDraftSession(
     SideEffect { busyChanged(blockingNavigation) }
     DisposableEffect(Unit) { onDispose { busyChanged(false) } }
 
-    fun launch(options: LaunchOptions?) {
+    fun launch(options: LaunchOptions) {
         if (submitting || changing || recording || attachmentLoading) return
         val first = text.toNativeDraft()
         submitting = true
@@ -286,11 +258,10 @@ internal fun ColumnScope.ProjectDraftSession(
             try {
                 handling({ problem = it }) {
                     if (repairing) {
-                        if (options == null) return@handling
                         model.local { reconfigureProjectLaunch(tab.id, options) }
                         closeRepair()
                     } else {
-                        val result = model.queueProject(draftMachine, draftProject, tab.id, options, first)
+                        val result = model.queueProject(draftMachine, tab.id, options, first)
                         file?.image?.let { model.editor(ChatKey(machine.id, result.session)).pendingImages[result.message] = it }
                         queued(result)
                         model.projectQueued(machine.id, tab.id, result.session)
@@ -308,77 +279,17 @@ internal fun ColumnScope.ProjectDraftSession(
         Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = screenInset, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
     ) {
-        val saved = recovery
-        if (saved != null) {
-            val unconfirmed = !saved.queued && !saved.missingAttachment && saved.failureReason == null
-            PendingMessageRow(
-                text.text.toString(), saved.attachment, file?.image,
-                status = when {
-                    saved.queued -> "Queued for delivery"
-                    saved.missingAttachment -> "Attachment missing"
-                    unconfirmed -> "Delivery unconfirmed"
-                    else -> "Message not sent"
-                },
-                retry = if (!saved.queued && !saved.missingAttachment) {{
-                    if (unconfirmed) confirmRetry = true else launch(saved.options)
-                }} else null,
-                dismiss = { dismissQueued = true },
-                enabled = !submitting && !changing,
-                details = if (saved.failureReason != null || saved.missingAttachment) {{ showDeliveryDetails = true }} else null,
-            )
-            if (confirmRetry && unconfirmed) {
-                ConfirmDeliveryRetry(dismiss = { confirmRetry = false }, enabled = !submitting && !changing) {
-                    confirmRetry = false
-                    launch(saved.options)
-                }
-            }
-            if (dismissQueued) {
-                AlertDialog(
-                    onDismissRequest = { dismissQueued = false },
-                    title = { Text("Dismiss pending message?") },
-                    text = { Text("The message will return to the draft.") },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            dismissQueued = false
-                            changing = true
-                            scope.launch {
-                                try {
-                                    handling({ problem = it }) {
-                                        model.local { editProjectLaunch(machine.id, tab.launchBuffer) }
-                                        recovery = null
-                                        reload++
-                                    }
-                                } finally { changing = false }
-                            }
-                        }) { Text("Dismiss") }
-                    },
-                    dismissButton = { TextButton(onClick = { dismissQueued = false }) { Text("Cancel") } },
-                )
-            }
-            if (showDeliveryDetails) {
-                AlertDialog(
-                    onDismissRequest = { showDeliveryDetails = false },
-                    title = { Text("Message not sent") },
-                    text = { Text(saved.failureReason ?: "Replace or remove the missing attachment.") },
-                    confirmButton = { TextButton(onClick = { showDeliveryDetails = false }) { Text("Done") } },
-                )
-            }
-            Problem(problem)
-            if (submitting) LinearProgressIndicator(Modifier.fillMaxWidth())
-            return@Column
-        }
         val location = locations
-        val legacy = harnesses?.legacy == true
         val selectedHarness = harness
         val selectedModel = chosen
         val missingCheckout = directoryId != null && directory == null
         val configure = draftReady && !changing && !submitting && !recording && !attachmentLoading
         val content = composerContent(text.text, file != null)
         val canSend = configure && !missingCheckout && content != ComposerContent.EMPTY
-        val newDirectory = repairDirectoryMode ?: (location?.newDirectory == true)
+        val newDirectory = repairDirectoryMode ?: location.newDirectory
         fun launchOptions() = LaunchOptions(
-            location?.uid ?: byteArrayOf(), location?.revision ?: 0L,
-            directory == null && newDirectory, directory?.id, byteArrayOf(),
+            location.uid, location.revision,
+            directory == null && newDirectory, directory?.id,
             selectedHarness?.backend ?: harnessBackend.orEmpty(),
             selectedHarness?.profile ?: harnessProfile,
             selectedModel?.provider ?: modelProvider.orEmpty(),
@@ -430,61 +341,57 @@ internal fun ColumnScope.ProjectDraftSession(
                         }
                     }
                 }
-                if (location != null && !legacy) {
-                    val options = listOf(
-                        DirectoryChoice("Open in default", null, false),
-                        DirectoryChoice("Open in new directory", null, true),
-                    ) + location.directories.map { DirectoryChoice(it.path, it.id, false) }
-                    val checkoutLabel = when {
-                        missingCheckout -> "Checkout unavailable"
-                        directory != null -> directory.path
-                        newDirectory -> options[1].label
-                        else -> options[0].label
-                    }
-                    ComposerMenu(
-                        checkoutLabel,
-                        "Choose checkout", options, DirectoryChoice::label, configure, modifier = menuWidth,
-                    ) { choice ->
-                        if (choice.id != null) directoryId = choice.id
-                        else if (repairing) {
-                            directoryId = null
-                            repairDirectoryMode = choice.create
-                        } else if (choice.create == location.newDirectory) directoryId = null
-                        else {
-                            changing = true
-                            scope.launch {
-                                try {
-                                    handling({ problem = it }) {
-                                        locations = model.call {
-                                            setProjectMode(machine.id, project.id, location.uid, location.revision, choice.create)
-                                        }
-                                        directoryId = null
+                val options = listOf(
+                    DirectoryChoice("Open in default", null, false),
+                    DirectoryChoice("Open in new directory", null, true),
+                ) + location.directories.map { DirectoryChoice(it.path, it.id, false) }
+                val checkoutLabel = when {
+                    missingCheckout -> "Checkout unavailable"
+                    directory != null -> directory.path
+                    newDirectory -> options[1].label
+                    else -> options[0].label
+                }
+                ComposerMenu(
+                    checkoutLabel,
+                    "Choose checkout", options, DirectoryChoice::label, configure, modifier = menuWidth,
+                ) { choice ->
+                    if (choice.id != null) directoryId = choice.id
+                    else if (repairing) {
+                        directoryId = null
+                        repairDirectoryMode = choice.create
+                    } else if (choice.create == location.newDirectory) directoryId = null
+                    else {
+                        changing = true
+                        scope.launch {
+                            try {
+                                handling({ problem = it }) {
+                                    locations = model.call {
+                                        setProjectMode(machine.id, project.id, location.uid, location.revision, choice.create)
                                     }
-                                } finally { changing = false }
-                            }
+                                    directoryId = null
+                                }
+                            } finally { changing = false }
                         }
                     }
                 }
-                if (!legacy) {
-                    val choices = harnesses?.choices.orEmpty()
-                    ComposerMenu(selectedHarness?.label ?: "Harness", "Choose harness", choices, Harness::label,
-                        configure && choices.isNotEmpty(), modifier = menuWidth,
-                    ) {
-                        if (harness != it) {
-                            harness = it
-                            harnessBackend = it.backend
-                            harnessProfile = it.profile
-                            modelProvider = null
-                            modelId = null
-                            pickedEffort = null
-                        }
+                val choices = harnesses?.choices.orEmpty()
+                ComposerMenu(selectedHarness?.label ?: "Harness", "Choose harness", choices, Harness::label,
+                    configure && choices.isNotEmpty(), modifier = menuWidth,
+                ) {
+                    if (harness != it) {
+                        harness = it
+                        harnessBackend = it.backend
+                        harnessProfile = it.profile
+                        modelProvider = null
+                        modelId = null
+                        pickedEffort = null
                     }
                 }
             }
             ComposerToolbar(
                 attachment = { if (!repairing) ComposerAttachButton(configure, attachments.pick) },
                 choices = {
-                    if (!legacy) ModelMenus(
+                    ModelMenus(
                         controls?.models.orEmpty(), selectedModel, effort, configure && !loading,
                     ) { option, level ->
                         chosen = option
@@ -500,13 +407,13 @@ internal fun ColumnScope.ProjectDraftSession(
                     FilledTonalButton(
                         shape = MaterialTheme.shapes.small,
                         enabled = configure && !missingCheckout && !loading &&
-                            !legacy && selectedHarness != null && selectedModel != null,
+                            selectedHarness != null && selectedModel != null,
                         onClick = { launch(launchOptions()) },
                     ) { Text("Retry") }
                 } else ComposerActions(
                     voice, content, canSend, submitting = submitting,
                 ) {
-                    if (canSend) launch(if (legacy) null else launchOptions())
+                    if (canSend) launch(launchOptions())
                 }
             }
         }

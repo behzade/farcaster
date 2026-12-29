@@ -2,13 +2,22 @@ use farcaster_conversation::transcript_loading::{TranscriptRead, load_transcript
 use farcaster_pairing::{
     Error,
     sessions::{
-        Client, MachineSessionId, RemoteRequest as Request, RemoteResponse as Response, Transcript,
+        Client, MachineSessionId, Rejection, RemoteRequest as Request, RemoteResponse as Response,
+        Row, SubmitTarget, Transcript, TranscriptQuery,
     },
 };
 use std::sync::Arc;
 
+pub fn submission_target(session: MachineSessionId) -> SubmitTarget<MachineSessionId> {
+    if session.local < 0 {
+        SubmitTarget::Draft(session)
+    } else {
+        SubmitTarget::Session(session)
+    }
+}
+
 pub enum RemoteFailure {
-    Rejected(String),
+    Rejected(Rejection),
     Connection(Error),
     Unexpected,
 }
@@ -28,55 +37,64 @@ pub async fn read(
     session: MachineSessionId,
     before: Option<usize>,
     resident: Option<u64>,
+    last: Option<&Row>,
 ) -> Result<TranscriptRead<u64, Transcript>, RemoteFailure> {
     load_transcript(
         resident,
         false,
         |revision, _| async move {
+            let base = revision.zip(last).filter(|_| before.is_none());
             let response = request(
                 client.clone(),
                 Request::Transcript {
                     session,
-                    before,
-                    revision,
+                    query: match (before, revision) {
+                        (Some(end), _) => TranscriptQuery::Before(end),
+                        (None, Some(revision)) => TranscriptQuery::Refresh {
+                            revision,
+                            edit_last: base.is_some(),
+                        },
+                        (None, None) => TranscriptQuery::Latest,
+                    },
                 },
             )
             .await;
-            match response {
+            let (current, page) = match response {
                 Ok(Response::Current) if let Some(revision) = revision => {
-                    Ok(TranscriptRead::Resident(revision))
+                    return Ok(TranscriptRead::Resident(revision));
                 }
-                Ok(Response::Transcript {
-                    revision: current,
-                    page,
-                }) => {
-                    let end = before.unwrap_or(page.total);
-                    let Some(start) = end.checked_sub(page.rows.len()) else {
-                        return Err(RemoteFailure::Unexpected);
+                Ok(Response::Transcript { revision, page }) => (revision, page),
+                Ok(Response::TranscriptDelta(delta)) if let Some((stamp, row)) = base => {
+                    // A stale or unusable base gets one full read without a revision.
+                    let Ok(expanded) = delta.expand(stamp, row) else {
+                        return Ok(TranscriptRead::Page(stamp, None));
                     };
-                    if end > page.total
-                        || page.first > start
-                        || end - page.first > farcaster_pairing::sessions::TRANSCRIPT_PAGE_SIZE
-                        || (page.first != start && (before.is_some() || revision.is_none()))
-                        || !page
-                            .rows
-                            .iter()
-                            .zip(start..)
-                            .all(|(row, index)| row.index == index as u64)
-                    {
-                        return Err(RemoteFailure::Unexpected);
-                    }
-                    Ok(TranscriptRead::Page(current, page))
+                    expanded
                 }
-                Ok(Response::Rejected(message))
-                    if message == "This session is no longer available." =>
-                {
-                    Ok(TranscriptRead::Missing)
+                Ok(Response::Rejected(Rejection::SessionMissing)) => {
+                    return Ok(TranscriptRead::Missing);
                 }
-                other => Err(RemoteFailure::from(other)),
+                other => return Err(RemoteFailure::from(other)),
+            };
+            let end = before.unwrap_or(page.total);
+            let Some(start) = end.checked_sub(page.rows.len()) else {
+                return Err(RemoteFailure::Unexpected);
+            };
+            if end > page.total
+                || page.first > start
+                || end - page.first > farcaster_pairing::sessions::TRANSCRIPT_PAGE_SIZE
+                || (page.first != start && (before.is_some() || revision.is_none()))
+                || !page
+                    .rows
+                    .iter()
+                    .zip(start..)
+                    .all(|(row, index)| row.index == index as u64)
+            {
+                return Err(RemoteFailure::Unexpected);
             }
+            Ok(TranscriptRead::Page(current, Some(page)))
         },
-        Some,
+        std::convert::identity,
     )
     .await
 }

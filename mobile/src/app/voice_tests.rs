@@ -3,15 +3,12 @@ use farcaster_conversation::ConversationState;
 
 fn recording() -> VoiceMessage {
     VoiceMessage {
-        desktop_draft: false,
         capturing: false,
-        parted: false,
-        audio_bytes: 0,
+        audio_bytes: 56000,
         uploaded_parts: 0,
         id: [42; 16],
         session: MachineSessionId::new(farcaster_pairing::DeviceKey::generate().public(), 3),
         mode: Delivery::Queue,
-        duration_ms: 1750,
         text: None,
         delivery: DeliveryState::Unsent,
         linked_row: None,
@@ -32,11 +29,11 @@ fn a_saved_recording_keeps_its_metadata_and_the_right_action_after_restart() {
         Some(VoiceAction::Send)
     ));
     message.delivery = DeliveryState::Sending;
-    let data = serde_json::to_vec(&vec![message]).unwrap();
-    let voice = VoiceMessages::restore(serde_json::from_slice(&data).unwrap());
+    let data = minicbor::to_vec(&vec![message]).unwrap();
+    let voice = VoiceMessages::restore(minicbor::decode(&data).unwrap());
     let row = voice.row(&voice.messages[0]);
     assert_eq!(row.id, [42; 16]);
-    assert_eq!(voice.messages[0].duration_ms, 1750);
+    assert_eq!(voice.messages[0].audio_bytes, 56000);
     assert_eq!(row.text.as_deref(), Some("A short recording"));
     assert!(row.action.is_none());
     assert!(row.delivery_note.is_some());
@@ -140,7 +137,7 @@ fn recovered_long_recording_resumes_at_missing_parts_and_preserves_the_tail() {
                 Request::SaveVoicePart { index, pcm, .. } => {
                     assert_eq!(index, stored);
                     let expected = read_part(dir, index).unwrap();
-                    assert_eq!(sessions::decode_dictation(&pcm).unwrap(), expected);
+                    assert_eq!(pcm, expected);
                     stored += 1;
                     Response::VoicePartSaved
                 }
@@ -171,22 +168,10 @@ fn later_transcription_error_never_returns_partial_text() {
 }
 
 #[test]
-fn old_voice_metadata_restores_the_original_machine_and_session() {
-    let a = farcaster_pairing::DeviceKey::generate().public();
-    let b = farcaster_pairing::DeviceKey::generate().public();
-    let mut old = serde_json::to_value(recording()).unwrap();
-    old["peer"] = serde_json::json!(a.to_string());
-    old["session"] = serde_json::json!(7);
-    let restored: VoiceMessage = serde_json::from_value(old).unwrap();
-    assert_eq!(restored.session, MachineSessionId::new(a, 7));
-    assert_ne!(restored.session, MachineSessionId::new(b, 7));
-}
-
-#[test]
-fn sent_audio_is_removed_on_upgrade_and_delivery_only_after_the_index_is_saved() {
+fn sent_audio_is_removed_only_after_the_index_is_saved() {
     let dir = tempfile::tempdir().unwrap();
-    let checkpoint = dir.path().join("replay.json");
-    let index = dir.path().join("voice-messages.json");
+    let checkpoint = dir.path().join("replay.cbor");
+    let index = dir.path().join("voice-messages.cbor");
     let mut messages = Vec::new();
     for (i, state) in [
         DeliveryState::Sent,
@@ -201,15 +186,14 @@ fn sent_audio_is_removed_on_upgrade_and_delivery_only_after_the_index_is_saved()
         let mut m = recording();
         m.id = [i as u8; 16];
         m.delivery = state;
-        m.parted = i % 2 == 1;
         m.text = Some("saved transcript".into());
-        let path = recording_path(&checkpoint, m.id, m.parted);
-        let wav = if m.parted { path.join("0.wav") } else { path };
+        let path = recording_path(&checkpoint, m.id);
+        let wav = path.join("0.wav");
         std::fs::create_dir_all(wav.parent().unwrap()).unwrap();
         std::fs::write(&wav, sessions::pcm_wav(&[10, 0])).unwrap();
         messages.push(m);
     }
-    super::super::drafts::write(&index, &messages).unwrap();
+    storage::write(&index, &messages).unwrap();
     let mut voice = VoiceMessages::load(Some(&checkpoint));
     let runtime = farcaster_pairing::runtime().unwrap();
     runtime
@@ -217,7 +201,7 @@ fn sent_audio_is_removed_on_upgrade_and_delivery_only_after_the_index_is_saved()
         .unwrap();
     for m in &messages {
         assert_eq!(
-            recording_path(&checkpoint, m.id, m.parted).exists(),
+            recording_path(&checkpoint, m.id).exists(),
             m.delivery != DeliveryState::Sent
         );
     }
@@ -228,7 +212,7 @@ fn sent_audio_is_removed_on_upgrade_and_delivery_only_after_the_index_is_saved()
     std::fs::create_dir(&index).unwrap();
     voice.messages[2].delivery = DeliveryState::Sent;
     assert!(runtime.block_on(voice.save().unwrap().wait()).is_err());
-    let wav = recording_path(&checkpoint, messages[2].id, false);
+    let wav = recording_path(&checkpoint, messages[2].id).join("0.wav");
     assert!(wav.is_file());
     std::fs::remove_dir(&index).unwrap();
     std::fs::rename(original, &index).unwrap();

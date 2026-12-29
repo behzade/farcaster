@@ -14,15 +14,14 @@ use farcaster_conversation::{
 use farcaster_pairing::{
     Error,
     sessions::{
-        self, Client, Delivery, MachineSessionId, RemoteRequest as Request,
+        self, Client, Delivery, MachineSessionId, Rejection, RemoteRequest as Request,
         RemoteResponse as Response, RemoteSession as Session, Transcript,
     },
 };
 use gpui::{Context, ScrollEvent, Task, Window, px};
 use history::RemoteFailure;
-use serde::{Deserialize, Serialize};
+use minicbor::{Decode, Encode};
 
-use super::checkpoint::SavedSession;
 use super::{ConfirmedPeer, Disclosure, DraftAttachment, PairingStatus, SessionScreen};
 use super::{attachment::Upload, row_swipe::RowSwipe, transcript::TranscriptRows};
 
@@ -44,7 +43,7 @@ struct ResidentTranscript {
 }
 
 struct PromptSubmission {
-    target: MachineSessionId,
+    target: sessions::SubmitTarget<MachineSessionId>,
     client: Arc<Client>,
     id: [u8; 16],
     session: MachineSessionId,
@@ -64,32 +63,28 @@ pub(crate) struct PendingPrompt {
     pub(crate) error: Option<String>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Encode, Decode)]
 pub(super) struct SavedPrompt {
+    #[cbor(n(0), with = "minicbor::bytes")]
     id: [u8; 16],
-    session: SavedSession,
+    #[cbor(n(1), with = "farcaster_pairing::storage::session_id")]
+    pub(super) session: MachineSessionId,
+    #[n(2)]
     text: String,
-    #[serde(default, alias = "image", skip_serializing_if = "Option::is_none")]
+    #[n(3)]
     attachment: Option<Upload>,
+    #[n(4)]
     error: Option<String>,
 }
 
 impl SavedPrompt {
-    pub(super) fn qualify(&mut self, owner: farcaster_pairing::DeviceId) -> bool {
-        if let Some(key) = self.session.resolve(owner) {
-            self.session = SavedSession::Qualified(key);
-            true
-        } else {
-            false
-        }
-    }
-
     fn into_pending(self, owner: farcaster_pairing::DeviceId) -> Option<PendingPrompt> {
-        let session = self.session.resolve(owner)?;
+        let session = self.session;
+        if session.machine != owner {
+            return None;
+        }
         let images = match &self.attachment {
-            Some(Upload::Image(image)) => image
-                .bytes()
-                .and_then(|bytes| EncodedImage::new(bytes, "image/jpeg"))
+            Some(Upload::Image(image)) => EncodedImage::new(image.bytes().to_vec(), "image/jpeg")
                 .map(|image| vec![Arc::new(image)])
                 .unwrap_or_default(),
             _ => Vec::new(),
@@ -146,7 +141,6 @@ pub(super) struct Remote {
     pub(super) sessions: super::machines::SessionList,
     pub(super) selected: Option<Session>,
     pub(super) restore_id: Option<MachineSessionId>,
-    restore_desktop_draft: bool,
     pub(super) rows: Arc<Vec<Arc<TranscriptItem>>>,
     pub(super) first: usize,
     pub(super) running: bool,
@@ -168,12 +162,10 @@ impl Remote {
     pub(super) fn new(
         owner: Option<farcaster_pairing::DeviceId>,
         restore_id: Option<MachineSessionId>,
-        restore_desktop_draft: bool,
         pending: Vec<SavedPrompt>,
     ) -> Self {
         Self {
             restore_id: restore_id.filter(|key| Some(key.machine) == owner),
-            restore_desktop_draft,
             pending: pending
                 .into_iter()
                 .filter_map(|saved| {
@@ -186,12 +178,6 @@ impl Remote {
                 .collect(),
             ..Default::default()
         }
-    }
-
-    pub(super) fn desktop_draft(&self) -> bool {
-        self.selected
-            .as_ref()
-            .map_or(self.restore_desktop_draft, |s| s.draft)
     }
 
     pub(super) fn connected(&self) -> bool {
@@ -229,7 +215,7 @@ impl Remote {
             .iter()
             .map(|prompt| SavedPrompt {
                 id: prompt.id,
-                session: SavedSession::Qualified(prompt.session),
+                session: prompt.session,
                 text: prompt.text.to_string(),
                 attachment: prompt.attachment.clone(),
                 error: prompt.error.clone(),
@@ -271,9 +257,7 @@ impl SessionScreen {
         let Some(path) = self.pairing_key_path() else {
             return;
         };
-        let Some(owner) = saved.device_id() else {
-            return;
-        };
+        let owner = saved.peer_id;
         let name = self.device_name.clone();
         let direct = route.is_some();
         self.remote.connecting = true;
@@ -286,7 +270,6 @@ impl SessionScreen {
                     let client = Client::connect_direct(key, &route).await?;
                     match client.request(Request::Identify { name }).await? {
                         Response::Identified => Ok(client),
-                        Response::Rejected(message) if message == "Invalid request." => Ok(client),
                         _ => Err(Error::Denied),
                     }
                 } else {
@@ -323,11 +306,13 @@ impl SessionScreen {
                         }
                     }
                     Err(error) => {
-                        screen.remote.error = Some(if direct {
-                            "Could not reach this paired machine at that address.".into()
-                        } else {
-                            connection_error(error)
-                        });
+                        screen.remote.error = Some(
+                            if direct && matches!(error, Error::Connection | Error::Timeout) {
+                                "Could not reach this paired machine at that address.".into()
+                            } else {
+                                connection_error(error)
+                            },
+                        );
                     }
                 }
                 cx.notify();
@@ -416,7 +401,6 @@ impl SessionScreen {
                     Ok(Response::Catalog {
                         counts,
                         sessions,
-                        more,
                         machine_name,
                     }) => {
                         if let PairingStatus::Paired(peer) = &mut screen.pairing
@@ -435,10 +419,7 @@ impl SessionScreen {
                             screen.request_info(id, Request::SessionInfo { session: id }, cx);
                             screen.refresh_checkout(0, cx);
                         }
-                        screen
-                            .remote
-                            .sessions
-                            .update(offset, sessions, more, counts);
+                        screen.remote.sessions.update(offset, sessions, counts);
                         if let Some(restore) = screen.remote.restore_id
                             && let Some(session) = screen
                                 .remote
@@ -516,10 +497,7 @@ impl SessionScreen {
                         screen.refresh_machines(false, cx);
                         None
                     }
-                    Ok(Response::Rejected(e)) if e == "Invalid request." => {
-                        Some("Update Farcaster on the paired desktop to change sessions.".into())
-                    }
-                    Ok(Response::Rejected(e)) => Some(e),
+                    Ok(Response::Rejected(e)) => Some(e.to_string()),
                     Err(e) => Some(connection_error(e)),
                     _ => Some("Could not confirm the change.".into()),
                 }
@@ -548,21 +526,17 @@ impl SessionScreen {
     fn restore_selection(
         &mut self,
         saved: MachineSessionId,
-        mut session: Session,
+        session: Session,
         cx: &mut Context<Self>,
     ) {
         if saved.machine != session.id.machine || self.machine_id() != Some(saved.machine) {
             return;
         }
         if saved.local < 0 && session.id.local > 0 {
-            if self.remote.restore_desktop_draft || self.remote.awaiting_session(saved) {
-                self.capture_draft(cx);
-                self.move_voice_messages(saved, session.id);
-                self.drafts
-                    .promote(&saved.local.to_string(), session.id.local.to_string());
-            } else {
-                session = new_chat(session);
-            }
+            self.capture_draft(cx);
+            self.move_voice_messages(saved, session.id);
+            self.drafts
+                .promote(&saved.local.to_string(), session.id.local.to_string());
         }
         self.remote.restore_id = None;
         self.activate_session(session, cx);
@@ -574,7 +548,7 @@ impl SessionScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.switch_machine(&id.machine.to_string(), window, cx) {
+        if !self.switch_machine(id.machine, window, cx) {
             return;
         }
         self.close_overlays(window, cx);
@@ -605,7 +579,7 @@ impl SessionScreen {
         if session.id.machine != machine
             || session.id.local >= 0
             || !session.draft
-            || !self.activate_machine(&machine.to_string(), window, cx)
+            || !self.activate_machine(machine, window, cx)
         {
             return false;
         }
@@ -672,7 +646,12 @@ impl SessionScreen {
                 }
                 match result {
                     Ok(Response::StopRequested) => {}
-                    Ok(Response::Rejected(message)) => screen.remote.error = Some(message),
+                    Err(Error::Incompatible(update)) => {
+                        screen.remote.error = Some(update.to_string())
+                    }
+                    Ok(Response::Rejected(message)) => {
+                        screen.remote.error = Some(message.to_string())
+                    }
                     _ => {
                         screen.remote.error = Some("Could not confirm that the run stopped.".into())
                     }
@@ -697,8 +676,17 @@ impl SessionScreen {
             || self.remote.selected.is_none() && self.remote.restore_id == Some(id);
         self.remote.info = Some(cx.spawn(async move |weak, cx| {
             let mut result = request(client.clone(), message).await;
-            if restoring && id.local < 0 && matches!(&result, Ok(Response::Rejected(e)) if e == "This session is no longer available.") {
-                result = request(client, Request::SessionInfo {session: id.with_local(id.local.saturating_abs())}).await;
+            if restoring
+                && id.local < 0
+                && matches!(&result, Ok(Response::Rejected(Rejection::SessionMissing)))
+            {
+                result = request(
+                    client,
+                    Request::SessionInfo {
+                        session: id.with_local(id.local.saturating_abs()),
+                    },
+                )
+                .await;
             }
             let _ = weak.update(cx, |screen, cx| {
                 if screen
@@ -713,20 +701,22 @@ impl SessionScreen {
                 }
                 screen.remote.saving_controls = None;
                 match result {
-                    Ok(Response::SessionInfo { session, controls }) if session.id == id || (restoring && id.local < 0 && session.id == id.with_local(id.local.saturating_abs())) => {
+                    Ok(Response::SessionInfo { session, controls })
+                        if session.id == id
+                            || (restoring
+                                && id.local < 0
+                                && session.id == id.with_local(id.local.saturating_abs())) =>
+                    {
                         screen.apply_session_info(id, session, cx);
                         screen.remote.controls = controls;
                     }
                     Ok(Response::Rejected(e)) if changing => {
-                        screen.remote.error = Some(e);
+                        screen.remote.error = Some(e.to_string());
                     }
-                    Ok(Response::Rejected(e))
-                        if e == "Invalid request."
-                            || (screen.remote.joining == Some(id)
-                                && e == "This session is no longer available.") => {}
-                    Ok(Response::Rejected(e))
-                        if e == "This session is no longer available."
-                            && screen.remote.selected.is_none() =>
+                    Ok(Response::Rejected(Rejection::SessionMissing))
+                        if screen.remote.joining == Some(id) => {}
+                    Ok(Response::Rejected(Rejection::SessionMissing))
+                        if screen.remote.selected.is_none() =>
                     {
                         screen.remote.restore_id = None;
                         screen.save();
@@ -736,8 +726,7 @@ impl SessionScreen {
                     }
                     Err(e) => {
                         log::debug!("Desktop session request failed: {e}");
-                        screen.remote.error = Some(connection_error(e));
-                        screen.disconnect_remote();
+                        screen.handle_connection_error(e);
                     }
                     _ => log::debug!("Unexpected session response"),
                 }
@@ -911,11 +900,12 @@ impl SessionScreen {
             return;
         };
         let mut revision = self.remote.revision;
+        let mut last = None;
         let mut running = self.remote.running;
         let mut attempts = 0;
         self.remote.follow = Some(cx.spawn(async move |weak, cx| {
             loop {
-                let result = history::read(&client, id, None, revision).await;
+                let result = history::read(&client, id, None, revision, last.as_deref()).await;
                 let updated = weak.update(cx, |screen, cx| {
                     if screen.remote.selected.as_ref().map(|session| session.id) != Some(id) {
                         return false;
@@ -927,6 +917,7 @@ impl SessionScreen {
                                 screen.request_info(id, Request::SessionInfo { session: id }, cx);
                             }
                             revision = Some(current);
+                            last = page.rows.last().cloned();
                             screen.remote.revision = Some(current);
                             running = page.running;
                             screen.apply_tail(page);
@@ -982,7 +973,7 @@ impl SessionScreen {
         }
         let id = session.id;
         self.remote.history = Some(cx.spawn(async move |weak, cx| {
-            let result = history::read(&client, id, Some(before), None).await;
+            let result = history::read(&client, id, Some(before), None, None).await;
             let _ = weak.update(cx, |screen, cx| {
                 if screen.remote.selected.as_ref().map(|session| session.id) != Some(id) {
                     return;
@@ -1166,7 +1157,7 @@ impl SessionScreen {
         else {
             return false;
         };
-        let target = selected.submission_target();
+        let target = farcaster_mobile_core::remote::submission_target(selected.id);
         let text = self.composer.read(cx).value().to_string();
         let attachment = self
             .draft_attachment
@@ -1197,7 +1188,7 @@ impl SessionScreen {
         self.remote.error = None;
         let saved = SavedPrompt {
             id,
-            session: SavedSession::Qualified(session),
+            session,
             text: text.clone(),
             attachment: attachment.clone(),
             error: None,
@@ -1247,15 +1238,13 @@ impl SessionScreen {
         // Keep the pending submission recoverable if the app stops during delivery.
         let saved = self.checkpoint_writer.as_ref().map(|writer| writer.flush());
         self.remote.send = Some(cx.spawn_in(window, async move |weak, cx| {
-            let has_attachment = attachment.is_some();
-            let message = Request::prompt(
+            let message = Request::Submit {
                 target,
                 id,
                 mode,
                 text,
-                session.local < 0,
-                [attachment, None],
-            );
+                attachments: attachment.into_iter().collect(),
+            };
             let result = if let Some(saved) = saved
                 && saved.wait().await.is_err()
             {
@@ -1284,18 +1273,9 @@ impl SessionScreen {
                         }
                         None
                     }
-                    Ok(Response::Rejected(error)) => {
-                        Some(if error == "Invalid request." && has_attachment {
-                            "Update Farcaster on the paired device to send attachments.".into()
-                        } else if error == "Invalid request." && session.local < 0 {
-                            "Update Farcaster on the paired device to start chats.".into()
-                        } else {
-                            error
-                        })
-                    }
-                    _ => Some(
-                        "Delivery is unknown. Check the transcript before sending again.".into(),
-                    ),
+                    Ok(Response::Rejected(error)) => Some(error.to_string()),
+                    Err(Error::Incompatible(update)) => Some(update.to_string()),
+                    _ => Some(Rejection::DeliveryUnknown.to_string()),
                 };
                 if let Some(error) = error
                     && let Some(index) = screen
@@ -1325,19 +1305,17 @@ impl SessionScreen {
         }));
     }
 
+    fn handle_connection_error(&mut self, error: Error) {
+        if error.connection_failed() {
+            self.disconnect_remote();
+        }
+        self.remote.error = Some(connection_error(error));
+    }
+
     fn handle_remote_error(&mut self, failure: RemoteFailure) {
         match failure {
-            RemoteFailure::Rejected(message) => {
-                self.remote.error = Some(if message == "This transcript page is too large." {
-                    "Update Farcaster on the paired device to load this transcript.".into()
-                } else {
-                    message
-                })
-            }
-            RemoteFailure::Connection(error) => {
-                self.remote.error = Some(connection_error(error));
-                self.disconnect_remote();
-            }
+            RemoteFailure::Rejected(reason) => self.remote.error = Some(reason.to_string()),
+            RemoteFailure::Connection(error) => self.handle_connection_error(error),
             RemoteFailure::Unexpected => {
                 self.remote.error =
                     Some("The paired device sent an unexpected response.".to_owned())
@@ -1383,15 +1361,6 @@ impl SessionScreen {
         }
         self.refresh_catalog(false, cx);
     }
-}
-
-pub(super) fn new_chat(mut source: Session) -> Session {
-    source.sidebar = None;
-    source.id = source.id.with_local(-source.id.local);
-    source.title = "New chat".to_owned();
-    source.preview.clear();
-    source.running = false;
-    source
 }
 
 pub(super) use farcaster_mobile_core::remote::request;

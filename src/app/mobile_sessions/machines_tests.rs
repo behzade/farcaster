@@ -2,6 +2,33 @@ use super::*;
 use farcaster_pairing::DeviceKey;
 
 #[test]
+fn existing_machine_keeps_its_identity_alias_and_disabled_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = DeviceKey::generate().public();
+    let other = DeviceKey::generate().public();
+    let path = dir.path().join(format!("machine-{id}"));
+    let saved = serde_json::json!({
+        "peer_id": id.to_string(), "name": "Office", "alias": "My Mac",
+        "addresses": ["192.168.1.20", "10.0.0.8"], "disabled_addresses": ["10.0.0.8"],
+    });
+    fs::write(&path, saved.to_string()).unwrap();
+    let peer = read_machine(dir.path(), id).unwrap();
+    assert_eq!(peer.peer_id, id);
+    assert_eq!(peer.label(), "My Mac");
+    assert!(!peer.is_address_enabled(&Ipv4Addr::new(10, 0, 0, 8)));
+    write_machine(dir.path(), id, &peer).unwrap();
+    assert_eq!(
+        storage::read::<ConfirmedPeer>(&path).unwrap().unwrap(),
+        peer
+    );
+    fs::copy(&path, dir.path().join(format!("machine-{other}"))).unwrap();
+    assert!(matches!(
+        read_machine(dir.path(), other),
+        Err(Error::InvalidAddress)
+    ));
+}
+
+#[test]
 fn legacy_link_keeps_its_address_when_pairing_adds_another() {
     let base = tempfile::tempdir().unwrap();
     let id = DeviceKey::generate().public();

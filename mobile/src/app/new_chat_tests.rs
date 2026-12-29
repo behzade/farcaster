@@ -10,22 +10,25 @@ fn project_identity_and_preferred_host_survive_different_checkout_paths() {
     let desktop = DeviceKey::generate().public();
     let offline = DeviceKey::generate().public();
     let key = |machine, local, shared: bool| {
-        NewChatProject::Registered(RemoteProject {
+        project_key(&RemoteProject {
             id: MachineProjectId {
                 machine,
                 local: ProjectId([local; 16]),
             },
             label: "project".into(),
             updated_ms: None,
-            locations: shared.then_some(ProjectLocations {
+            locations: ProjectLocations {
                 previous_ids: vec![],
-                uid: ProjectId([7; 16]),
+                uid: ProjectId(if shared {
+                    [7; 16]
+                } else {
+                    machine.as_bytes()[..16].try_into().unwrap()
+                }),
                 new_directory: false,
                 mode_revision: 0,
                 directories: vec![],
-            }),
+            },
         })
-        .key(machine)
     };
     assert_eq!(key(laptop, 1, true), key(desktop, 2, true));
     assert_ne!(key(laptop, 1, false), key(desktop, 1, false));
@@ -47,8 +50,7 @@ fn project_identity_and_preferred_host_survive_different_checkout_paths() {
 #[test]
 fn checkpoint_restores_the_original_launch_and_first_message_after_losing_a_reply() {
     let machine = DeviceKey::generate().public();
-    let setup = ChatSetup::Launch {
-        expected_project: None,
+    let settings = LaunchSettings {
         key: [1; 16],
         directory: Some(ProjectId([2; 16])),
         backend: "opencode".into(),
@@ -59,20 +61,24 @@ fn checkpoint_restores_the_original_launch_and_first_message_after_losing_a_repl
         mode_revision: 8,
         new_directory: false,
     };
-    let expected = serde_json::to_value(&setup).unwrap();
+    let launch = SavedProjectLaunch {
+        machine,
+        expected_project: ProjectId([4; 16]),
+        settings,
+    };
     let mut state = super::super::checkpoint::Checkpoint::default();
     state.project_preferences.insert(
         "shared".into(),
         ProjectPreference {
             machine: Some(DeviceKey::generate().public()),
-            launch: Some(PendingLaunch { machine, setup }),
+            launch: Some(launch),
             draft: "first message".into(),
             upload: Some([3; 16]),
             ..Default::default()
         },
     );
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("checkpoint.json");
+    let path = dir.path().join("checkpoint.cbor");
     state.save(&path).unwrap();
     let mut loaded = super::super::checkpoint::Checkpoint::load(Some(&path));
     let pref = loaded.project_preferences.remove("shared").unwrap();
@@ -80,7 +86,11 @@ fn checkpoint_restores_the_original_launch_and_first_message_after_losing_a_repl
     assert_eq!(pref.upload, Some([3; 16]));
     let launch = pref.launch.unwrap();
     assert_eq!(launch.machine, machine);
-    assert_eq!(serde_json::to_value(launch.setup).unwrap(), expected);
+    assert_eq!(launch.expected_project, ProjectId([4; 16]));
+    assert_eq!(launch.settings.key, [1; 16]);
+    assert_eq!(launch.settings.directory, Some(ProjectId([2; 16])));
+    assert_eq!(launch.settings.mode_revision, 8);
+    assert_eq!(launch.settings.model, "selected");
 }
 
 #[test]

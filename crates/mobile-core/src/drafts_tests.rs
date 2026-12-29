@@ -1,9 +1,9 @@
 use super::*;
-use farcaster_pairing::sessions::FileUpload;
+use farcaster_pairing::{ConfirmedPeer, sessions::FileUpload};
 use farcaster_sessions::ComposerSnapshot;
 
 fn session(peer: &ConfirmedPeer, local: i64) -> farcaster_pairing::sessions::MachineSessionId {
-    farcaster_pairing::sessions::MachineSessionId::new(peer.device_id().unwrap(), local)
+    farcaster_pairing::sessions::MachineSessionId::new(peer.peer_id, local)
 }
 
 #[test]
@@ -14,30 +14,27 @@ fn restores_multiple_drafts_and_writes_attachment_bytes_only_on_change() {
         disabled_addresses: Vec::new(),
         alias: String::new(),
         name: String::new(),
-        peer_id: farcaster_pairing::DeviceKey::generate()
-            .public()
-            .to_string(),
+        peer_id: farcaster_pairing::DeviceKey::generate().public(),
     };
-    let checkpoint = directory.path().join("replay.json");
     let upload = Upload::File(FileUpload::new("example.txt", b"attachment").unwrap());
-    let mut legacy = Some(LegacyDraft {
-        peer_id: Some(peer.peer_id.clone()),
-        session: 1,
-        text: "legacy".into(),
-        upload: Some(upload.clone()),
-    });
     let mut drafts = open(
-        Some(&checkpoint),
-        Some(&peer),
+        Some(directory.path()),
+        Some(peer.peer_id),
         Some(session(&peer, 1)),
-        &mut legacy,
     );
-    assert!(legacy.is_none());
-    assert_eq!(drafts.current().text, "legacy");
+    drafts.set_upload(Some(upload.clone()));
+    farcaster_pairing::runtime()
+        .unwrap()
+        .block_on(drafts.flush())
+        .unwrap();
 
-    let path = directory.path().join("composer-drafts").join(&peer.peer_id);
+    let path = directory
+        .path()
+        .join("drafts")
+        .join(peer.peer_id.to_string());
     let uploads = path.join("1.uploads");
     let bytes = fs::read(&uploads).unwrap();
+    assert!(bytes.windows(10).any(|chunk| chunk == b"attachment"));
     #[cfg(unix)]
     let inode = {
         use std::os::unix::fs::MetadataExt;
@@ -55,10 +52,9 @@ fn restores_multiple_drafts_and_writes_attachment_bytes_only_on_change() {
     drop(drafts);
 
     let mut restored = open(
-        Some(&checkpoint),
-        Some(&peer),
+        Some(directory.path()),
+        Some(peer.peer_id),
         Some(session(&peer, 2)),
-        &mut None,
     );
     assert_eq!(restored.current(), second);
     assert!(restored.model.attachments_for("1").is_empty());
@@ -81,22 +77,21 @@ fn failed_offscreen_promotion_recovers_under_the_permanent_chat_on_restart() {
         disabled_addresses: Vec::new(),
         alias: String::new(),
         name: String::new(),
-        peer_id: farcaster_pairing::DeviceKey::generate()
-            .public()
-            .to_string(),
+        peer_id: farcaster_pairing::DeviceKey::generate().public(),
     };
-    let checkpoint = directory.path().join("replay.json");
     let upload = Upload::File(FileUpload::new("example.txt", b"attachment").unwrap());
     let mut drafts = open(
-        Some(&checkpoint),
-        Some(&peer),
+        Some(directory.path()),
+        Some(peer.peer_id),
         Some(session(&peer, -1)),
-        &mut None,
     );
     let follow_up = ComposerSnapshot::new("follow-up".into(), 5, 4..5);
     drafts.set_upload(Some(upload.clone()));
     drafts.switch_to("1".into(), follow_up.clone());
-    let path = directory.path().join("composer-drafts").join(&peer.peer_id);
+    let path = directory
+        .path()
+        .join("drafts")
+        .join(peer.peer_id.to_string());
     fs::create_dir_all(path.join("2.draft")).unwrap();
 
     drafts.promote("-1", "2".into());
@@ -108,10 +103,9 @@ fn failed_offscreen_promotion_recovers_under_the_permanent_chat_on_restart() {
     drop(drafts);
 
     let drafts = open(
-        Some(&checkpoint),
-        Some(&peer),
+        Some(directory.path()),
+        Some(peer.peer_id),
         Some(session(&peer, 2)),
-        &mut None,
     );
     assert_eq!(drafts.current(), follow_up);
     assert!(drafts.current_upload() == Some(upload.clone()));
@@ -124,10 +118,9 @@ fn failed_offscreen_promotion_recovers_under_the_permanent_chat_on_restart() {
     drop(drafts);
 
     let reopened = open(
-        Some(&checkpoint),
-        Some(&peer),
+        Some(directory.path()),
+        Some(peer.peer_id),
         Some(session(&peer, 2)),
-        &mut None,
     );
     assert_eq!(reopened.current(), follow_up);
     assert!(reopened.current_upload() == Some(upload));
@@ -141,22 +134,18 @@ fn flush_retries_a_failed_save_without_another_edit() {
         disabled_addresses: Vec::new(),
         alias: String::new(),
         name: String::new(),
-        peer_id: farcaster_pairing::DeviceKey::generate()
-            .public()
-            .to_string(),
+        peer_id: farcaster_pairing::DeviceKey::generate().public(),
     };
-    let checkpoint = directory.path().join("replay.json");
     let occupied = directory
         .path()
-        .join("composer-drafts")
-        .join(&peer.peer_id)
+        .join("drafts")
+        .join(peer.peer_id.to_string())
         .join("1.draft");
     fs::create_dir_all(&occupied).unwrap();
     let mut drafts = open(
-        Some(&checkpoint),
-        Some(&peer),
+        Some(directory.path()),
+        Some(peer.peer_id),
         Some(session(&peer, 1)),
-        &mut None,
     );
     let text = ComposerSnapshot::new("recent".into(), 6, 6..6);
     drafts.capture_current(text.clone());
@@ -167,10 +156,9 @@ fn flush_retries_a_failed_save_without_another_edit() {
     runtime.block_on(drafts.flush()).unwrap();
     drop(drafts);
     let restored = open(
-        Some(&checkpoint),
-        Some(&peer),
+        Some(directory.path()),
+        Some(peer.peer_id),
         Some(session(&peer, 1)),
-        &mut None,
     );
     assert_eq!(restored.current(), text);
 }
