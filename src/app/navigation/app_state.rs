@@ -37,6 +37,9 @@ impl FarcasterApp {
         self.sessions.visible = self.sessions.all.filtered_families(&query);
         self.navigation.session_filter = query;
         self.navigation.session_filter_edited = true;
+        if self.reconcile_submitted_drafts(cx) {
+            self.notify_composer(cx);
+        }
         self.notify_session_rail(cx);
     }
 

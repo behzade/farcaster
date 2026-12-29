@@ -198,25 +198,6 @@ pub fn fill_session_association(
     association.clone()
 }
 
-pub fn reconciliation_candidates<'a>(
-    submitted_drafts: &HashMap<String, Option<PathBuf>>,
-    discovered_paths: impl Iterator<Item = &'a Path>,
-) -> Vec<(String, PathBuf)> {
-    if submitted_drafts.values().all(Option::is_none) {
-        return Vec::new();
-    }
-    let discovered_paths = discovered_paths.collect::<Vec<_>>();
-    submitted_drafts
-        .iter()
-        .filter_map(|(id, path)| {
-            let path = path.as_ref()?;
-            discovered_paths
-                .contains(&path.as_path())
-                .then(|| (id.clone(), path.clone()))
-        })
-        .collect()
-}
-
 fn current_time_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -17,7 +17,7 @@ use crate::{
     runtime::RuntimeCommand,
     sessions::{
         DraftSession, establish_submission, fill_session_association, normalize_session_path,
-        reconciliation_candidates, sync_materialized_draft, update_persisted_submission,
+        sync_materialized_draft, update_persisted_submission,
     },
 };
 
@@ -790,21 +790,23 @@ impl FarcasterApp {
 
     #[must_use = "draft promotion must invalidate the session rail"]
     pub(in crate::app) fn reconcile_submitted_drafts(&mut self, cx: &mut Context<Self>) -> bool {
-        let promotions = reconciliation_candidates(
-            &self.sessions.submitted_drafts,
-            self.sessions
-                .visible
-                .iter()
-                .map(|session| session.path.as_path()),
-        );
-        let mut promoted = false;
-        for (id, path) in promotions {
-            let Some(row) = self.bound_draft_row(&self.sessions.visible, &id, &path) else {
-                continue;
-            };
-            let buffer = crate::sessions::session_buffer(row.harness, &path);
+        let promotions: Vec<_> = self
+            .sessions
+            .submitted_drafts
+            .iter()
+            .filter_map(|(id, path)| {
+                let path = path.as_ref()?;
+                let row = self.bound_draft_row(&self.sessions.visible, id, path)?;
+                Some((
+                    id.clone(),
+                    path.clone(),
+                    crate::sessions::session_buffer(row.harness, path),
+                ))
+            })
+            .collect();
+        let promoted = !promotions.is_empty();
+        for (id, path, buffer) in promotions {
             self.promote_draft(&id, &path, buffer, cx);
-            promoted = true;
         }
         promoted
     }

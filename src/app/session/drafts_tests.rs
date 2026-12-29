@@ -509,13 +509,8 @@ fn accepted_draft_with_exact_path_reconciles_after_store_reopen()
     let restarted_submitted = submitted_draft_associations(&restarted.drafts);
     let catalog = store.cached_sessions("")?;
 
-    assert_eq!(
-        reconciliation_candidates(
-            &restarted_submitted,
-            catalog.iter().map(|summary| summary.path.as_path()),
-        ),
-        vec![("a".into(), session)]
-    );
+    assert_eq!(restarted_submitted["a"].as_deref(), Some(session.as_path()));
+    assert!(catalog.iter().any(|row| row.path == session));
     Ok(())
 }
 
@@ -545,15 +540,8 @@ fn accepted_draft_without_a_path_is_never_durable() {
 }
 
 #[test]
-fn background_submitted_draft_reconciles_while_b_stays_selected() {
-    let path = PathBuf::from("/sessions/a.jsonl");
-    let submitted = HashMap::from([("a".into(), Some(path.clone()))]);
+fn promoting_a_background_draft_preserves_the_selection() {
     let mut selected_draft = Some("b".to_owned());
-
-    assert_eq!(
-        reconciliation_candidates(&submitted, [path.as_path()].into_iter()),
-        vec![("a".into(), path)]
-    );
     clear_promoted_selection(&mut selected_draft, "a");
     assert_eq!(selected_draft.as_deref(), Some("b"));
 }
@@ -580,23 +568,6 @@ fn promotion_transfers_working_status_to_one_canonical_session_key() {
     assert_eq!(statuses.get(&session_key), Some(&RunStatus::Working));
     assert!(!statuses.contains_key(&draft_key));
     assert_eq!(statuses.len(), 1);
-}
-
-#[test]
-fn reconciliation_requires_an_exact_discovered_path() {
-    let path = PathBuf::from("/sessions/a.jsonl");
-    let submitted = HashMap::from([
-        ("a".into(), Some(path)),
-        ("b".into(), Some(PathBuf::from("/sessions/b.jsonl"))),
-    ]);
-
-    assert!(
-        reconciliation_candidates(
-            &submitted,
-            [std::path::Path::new("/sessions/other.jsonl")].into_iter(),
-        )
-        .is_empty()
-    );
 }
 
 #[test]
@@ -1349,8 +1320,15 @@ fn submitting_draft_waits_when_only_a_sibling_has_arrived(cx: &mut gpui::TestApp
                     assert!(draft.app_session_id > 0);
                     owner.app_session_id = draft.app_session_id;
                     assert!(app.bound_draft_buffer(&id, &path).is_none());
+                    app.navigation.search.update(cx, |input, cx| {
+                        input.set_value("unrelated", window, cx);
+                    });
+                    app.update_session_filter(cx);
                     runtime.send_event(RuntimeEvent::SessionUpdated(owner.clone()));
                     app.drain_runtime(cx);
+                    assert_eq!(app.sessions.selected_draft.as_ref(), Some(&id));
+                    assert_eq!(app.composer.sessions.current_buffer(), key);
+                    app.clear_session_filter(window, cx);
                     assert_eq!(app.rail_row_status(&owner, false), RunStatus::Working);
                     assert_eq!(app.rail_row_status(&sibling, false), RunStatus::Done);
                     assert_eq!(app.composer.sessions.current_buffer(), owner_buffer);
