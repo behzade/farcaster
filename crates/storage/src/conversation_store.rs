@@ -289,16 +289,20 @@ impl StateStore {
         ))
     }
 
-    pub(super) fn decode_message(&self, row: &Row<'_>) -> Result<Value> {
-        self.decode_message_with_images(row, |image| Ok(image.into_inline()?))
+    fn decode_message(&self, row: &Row<'_>, harness: Backend) -> Result<Value> {
+        self.decode_message_with_images(row, Some(harness), |image| Ok(image.into_inline()?))
     }
 
     pub(super) fn decode_message_with_images(
         &self,
         row: &Row<'_>,
+        harness: Option<Backend>,
         mut inline: impl FnMut(PromptImage) -> Result<PromptImage>,
     ) -> Result<Value> {
         let mut message: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        if let Some(harness) = harness {
+            agents::restore_stored_tool_calls(harness, &mut message);
+        }
         let references: Vec<BlockImage> = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
         let originals: Vec<crate::images::StoredImage> = match row.get_ref(3)?.as_str_or_null()? {
             Some(images) => serde_json::from_str(images)?,
@@ -369,7 +373,7 @@ impl StateStore {
             if row.get_ref(7)?.as_blob()? != digest(original) {
                 continue;
             }
-            let linked = self.decode_message(row)?;
+            let linked = self.decode_message(row, session.harness)?;
             if linked != *original {
                 changes.push((index, linked));
             }
@@ -402,13 +406,14 @@ impl StateStore {
         let Some(id) = session.find(&tx)? else {
             return Ok(None);
         };
-        self.read_conversation_transaction(&tx, id, limit, align_to_turn)
+        self.read_conversation_transaction(&tx, id, session.harness, limit, align_to_turn)
     }
 
     pub(super) fn read_conversation_transaction(
         &self,
         tx: &Transaction<'_>,
         id: i64,
+        harness: Backend,
         limit: Option<usize>,
         align_to_turn: bool,
     ) -> Result<Option<StoredTranscript>> {
@@ -441,7 +446,7 @@ impl StateStore {
         let mut rows = statement.query(params![id, start])?;
         let mut messages = Vec::with_capacity(count);
         while let Some(row) = rows.next()? {
-            messages.push(self.decode_message(row)?);
+            messages.push(self.decode_message(row, harness)?);
         }
         Ok(Some(StoredTranscript {
             complete: full && count == total,

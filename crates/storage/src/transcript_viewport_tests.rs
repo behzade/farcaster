@@ -756,6 +756,48 @@ fn activity_groups_keep_their_prompt_when_shrinking_or_extending_a_page() -> Res
 }
 
 #[test]
+fn stored_file_deletions_match_across_preview_restore_and_document() -> Result<(), Error> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("chat");
+    let store = StateStore::open_at(&tmp.path().join("state.sqlite"))?;
+    let session = chat(&path, Backend::Codex);
+    let changes = json!([
+        {"path":"fix.patch","kind":{"type":"delete"},"diff":"@@ -1 +1 @@\n-old\n+new\n"},
+        {"path":"old.rs","kind":{"type":"delete"},"diff":"last line"}
+    ]);
+    let mut call = json!({
+        "type":"toolCall","id":"patch","name":"edit",
+        "arguments":{"path":"fix.patch","changes":changes},
+        "toolMetadata":{"category":"change","targets":["fix.patch","old.rs"],
+                        "native":{"type":"fileChange","changes":changes}}
+    });
+    // The second file already has a patch. Only the first needs conversion.
+    call["arguments"]["changes"][1]["diff"] =
+        json!("@@ -1,1 +0,0 @@\n-last line\n\\ No newline at end of file\n");
+    let messages = [
+        json!({"role":"user","content":"remove files"}),
+        json!({"role":"toolResult","toolCallId":"patch","toolName":"edit",
+               "content":"Applied patch","farcasterToolCall":call}),
+    ];
+    store.save_messages(session, 0, &messages)?;
+    wait_for_complete_page(&store)?;
+    let full = store.page(session, Document)?;
+    let item = &full.content.items[1];
+    let presentation = item.tool_presentation.as_ref().ok_or("missing counts")?;
+    assert_eq!(presentation.counts(), (0, 4));
+    let details = item.tool_details.as_ref().ok_or("missing edit details")?;
+    assert_eq!(
+        details.metadata.native.as_ref(),
+        Some(&call["toolMetadata"]["native"])
+    );
+    for mode in [Preview, Restore] {
+        let page = store.page(session, mode)?;
+        assert_eq!(assert_matches_history(&page.content, &full.content), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn prepared_edits_keep_the_whole_group_without_repeating_file_contents() -> Result<(), Error> {
     let tmp = tempfile::tempdir()?;
     let path = tmp.path().join("chat");

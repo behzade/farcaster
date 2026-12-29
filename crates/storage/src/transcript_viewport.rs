@@ -7,7 +7,7 @@ use farcaster_conversation::markdown_structure::{MarkdownIndex, MarkdownStructur
 
 type Error = Box<dyn std::error::Error>;
 // Bump when projection or handoff identity changes independently of the schema.
-const VIEWPORT_VERSION: u8 = 2;
+const VIEWPORT_VERSION: u8 = 3;
 const TAIL_MESSAGES: usize = 64;
 const REPAIR_QUIET_PERIOD: Duration = Duration::from_millis(150);
 const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
@@ -120,15 +120,22 @@ impl StateStore {
                 {
                     return Ok(None);
                 }
-                let messages =
-                    self.viewport_messages(&tx, id, 0..head.total, ViewportInput::Restore)?;
+                let messages = self.viewport_messages(
+                    &tx,
+                    id,
+                    0..head.total,
+                    ViewportInput::Restore,
+                    Some(session.harness),
+                )?;
                 if messages.is_empty() {
                     return Ok(None);
                 }
                 (head.stamp, head.complete, Arc::new(messages))
             }
             TranscriptDisplay::Document => {
-                let Some(doc) = self.read_conversation_transaction(&tx, id, None, false)? else {
+                let Some(doc) =
+                    self.read_conversation_transaction(&tx, id, session.harness, None, false)?
+                else {
                     return Ok(None);
                 };
                 let mut messages = Arc::new(doc.messages);
@@ -332,7 +339,7 @@ impl StateStore {
             tail
         };
         loop {
-            let messages = self.viewport_messages(tx, id, start..total, input)?;
+            let messages = self.viewport_messages(tx, id, start..total, input, harness)?;
             if messages.is_empty() {
                 return Ok(None);
             }
@@ -365,6 +372,7 @@ impl StateStore {
         id: i64,
         range: std::ops::Range<usize>,
         input: ViewportInput,
+        harness: Option<Backend>,
     ) -> Result<Vec<serde_json::Value>, Error> {
         let mut remaining = match input {
             ViewportInput::Selection => MAX_INPUT_BYTES,
@@ -410,7 +418,7 @@ impl StateStore {
             if link_bytes > remaining {
                 break;
             }
-            match self.decode_message_with_images(row, |image| {
+            match self.decode_message_with_images(row, harness, |image| {
                 let mut available = image_budget.min(remaining);
                 let before = available;
                 let image = inline_viewport_image(image, &mut available)?;

@@ -170,6 +170,7 @@ pub(super) trait BackendAdapter: Sync {
         false
     }
     fn annotate_history_message(&self, _message: &mut serde_json::Value) {}
+    fn restore_stored_tool_call(&self, _call: &mut serde_json::Value) {}
     fn trust_description(&self) -> Option<&'static str> {
         None
     }

@@ -103,7 +103,8 @@ fn file_counts_and_labels_stay_aligned_during_hover_focus_and_selection(
             let backend = git_backend(project);
             std::fs::write(project.join("long_file_name.rs"), "fn main() {}\n").unwrap();
             let snapshot = backend.snapshot().unwrap();
-            let change = snapshot.changes[0].clone();
+            let mut change = snapshot.changes[0].clone();
+            change.counts = Some((1, 0));
             let key = change.target.key.clone();
             let row_id = repository_row_id(&key);
 

@@ -62,38 +62,24 @@ pub(crate) fn diff_count_columns(
     show_zero: bool,
     columns: DiffColumns,
 ) -> impl Iterator<Item = Div> {
-    [
-        (
-            counts.map(|(added, _)| added),
-            "+",
-            theme().colors.success,
-            columns.added,
-        ),
-        (
-            counts.map(|(_, removed)| removed),
-            "−",
-            theme().colors.error,
-            columns.removed,
-        ),
-    ]
-    .into_iter()
-    .map(move |(count, sign, color, width)| {
-        div()
-            .debug_selector(move || {
-                if sign == "+" {
-                    "diff-added-column"
-                } else {
-                    "diff-removed-column"
-                }
-                .into()
-            })
-            .w(width)
-            .flex_none()
-            .text_right()
-            .text_color(color)
-            .when(show_zero || count != Some(0), |slot| {
-                slot.child(count.map_or_else(|| format!("{sign}—"), |n| format!("{sign}{n}")))
-            })
+    counts.into_iter().flat_map(move |(added, removed)| {
+        let column = |sign: char, count, color, width| {
+            div()
+                .w(width)
+                .flex_none()
+                .text_right()
+                .text_color(color)
+                .when(show_zero || count != 0, |slot| {
+                    slot.child(format!("{sign}{count}"))
+                })
+        };
+        let colors = theme().colors;
+        [
+            column('+', added, colors.success, columns.added)
+                .debug_selector(|| "diff-added-column".into()),
+            column('−', removed, colors.error, columns.removed)
+                .debug_selector(|| "diff-removed-column".into()),
+        ]
     })
 }
 

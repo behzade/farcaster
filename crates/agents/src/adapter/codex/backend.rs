@@ -15,6 +15,10 @@ use std::{
 pub(in crate::adapter) struct CodexAdapter;
 
 impl BackendAdapter for CodexAdapter {
+    fn restore_stored_tool_call(&self, call: &mut serde_json::Value) {
+        super::tool::restore_file_call(call);
+    }
+
     fn account_capabilities(&self) -> crate::accounts::AccountCapabilities {
         super::accounts::capabilities()
     }

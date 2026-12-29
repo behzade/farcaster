@@ -45,32 +45,63 @@ pub(super) fn is_tool_kind(kind: &str) -> bool {
     )
 }
 
+// Codex puts the full file in diff for additions and deletions.
+fn project_file_changes(changes: &mut Value, native: Option<&Value>) {
+    let Some(changes) = changes.as_array_mut() else {
+        return;
+    };
+    for (index, change) in changes.iter_mut().enumerate() {
+        let sign = match change["kind"]["type"].as_str() {
+            Some("add") => '+',
+            Some("delete") => '-',
+            _ => continue,
+        };
+        // Only convert raw content. An old call may delete a patch file,
+        // so the text alone cannot tell us whether it was converted.
+        if native.is_some_and(|original| *change != original[index]) {
+            continue;
+        }
+        let Some(content) = change["diff"].as_str() else {
+            continue;
+        };
+        let lines = content.split_terminator('\n');
+        let count = lines.clone().count();
+        let start = usize::from(count > 0);
+        let mut diff = if sign == '+' {
+            format!("@@ -0,0 +{start},{count} @@\n")
+        } else {
+            format!("@@ -{start},{count} +0,0 @@\n")
+        };
+        for line in lines {
+            diff.push(sign);
+            diff.push_str(line);
+            diff.push('\n');
+        }
+        if !content.is_empty() && !content.ends_with('\n') {
+            diff.push_str("\\ No newline at end of file\n");
+        }
+        change["diff"] = Value::String(diff);
+    }
+}
+
+pub(super) fn restore_file_call(call: &mut Value) {
+    if call["toolMetadata"]["native"]["type"] == "fileChange"
+        && let Some(changes) = call.pointer_mut("/arguments/changes")
+    {
+        let mut changes = changes.take();
+        project_file_changes(
+            &mut changes,
+            Some(&call["toolMetadata"]["native"]["changes"]),
+        );
+        call["arguments"]["changes"] = changes;
+    }
+}
+
 pub(super) fn call(item: &Value, kind: &str) -> (String, Value) {
     match kind {
         "fileChange" => {
             let mut changes = item.get("changes").cloned().unwrap_or_else(|| json!([]));
-            for change in changes.as_array_mut().into_iter().flatten() {
-                if change.pointer("/kind/type").and_then(Value::as_str) != Some("add") {
-                    continue;
-                }
-                let Some(content) = change.get("diff").and_then(Value::as_str) else {
-                    continue;
-                };
-                // Codex puts full file content in `diff` for additions.
-                let lines = content.split_terminator('\n');
-                let count = lines.clone().count();
-                let start = usize::from(count > 0);
-                let mut diff = format!("@@ -0,0 +{start},{count} @@\n");
-                for line in lines {
-                    diff.push('+');
-                    diff.push_str(line);
-                    diff.push('\n');
-                }
-                if !content.is_empty() && !content.ends_with('\n') {
-                    diff.push_str("\\ No newline at end of file\n");
-                }
-                change["diff"] = Value::String(diff);
-            }
+            project_file_changes(&mut changes, None);
             let path = changes
                 .as_array()
                 .and_then(|changes| changes.first())

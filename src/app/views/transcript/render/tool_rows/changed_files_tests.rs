@@ -43,20 +43,26 @@ fn collapsing_transcript_folders_keeps_totals_on_the_file_columns(cx: &mut gpui:
                 {"path":"src/one/main.rs", "diff":"@@ -1 +1 @@\n-old\n+new"},
                 {"path":"src/two/mod.rs", "diff":"@@ -0,0 +1,2 @@\n+one\n+two"}
             ]});
+            let mut unknown = item.clone();
+            Arc::make_mut(unknown.tool_details.as_mut().unwrap()).arguments = serde_json::json!({});
+            let selectors = ["diff-added-column", "diff-removed-column"];
             for width in [220.0, 332.0, 640.0] {
                 let mut expected = None;
                 for expanded in [false, true] {
-                    cx.update(|window, cx| {
-                        window.replace_root(cx, |_, _| Tree {
-                            app: app.downgrade(),
-                            items: std::iter::once(Arc::new(item.clone())).collect(),
-                            state: ChangeTreeState::with_default(project, expanded),
-                            width,
+                    let mut draw = |item: &TranscriptItem| {
+                        cx.update(|window, cx| {
+                            window.replace_root(cx, |_, _| Tree {
+                                app: app.downgrade(),
+                                items: std::iter::once(Arc::new(item.clone())).collect(),
+                                state: ChangeTreeState::with_default(project, expanded),
+                                width,
+                            });
+                            window.draw(cx).clear(cx);
                         });
-                        window.draw(cx).clear(cx);
-                    });
-                    let edges = ["diff-added-column", "diff-removed-column"]
-                        .map(|s| cx.debug_bounds(s).unwrap().right());
+                        selectors.map(|s| cx.debug_bounds(s).map(|bounds| bounds.right()))
+                    };
+                    assert_eq!(draw(&unknown), [None, None]);
+                    let edges = draw(&item).map(Option::unwrap);
                     assert_eq!(*expected.get_or_insert(edges), edges);
                     assert_eq!(edges[1], gpui::px(width));
                 }

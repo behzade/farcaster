@@ -364,6 +364,24 @@ pub fn annotate_history_message(harness: Backend, message: &mut serde_json::Valu
     for_backend(harness).annotate_history_message(message);
 }
 
+pub fn restore_stored_tool_calls(harness: Backend, message: &mut serde_json::Value) {
+    let adapter = for_backend(harness);
+    if let Some(call) = message.get_mut("farcasterToolCall") {
+        adapter.restore_stored_tool_call(call);
+    }
+    if message["role"] == "assistant"
+        && let Some(blocks) = message
+            .get_mut("content")
+            .and_then(serde_json::Value::as_array_mut)
+    {
+        for block in blocks {
+            if block["type"] == "toolCall" {
+                adapter.restore_stored_tool_call(block);
+            }
+        }
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn load_external_history(
     path: &std::path::Path,

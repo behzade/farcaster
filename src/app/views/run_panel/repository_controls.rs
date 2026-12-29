@@ -203,6 +203,11 @@ pub(super) fn repository_header(
             let metadata = repository_sync_metadata(&snapshot.identity);
             let identity = repository_identity_label(snapshot);
             let detail = format!("{identity} · {metadata}");
+            let repository = &app.project.repository;
+            let totals = repository
+                .additions
+                .zip(repository.deletions)
+                .filter(|_| count > 0);
             section.child(
                 row.gap(theme().size(6.))
                     .h(theme().size(24.))
@@ -223,12 +228,7 @@ pub(super) fn repository_header(
                             .child(identity),
                     )
                     .child(div().flex_1())
-                    .when(count > 0, |row| {
-                        row.child(working_copy_totals(
-                            app.project.repository.additions,
-                            app.project.repository.deletions,
-                        ))
-                    }),
+                    .children(totals.map(working_copy_totals)),
             )
         })
         .when_some(syncing, |section, action| {
@@ -387,7 +387,7 @@ pub(super) fn selected_backend(
     })
 }
 
-fn working_copy_totals(additions: Option<u64>, deletions: Option<u64>) -> AnyElement {
+fn working_copy_totals((additions, deletions): (u64, u64)) -> impl IntoElement {
     div()
         .flex_none()
         .flex()
@@ -396,14 +396,13 @@ fn working_copy_totals(additions: Option<u64>, deletions: Option<u64>) -> AnyEle
         .child(
             div()
                 .text_color(theme().colors.success)
-                .child(additions.map_or_else(|| "+—".to_owned(), |count| format!("+{count}"))),
+                .child(format!("+{additions}")),
         )
         .child(
             div()
                 .text_color(theme().colors.error)
-                .child(deletions.map_or_else(|| "-—".to_owned(), |count| format!("-{count}"))),
+                .child(format!("−{deletions}")),
         )
-        .into_any_element()
 }
 
 fn repository_identity_label(snapshot: &WorkingCopySnapshot) -> String {
