@@ -744,6 +744,11 @@ impl WorkerPool {
                         "Wait for active workers to finish before moving this session".into(),
                     );
                 }
+                // A concurrent admission already retired this idle slot. The
+                // normal shutdown wait below must still verify its cleanup.
+                if record.thread.is_none() {
+                    continue;
+                }
                 let slot = record
                     .launch
                     .slot

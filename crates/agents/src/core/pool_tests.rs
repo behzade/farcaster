@@ -2379,12 +2379,24 @@ fn finishing_refreshed_stop_releases_prior_equivalent_fence_only() -> Result<(),
     child.parent_worker_id = Some(context.worker_id.clone());
     pool.start(child.clone())?;
     drop(pool.stop_session_family(project.path(), &[old_key], WorkerStopMode::CancelActive)?);
+    // An earlier success cannot confirm a later failure just because the keys merge.
+    let merged =
+        farcaster_sessions::SessionKey::App(farcaster_sessions::AppSessionId::new(84).unwrap());
+    let earlier =
+        pool.stop_session_family(project.path(), &[merged], WorkerStopMode::CancelActive)?;
     let failed = pool.fence_family(&context)?;
     parent.bind_execution_for_test(crate::ExecutionBinding {
         session_record: 84,
         turn_id: "new".into(),
         prompt_id: None,
     });
+    drop(earlier);
+    drop(failed);
+    assert!(
+        pool.start(child.clone())
+            .unwrap_err()
+            .contains("family is stopping")
+    );
     let unrelated = canonical_parent(project.path(), Some("unrelated"));
     let other = CallerRegistry::shared().resolve(unrelated.token())?;
     let _other_stop = pool.stop_session_family(
@@ -2401,7 +2413,6 @@ fn finishing_refreshed_stop_releases_prior_equivalent_fence_only() -> Result<(),
             .count,
         1
     );
-    drop(failed);
     child.name = "after-merge".into();
     assert!(pool.start(child.clone()).is_ok());
     child.name = "unrelated-fenced".into();

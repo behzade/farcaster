@@ -46,9 +46,25 @@ impl WorkerFamilyStop {
     // Record the result under the shutdown lock. A failed attempt can drop
     // its guard after a successful retry has already released its own.
     pub(super) fn confirm(&self, state: &mut PoolState) {
-        if let Some(fence) = state.stopping_families.get_mut(&self.key) {
-            fence.confirmed = true;
-        }
+        let Some(mut completed) = state.stopping_families.remove(&self.key) else {
+            return;
+        };
+        // A later binding merge cannot make this shutdown cover new workers.
+        state.stopping_families.retain(|_, other| {
+            if other.covered_by(&completed)
+                && other.workers.iter().all(|id| {
+                    state
+                        .records
+                        .get(id)
+                        .is_none_or(|record| record.cleanup_confirmed.load(Ordering::SeqCst))
+                })
+            {
+                other.confirmed = true;
+            }
+            other.holds != 0 || !other.confirmed
+        });
+        completed.confirmed = true;
+        state.stopping_families.insert(self.key.clone(), completed);
     }
 }
 
@@ -65,16 +81,8 @@ impl Drop for WorkerFamilyStop {
         };
         fence.holds -= 1;
         // A failed shutdown must stay fenced until a successful retry.
-        if fence.confirmed
-            && fence.holds == 0
-            && let Some(completed) = state.stopping_families.remove(&self.key)
-        {
-            state.stopping_families.retain(|_, other| {
-                if other.covered_by(&completed) {
-                    other.confirmed = true;
-                }
-                other.holds != 0 || !other.confirmed
-            });
+        if fence.confirmed && fence.holds == 0 {
+            state.stopping_families.remove(&self.key);
         }
     }
 }
