@@ -775,6 +775,11 @@ impl FarcasterApp {
             || self.sessions.selected_draft.is_some();
         let archive_selection_changed =
             previously_archived || next_root.is_some_and(|row| row.archived);
+        // A picker selection can open a chat hidden by the rail filter. Bind its
+        // draft before the user can edit a separate composer for the same chat.
+        let promoted = key
+            .as_ref()
+            .is_some_and(|key| self.promote_submitted_drafts(Some(key), cx));
         self.begin_navigation();
         self.switch_composer_target(sessions::session_buffer(target.harness, &path), window, cx);
         self.sessions.selected_draft = None;
@@ -815,7 +820,7 @@ impl FarcasterApp {
             cx,
         );
         self.close_sessions_sheet_after_selection(window, cx);
-        if rail_selection_changed {
+        if rail_selection_changed || promoted {
             self.reset_run_panel_scroll(cx);
             self.notify_session_rail_shell(cx);
             if archive_selection_changed {

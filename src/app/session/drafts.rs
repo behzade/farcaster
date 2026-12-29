@@ -790,13 +790,26 @@ impl FarcasterApp {
 
     #[must_use = "draft promotion must invalidate the session rail"]
     pub(in crate::app) fn reconcile_submitted_drafts(&mut self, cx: &mut Context<Self>) -> bool {
+        self.promote_submitted_drafts(None, cx)
+    }
+
+    pub(super) fn promote_submitted_drafts(
+        &mut self,
+        opening: Option<&crate::sessions::SessionKey>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let promotions: Vec<_> = self
             .sessions
             .submitted_drafts
             .iter()
             .filter_map(|(id, path)| {
                 let path = path.as_ref()?;
-                let row = self.bound_draft_row(&self.sessions.visible, id, path)?;
+                let row = match opening {
+                    Some(key) => self
+                        .bound_draft_row(&self.sessions.all, id, path)
+                        .filter(|row| row.catalog_key() == *key),
+                    None => self.bound_draft_row(&self.sessions.visible, id, path),
+                }?;
                 Some((
                     id.clone(),
                     path.clone(),

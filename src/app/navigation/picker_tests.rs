@@ -647,9 +647,18 @@ fn session_picker_routes_the_clicked_record_at_a_shared_locator(cx: &mut gpui::T
                     app.open_picker(PickerScope::Sessions, window, cx);
                     let (rows, _) = app.picker_rows(PickerScope::Sessions);
                     let row = rows.iter().find(|row| row.label == "Clicked").unwrap();
+                    // A chat hidden by the rail filter can still be opened from the picker.
                     app.sessions.all = vec![clicked.clone()].into();
-                    app.sessions.visible = vec![clicked.clone()].into();
+                    app.sessions.visible = Default::default();
+                    let mut draft = DraftSession::fresh(Some(clicked.harness), project.into());
+                    draft.app_session_id = clicked.app_session_id;
+                    let id = draft.id.clone();
+                    app.sessions.drafts.push(draft);
+                    app.sessions
+                        .submitted_drafts
+                        .insert(id.clone(), Some(path.clone()));
                     app.execute_picker_row(&row.id, window, cx);
+                    assert!(!app.sessions.submitted_drafts.contains_key(&id));
                     assert!(app.lifecycle.pending_session_switch.is_some());
                     assert!(!app.pending_switch_matches(&app.snapshot));
                     let mut accepted = (*app.snapshot).clone();
