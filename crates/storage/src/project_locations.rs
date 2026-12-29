@@ -661,6 +661,7 @@ impl StateStore {
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
+        let registered: HashSet<_> = roots.iter().map(|(root, _)| PathBuf::from(root)).collect();
         let mut paths = Vec::new();
         let mut listed = HashSet::new();
         let mut discovered = Vec::new();
@@ -673,8 +674,9 @@ impl StateStore {
             // Git checkout must still be readable to appear as a launch target.
             if Path::new(&root) != checkout && repository_allowed(&self.connection, &checkout) {
                 if listed.contains(&root) {
-                    // A shared list cannot verify another worktree's own .git pointer.
-                    if !matches!(git_common_dir(&checkout, Some(location)), Ok(Some(dir)) if dir == Path::new(&root))
+                    // A linked worktree can move between clones of the same project.
+                    // Check its own .git pointer against all registered roots.
+                    if !matches!(git_common_dir(&checkout, Some(location)), Ok(Some(dir)) if registered.contains(&dir))
                     {
                         unavailable.insert(checkout);
                         continue;

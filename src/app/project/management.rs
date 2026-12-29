@@ -285,7 +285,8 @@ impl FarcasterApp {
         {
             if location.remote {
                 self.project.remote_ids.insert(path.clone(), location.uid);
-            } else {
+            } else if self.project.remote_ids.get(path) != Some(&location.uid) {
+                // Keep an explicitly selected local ID for the first-send check.
                 self.project.remote_ids.remove(path);
             }
             self.project
