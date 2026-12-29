@@ -401,6 +401,32 @@ impl Scenario {
         scenario
     }
 
+    fn rename(&mut self, sequence: u64, name: &str) {
+        let session = SessionSummary::from_cached_for_harness(
+            "main-thread".into(),
+            self.owner.harness.unwrap(),
+            self.owner.active_session.clone().unwrap(),
+            self.owner.project.clone(),
+            self.name().unwrap_or_default().into(),
+            String::new(),
+            String::new(),
+            None,
+            SystemTime::now(),
+            1,
+            Default::default(),
+            false,
+            false,
+            String::new(),
+        );
+        self.owner.owns_session_catalog = false;
+        self.owner
+            .apply_command(RuntimeCommand::RenameSession(RenameRequest {
+                session: Box::new(session),
+                sequence,
+                name: name.into(),
+            }));
+    }
+
     fn pump(&mut self) {
         while let Some(event) = self.owner.process.as_mut().and_then(|p| p.poll()) {
             self.owner.apply_process_item(event);
@@ -704,8 +730,7 @@ fn manual_rename_wins_over_pending_generation() {
         for harness in [Backend::Pi, Backend::Codex, Backend::Cursor] {
             let mut s = Scenario::new(harness, None, false);
             s.generate();
-            s.owner
-                .apply_command(RuntimeCommand::SetSessionName("My title".into()));
+            s.rename(1, "My title");
             s.until(|s| {
                 s.backend
                     .state
@@ -812,4 +837,82 @@ fn forks_do_not_generate_replacement_titles() {
             assert!(s.backend.rename_requests().is_empty());
         }
     });
+}
+
+#[test]
+fn rejected_manual_rename_preserves_live_title() {
+    isolated_title("rejected_manual_rename_preserves_live_title", || {
+        for harness in [Backend::Pi, Backend::Codex] {
+            let mut s = Scenario::new(harness, Some("Saved"), true);
+            s.backend.state.lock().unwrap().reject_rename = true;
+            s.rename(7, "Rejected");
+            assert_eq!(s.name(), Some("Saved"));
+            s.until(|s| {
+                s.events.iter().any(|event| {
+                    matches!(event,
+                        RuntimeEvent::SessionRenameResult { sequence: 7, result: Err(message), .. }
+                            if message.contains("rename denied")
+                    )
+                })
+            });
+            assert_eq!(s.name(), Some("Saved"));
+            assert!(!s.cached_titles().iter().any(|title| title == "Rejected"));
+            s.backend.state.lock().unwrap().reject_rename = false;
+            s.rename(8, "Accepted");
+            s.until(|s| {
+                s.events.iter().any(|event| {
+                    matches!(event,
+                        RuntimeEvent::SessionRenameResult { sequence: 8, result: Ok(row), .. }
+                            if row.title == "Accepted"
+                    )
+                })
+            });
+            assert_eq!(s.name(), Some("Accepted"));
+        }
+    });
+}
+
+#[test]
+fn reverse_live_rename_replies_keep_the_latest_saved_title() {
+    isolated_title(
+        "reverse_live_rename_replies_keep_the_latest_saved_title",
+        || {
+            let mut s = Scenario::new(Backend::Pi, Some("Saved"), true);
+            s.rename(1, "First");
+            s.rename(2, "Second");
+            for sequence in [2, 1] {
+                let id = s
+                    .owner
+                    .idle_retirement
+                    .renames
+                    .iter()
+                    .find(|(_, request)| request.sequence == sequence)
+                    .unwrap()
+                    .0
+                    .clone();
+                s.owner.apply_process_item(SessionEvent::Response(
+                    agents::SessionResponse::success(
+                        Some(id),
+                        agents::SessionResponsePayload::Rename,
+                    ),
+                ));
+            }
+            assert_eq!(s.name(), Some("Second"));
+            let rows = s
+                .owner
+                .state
+                .as_ref()
+                .unwrap()
+                .with(|store| store.cached_sessions(""))
+                .unwrap();
+            assert_eq!(
+                rows.iter()
+                    .find(|row| row.id == "main-thread")
+                    .unwrap()
+                    .title,
+                "Second"
+            );
+            assert!(s.owner.idle_retirement.renames.is_empty());
+        },
+    );
 }

@@ -132,6 +132,7 @@ impl RuntimeTrace {
             | RuntimeEvent::SessionMetadata(_)
             | RuntimeEvent::DraftPromptCommitted { .. }
             | RuntimeEvent::DraftIdentitySaved { .. }
+            | RuntimeEvent::SessionRenameResult { .. }
             | RuntimeEvent::SessionArchiveResult { .. }
             | RuntimeEvent::SessionUpdated(_)
             | RuntimeEvent::SelectionRouted(_)

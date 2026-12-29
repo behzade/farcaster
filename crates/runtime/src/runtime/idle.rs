@@ -18,6 +18,9 @@ pub(super) struct IdleRetirement {
     pub(super) closing: Option<Box<dyn SessionTransport>>,
     pub(super) retired: bool,
     resume_commands: VecDeque<SessionCommand>,
+    pub(super) queued_renames: VecDeque<RenameRequest>,
+    pub(super) renames: HashMap<String, RenameRequest>,
+    pub(super) renamed_through: u64,
 }
 
 impl IdleRetirement {
@@ -101,6 +104,12 @@ impl RuntimeOwner {
             || self.pending_session_controls.selection_pending()
         {
             return;
+        }
+        while self.process.is_some() {
+            let Some(request) = self.idle_retirement.queued_renames.pop_front() else {
+                break;
+            };
+            self.send_live_rename(request);
         }
         while self.process.is_some() {
             let Some(command) = self.idle_retirement.resume_commands.pop_front() else {

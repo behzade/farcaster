@@ -697,6 +697,7 @@ impl RuntimeOwner {
         details: String,
     ) {
         self.settle_deferred_prompt();
+        self.reject_renames("Session resume failed before rename acknowledgment");
         self.pending_session_controls = PendingSessionControls::default();
         if let Some(mut process) = self.process.take() {
             let _ = process.close();

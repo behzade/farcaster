@@ -99,6 +99,28 @@ impl Supervisor {
                     catalog.send(RuntimeCommand::UpdateSessionMetadata(metadata));
                 }
             }
+            RuntimeEvent::SessionRenameResult {
+                key,
+                sequence,
+                mut result,
+            } => {
+                if let Ok(row) = &mut result {
+                    if let Some(previous) = self.catalog_sessions.by_key(&key)
+                        && previous.same_record(row)
+                        && previous.path == row.path
+                    {
+                        row.is_running = previous.is_running;
+                        self.catalog_sessions.upsert_in_place((**row).clone());
+                    } else {
+                        result = Err("The session changed while it was being renamed".into());
+                    }
+                }
+                let _ = self.event_tx.send(RuntimeEvent::SessionRenameResult {
+                    key,
+                    sequence,
+                    result,
+                });
+            }
             RuntimeEvent::SessionUpdated(mut session) => {
                 if let Some(running) = self.live_catalog_running_for(
                     &session,

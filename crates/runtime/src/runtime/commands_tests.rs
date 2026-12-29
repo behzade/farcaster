@@ -74,25 +74,29 @@ fn historical_rename_uses_target_profile_and_not_receiving_actor() -> Result<(),
             usage: None,
             is_running: false,
         };
-        owner
+        let session = owner
             .state
             .as_ref()
             .expect("state")
-            .with(|store| store.update_session_metadata(&metadata).map(|_| ()))?;
-        owner.apply_command(RuntimeCommand::RenameSession {
-            path: path.clone(),
-            harness: Backend::Pi,
-            session_id: session_id.into(),
-            project: project.path().into(),
+            .with(|store| store.update_session_metadata(&metadata))?;
+        let key = session.catalog_key();
+        owner.apply_command(RuntimeCommand::RenameSession(RenameRequest {
+            session: Box::new(session),
+            sequence: 1,
             name: "New name".into(),
-        });
+        }));
         match events.try_recv().map_err(|error| error.to_string())? {
-            RuntimeEvent::SessionUpdated(session) => {
+            RuntimeEvent::SessionRenameResult {
+                key: actual,
+                sequence: 1,
+                result,
+            } => {
+                let session = result?;
+                assert_eq!(actual, key);
                 assert_eq!(session.title, "New name");
                 assert_eq!(session.profile_id, selected_profile);
             }
-            RuntimeEvent::SessionsFailed { message, .. } => return Err(message),
-            _ => panic!("expected session update"),
+            _ => panic!("expected rename result"),
         }
         let requests = std::fs::read_to_string(selected_executable.with_extension("requests"))
             .map_err(|error| error.to_string())?;
@@ -122,16 +126,24 @@ fn historical_rename_uses_target_profile_and_not_receiving_actor() -> Result<(),
          BEGIN SELECT RAISE(ABORT, 'catalog title write failed'); END;",
     )
     .map_err(|error| error.to_string())?;
-    owner.apply_command(RuntimeCommand::RenameSession {
-        path: project.path().join("builtin.jsonl"),
-        harness: Backend::Pi,
-        session_id: "builtin".into(),
-        project: project.path().into(),
+    let session = owner
+        .state
+        .as_ref()
+        .unwrap()
+        .with(|store| store.cached_sessions(""))?
+        .into_iter()
+        .find(|row| row.id == "builtin")
+        .unwrap();
+    let expected = session.catalog_key();
+    owner.apply_command(RuntimeCommand::RenameSession(RenameRequest {
+        session: Box::new(session),
+        sequence: 2,
         name: "Another name".into(),
-    });
+    }));
     assert!(matches!(
         events.try_recv(),
-        Ok(RuntimeEvent::SessionsFailed { message, .. }) if message.contains("catalog title write failed")
+        Ok(RuntimeEvent::SessionRenameResult { key, sequence: 2, result: Err(message) })
+            if key == expected && message.contains("catalog title write failed")
     ));
     Ok(())
 }

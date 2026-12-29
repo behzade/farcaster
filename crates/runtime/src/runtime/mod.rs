@@ -16,6 +16,7 @@ mod process;
 mod projection;
 mod prompt_receipts;
 mod prompts;
+mod rename;
 mod session_controls;
 mod session_identity;
 mod session_loop;
@@ -94,8 +95,8 @@ use supervisor::{
 };
 pub use types::{
     ArchiveRequest, ArchiveTarget, ConfigurationStatus, DraftArchiveIdentity, NotificationKind,
-    RunStatus, RuntimeCommand, RuntimeEvent, RuntimeSignal, RuntimeSnapshot, SavedHistory,
-    TaskSettings,
+    RenameRequest, RunStatus, RuntimeCommand, RuntimeEvent, RuntimeSignal, RuntimeSnapshot,
+    SavedHistory, TaskSettings,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

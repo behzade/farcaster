@@ -533,8 +533,7 @@ impl SessionCatalog {
         (confirmed.len() == current.len()
             && current.iter().all(|row| {
                 expected.get(&row.catalog_key()).is_some_and(|old| {
-                    old.path == row.path
-                        && old.native_identity() == row.native_identity()
+                    old.same_native_target(row)
                         && old.parent_app_session_id == row.parent_app_session_id
                         && old.parent_session == row.parent_session
                         && old.parent_harness == row.parent_harness

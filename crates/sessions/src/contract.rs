@@ -130,6 +130,15 @@ impl SessionSummary {
             && self.project == other.project
     }
 
+    /// A stable app ID can point to a different backend record after a move.
+    pub fn same_native_target(&self, other: &Self) -> bool {
+        self.harness == other.harness
+            && self.profile_id == other.profile_id
+            && self.id == other.id
+            && self.path == other.path
+            && self.project == other.project
+    }
+
     pub fn target(&self) -> SessionTarget {
         SessionTarget {
             harness: self.harness,

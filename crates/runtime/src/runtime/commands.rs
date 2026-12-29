@@ -309,60 +309,7 @@ impl RuntimeOwner {
             RuntimeCommand::ExportHtml { output_path } => {
                 self.send_idle_aware(SessionCommand::ExportHtml { output_path })
             }
-            RuntimeCommand::SetSessionName(name) => {
-                self.invalidate_auto_title_generation();
-                if let Some(state) = self.active_snapshot_mut().session.as_mut() {
-                    state.session_name = Some(name.clone());
-                }
-                self.send_idle_aware(SessionCommand::Rename { name })
-            }
-            RuntimeCommand::RenameSession {
-                path,
-                harness,
-                session_id,
-                project,
-                name,
-            } => {
-                let result = configuration_for_target(
-                    &self.process_command,
-                    self.state.as_ref(),
-                    LaunchTarget::Session(&path, Some(harness)),
-                )
-                .and_then(|config| {
-                    crate::agents::rename_session(
-                        &config,
-                        harness,
-                        &project,
-                        &path,
-                        &session_id,
-                        &name,
-                    )?;
-                    self.update_session_metadata(&agents::SessionMetadata {
-                        harness,
-                        profile_id: config.profile_id,
-                        id: session_id,
-                        path,
-                        project,
-                        title: Some(name),
-                        first_user_message: None,
-                        parent_session: None,
-                        forked_from: None,
-                        message_count: None,
-                        model: None,
-                        thinking_level: None,
-                        service_tier: None,
-                        access_mode: None,
-                        usage: None,
-                        is_running: false,
-                    })
-                });
-                if let Err(message) = result {
-                    let _ = self.event_tx.send(RuntimeEvent::SessionsFailed {
-                        generation: self.session_generation,
-                        message,
-                    });
-                }
-            }
+            RuntimeCommand::RenameSession(request) => self.rename_session(request),
             RuntimeCommand::MoveSession { .. }
             | RuntimeCommand::StopSessionFamily { .. }
             | RuntimeCommand::StopAndArchiveDraft { .. }

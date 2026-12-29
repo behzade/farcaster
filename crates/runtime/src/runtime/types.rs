@@ -34,6 +34,23 @@ pub struct ArchiveRequest {
     pub sequence: Option<u64>,
 }
 
+#[derive(Clone, Debug)]
+pub struct RenameRequest {
+    pub session: Box<SessionSummary>,
+    pub sequence: u64,
+    pub name: String,
+}
+
+impl RenameRequest {
+    pub(super) fn result(&self, result: Result<SessionSummary, String>) -> RuntimeEvent {
+        RuntimeEvent::SessionRenameResult {
+            key: self.session.catalog_key(),
+            sequence: self.sequence,
+            result: result.map(Box::new),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub enum DraftArchiveIdentity {
     Saved(crate::sessions::AppSessionId),
@@ -99,14 +116,7 @@ pub enum RuntimeCommand {
     ExportHtml {
         output_path: Option<String>,
     },
-    SetSessionName(String),
-    RenameSession {
-        path: PathBuf,
-        harness: Backend,
-        session_id: String,
-        project: PathBuf,
-        name: String,
-    },
+    RenameSession(RenameRequest),
     MoveSession {
         path: PathBuf,
         target_project: PathBuf,
@@ -308,6 +318,11 @@ pub enum RuntimeEvent {
     DraftIdentitySaved {
         draft: String,
         app_session_id: crate::sessions::AppSessionId,
+    },
+    SessionRenameResult {
+        key: sessions::SessionKey,
+        sequence: u64,
+        result: Result<Box<SessionSummary>, String>,
     },
     SessionArchiveResult {
         request: ArchiveRequest,

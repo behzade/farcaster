@@ -253,10 +253,10 @@ impl FarcasterApp {
                             .sessions
                             .editing_title
                             .as_ref()
-                            .is_some_and(|edit| edit.path == session.path);
+                            .is_some_and(|edit| &edit.key == key);
                         SessionRow::new(
                             SessionRailItem {
-                                session: session.clone(),
+                                session: app.sessions.rail_session(session),
                                 kind,
                             },
                             SessionRowInput {

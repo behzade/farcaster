@@ -185,6 +185,9 @@ impl RuntimeOwner {
             return;
         }
         let operation = response.operation();
+        if operation == SessionOperation::Rename && self.apply_rename_response(&response) {
+            return;
+        }
         if matches!(
             operation,
             SessionOperation::Abort | SessionOperation::ApplySteering
@@ -320,6 +323,9 @@ impl RuntimeOwner {
                 operation,
                 SessionOperation::LoadState | SessionOperation::LoadHistory
             );
+            if startup_query {
+                self.reject_renames(&error.message);
+            }
             let blocks_resume = self.deferred_prompt().is_some() && startup_query;
             let blocks_session_command_resume =
                 !self.pending_session_controls.is_empty() && startup_query;

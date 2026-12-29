@@ -106,6 +106,7 @@ impl RuntimeOwner {
     pub(super) fn reset_process_runtime(&mut self) {
         self.flush_live_transcript();
         self.live_transcript = None;
+        self.reject_renames("Session reset before rename acknowledgment");
         self.idle_retirement = Default::default();
         self.complete_current_delivered_prompt();
         self.finish_current_prompt(false);
@@ -651,6 +652,7 @@ impl RuntimeOwner {
 
     pub(super) fn fail(&mut self, error: String) {
         let details = failure_details(&error);
+        self.reject_renames(&details);
         if self.active_snapshot().status != "Failed" {
             self.notify_turn(NotificationKind::Failed, failure_summary(&details));
         }

@@ -28,7 +28,7 @@ pub(in crate::app) struct SessionState {
     pub(in crate::app) generation: u64,
     pub(in crate::app) title_input: Entity<InputState>,
     pub(in crate::app) editing_title: Option<SessionTitleEdit>,
-    pub(in crate::app) pending_titles: HashMap<PathBuf, String>,
+    pub(in crate::app) pending_titles: super::titles::PendingTitles,
     pub(in crate::app) pending_title_focus: bool,
     pub(in crate::app) archive_writes: super::archive::ArchiveWrites,
     pub(in crate::app) pending_archive: Option<session::archive::PendingArchive>,

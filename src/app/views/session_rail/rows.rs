@@ -127,14 +127,13 @@ impl RenderOnce for SessionRow {
         let variable_height = layout.detail.is_some();
         let session = &item.session;
         let identity = super::session_row_identity(session);
-        let path = session.path.clone();
         let project = session.project.clone();
         let open_entity = entity.clone();
         let open_key = session.catalog_key();
         let edit_entity = entity.clone();
         let cancel_entity = entity.clone();
-        let edit_path = path.clone();
-        let edit_project = project.clone();
+        let edit_key = open_key.clone();
+        let can_rename = crate::agents::supports_session_rename(session.harness);
         let edit_title = session.title.clone();
         let move_path = session.path.clone();
         let move_project = session.project.clone();
@@ -185,12 +184,11 @@ impl RenderOnce for SessionRow {
                 drag.bind(row, layout.working, drop_position, &entity)
             })
             .on_click(move |event, window, cx| {
-                if event.click_count() >= 2 {
+                if can_rename && event.click_count() >= 2 {
                     cx.stop_propagation();
                     let _ = edit_entity.update(cx, |this, cx| {
                         this.begin_session_title_edit(
-                            edit_path.clone(),
-                            edit_project.clone(),
+                            edit_key.clone(),
                             edit_title.clone(),
                             window,
                             cx,
@@ -518,6 +516,8 @@ impl SessionRailItem {
         let path = session.path.clone();
         let project = session.project.clone();
         let title = session.title.clone();
+        let key = session.catalog_key();
+        let can_rename = crate::agents::supports_session_rename(session.harness);
         let can_fork = crate::agents::supports_session_fork(session.harness);
         let can_move = crate::agents::supports_session_move(session.harness);
         let app_session_id = session.app_session_id;
@@ -529,23 +529,23 @@ impl SessionRailItem {
                 entity.clone(),
                 cx,
             );
-            let rename_path = path.clone();
-            let rename_project = project.clone();
+            let rename_key = key.clone();
             let rename_title = title.clone();
             let rename_entity = entity.clone();
             let mut menu = menu
                 .min_w(theme().size(190.0))
-                .item(PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
-                    let _ = rename_entity.update(cx, |this, cx| {
-                        this.begin_session_title_edit(
-                            rename_path.clone(),
-                            rename_project.clone(),
-                            rename_title.clone(),
-                            window,
-                            cx,
-                        );
-                    });
-                }))
+                .when(can_rename, |menu| {
+                    menu.item(PopupMenuItem::new("Rename").on_click(move |_, window, cx| {
+                        let _ = rename_entity.update(cx, |this, cx| {
+                            this.begin_session_title_edit(
+                                rename_key.clone(),
+                                rename_title.clone(),
+                                window,
+                                cx,
+                            );
+                        });
+                    }))
+                })
                 .when(can_move, |menu| {
                     let move_path = path.clone();
                     let move_project = project.clone();

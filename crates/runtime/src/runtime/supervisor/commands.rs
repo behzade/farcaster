@@ -93,6 +93,33 @@ impl Supervisor {
         actor_key_for_command(command, requested, &self.actor_paths, &self.latest)
     }
 
+    fn route_rename(&mut self, request: &RenameRequest) -> Result<(), String> {
+        let row = &request.session;
+        let key = row.catalog_key();
+        let current = self.catalog_sessions.by_key(&key);
+        if !current
+            .is_some_and(|session| session.catalog_key() == key && session.same_native_target(row))
+            || self
+                .catalog_sessions
+                .at_path(&row.path)
+                .filter(|other| other.harness == row.harness)
+                .count()
+                != 1
+        {
+            return Err(super::super::rename::CHANGED.into());
+        }
+        let actor = self
+            .live_session_key(row)
+            .unwrap_or_else(|| self.catalog_key.clone());
+        self.actors
+            .get(&actor)
+            .ok_or("Session runtime is unavailable")?
+            .try_send(RuntimeCommand::RenameSession(request.clone()))?;
+        self.clock = self.clock.saturating_add(1);
+        self.last_touch.insert(actor, self.clock);
+        Ok(())
+    }
+
     fn send_to_session(&mut self, command: RuntimeCommand) {
         let RuntimeCommand::SendToSession {
             submission_id,
@@ -661,17 +688,10 @@ impl Supervisor {
                 if identity_changed {
                     persist_configurations(self.catalog_state.as_ref(), &self.configurations);
                 }
-                if let RuntimeCommand::RenameSession { path, name, .. } = &command
-                    && let Some((key, actor)) = self.actors.iter().find(|(key, _)| {
-                        self.latest
-                            .get(*key)
-                            .and_then(|snapshot| snapshot.live_session.as_deref())
-                            == Some(path.as_path())
-                    })
-                {
-                    actor.send(RuntimeCommand::SetSessionName(name.clone()));
-                    self.clock = self.clock.saturating_add(1);
-                    self.last_touch.insert(key.clone(), self.clock);
+                if let RuntimeCommand::RenameSession(request) = command {
+                    if let Err(message) = self.route_rename(&request) {
+                        let _ = self.event_tx.send(request.result(Err(message)));
+                    }
                     return true;
                 }
                 let next = command_target(&command);

@@ -1,26 +1,71 @@
-use std::path::PathBuf;
-
 use gpui::{Context, Window};
 
 use super::{FarcasterApp, SessionTitleEdit};
 use crate::{
-    runtime::RuntimeCommand,
-    sessions::{SessionSummary, normalize_session_path},
+    runtime::{RenameRequest, RuntimeCommand},
+    sessions::{SessionKey, SessionSummary},
 };
+
+#[derive(Default)]
+pub(in crate::app) struct PendingTitles {
+    sequence: u64,
+    edits: std::collections::HashMap<SessionKey, Vec<(u64, String)>>,
+}
+
+impl PendingTitles {
+    pub(in crate::app) fn finish(
+        &mut self,
+        key: &SessionKey,
+        sequence: u64,
+        success: bool,
+    ) -> bool {
+        let Some(edits) = self.edits.get_mut(key) else {
+            return false;
+        };
+        let Some(index) = edits.iter().position(|(id, _)| *id == sequence) else {
+            return false;
+        };
+        let latest = index + 1 == edits.len();
+        if success {
+            edits.drain(..=index);
+        } else {
+            edits.remove(index);
+        }
+        if edits.is_empty() {
+            self.edits.remove(key);
+        }
+        latest || success
+    }
+}
+
+impl super::SessionState {
+    // Keep optimistic text out of both catalogs. A refresh can then replace the
+    // underlying title without acknowledging an edit or losing the rollback.
+    pub(in crate::app) fn rail_session(&self, session: &SessionSummary) -> SessionSummary {
+        let mut row = session.clone();
+        if let Some((_, title)) = self
+            .pending_titles
+            .edits
+            .get(&session.catalog_key())
+            .and_then(|edits| edits.last())
+        {
+            row.title.clone_from(title);
+        }
+        row
+    }
+}
 
 impl FarcasterApp {
     pub(in crate::app) fn begin_session_title_edit(
         &mut self,
-        path: PathBuf,
-        project: PathBuf,
+        key: SessionKey,
         title: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.sessions.editing_folder = None;
         self.sessions.editing_title = Some(SessionTitleEdit {
-            path,
-            project,
+            key,
             original: title.clone(),
         });
         self.sessions.title_input.update(cx, |input, cx| {
@@ -35,7 +80,7 @@ impl FarcasterApp {
 
     pub(in crate::app) fn commit_session_title_edit(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.sessions.editing_folder.is_some() {
@@ -51,44 +96,34 @@ impl FarcasterApp {
             cx.notify();
             return;
         }
-        let active_path = self
-            .snapshot
-            .session
-            .as_ref()
-            .and_then(|session| session.session_file.as_deref())
-            .map(PathBuf::from)
-            .map(|path| normalize_session_path(&path));
-        let edited_path = normalize_session_path(&edit.path);
-        let Some(target) = self.backend_target_for_path(&edit.path, cx) else {
-            self.sessions.editing_title = Some(edit);
-            self.retry_after_session_refresh(edited_path, window, cx, |this, window, cx| {
-                this.commit_session_title_edit(window, cx);
-            });
+        let Some(session) = self
+            .sessions
+            .all
+            .by_key(&edit.key)
+            .filter(|row| row.catalog_key() == edit.key)
+        else {
+            self.sessions.error = Some("The session is no longer available".into());
+            self.notify_session_rail(cx);
+            cx.notify();
             return;
         };
-        self.sessions
-            .pending_titles
-            .insert(edited_path.clone(), title.clone());
-        set_session_title(
-            &mut self.sessions.visible,
-            &mut self.sessions.all,
-            &edited_path,
-            &title,
-        );
-
-        if active_path.as_deref() == Some(edited_path.as_path()) && !self.snapshot.history_preview {
-            self.send(RuntimeCommand::SetSessionName(title), cx);
-        } else {
-            self.send(
-                RuntimeCommand::RenameSession {
-                    path: edit.path,
-                    harness: target.harness,
-                    session_id: target.id,
-                    project: edit.project,
-                    name: title,
-                },
-                cx,
-            );
+        self.sessions.pending_titles.sequence += 1;
+        let sequence = self.sessions.pending_titles.sequence;
+        let request = RenameRequest {
+            session: Box::new(session.clone()),
+            sequence,
+            name: title.clone(),
+        };
+        match self.runtime.send(RuntimeCommand::RenameSession(request)) {
+            Ok(()) => {
+                self.sessions
+                    .pending_titles
+                    .edits
+                    .entry(edit.key)
+                    .or_default()
+                    .push((sequence, title));
+            }
+            Err(error) => self.sessions.error = Some(error),
         }
         self.notify_session_rail(cx);
         cx.notify();
@@ -102,33 +137,8 @@ impl FarcasterApp {
             cx.notify();
         }
     }
-
-    pub(in crate::app) fn reconcile_pending_session_titles(
-        &mut self,
-        sessions: &mut [SessionSummary],
-        all_sessions: &mut [SessionSummary],
-    ) {
-        self.sessions.pending_titles.retain(|path, pending_title| {
-            !all_sessions.iter().chain(sessions.iter()).any(|session| {
-                normalize_session_path(&session.path) == *path && session.title == *pending_title
-            })
-        });
-
-        for (path, title) in &self.sessions.pending_titles {
-            set_session_title(sessions, all_sessions, path, title);
-        }
-    }
 }
 
-fn set_session_title(
-    sessions: &mut [SessionSummary],
-    all_sessions: &mut [SessionSummary],
-    path: &std::path::Path,
-    title: &str,
-) {
-    for session in sessions.iter_mut().chain(all_sessions) {
-        if normalize_session_path(&session.path) == path {
-            session.title = title.to_owned();
-        }
-    }
-}
+#[cfg(test)]
+#[path = "titles_tests.rs"]
+mod tests;

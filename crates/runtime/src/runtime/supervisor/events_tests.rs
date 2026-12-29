@@ -2002,3 +2002,39 @@ fn paired_confirmation_takes_priority_over_optional_questions() -> Result<(), St
     }
     Ok(())
 }
+
+#[test]
+fn rename_routes_only_to_the_live_actor_with_the_same_identity() {
+    let (mut fixture, mut first, actor) = SupervisorFixture::paired();
+    first.app_session_id = 1;
+    let mut second = first.clone();
+    second.harness = Backend::Codex;
+    second.app_session_id = 2;
+    second.id = "second".into();
+    let catalog = fixture.add_recording_actor("catalog");
+    fixture.supervisor.catalog_sessions = vec![first.clone(), second.clone()].into();
+    let rename = |row: &SessionSummary, sequence| {
+        RuntimeCommand::RenameSession(RenameRequest {
+            session: Box::new(row.clone()),
+            sequence,
+            name: "new".into(),
+        })
+    };
+    fixture.command(rename(&second, 7));
+    fixture.command(rename(&first, 8));
+    assert!(matches!(
+        catalog.recv_timeout(Duration::from_secs(2)),
+        Ok(RuntimeCommand::RenameSession(request)) if request.sequence == 7 && *request.session == second
+    ));
+    assert!(matches!(
+        actor.recv_timeout(Duration::from_secs(2)),
+        Ok(RuntimeCommand::RenameSession(request)) if request.sequence == 8 && *request.session == first
+    ));
+    first.id = "replacement".into();
+    fixture.command(rename(&first, 9));
+    assert!(matches!(
+        fixture.events.try_recv(),
+        Ok(RuntimeEvent::SessionRenameResult { key, sequence: 9, result: Err(_) })
+            if key == first.catalog_key()
+    ));
+}

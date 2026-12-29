@@ -156,6 +156,7 @@ impl DirtyRegions {
             | RuntimeEvent::ExtensionUiDismissed { .. }
             | RuntimeEvent::ExtensionUi { .. } => {}
             RuntimeEvent::Sessions { .. }
+            | RuntimeEvent::SessionRenameResult { .. }
             | RuntimeEvent::SessionArchiveResult { .. }
             | RuntimeEvent::SessionUpdated(_)
             | RuntimeEvent::SystemNotification { .. }
@@ -614,7 +615,6 @@ impl FarcasterApp {
                     .overlay(row, &self.sessions.all);
             }
         }
-        self.reconcile_pending_session_titles(&mut sessions, &mut all_sessions);
         let sessions = sessions::SessionCatalog::from(sessions);
         let all_sessions = sessions::SessionCatalog::from(all_sessions);
         // A late filtered refresh must not override a local search or its clearing.
@@ -1109,6 +1109,38 @@ impl FarcasterApp {
                     dirty.archive_keys = true;
                 }
             }
+            RuntimeEvent::SessionRenameResult {
+                key,
+                sequence,
+                result,
+            } => {
+                if !self
+                    .sessions
+                    .pending_titles
+                    .finish(&key, sequence, result.is_ok())
+                {
+                    return;
+                }
+                dirty.rail = true;
+                dirty.archive_keys = true;
+                match result {
+                    Ok(session) => {
+                        if self.sessions.all.by_key(&key).is_some_and(|row| {
+                            row.same_record(&session) && row.path == session.path
+                        }) {
+                            self.project_runtime_event(
+                                RuntimeEvent::SessionUpdated(*session),
+                                dirty,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(message) => {
+                        self.sessions.error = Some(message);
+                        dirty.run = true;
+                    }
+                }
+            }
             RuntimeEvent::SessionArchiveResult { request, rows } => {
                 self.finish_archive(request, rows, cx);
             }
@@ -1117,7 +1149,6 @@ impl FarcasterApp {
                 self.sessions
                     .archive_writes
                     .overlay(&mut session, &self.sessions.all);
-                self.reconcile_pending_session_titles(&mut [], std::slice::from_mut(&mut session));
                 dirty.archive_change(archive_row_change(&self.sessions.all, &session));
                 let previous_workgraph_session = self.active_workgraph_session();
                 if session.parent_session.is_some() || session.parent_app_session_id.is_some() {

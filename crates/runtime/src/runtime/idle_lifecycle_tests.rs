@@ -109,9 +109,7 @@ fn idle_child_report_resumes_once_and_survives_failed_startup() {
                         "must not auto-retry failed startup"
                     );
                     fs::rename("pi-disabled", "pi").unwrap();
-                    scenario.owner.apply_command(RuntimeCommand::SetSessionName(
-                        "Retried after failed resume".into(),
-                    ));
+                    scenario.rename(1, "Retried after failed resume");
                     scenario.until(|s| {
                         s.backend.state.lock().unwrap().name.as_deref()
                             == Some("Retried after failed resume")
@@ -272,15 +270,20 @@ fn renaming_a_retired_session_resumes_and_sends_the_command_once() {
                     _ => unreachable!(),
                 };
                 fs::rename(executable, "disabled-harness").unwrap();
-                scenario
-                    .owner
-                    .apply_command(RuntimeCommand::SetSessionName("Failed rename".into()));
+                scenario.rename(1, "Failed rename");
+                scenario.pump();
+                assert!(scenario.events.iter().any(|event| matches!(
+                    event,
+                    RuntimeEvent::SessionRenameResult {
+                        sequence: 1,
+                        result: Err(_),
+                        ..
+                    }
+                )));
                 assert!(scenario.owner.process.is_none());
                 assert!(scenario.backend.rename_requests().is_empty());
                 fs::rename("disabled-harness", executable).unwrap();
-                scenario
-                    .owner
-                    .apply_command(RuntimeCommand::SetSessionName("Renamed after idle".into()));
+                scenario.rename(2, "Renamed after idle");
                 scenario.until(|s| {
                     s.backend.state.lock().unwrap().name.as_deref() == Some("Renamed after idle")
                 });

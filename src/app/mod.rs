@@ -174,8 +174,7 @@ enum PostRenderFocus {
 
 #[derive(Clone)]
 struct SessionTitleEdit {
-    path: PathBuf,
-    project: PathBuf,
+    key: crate::sessions::SessionKey,
     original: String,
 }
 

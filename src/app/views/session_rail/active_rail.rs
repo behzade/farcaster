@@ -160,10 +160,10 @@ impl FarcasterApp {
                 let editing = sessions
                     .editing_title
                     .as_ref()
-                    .is_some_and(|edit| edit.path == session.path);
+                    .is_some_and(|edit| edit.key == key);
                 SessionRow::new(
                     super::SessionRailItem {
-                        session: session.clone(),
+                        session: sessions.rail_session(session),
                         kind: chat.kind,
                     },
                     SessionRowInput {

@@ -267,7 +267,7 @@ impl FarcasterApp {
                 generation: 0,
                 title_input: inputs.session_title,
                 editing_title: None,
-                pending_titles: HashMap::new(),
+                pending_titles: Default::default(),
                 pending_title_focus: false,
                 archive_writes: Default::default(),
                 pending_archive: None,
