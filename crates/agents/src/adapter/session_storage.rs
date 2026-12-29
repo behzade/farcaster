@@ -210,11 +210,20 @@ pub fn move_session_family_with_progress(
     let mut paths = HashMap::new();
     let mut ids = HashMap::new();
     for group in plan.groups {
-        let mut moved = for_backend(group.harness).move_family_with_config(
-            &group.config,
-            &group.members,
-            target_project,
-        )?;
+        // A retry must not fork or rewrite a group already at the destination.
+        let mut moved = if SessionSummary::common_project(&group.members).is_some_and(|source| {
+            source == target_project
+                || farcaster_sessions::normalize_session_path(source)
+                    == farcaster_sessions::normalize_session_path(target_project)
+        }) {
+            SessionTransfer::unchanged(&group.members)?
+        } else {
+            for_backend(group.harness).move_family_with_config(
+                &group.config,
+                &group.members,
+                target_project,
+            )?
+        };
         // A path-only record changes identity even if the backend keeps its native ID.
         for member in &group.members {
             let original = plan.source_ids[member.path.as_path()];

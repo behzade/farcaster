@@ -58,19 +58,12 @@ fn move_via_server(
     family: &[SessionSummary],
     directory: &str,
 ) -> Result<SessionTransfer, String> {
-    let root = family.first().ok_or("session family is empty")?;
+    let transfer = SessionTransfer::unchanged(family)?;
     let (database, rollouts) = with_server(command, |connection, home| {
         Ok((project_database(home), inspect_family(connection, family)?))
     })?;
     persist_folders(&database, &rollouts, directory)?;
-    Ok(SessionTransfer {
-        root: root.path.clone(),
-        paths: family
-            .iter()
-            .map(|session| (session.path.clone(), session.path.clone()))
-            .collect(),
-        ids: Default::default(),
-    })
+    Ok(transfer)
 }
 
 pub(super) fn project_database(home: &Path) -> PathBuf {

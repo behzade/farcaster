@@ -42,7 +42,7 @@ fn move_with_client<T: OpenCodeHttpTransport>(
     destination: &str,
     timeout: Duration,
 ) -> Result<SessionTransfer, String> {
-    let root = family.first().ok_or("session family is empty")?;
+    let transfer = SessionTransfer::unchanged(family)?;
     let destination = OpenCodeLocation {
         directory: destination.into(),
         workspace_id: None,
@@ -84,14 +84,7 @@ fn move_with_client<T: OpenCodeHttpTransport>(
             });
         }
     }
-    Ok(SessionTransfer {
-        root: root.path.clone(),
-        paths: family
-            .iter()
-            .map(|session| (session.path.clone(), session.path.clone()))
-            .collect(),
-        ids: Default::default(),
-    })
+    Ok(transfer)
 }
 
 fn move_and_wait<T: OpenCodeHttpTransport>(

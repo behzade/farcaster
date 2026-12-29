@@ -25,7 +25,7 @@ struct Member {
 }
 
 impl Member {
-    fn matches(&self, row: &SessionSummary, project: &Path) -> bool {
+    fn matches(&self, row: &SessionSummary) -> bool {
         let same_path = |a: &Path, b: &Path| {
             a == b || sessions::normalize_session_path(a) == sessions::normalize_session_path(b)
         };
@@ -33,7 +33,7 @@ impl Member {
             && self.profile == row.profile_id
             && self.native.as_ref().is_none_or(|id| id == &row.id)
             && same_path(&self.locator, &row.path)
-            && same_path(&self.project, project)
+            && same_path(&self.project, &row.project)
     }
 }
 
@@ -167,7 +167,7 @@ fn checked_family(
                     .parent_id
                     .is_some_and(|parent| !selected.contains(&parent)))
             || (member.id == ids[0] && member.archived != row.archived)
-            || !member.matches(row, &row.project)
+            || !member.matches(row)
             || (row.app_session_id > 0 && member.parent_id != row.parent_app_session_id)
         {
             return Err("Session identity or family changed. Refresh the session list.".into());
@@ -185,7 +185,7 @@ fn rename_target(db: &Connection, row: &SessionSummary) -> Result<i64, String> {
     if stored[0].busy {
         return Err(BUSY.into());
     }
-    if !stored[0].member.matches(row, &row.project) {
+    if !stored[0].member.matches(row) {
         return Err("The session changed before it could be renamed".into());
     }
     Ok(ids[0])
@@ -280,11 +280,7 @@ impl StateStore {
             .map_err(|e| format!("Start session operation: {e}"))
     }
 
-    pub fn contains_project_sessions(
-        &self,
-        project: &Path,
-        rows: &[&SessionSummary],
-    ) -> Result<bool, String> {
+    pub fn contains_current_sessions(&self, rows: &[&SessionSummary]) -> Result<bool, String> {
         let bound = rows.iter().filter(|row| row.app_session_id > 0);
         let ids = bound
             .clone()
@@ -295,7 +291,7 @@ impl StateStore {
             && stored
                 .iter()
                 .zip(bound)
-                .all(|(s, row)| !s.busy && s.member.matches(row, project)))
+                .all(|(s, row)| !s.busy && s.member.matches(row)))
     }
 
     pub fn validate_session_rename(&self, row: &SessionSummary) -> Result<(), String> {

@@ -1390,7 +1390,7 @@ impl FarcasterApp {
             return;
         };
         let session = &family[0];
-        if session.project == target_project {
+        if SessionSummary::common_project(&family) == Some(target_project.as_path()) {
             return;
         }
         if !crate::agents::supports_session_move(session.harness) {

@@ -81,7 +81,7 @@ impl Supervisor {
         archive_target: Option<ArchiveTarget>,
         draft_actor: Option<(sessions::AppSessionId, String)>,
         mode: agents::WorkerStopMode,
-    ) -> Result<Option<agents::WorkerFamilyStop>, String> {
+    ) -> Result<Vec<agents::WorkerFamilyStop>, String> {
         let catalog = &self.catalog_sessions;
         let family = match key.as_ref() {
             Some(key) => {
@@ -117,21 +117,27 @@ impl Supervisor {
                 prior_actor_failures.join("; ")
             ));
         }
-        let mut worker_keys = family
-            .iter()
-            .map(|session| session.key())
-            .collect::<Vec<_>>();
-        if worker_keys.is_empty()
+        // A partially completed move can leave children in their original
+        // checkout. Keep each project's worker stop until local commit.
+        let mut by_project = std::collections::BTreeMap::<&Path, Vec<_>>::new();
+        for row in &family {
+            by_project.entry(&row.project).or_default().push(row.key());
+        }
+        if by_project.is_empty()
             && let Some((id, _)) = &draft_actor
         {
-            worker_keys.push(sessions::SessionKey::App(*id));
+            by_project.insert(&project, vec![sessions::SessionKey::App(*id)]);
         }
-        self.require_current_family_keys(&project, &family)?;
-        let workers = self
-            .host
-            .stop_session_family_workers(&project, &worker_keys, mode)
-            .map_err(|message| format!("Could not stop the whole session family: {message}"))?;
-        self.require_current_family_keys(&project, &family)?;
+        self.require_current_family_keys(&family)?;
+        let mut workers = Vec::new();
+        for (project, keys) in by_project {
+            let stop = self
+                .host
+                .stop_session_family_workers(project, &keys, mode)
+                .map_err(|message| format!("Could not stop the whole session family: {message}"))?;
+            workers.extend(stop);
+        }
+        self.require_current_family_keys(&family)?;
         let family_actor_keys = family
             .iter()
             .map(|row| documents::catalog_actor_key(row, catalog, &self.actor_paths, &self.latest))
@@ -287,17 +293,16 @@ impl Supervisor {
         Ok(workers)
     }
 
-    fn require_current_family_keys(
-        &self,
-        project: &Path,
-        rows: &[&SessionSummary],
-    ) -> Result<(), String> {
+    fn require_current_family_keys(&self, rows: &[&SessionSummary]) -> Result<(), String> {
         if rows.iter().all(|row| row.app_session_id <= 0) {
             return Ok(());
         }
         self.catalog_state.as_ref().ok_or("Session state is unavailable")?.with(|store| {
-            if store.contains_project_sessions(project, rows)? { Ok(()) }
-            else { Err("The session identity changed; refresh the session list before stopping its family".into()) }
+            if store.contains_current_sessions(rows)? {
+                Ok(())
+            } else {
+                Err("The session identity changed; refresh the session list before stopping its family".into())
+            }
         })
     }
 
@@ -427,9 +432,10 @@ impl Supervisor {
                     project.display()
                 ));
             }
-            if sessions::normalize_session_path(project)
-                == sessions::normalize_session_path(&root.project)
-            {
+            if SessionSummary::common_project(&family).is_some_and(|source| {
+                sessions::normalize_session_path(project)
+                    == sessions::normalize_session_path(source)
+            }) {
                 return Err("The session already belongs to this project".into());
             }
             for row in family.iter() {

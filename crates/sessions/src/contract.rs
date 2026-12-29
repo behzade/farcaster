@@ -1,5 +1,10 @@
 use farcaster_contracts::Backend;
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::SystemTime};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::SystemTime,
+};
 
 use serde_json::Value;
 
@@ -118,6 +123,15 @@ impl SessionSummary {
             thinking_level: None,
             search: value.search.to_lowercase().into(),
         }
+    }
+
+    /// A partial move can leave members of a family in different projects.
+    pub fn common_project(family: &[Self]) -> Option<&Path> {
+        let project = family.first()?.project.as_path();
+        family
+            .iter()
+            .all(|row| row.project == project)
+            .then_some(project)
     }
 
     pub fn same_record(&self, other: &Self) -> bool {
@@ -295,6 +309,20 @@ pub struct SessionTransfer {
     pub root: PathBuf,
     pub paths: HashMap<PathBuf, PathBuf>,
     pub ids: HashMap<String, String>,
+}
+
+impl SessionTransfer {
+    pub fn unchanged(family: &[SessionSummary]) -> Result<Self, String> {
+        let root = family.first().ok_or("session family is empty")?;
+        Ok(Self {
+            root: root.path.clone(),
+            paths: family
+                .iter()
+                .map(|row| (row.path.clone(), row.path.clone()))
+                .collect(),
+            ids: HashMap::new(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]

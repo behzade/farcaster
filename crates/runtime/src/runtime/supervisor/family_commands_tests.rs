@@ -459,6 +459,48 @@ fn shared_path_delete_keeps_sibling_actor_and_queue_and_reports_local_failure() 
 }
 
 #[test]
+fn deletion_after_a_partial_move_checks_each_members_project() -> Result<(), String> {
+    let source = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let destination = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let db = source.path().join("db");
+    let root = summary(destination.path(), "root", None);
+    let child = summary(source.path(), "child", Some("root"));
+    write_transcript(&root)?;
+    write_transcript(&child)?;
+    let mut store = StateStore::open_at(&db)?;
+    store.replace_sessions(&[root.clone(), child.clone()])?;
+    store.with_connection(|db| db.execute(
+        "UPDATE sessions SET parent_id=(SELECT id FROM sessions WHERE backend_id='root') WHERE backend_id='child'", []
+    )).map_err(|e| e.to_string())?;
+    let rows = store.cached_sessions("")?;
+    let key = rows
+        .iter()
+        .find(|row| row.id == "root")
+        .unwrap()
+        .catalog_key();
+    let (mut supervisor, _) = supervisor_for_family(store, rows);
+    supervisor.host = crate::test_support::host_at(&db);
+    let family = supervisor.catalog_sessions.checked_family(&key).unwrap();
+    assert_eq!(family.len(), 2);
+    let factory = Arc::new(LifecycleFactory::default());
+    let pool = lifecycle_pool(source.path(), factory.clone())?;
+    pool.allow_project(destination.path())?;
+    let parent = start_worker(&pool, source.path(), "child-worker", &child.path)?;
+    parent.bind_execution_for_test(crate::agents::ExecutionBinding {
+        session_record: family[1].app_session_id,
+        turn_id: "child-turn".into(),
+        prompt_id: None,
+    });
+    farcaster_mcp_server::with_test_worker_pool(pool, || {
+        supervisor.change_session_family(&family, None, true, false)
+    })?;
+    assert_eq!(factory.closes.load(Ordering::SeqCst), 1);
+    assert!(!root.path.exists() && !child.path.exists());
+    assert!(StateStore::open_at(&db)?.cached_sessions("")?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn preflight_rejects_changed_or_unsupported_family_before_stopping_workers() -> Result<(), String> {
     let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
     let database = temp.path().join("state.sqlite3");

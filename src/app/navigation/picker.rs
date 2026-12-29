@@ -833,9 +833,9 @@ impl FarcasterApp {
             .then(|| self.project_session_counts());
         let current = self.workspace_project();
         let source = match &intent {
-            ProjectPickerIntent::MoveSession(family) => family
-                .first()
-                .map(|root| (root.project.as_path(), root.project.canonicalize().ok())),
+            ProjectPickerIntent::MoveSession(family) => {
+                SessionSummary::common_project(family).map(|path| (path, path.canonicalize().ok()))
+            }
             _ => None,
         };
         let active = (source.is_none()
