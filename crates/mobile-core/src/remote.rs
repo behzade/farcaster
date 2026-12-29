@@ -3,7 +3,7 @@ use farcaster_pairing::{
     Error,
     sessions::{
         Client, MachineSessionId, Rejection, RemoteRequest as Request, RemoteResponse as Response,
-        Row, SubmitTarget, Transcript, TranscriptQuery,
+        Row, RowKind, SubmitTarget, Transcript, TranscriptQuery,
     },
 };
 use std::sync::Arc;
@@ -59,7 +59,7 @@ pub async fn read(
                 },
             )
             .await;
-            let (current, page) = match response {
+            let (current, mut page) = match response {
                 Ok(Response::Current) if let Some(revision) = revision => {
                     return Ok(TranscriptRead::Resident(revision));
                 }
@@ -91,6 +91,17 @@ pub async fn read(
                     .all(|(row, index)| row.index == index as u64)
             {
                 return Err(RemoteFailure::Unexpected);
+            }
+            // History and retry confirmation both compare against this phone's local key.
+            let scope = client.submission_scope(session.local);
+            for row in &mut page.rows {
+                if row.kind == RowKind::User
+                    && let Some(key) = row.submission_id.as_deref()
+                    && key.starts_with("mobile-")
+                    && let Some(local) = key.strip_suffix(&scope)
+                {
+                    Arc::make_mut(row).submission_id = Some(local.to_owned());
+                }
             }
             Ok(TranscriptRead::Page(current, Some(page)))
         },

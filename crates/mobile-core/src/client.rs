@@ -952,18 +952,7 @@ impl MobileClient {
                 self.cache.invalidate(session.machine, Some(session.local));
                 Ok(HistoryUpdate::Missing)
             }
-            Ok(TranscriptRead::Page(revision, mut page)) => {
-                // Only this sender's receipts can settle its local outbox.
-                let scope = client.submission_scope(session.local);
-                for row in &mut page.rows {
-                    if row.kind == RowKind::User
-                        && let Some(key) = row.submission_id.as_deref()
-                        && key.starts_with("mobile-")
-                        && let Some(local) = key.strip_suffix(&scope)
-                    {
-                        Arc::make_mut(row).submission_id = Some(local.to_owned());
-                    }
-                }
+            Ok(TranscriptRead::Page(revision, page)) => {
                 if before.is_none() {
                     self.cache
                         .update(session, generation, previous.as_deref(), revision, &page)?;

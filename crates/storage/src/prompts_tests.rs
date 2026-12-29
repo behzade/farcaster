@@ -915,13 +915,17 @@ fn mobile_retry_survives_reopen_rejection_and_outbox_pruning()
         Some(PromptOutcome::Accepted)
     );
     // A late receipt can contradict a rejection even if admission was never recorded.
-    for receipt in ["late", "history"] {
+    for receipt in ["late", "history", "dismissed-live", "dismissed-history"] {
         let late = format!("mobile-{receipt}:sender");
         let attempt = submit(&repo, &path, &late)?;
         repo.with(|s| {
             s.record_prompt_dispatch(attempt.outbox_id, receipt)?;
-            s.reject_queued_prompt(attempt.outbox_id)?;
-            if receipt == "history" {
+            if receipt.starts_with("dismissed-") {
+                s.cancel_queued_prompts(&[attempt.outbox_id])?;
+            } else {
+                s.reject_queued_prompt(attempt.outbox_id)?;
+            }
+            if receipt.ends_with("history") {
                 s.reconcile_prompt_deliveries(
                     &path,
                     &sessions::PromptDeliveryReconciliation {
@@ -936,7 +940,13 @@ fn mobile_retry_survives_reopen_rejection_and_outbox_pruning()
         })?;
         assert_eq!(
             submit(&repo, &path, &late)?.replay,
-            Some(PromptOutcome::Accepted)
+            Some(PromptOutcome::Accepted),
+            "{receipt}"
+        );
+        assert_eq!(
+            repo.transcript_client_submission_ids(locator, &[receipt])?
+                .get(receipt),
+            Some(&late)
         );
     }
     // Older desktops saved only the nonce. Don't repeat an acknowledged send on upgrade.

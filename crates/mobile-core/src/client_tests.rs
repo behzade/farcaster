@@ -1043,6 +1043,7 @@ fn paired_catalog_history_and_retry_keep_the_original_submission_id() {
         let key = sessions::submission_key([7; 16]);
         assert_eq!(page.rows[5].submission_id.as_ref(), Some(&key));
         assert_ne!(page.rows[6].submission_id.as_ref(), Some(&key));
+        assert!(transcript_contains(&link, MachineSessionId::new(host_id, 9), [7; 16]).await);
         for (row, label, content) in [
             (&page.rows[3], "Subagent result", "<strong>Subagent findings</strong>"),
             (&page.rows[4], "Worker · worker-1", "<strong>Peer report</strong>"),

@@ -86,18 +86,29 @@ impl SharedStateStore {
             let mut statement = store
                 .connection
                 .prepare_cached(
-                    "SELECT CAST(json_extract(a.body,'$.submissionId') AS TEXT),
-                        json_extract(a.body,'$.clientSubmissionId')
-                   FROM session_events a
-                  WHERE a.session_id=?1 AND json_extract(a.body,'$.type')='accepted_prompt'
-                    AND typeof(json_extract(a.body,'$.clientSubmissionId'))='text'
-                    AND CAST(json_extract(a.body,'$.submissionId') AS TEXT) IN
-                        (SELECT value FROM json_each(?2))
-                    AND EXISTS(SELECT 1 FROM session_events r
-                                WHERE r.session_id=a.session_id
-                                  AND json_extract(r.body,'$.type') IN ('prompt_delivery_receipt','prompt_delivery_resolution')
-                                  AND json_extract(r.body,'$.type')='prompt_delivery_receipt'
-                                  AND json_extract(r.body,'$.submissionId')=json_extract(a.body,'$.submissionId'))",
+                    // A dismissed send may have a dispatch and a receipt but no acceptance.
+                    // Read only confirmed IDs. Never reconstruct its cancelled payload.
+                    "WITH delivered(receipt) AS (
+                        SELECT json_extract(body,'$.submissionId') FROM session_events
+                         WHERE session_id=?1
+                           AND json_extract(body,'$.type') IN ('prompt_delivery_receipt','prompt_delivery_resolution')
+                           AND json_extract(body,'$.type')='prompt_delivery_receipt'
+                           AND json_extract(body,'$.submissionId') IN (SELECT value FROM json_each(?2))
+                     )
+                     SELECT receipt, json_extract(a.body,'$.clientSubmissionId')
+                       FROM delivered CROSS JOIN session_events a
+                      WHERE a.session_id=?1 AND json_extract(a.body,'$.type')='accepted_prompt'
+                        AND CAST(json_extract(a.body,'$.submissionId') AS TEXT)=receipt
+                        AND typeof(json_extract(a.body,'$.clientSubmissionId'))='text'
+                     UNION ALL
+                     SELECT receipt, json_extract(s.body,'$.clientSubmissionId')
+                       FROM delivered CROSS JOIN session_events d
+                       CROSS JOIN outbox o ON o.session_id=d.session_id AND o.id=json_extract(d.body,'$.outboxId')
+                       CROSS JOIN session_events s ON s.session_id=o.session_id AND s.seq=o.submission_event_seq
+                      WHERE d.session_id=?1 AND json_extract(d.body,'$.type')='prompt_dispatch'
+                        AND json_extract(d.body,'$.submissionId')=receipt AND o.state='cancelled'
+                        AND json_extract(s.body,'$.type')='prompt_submission'
+                        AND typeof(json_extract(s.body,'$.clientSubmissionId'))='text'",
                 )
                 .map_err(|error| format!("prepare transcript submission IDs: {error}"))?;
             statement
@@ -121,7 +132,16 @@ fn prior_submission(
 ) -> Result<Option<(i64, PromptOutcome)>, String> {
     let legacy = client_id.split_once(':').map(|(key, _)| key);
     db.query_row(
-        "SELECT o.id, o.state='acked' AS delivered,
+        "SELECT o.id,
+                CASE WHEN o.state='cancelled' AND o.error IS NULL THEN EXISTS(
+                    SELECT 1 FROM session_events d CROSS JOIN session_events r
+                     WHERE d.session_id=o.session_id AND json_extract(d.body,'$.type')='prompt_dispatch'
+                       AND json_extract(d.body,'$.outboxId')=o.id
+                       AND r.session_id=d.session_id
+                       AND json_extract(r.body,'$.type') IN ('prompt_delivery_receipt','prompt_delivery_resolution')
+                       AND json_extract(r.body,'$.type')='prompt_delivery_receipt'
+                       AND json_extract(r.body,'$.submissionId')=json_extract(d.body,'$.submissionId')
+                ) ELSE o.state='acked' END AS delivered,
                 o.state='cancelled' AND o.error IS 'rejected_before_acceptance' AS rejected
            FROM session_events e CROSS JOIN outbox o
              ON e.session_id=o.session_id AND e.seq=o.submission_event_seq
@@ -940,8 +960,7 @@ impl StateStore {
                      ON o.id=json_extract(e.body,'$.outboxId') AND o.session_id=e.session_id
                   WHERE e.session_id=?1 AND json_extract(e.body,'$.type')='prompt_dispatch'
                     AND json_extract(e.body,'$.submissionId') IN (SELECT value FROM json_each(?2))
-                    AND (o.state='pending' OR
-                         (o.state='cancelled' AND o.error='rejected_before_acceptance'))",
+                    AND o.state IN ('pending','cancelled')",
                 )
                 .map_err(|e| format!("find native prompt deliveries: {e}"))?;
             let matches = query
@@ -1150,20 +1169,24 @@ fn apply_prompt_delivery(
     delivered: bool,
 ) -> Result<bool, String> {
     // A real delivery receipt overrides a mobile rejection, even if the
-    // backend skipped admission. Leave manual cancellations alone.
-    let draft_id = transaction
+    // backend skipped admission. Manual dismissal keeps the payload cancelled.
+    let queued = transaction
         .query_row(
-            "SELECT s.client_key FROM outbox o JOIN sessions s ON s.id=o.session_id
-              WHERE o.id=?1 AND (o.state='pending' OR
-                     (?2 AND o.state='cancelled' AND o.error='rejected_before_acceptance'))",
+            "SELECT s.client_key, s.id, o.state='cancelled' AND o.error IS NOT 'rejected_before_acceptance'
+               FROM outbox o JOIN sessions s ON s.id=o.session_id
+              WHERE o.id=?1 AND (o.state='pending' OR (?2 AND o.state='cancelled'))",
             params![id, delivered],
-            |row| row.get::<_, Option<String>>(0),
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, i64>(1)?, row.get::<_, bool>(2)?)),
         )
         .optional()
         .map_err(|error| format!("identify queued prompt {id}: {error}"))?;
-    let Some(draft_id) = draft_id else {
+    let Some((draft_id, original_session, dismissed)) = queued else {
         return Ok(false);
     };
+    if dismissed {
+        save_delivery_receipt(transaction, original_session, receipt_id)?;
+        return Ok(true);
+    }
     if let Some(draft_id) = draft_id
         && let Some(session) = session
     {
