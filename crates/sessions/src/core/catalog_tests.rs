@@ -102,6 +102,9 @@ fn checked_family_keeps_shared_paths_separate_and_rejects_changed_membership() {
     assert!(catalog.recheck_family(&family).is_none());
     catalog.pop();
     assert!(catalog.recheck_family(&family).is_none());
+    catalog.push(session("a", "/another", None).with_app_session_id(4));
+    assert!(catalog.checked_family(&a.catalog_key()).is_none());
+    catalog.pop();
     catalog.push(a.clone());
     assert!(catalog.checked_family(&a.catalog_key()).is_none());
     let legacy = session("legacy", "/legacy", None);

@@ -30,27 +30,29 @@ pub fn root_sessions(sessions: &[SessionSummary]) -> Vec<&SessionSummary> {
 
 pub struct SessionRootIndex<'a> {
     by_id: HashMap<NativeSessionIdentity, &'a SessionSummary>,
+    pub(super) duplicate_native_ids: HashSet<NativeSessionIdentity>,
     by_path: HashMap<&'a Path, &'a SessionSummary>,
     by_app_id: HashMap<i64, &'a SessionSummary>,
 }
 
 impl<'a> SessionRootIndex<'a> {
     pub fn new(sessions: &'a [SessionSummary]) -> Self {
-        Self {
-            by_app_id: sessions
-                .iter()
-                .filter(|session| session.app_session_id > 0)
-                .map(|session| (session.app_session_id, session))
-                .collect(),
-            by_id: sessions
-                .iter()
-                .map(|session| (session.native_identity(), session))
-                .collect(),
-            by_path: sessions
-                .iter()
-                .map(|session| (session.path.as_path(), session))
-                .collect(),
+        let mut index = Self {
+            by_id: HashMap::with_capacity(sessions.len()),
+            duplicate_native_ids: HashSet::new(),
+            by_path: HashMap::with_capacity(sessions.len()),
+            by_app_id: HashMap::new(),
+        };
+        for row in sessions {
+            if index.by_id.insert(row.native_identity(), row).is_some() {
+                index.duplicate_native_ids.insert(row.native_identity());
+            }
+            index.by_path.insert(&row.path, row);
+            if row.app_session_id > 0 {
+                index.by_app_id.insert(row.app_session_id, row);
+            }
         }
+        index
     }
 
     pub fn parent(&self, session: &SessionSummary) -> Option<&'a SessionSummary> {

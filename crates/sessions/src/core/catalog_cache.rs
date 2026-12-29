@@ -25,6 +25,7 @@ struct Relationships {
     shared_paths: HashMap<PathBuf, Vec<usize>>,
     by_app_id: HashMap<i64, usize>,
     duplicate_app_ids: HashSet<i64>,
+    duplicate_native_ids: HashSet<NativeSessionIdentity>,
     unbound: Vec<UnboundRow>,
     running: Vec<usize>,
     parents: Vec<Option<usize>>,
@@ -260,6 +261,7 @@ impl SessionCatalog {
                 shared_paths,
                 by_app_id,
                 duplicate_app_ids,
+                duplicate_native_ids: index.duplicate_native_ids,
                 unbound,
                 running,
                 parents,
@@ -495,30 +497,20 @@ impl SessionCatalog {
         let rows = std::iter::once(root)
             .chain(self.descendants(root).into_iter().map(|(row, _)| row))
             .collect::<Vec<_>>();
-        let mut identities = HashSet::new();
+        let cache = self.relationships();
         for row in &rows {
-            if self
-                .relationships()
-                .duplicate_app_ids
-                .contains(&row.app_session_id)
+            // Native parent references cannot distinguish duplicate identities.
+            if cache.duplicate_app_ids.contains(&row.app_session_id)
+                || (!cache.duplicate_native_ids.is_empty()
+                    && cache.duplicate_native_ids.contains(&row.native_identity()))
                 || self
                     .at_path(&row.path)
                     .filter(|other| other.harness == row.harness)
                     .count()
                     != 1
-                || !identities.insert(row.native_identity())
             {
                 return None;
             }
-        }
-        // Native parent references have no app ID to disambiguate homonyms.
-        if self
-            .iter()
-            .filter(|row| identities.contains(&row.native_identity()))
-            .count()
-            != rows.len()
-        {
-            return None;
         }
         Some(rows.into_iter().cloned().collect())
     }
