@@ -189,9 +189,9 @@ pub(in crate::app) fn checkout_catalog(paths: Vec<PathBuf>) -> Result<CheckoutCa
     let mut seen = std::collections::HashSet::new();
     let mut projects = Vec::new();
     for path in paths {
-        let location = locations
-            .get(&path)
-            .ok_or_else(|| format!("Project unavailable: {}", path.display()))?;
+        let Some(location) = locations.get(&path) else {
+            continue;
+        };
         if !seen.insert(location.uid) {
             continue;
         }
@@ -250,6 +250,7 @@ async fn remote_checkout_catalog(
 }
 
 impl ProjectState {
+    // Refresh membership without replacing the remote ID an open draft expects.
     fn remember_local_checkouts(&mut self, catalog: &CheckoutCatalog) -> bool {
         let mut changed = false;
         for project in &catalog.projects {
@@ -259,9 +260,6 @@ impl ProjectState {
                 if self.default_for(path) != default {
                     self.defaults.insert(path.to_owned(), default.to_owned());
                     changed = true;
-                }
-                if let Some(uid) = self.remote_ids.get_mut(path) {
-                    *uid = project.uid.0;
                 }
                 if self.names.get(path) != Some(&project.name) {
                     self.names.insert(path.to_owned(), project.name.clone());

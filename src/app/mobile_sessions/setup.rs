@@ -13,9 +13,9 @@ pub(super) fn projects(paths: Vec<(PathBuf, Option<u64>)>) -> Result<Response, S
         .collect::<Vec<_>>();
     let locations = store.catalog_project_locations(paths.iter().map(|(path, _)| path))?;
     for (path, updated_ms) in paths {
-        let location = locations
-            .get(&path)
-            .ok_or_else(|| format!("Project unavailable: {}", path.display()))?;
+        let Some(location) = locations.get(&path) else {
+            continue;
+        };
         if seen.insert(location.uid) {
             records.push((path, location, updated_ms));
         }

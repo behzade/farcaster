@@ -45,8 +45,10 @@ fn groups_checkouts_by_project_across_local_and_cached_machines(cx: &mut gpui::T
                     app.project
                         .defaults
                         .insert(path.into(), "/desk/former".into());
+                    app.project.remote_ids.insert(path.into(), [2; 16]);
                     app.project.remember_local_checkouts(&local);
                     assert_eq!(app.project.default_for(path), path);
+                    assert_eq!(app.project.remote_ids[path], [2; 16]);
                     let settings = &mut app.project.catalog;
                     settings.local = Some(local);
                     settings.machines = cached_machines();

@@ -173,17 +173,55 @@ pub(super) fn repository_allowed(conn: &Connection, path: &Path) -> bool {
         })
 }
 
+struct Checkout {
+    allowed: bool,
+    common: Option<PathBuf>,
+    default_path: PathBuf,
+    remote: Option<RemoteIdentity>,
+}
+
+fn inspect_checkout(
+    conn: &Connection,
+    path: &Path,
+    known: Option<&ProjectLocation>,
+) -> Result<Checkout, String> {
+    let allowed = path.is_dir() && repository_allowed(conn, path);
+    let common = if allowed {
+        git_common_dir(path, known)?
+    } else {
+        None
+    };
+    let default_path = common
+        .as_ref()
+        .map(|_| git(path, &["worktree", "list", "--porcelain", "-z"]))
+        .transpose()?
+        .and_then(|list| worktree_paths(&list).next())
+        .filter(|p| p.is_dir() && Some(p) != common.as_ref())
+        .unwrap_or_else(|| path.to_owned());
+    let remote = if common.is_some() && repository_allowed(conn, &default_path) {
+        remote_identity(&default_path)?
+    } else {
+        None
+    };
+    Ok(Checkout {
+        allowed,
+        common,
+        default_path,
+        remote,
+    })
+}
+
 fn valid_default(
     conn: &Connection,
     path: &Path,
     record: &ProjectLocation,
     candidate: &Path,
-) -> Result<bool, String> {
-    Ok(candidate.is_dir()
+) -> bool {
+    candidate.is_dir()
         && (!record.remote
             || candidate == path
             || !repository_allowed(conn, candidate)
-            || remote_identity(candidate)?.is_some_and(|(uid, _)| uid == record.uid)))
+            || matches!(remote_identity(candidate), Ok(Some((uid, _))) if uid == record.uid))
 }
 
 fn repair_missing_default(
@@ -191,7 +229,7 @@ fn repair_missing_default(
     path: &Path,
     mut record: ProjectLocation,
 ) -> Result<ProjectLocation, String> {
-    if valid_default(conn, path, &record, &record.default_path)? {
+    if valid_default(conn, path, &record, &record.default_path) {
         return Ok(record);
     }
     let mut candidates = conn.prepare(
@@ -205,7 +243,7 @@ fn repair_missing_default(
         .map_err(|e| e.to_string())?
     {
         let candidate = PathBuf::from(candidate.map_err(|e| e.to_string())?);
-        if valid_default(conn, path, &record, &candidate)? {
+        if valid_default(conn, path, &record, &candidate) {
             conn.execute(
                 "UPDATE project_identities SET default_path=?2 WHERE uid=?1",
                 params![record.uid, candidate.to_string_lossy()],
@@ -305,7 +343,8 @@ impl StateStore {
         .map_err(|e| format!("read project locations: {e}"))
     }
 
-    /// A project picker must reflect changes in trust, remotes and default checkouts.
+    /// Refresh trust, remotes and defaults. Omit checkouts that Git cannot
+    /// inspect, leaving their saved identities intact for the next refresh.
     pub fn catalog_project_locations<'a>(
         &mut self,
         paths: impl IntoIterator<Item = &'a PathBuf>,
@@ -333,17 +372,31 @@ impl StateStore {
             .collect::<Vec<_>>();
         let mut known = self.known_project_locations(&normalized)?;
         let before = self.connection.total_changes();
+        let mut unavailable = Vec::new();
         for path in normalized.iter().collect::<std::collections::BTreeSet<_>>() {
             if !refresh && known.contains_key(path) {
                 continue;
             }
-            if path.is_dir() {
-                self.resolve_project_location(path.clone(), known.get(path).cloned())?;
+            if !path.is_dir() {
+                continue;
+            }
+            let saved = known.get(path);
+            match inspect_checkout(&self.connection, path, saved) {
+                Ok(checkout) => {
+                    self.resolve_project_location(path.clone(), saved, checkout)?;
+                }
+                Err(error) => {
+                    log::warn!("Skip unavailable checkout {}: {error}", path.display());
+                    unavailable.push(path);
+                }
             }
         }
         if self.connection.total_changes() != before {
             // Discovering a worktree can also relink a previously known checkout.
             known = self.known_project_locations(&normalized)?;
+        }
+        for path in unavailable {
+            known.remove(path);
         }
         Ok(paths
             .into_iter()
@@ -359,17 +412,23 @@ impl StateStore {
     pub fn project_location(&mut self, path: &Path) -> Result<ProjectLocation, String> {
         let path = sessions::normalize_session_path(path);
         let known = self.known_project_location(&path)?;
-        self.resolve_project_location(path, known)
+        let checkout = inspect_checkout(&self.connection, &path, known.as_ref())?;
+        self.resolve_project_location(path, known.as_ref(), checkout)
     }
 
     fn resolve_project_location(
         &mut self,
         path: PathBuf,
-        known: Option<ProjectLocation>,
+        known: Option<&ProjectLocation>,
+        checkout: Checkout,
     ) -> Result<ProjectLocation, String> {
-        let exists = path.is_dir();
-        let allowed = exists && repository_allowed(&self.connection, &path);
-        if !allowed && let Some(known) = known.as_ref() {
+        let Checkout {
+            allowed,
+            common,
+            default_path,
+            remote: candidate,
+        } = checkout;
+        if !allowed && let Some(known) = known {
             if known.default_path.is_dir() {
                 return Ok(known.clone());
             }
@@ -382,35 +441,18 @@ impl StateStore {
             tx.commit().map_err(|e| e.to_string())?;
             return Ok(record);
         }
-        if !exists {
+        if !allowed && !path.is_dir() {
             return Err(format!(
                 "Project directory is unavailable: {}",
                 path.display()
             ));
         }
-        let common = if allowed {
-            git_common_dir(&path, known.as_ref())?
-        } else {
-            None
-        };
         let root = common.as_deref().unwrap_or(&path);
-        let default_path = common
-            .as_ref()
-            .map(|_| git(&path, &["worktree", "list", "--porcelain", "-z"]))
-            .transpose()?
-            .and_then(|list| worktree_paths(&list).next())
-            .filter(|p| p.is_dir() && p != root)
-            .unwrap_or_else(|| path.clone());
-        let candidate = if common.is_some() && repository_allowed(&self.connection, &default_path) {
-            remote_identity(&default_path)?
-        } else {
-            None
-        };
         // A launch must recheck Git even for a known directory. Only reserve the
         // writer if the checkout, its main worktree or the saved default needs repair.
-        if let Some(record) = &known
+        if let Some(record) = known
             && candidate.as_ref().map(|(uid, _)| *uid) == record.remote.then_some(record.uid)
-            && valid_default(&self.connection, &path, record, &record.default_path)?
+            && valid_default(&self.connection, &path, record, &record.default_path)
             && self
                 .connection
                 .query_row(
@@ -529,7 +571,7 @@ impl StateStore {
                 old,
                 uid,
                 inserted
-                    && known.as_ref().is_none_or(|l| {
+                    && known.is_none_or(|l| {
                         l.uid != old || l.default_path != path || path == default_path
                     }),
             )?;

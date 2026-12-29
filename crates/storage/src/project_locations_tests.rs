@@ -589,10 +589,16 @@ fn failed_git_inspection_preserves_checkout_identity_and_mode()
     let config = checkout.join(".git/config");
     let saved = fs::read(&config)?;
     fs::write(&config, "[broken")?;
-    let failed = store.catalog_project_locations([&checkout]);
-    let retained = store.known_project_location(&checkout)?.unwrap();
-    assert_eq!(retained.uid, original.uid);
-    assert!(failed.is_err());
+    assert!(store.project_location(&checkout).is_err());
+    let other = root.join("other");
+    fs::create_dir(&other)?;
+    let catalog = store.catalog_project_locations([&checkout, &other])?;
+    assert!(!catalog.contains_key(&checkout));
+    assert!(catalog.contains_key(&other));
+    assert_eq!(
+        store.known_project_location(&checkout)?.unwrap().uid,
+        original.uid
+    );
     fs::write(config, saved)?;
     let restored = store.project_location(&checkout)?;
     assert_eq!(restored.uid, original.uid);
@@ -674,6 +680,10 @@ fn missing_default_recovers_to_a_registered_clone_and_skips_managed_worktrees() 
         .session_worktree(&primary, "existing", &root.join("managed"))
         .unwrap();
     store.project_location(&managed).unwrap();
+    let broken = root.join("broken");
+    repository(&broken);
+    git(&broken, &["remote", "add", "origin", origin]).unwrap();
+    store.project_location(&broken).unwrap();
     repository(&other);
     git(&other, &["remote", "add", "origin", origin]).unwrap();
     store.project_location(&other).unwrap();
@@ -685,9 +695,10 @@ fn missing_default_recovers_to_a_registered_clone_and_skips_managed_worktrees() 
     );
     assert_eq!(
         store.available_default_directories(&record).unwrap(),
-        [&other, &primary].map(PathBuf::from)
+        [&broken, &other, &primary].map(PathBuf::from)
     );
     fs::rename(&primary, root.join("moved")).unwrap();
+    fs::write(broken.join(".git/config"), "[broken").unwrap();
     let recovered = &store.catalog_project_locations([&other]).unwrap()[&other];
     assert_eq!(recovered.default_path, other);
     assert_eq!(record.uid, recovered.uid);
