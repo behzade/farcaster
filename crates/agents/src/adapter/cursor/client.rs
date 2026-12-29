@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use super::super::backend::RequestError;
 use serde_json::Value;
 
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
@@ -35,6 +36,16 @@ impl Client {
     }
 
     pub(super) fn call(&self, service: &str, method: &str, body: Value) -> Result<Value, String> {
+        self.call_checked(service, method, body)
+            .map_err(RequestError::into_message)
+    }
+
+    pub(super) fn call_checked(
+        &self,
+        service: &str,
+        method: &str,
+        body: Value,
+    ) -> Result<Value, RequestError> {
         let mut timing = super::timing::Call::start(format!("{service}.{method}"));
         let result = (|| {
             let mut reader = self.open(service, method, body, false)?;
@@ -43,11 +54,14 @@ impl Client {
                 .by_ref()
                 .take(MAX_MESSAGE as u64 + 1)
                 .read_to_end(&mut body)
-                .map_err(|e| format!("Read Cursor SDK {method}: {e}"))?;
+                .map_err(|e| RequestError::Unconfirmed(format!("Read Cursor SDK {method}: {e}")))?;
             if body.len() > MAX_MESSAGE {
-                return Err("Cursor SDK response too large".into());
+                return Err(RequestError::Unconfirmed(
+                    "Cursor SDK response too large".into(),
+                ));
             }
-            serde_json::from_slice(&body).map_err(|e| format!("Decode Cursor SDK {method}: {e}"))
+            serde_json::from_slice(&body)
+                .map_err(|e| RequestError::Unconfirmed(format!("Decode Cursor SDK {method}: {e}")))
         })();
         timing.finish(result.is_ok());
         result
@@ -59,7 +73,7 @@ impl Client {
             Ok(reader) => reader,
             Err(error) => {
                 timing.finish(false);
-                return Err(error);
+                return Err(error.into_message());
             }
         };
         timing.record("headers");
@@ -77,10 +91,10 @@ impl Client {
         method: &str,
         body: Value,
         streaming: bool,
-    ) -> Result<Box<dyn Read + Send>, String> {
+    ) -> Result<Box<dyn Read + Send>, RequestError> {
         let mut body = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
         if body.len() > MAX_MESSAGE {
-            return Err("Cursor SDK request too large".into());
+            return Err(RequestError::Refused("Cursor SDK request too large".into()));
         }
         if streaming {
             body = frame(&body);
@@ -105,62 +119,69 @@ impl Client {
             "application/json"
         };
         write!(socket, "POST /sdk.v1.{service}/{method} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: {content_type}\r\nConnect-Protocol-Version: 1\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", self.address, self.token, body.len())
-            .and_then(|()| socket.write_all(&body)).map_err(|e| format!("Write Cursor SDK {method}: {e}"))?;
-        let mut reader = BufReader::new(socket);
-        let status = line(&mut reader)?
-            .split_ascii_whitespace()
-            .nth(1)
-            .ok_or("Cursor SDK HTTP status missing")?
-            .parse::<u16>()
-            .map_err(|e| e.to_string())?;
-        let mut chunked = false;
-        let mut length = None;
-        let mut header_bytes = 0;
-        loop {
-            let header = line(&mut reader)?;
-            header_bytes += header.len();
-            if header_bytes > 65536 {
-                return Err("Cursor SDK headers too large".into());
-            }
-            if header.is_empty() {
-                break;
-            }
-            let (name, value) = header
-                .split_once(':')
-                .ok_or("Invalid Cursor SDK HTTP header")?;
-            if name.eq_ignore_ascii_case("transfer-encoding") {
-                chunked = value.trim().eq_ignore_ascii_case("chunked");
-            }
-            if name.eq_ignore_ascii_case("content-length") {
-                length = Some(value.trim().parse::<u64>().map_err(|e| e.to_string())?);
-            }
-        }
-        let mut reader: Box<dyn Read + Send> = if chunked {
-            Box::new(Chunks {
-                reader,
-                remaining: 0,
-                ended: false,
-            })
-        } else if let Some(length) = length {
-            Box::new(reader.take(length))
-        } else {
-            Box::new(reader)
-        };
+            .and_then(|()| socket.write_all(&body)).map_err(|e| RequestError::Unconfirmed(format!("Write Cursor SDK {method}: {e}")))?;
+        let (status, mut reader) = read_response(socket).map_err(RequestError::Unconfirmed)?;
         if !(200..300).contains(&status) {
             let mut body = String::new();
-            reader
+            let detail = reader
                 .by_ref()
                 .take(65536)
                 .read_to_string(&mut body)
-                .map_err(|e| e.to_string())?;
-            let detail = serde_json::from_str::<Value>(&body)
                 .ok()
+                .and_then(|_| serde_json::from_str::<Value>(&body).ok())
                 .map(|v| rpc_error(&v))
                 .unwrap_or_else(|| format!("HTTP {status}"));
-            return Err(format!("Cursor SDK {method}: {detail}"));
+            return Err(RequestError::http(
+                status,
+                format!("Cursor SDK {method}: {detail}"),
+            ));
         }
         Ok(reader)
     }
+}
+
+fn read_response(socket: TcpStream) -> Result<(u16, Box<dyn Read + Send>), String> {
+    let mut reader = BufReader::new(socket);
+    let status = line(&mut reader)?
+        .split_ascii_whitespace()
+        .nth(1)
+        .ok_or("Cursor SDK HTTP status missing")?
+        .parse::<u16>()
+        .map_err(|e| e.to_string())?;
+    let mut chunked = false;
+    let mut length = None;
+    let mut header_bytes = 0;
+    loop {
+        let header = line(&mut reader)?;
+        header_bytes += header.len();
+        if header_bytes > 65536 {
+            return Err("Cursor SDK headers too large".into());
+        }
+        if header.is_empty() {
+            break;
+        }
+        let (name, value) = header
+            .split_once(':')
+            .ok_or("Invalid Cursor SDK HTTP header")?;
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            chunked = value.trim().eq_ignore_ascii_case("chunked");
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            length = Some(value.trim().parse::<u64>().map_err(|e| e.to_string())?);
+        }
+    }
+    let reader: Box<dyn Read + Send> = if chunked {
+        Box::new(Chunks {
+            reader,
+            remaining: 0,
+            ended: false,
+        })
+    } else if let Some(length) = length {
+        Box::new(reader.take(length))
+    } else {
+        Box::new(reader)
+    };
+    Ok((status, reader))
 }
 
 pub(super) fn frame(body: &[u8]) -> Vec<u8> {

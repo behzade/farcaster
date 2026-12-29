@@ -2,7 +2,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-use super::super::backend::DeleteError;
+use super::super::backend::RequestError;
 use super::contract::{
     DataEnvelope, ErrorEnvelope, OpenCodeDelivery, OpenCodeFileInput, OpenCodeHttpMethod,
     OpenCodeHttpRequest, OpenCodeHttpResponse, OpenCodeHttpTransport, OpenCodeLocation,
@@ -113,13 +113,14 @@ impl<T: OpenCodeHttpTransport> OpenCodeClient<T> {
         path: String,
         body: Value,
     ) -> Result<OpenCodeHttpResponse, OpenCodePromptDispatchError> {
-        let body = serde_json::to_vec(&body)
-            .map_err(|error| OpenCodePromptDispatchError::Unsent(error.to_string().into()))?;
-        let response = self.transport.execute_prompt(OpenCodeHttpRequest {
-            method: OpenCodeHttpMethod::Post,
-            path,
-            body: Some(body),
-        })?;
+        let response = self
+            .execute_checked(OpenCodeHttpMethod::Post, path, Some(body))
+            .map_err(|error| match error {
+                RequestError::Refused(message) => {
+                    OpenCodePromptDispatchError::Unsent(message.into())
+                }
+                RequestError::Unconfirmed(message) => OpenCodePromptDispatchError::Unknown(message),
+            })?;
         if !(200..300).contains(&response.status) {
             let error = ensure_success(&response).expect_err("non-success response");
             return Err(if (400..500).contains(&response.status) {
@@ -357,38 +358,37 @@ impl<T: OpenCodeHttpTransport> OpenCodeClient<T> {
 
     pub fn delete_session(&mut self, session_id: &str) -> Result<(), String> {
         self.delete_session_checked(session_id)
-            .map_err(DeleteError::into_message)
+            .map_err(RequestError::into_message)
     }
 
-    pub(super) fn delete_session_checked(&mut self, session_id: &str) -> Result<(), DeleteError> {
-        let response = self
-            .execute(
-                OpenCodeHttpMethod::Delete,
-                format!("/api/session/{}", path_segment(session_id)),
-                None,
-            )
-            .map_err(DeleteError::Unconfirmed)?;
-        let refused = (400..500).contains(&response.status) && response.status != 408;
-        decode_empty(response).map_err(|error| {
-            if refused {
-                DeleteError::Refused(error)
-            } else {
-                DeleteError::Unconfirmed(error)
-            }
-        })
+    pub(super) fn delete_session_checked(&mut self, session_id: &str) -> Result<(), RequestError> {
+        self.change_session(
+            OpenCodeHttpMethod::Delete,
+            format!("/api/session/{}", path_segment(session_id)),
+            None,
+        )
     }
 
-    pub fn move_session(
+    pub(super) fn move_session(
         &mut self,
         session_id: &str,
         location: &OpenCodeLocation,
-    ) -> Result<(), String> {
-        let response = self.execute(
+    ) -> Result<(), RequestError> {
+        self.change_session(
             OpenCodeHttpMethod::Post,
             format!("/api/session/{}/move", path_segment(session_id)),
             Some(json!(location)),
-        )?;
-        decode_empty(response)
+        )
+    }
+
+    fn change_session(
+        &mut self,
+        method: OpenCodeHttpMethod,
+        path: String,
+        body: Option<Value>,
+    ) -> Result<(), RequestError> {
+        let response = self.execute_checked(method, path, body)?;
+        ensure_success(&response).map_err(|error| RequestError::http(response.status, error))
     }
 
     pub fn session_inbox(&mut self, session_id: &str) -> Result<Vec<Value>, String> {
@@ -455,6 +455,16 @@ impl<T: OpenCodeHttpTransport> OpenCodeClient<T> {
         path: String,
         body: Option<Value>,
     ) -> Result<OpenCodeHttpResponse, String> {
+        self.execute_checked(method, path, body)
+            .map_err(RequestError::into_message)
+    }
+
+    fn execute_checked(
+        &mut self,
+        method: OpenCodeHttpMethod,
+        path: String,
+        body: Option<Value>,
+    ) -> Result<OpenCodeHttpResponse, RequestError> {
         let body = body
             .map(|body| serde_json::to_vec(&body).map_err(|error| error.to_string()))
             .transpose()?;
@@ -492,10 +502,6 @@ fn decode_data<T: DeserializeOwned>(response: OpenCodeHttpResponse) -> Result<T,
     serde_json::from_slice::<DataEnvelope<T>>(&response.body)
         .map(|response| response.data)
         .map_err(|error| format!("decode OpenCode response: {error}"))
-}
-
-fn decode_empty(response: OpenCodeHttpResponse) -> Result<(), String> {
-    ensure_success(&response)
 }
 
 fn ensure_success(response: &OpenCodeHttpResponse) -> Result<(), String> {

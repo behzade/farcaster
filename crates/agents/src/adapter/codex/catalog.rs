@@ -1,4 +1,4 @@
-use super::super::backend::DeleteError;
+use super::super::backend::RequestError;
 use crate::Backend;
 use std::{
     collections::{HashMap, HashSet},
@@ -203,20 +203,20 @@ fn rename_session_using(
 }
 
 pub fn delete_session(session_id: &str) -> Result<(), String> {
-    delete_session_using(None, session_id).map_err(DeleteError::into_message)
+    delete_session_using(None, session_id).map_err(RequestError::into_message)
 }
 
 pub(super) fn delete_session_with_config(
     config: &crate::AgentLaunchConfig,
     session_id: &str,
-) -> Result<(), DeleteError> {
+) -> Result<(), RequestError> {
     delete_session_using(Some(config), session_id)
 }
 
 fn delete_session_using(
     config: Option<&crate::AgentLaunchConfig>,
     session_id: &str,
-) -> Result<(), DeleteError> {
+) -> Result<(), RequestError> {
     with_connection_and_home_using(config, None, |connection, _| {
         Ok(connection.delete_thread(session_id))
     })?

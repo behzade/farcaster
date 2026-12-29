@@ -1,3 +1,4 @@
+use super::super::backend::RequestError;
 use crate::Backend;
 use std::{
     collections::{HashMap, VecDeque},
@@ -176,6 +177,16 @@ impl AcpConnection {
     }
 
     pub(super) fn request_blocking(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.request_checked(method, params)
+            .map_err(RequestError::into_message)
+    }
+
+    pub(super) fn request_checked(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RequestError> {
+        use agent_client_protocol::ErrorCode;
         let request = UntypedMessage::new(method, params).map_err(|error| error.to_string())?;
         let (sender, receiver) = mpsc::sync_channel(1);
         let started = Instant::now();
@@ -188,8 +199,15 @@ impl AcpConnection {
             .map_err(|error| error.to_string())?;
         let result = receiver
             .recv_timeout(REQUEST_TIMEOUT)
-            .map_err(|error| format!("wait for ACP {method}: {error}"))?
-            .map_err(|error| error.to_string());
+            .map_err(|error| RequestError::Unconfirmed(format!("wait for ACP {method}: {error}")))?
+            .map_err(|error| match error.code {
+                ErrorCode::AUTH_REQUIRED
+                | ErrorCode::METHOD_NOT_FOUND
+                | ErrorCode::INVALID_REQUEST
+                | ErrorCode::INVALID_PARAMS
+                | ErrorCode::RESOURCE_NOT_FOUND => RequestError::Refused(error.to_string()),
+                _ => RequestError::Unconfirmed(error.to_string()),
+            });
         zlog::info!(
             "PERF operation=acp.request method={method} elapsed_ms={:.2}",
             started.elapsed().as_secs_f64() * 1_000.0

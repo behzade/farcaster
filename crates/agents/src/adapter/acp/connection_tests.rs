@@ -379,19 +379,19 @@ mod exchange {
     }
 
     #[test]
-    fn unanswered_request_fails_when_agent_exits() {
+    fn deletion_distinguishes_authentication_refusal_from_missing_reply() {
         let (connection, peer) = connect(|mut peer| {
             peer.initialize();
+            let request = peer.read();
+            peer.write(json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":-32000,"message":"sign in"}}));
             let _ = peer.read();
         });
         connection
             .initialize(&PROFILE)
             .expect("test operation should succeed");
-        assert!(
-            connection
-                .request_blocking("session/new", json!({"cwd":"/project", "mcpServers":[]}))
-                .is_err()
-        );
+        let delete = || connection.request_checked("session/delete", json!({"sessionId":"one"}));
+        assert!(matches!(delete(), Err(RequestError::Refused(_))));
+        assert!(matches!(delete(), Err(RequestError::Unconfirmed(_))));
         peer.join().expect("test operation should succeed");
     }
 }

@@ -10,12 +10,12 @@ use crate::HarnessAccessMode;
 
 #[test]
 fn deletion_distinguishes_a_refusal_from_a_lost_reply() {
-    use crate::adapter::backend::DeleteError;
+    use crate::adapter::backend::RequestError;
     let refused = br#"{"id":1,"error":{"code":-32000,"message":"denied"}}"#;
     for (input, unknown) in [(refused.as_slice(), false), (&[][..], true)] {
         let mut connection = CodexConnection::new(Cursor::new(input), Vec::new());
         let error = connection.delete_thread("thread").unwrap_err();
-        assert_eq!(matches!(error, DeleteError::Unconfirmed(_)), unknown);
+        assert_eq!(matches!(error, RequestError::Unconfirmed(_)), unknown);
     }
 }
 

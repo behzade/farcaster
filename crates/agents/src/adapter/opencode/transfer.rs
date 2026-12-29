@@ -6,6 +6,7 @@ use std::{
 
 use farcaster_sessions::{SessionSummary, SessionTransfer};
 
+use super::super::backend::RequestError;
 use super::{
     catalog::change_with_profile_server,
     client::OpenCodeClient,
@@ -68,9 +69,11 @@ fn move_with_client<T: OpenCodeHttpTransport>(
         if let Err(error) = move_and_wait(client, &original.id, &destination, timeout) {
             let mut failures = Vec::new();
             let mut unconfirmed = Vec::new();
-            for (session, location) in originals[..=index].iter().rev() {
+            let attempted = index + usize::from(matches!(error, RequestError::Unconfirmed(_)));
+            let error = error.into_message();
+            for (session, location) in originals[..attempted].iter().rev() {
                 if let Err(rollback) = move_and_wait(client, &session.id, location, timeout) {
-                    failures.push(format!("{}: {rollback}", session.id));
+                    failures.push(format!("{}: {}", session.id, rollback.into_message()));
                     unconfirmed.push(session.target());
                 }
             }
@@ -96,8 +99,17 @@ fn move_and_wait<T: OpenCodeHttpTransport>(
     id: &str,
     destination: &OpenCodeLocation,
     timeout: Duration,
-) -> Result<(), String> {
+) -> Result<(), RequestError> {
     client.move_session(id, destination)?;
+    wait_for_move(client, id, destination, timeout).map_err(RequestError::Unconfirmed)
+}
+
+fn wait_for_move<T: OpenCodeHttpTransport>(
+    client: &mut OpenCodeClient<T>,
+    id: &str,
+    destination: &OpenCodeLocation,
+    timeout: Duration,
+) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     loop {
         let pending_move = client

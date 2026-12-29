@@ -1,5 +1,5 @@
 use super::super::{
-    backend::{BackendAdapter, DeleteError, launch_history, program, worker_transport},
+    backend::{BackendAdapter, RequestError, launch_history, program, worker_transport},
     queued_session::SteeringBoundary,
 };
 use crate::{
@@ -250,7 +250,7 @@ impl BackendAdapter for CodexAdapter {
         config: &AgentLaunchConfig,
         id: &str,
         _path: &Path,
-    ) -> Result<(), DeleteError> {
+    ) -> Result<(), RequestError> {
         super::catalog::delete_session_with_config(config, id)
     }
 }

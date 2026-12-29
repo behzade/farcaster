@@ -1,5 +1,5 @@
 use super::super::{
-    backend::{BackendAdapter, DeleteError, launch_history, program, worker_transport},
+    backend::{BackendAdapter, RequestError, launch_history, program, worker_transport},
     queued_session::SteeringBoundary,
 };
 use crate::{
@@ -131,7 +131,7 @@ impl BackendAdapter for OpenCodeAdapter {
         config: &AgentLaunchConfig,
         id: &str,
         _path: &Path,
-    ) -> Result<(), DeleteError> {
+    ) -> Result<(), RequestError> {
         super::catalog::change_with_profile_server(config, |server| {
             server.client().delete_session_checked(id)
         })

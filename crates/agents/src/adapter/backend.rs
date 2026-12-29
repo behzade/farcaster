@@ -20,18 +20,28 @@ use crate::{
 /// Distinguish an explicit refusal (including startup failure) from losing
 /// the reply after a destructive request may already have reached the backend.
 #[derive(Debug)]
-pub(super) enum DeleteError {
+pub(super) enum RequestError {
     Refused(String),
     Unconfirmed(String),
 }
 
-impl From<String> for DeleteError {
+// Startup and validation errors precede dispatch. Once a write begins, map
+// transport errors to Unconfirmed until the server gives a definitive answer.
+impl From<String> for RequestError {
     fn from(message: String) -> Self {
         Self::Refused(message)
     }
 }
 
-impl DeleteError {
+impl RequestError {
+    pub(super) fn http(status: u16, message: String) -> Self {
+        if (400..500).contains(&status) && status != 408 {
+            Self::Refused(message)
+        } else {
+            Self::Unconfirmed(message)
+        }
+    }
+
     pub(super) fn into_message(self) -> String {
         match self {
             Self::Refused(message) | Self::Unconfirmed(message) => message,
@@ -382,9 +392,9 @@ pub(super) trait BackendAdapter: Sync {
         _config: &AgentLaunchConfig,
         id: &str,
         path: &Path,
-    ) -> Result<(), DeleteError> {
+    ) -> Result<(), RequestError> {
         self.delete_session(id, path)
-            .map_err(DeleteError::Unconfirmed)
+            .map_err(RequestError::Unconfirmed)
     }
     fn inspect_session_store_migration(
         &self,

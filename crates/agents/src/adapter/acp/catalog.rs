@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::super::backend::DeleteError;
+use super::super::backend::RequestError;
 use serde_json::{Value, json};
 
 use super::{
@@ -207,11 +207,12 @@ pub(in crate::adapter) fn try_delete_session(
     config: &AgentLaunchConfig,
     project: &Path,
     session_id: &str,
-) -> Result<bool, DeleteError> {
+) -> Result<bool, RequestError> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let id = session_id.to_owned();
-    let dispatched = Arc::new(AtomicBool::new(false));
-    let sending = dispatched.clone();
+    // A catalog timeout can drop the operation's reply while the request is in flight.
+    let unconfirmed = Arc::new(AtomicBool::new(false));
+    let pending = unconfirmed.clone();
     with_connection_kind_with_caps(
         profile,
         config,
@@ -221,16 +222,19 @@ pub(in crate::adapter) fn try_delete_session(
             if !caps.delete {
                 return Ok(false);
             }
-            sending.store(true, Ordering::Release);
-            connection.request_blocking("session/delete", json!({"sessionId": id}))?;
-            Ok(true)
+            pending.store(true, Ordering::Release);
+            let result = connection.request_checked("session/delete", json!({"sessionId": id}));
+            if matches!(result, Err(RequestError::Refused(_))) {
+                pending.store(false, Ordering::Release);
+            }
+            result.map(|_| true).map_err(RequestError::into_message)
         },
     )
     .map_err(|error| {
-        if dispatched.load(Ordering::Acquire) {
-            DeleteError::Unconfirmed(error)
+        if unconfirmed.load(Ordering::Acquire) {
+            RequestError::Unconfirmed(error)
         } else {
-            DeleteError::Refused(error)
+            RequestError::Refused(error)
         }
     })
 }

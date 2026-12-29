@@ -7,12 +7,15 @@ use super::super::contract::{OpenCodeHttpMethod, OpenCodeHttpRequest, OpenCodeHt
 use super::*;
 
 struct Transport {
-    replies: VecDeque<Result<Value, String>>,
+    replies: VecDeque<Result<Value, RequestError>>,
     writes: Vec<(String, Value)>,
 }
 
 impl OpenCodeHttpTransport for Transport {
-    fn execute(&mut self, request: OpenCodeHttpRequest) -> Result<OpenCodeHttpResponse, String> {
+    fn execute(
+        &mut self,
+        request: OpenCodeHttpRequest,
+    ) -> Result<OpenCodeHttpResponse, RequestError> {
         if request.method == OpenCodeHttpMethod::Post {
             self.writes.push((
                 request.path,
@@ -31,7 +34,7 @@ impl OpenCodeHttpTransport for Transport {
     }
 }
 
-fn stored(id: &str, directory: &str) -> Result<Value, String> {
+fn stored(id: &str, directory: &str) -> Result<Value, RequestError> {
     Ok(json!({"id":id,"location":{"directory":directory}}))
 }
 
@@ -59,7 +62,9 @@ fn family() -> Vec<SessionSummary> {
         .collect()
 }
 
-fn client(replies: impl IntoIterator<Item = Result<Value, String>>) -> OpenCodeClient<Transport> {
+fn client(
+    replies: impl IntoIterator<Item = Result<Value, RequestError>>,
+) -> OpenCodeClient<Transport> {
     OpenCodeClient::new(Transport {
         replies: replies.into_iter().collect(),
         writes: vec![],
@@ -124,6 +129,19 @@ fn queued_work_in_last_member_prevents_all_moves() {
 }
 
 #[test]
+fn refused_move_does_not_send_a_second_move_to_restore_the_original() {
+    let mut client = client([
+        stored("root", "/source"),
+        Ok(json!([])),
+        Err(RequestError::Refused("connection refused".into())),
+    ]);
+    let error = move_with_client(&mut client, &family()[..1], "/destination", Duration::ZERO)
+        .expect_err("server unreachable");
+    assert!(error.unconfirmed.is_empty());
+    assert_eq!(client.into_transport().writes.len(), 1);
+}
+
+#[test]
 fn lost_response_restores_every_attempted_member_in_reverse_order() {
     let mut client = client([
         stored("root", "/source"),
@@ -133,7 +151,7 @@ fn lost_response_restores_every_attempted_member_in_reverse_order() {
         Ok(Value::Null),
         Ok(json!([])),
         stored("root", "/destination"),
-        Err("connection lost".into()),
+        Err(RequestError::Unconfirmed("connection lost".into())),
         Ok(Value::Null),
         Ok(json!([])),
         stored("child", "/source"),

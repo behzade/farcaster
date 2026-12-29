@@ -8,9 +8,9 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use url::{Host, Url};
 
+use super::super::backend::RequestError;
 use super::contract::{
     OpenCodeHttpMethod, OpenCodeHttpRequest, OpenCodeHttpResponse, OpenCodeHttpTransport,
-    OpenCodePromptDispatchError,
 };
 
 #[derive(Clone)]
@@ -50,7 +50,9 @@ impl OpenCodeTcpTransport {
             path: "/api/event".into(),
             body: None,
         };
-        let mut reader = self.open(&request, "text/event-stream", "keep-alive")?;
+        let mut reader = self
+            .open(&request, "text/event-stream", "keep-alive")
+            .map_err(RequestError::into_message)?;
         let (status, headers) = read_response_head(&mut reader)?;
         if !(200..300).contains(&status) {
             return Err(format!("OpenCode event stream returned HTTP {status}"));
@@ -71,7 +73,7 @@ impl OpenCodeTcpTransport {
         request: &OpenCodeHttpRequest,
         accept: &str,
         connection: &str,
-    ) -> Result<BufReader<TcpStream>, String> {
+    ) -> Result<BufReader<TcpStream>, RequestError> {
         let host = self
             .endpoint
             .host_str()
@@ -97,71 +99,20 @@ impl OpenCodeTcpTransport {
                 connection,
             ))
             .and_then(|()| stream.flush())
-            .map_err(|error| format!("write OpenCode request: {error}"))?;
-        Ok(BufReader::new(stream))
-    }
-
-    fn open_prompt(
-        &self,
-        request: &OpenCodeHttpRequest,
-    ) -> Result<BufReader<TcpStream>, OpenCodePromptDispatchError> {
-        let host = self.endpoint.host_str().ok_or_else(|| {
-            OpenCodePromptDispatchError::Unsent(crate::PromptRejection::new(
-                crate::RejectionReason::Configuration,
-                "OpenCode endpoint has no host",
-            ))
-        })?;
-        let port = self.endpoint.port_or_known_default().ok_or_else(|| {
-            OpenCodePromptDispatchError::Unsent(crate::PromptRejection::new(
-                crate::RejectionReason::Configuration,
-                "OpenCode endpoint has no port",
-            ))
-        })?;
-        let mut stream = TcpStream::connect((host, port)).map_err(|error| {
-            OpenCodePromptDispatchError::Unsent(
-                format!("connect to OpenCode server: {error}").into(),
-            )
-        })?;
-        let timeout = Some(Duration::from_secs(15));
-        stream
-            .set_read_timeout(timeout)
-            .and_then(|()| stream.set_write_timeout(timeout))
             .map_err(|error| {
-                OpenCodePromptDispatchError::Unsent(
-                    format!("configure OpenCode connection timeout: {error}").into(),
-                )
-            })?;
-        stream
-            .write_all(&encode_request(
-                host,
-                port,
-                &self.authorization,
-                request,
-                "application/json",
-                "close",
-            ))
-            .and_then(|()| stream.flush())
-            .map_err(|error| {
-                OpenCodePromptDispatchError::Unknown(format!(
-                    "write OpenCode prompt request: {error}"
-                ))
+                RequestError::Unconfirmed(format!("write OpenCode request: {error}"))
             })?;
         Ok(BufReader::new(stream))
     }
 }
 
 impl OpenCodeHttpTransport for OpenCodeTcpTransport {
-    fn execute(&mut self, request: OpenCodeHttpRequest) -> Result<OpenCodeHttpResponse, String> {
-        let reader = self.open(&request, "application/json", "close")?;
-        decode_response(reader)
-    }
-
-    fn execute_prompt(
+    fn execute(
         &mut self,
         request: OpenCodeHttpRequest,
-    ) -> Result<OpenCodeHttpResponse, OpenCodePromptDispatchError> {
-        let reader = self.open_prompt(&request)?;
-        decode_response(reader).map_err(OpenCodePromptDispatchError::Unknown)
+    ) -> Result<OpenCodeHttpResponse, RequestError> {
+        let reader = self.open(&request, "application/json", "close")?;
+        decode_response(reader).map_err(RequestError::Unconfirmed)
     }
 }
 

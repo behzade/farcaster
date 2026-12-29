@@ -1,3 +1,4 @@
+use crate::adapter::backend::RequestError;
 use std::collections::VecDeque;
 
 use serde_json::{Value, json};
@@ -11,13 +12,15 @@ use super::{
 };
 
 #[derive(Default)]
-struct FakeTransport {
+pub(super) struct FakeTransport {
     responses: VecDeque<OpenCodeHttpResponse>,
-    requests: Vec<OpenCodeHttpRequest>,
+    pub(super) requests: Vec<OpenCodeHttpRequest>,
 }
 
 impl FakeTransport {
-    fn with_responses(responses: impl IntoIterator<Item = OpenCodeHttpResponse>) -> Self {
+    pub(super) fn with_responses(
+        responses: impl IntoIterator<Item = OpenCodeHttpResponse>,
+    ) -> Self {
         Self {
             responses: responses.into_iter().collect(),
             requests: Vec::new(),
@@ -26,15 +29,18 @@ impl FakeTransport {
 }
 
 impl OpenCodeHttpTransport for FakeTransport {
-    fn execute(&mut self, request: OpenCodeHttpRequest) -> Result<OpenCodeHttpResponse, String> {
+    fn execute(
+        &mut self,
+        request: OpenCodeHttpRequest,
+    ) -> Result<OpenCodeHttpResponse, RequestError> {
         self.requests.push(request);
         self.responses
             .pop_front()
-            .ok_or_else(|| "missing fake OpenCode response".into())
+            .ok_or_else(|| RequestError::Unconfirmed("missing fake OpenCode response".into()))
     }
 }
 
-fn response(status: u16, body: Value) -> OpenCodeHttpResponse {
+pub(super) fn response(status: u16, body: Value) -> OpenCodeHttpResponse {
     OpenCodeHttpResponse {
         status,
         body: serde_json::to_vec(&body).expect("test JSON serializes"),
@@ -187,14 +193,24 @@ fn slash_commands_use_native_endpoints_and_preserve_attachments() -> Result<(), 
 
 #[test]
 fn deletion_holds_network_failures_but_releases_proven_refusals() {
-    use crate::adapter::backend::DeleteError;
+    let transport = super::transport::OpenCodeTcpTransport::new(
+        url::Url::parse("http://127.0.0.1:0").unwrap(),
+        "user",
+        "token",
+    )
+    .unwrap();
+    let mut client = OpenCodeClient::new(transport);
+    assert!(matches!(
+        client.delete_session_checked("session"),
+        Err(RequestError::Refused(_))
+    ));
     for (status, unknown) in [(403, false), (408, true), (502, true)] {
         let mut client = OpenCodeClient::new(FakeTransport::with_responses([response(
             status,
             Value::Null,
         )]));
         let error = client.delete_session_checked("session").unwrap_err();
-        assert_eq!(matches!(error, DeleteError::Unconfirmed(_)), unknown);
+        assert_eq!(matches!(error, RequestError::Unconfirmed(_)), unknown);
     }
 }
 

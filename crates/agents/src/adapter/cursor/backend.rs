@@ -1,5 +1,5 @@
 use super::super::{
-    backend::{BackendAdapter, DeleteError, program, worker_transport},
+    backend::{BackendAdapter, RequestError, program, worker_transport},
     main_session,
     queued_session::SteeringBoundary,
 };
@@ -189,20 +189,24 @@ impl BackendAdapter for CursorAdapter {
     }
     fn delete_session(&self, id: &str, path: &Path) -> Result<(), String> {
         self.delete_session_with_config(&config_for_path(path)?, id, path)
-            .map_err(DeleteError::into_message)
+            .map_err(RequestError::into_message)
     }
     fn delete_session_with_config(
         &self,
         config: &AgentLaunchConfig,
         id: &str,
         _path: &Path,
-    ) -> Result<(), DeleteError> {
+    ) -> Result<(), RequestError> {
         let project = std::env::current_dir().map_err(|e| e.to_string())?;
         let bridge = Bridge::start(&self.launch_configuration(config), &project)?;
         bridge
-            .agent("DeleteAgent", serde_json::json!({"agentId":id}))
+            .client
+            .call_checked(
+                "SdkAgentService",
+                "DeleteAgent",
+                serde_json::json!({"agentId":id}),
+            )
             .map(|_| ())
-            .map_err(DeleteError::Unconfirmed)
     }
 }
 fn discover(

@@ -2,6 +2,36 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn delete_releases_unsent_and_forbidden_requests_but_holds_a_lost_reply() -> std::io::Result<()> {
+    use std::net::TcpListener;
+    let delete = |address| {
+        Client {
+            address,
+            token: "test".into(),
+        }
+        .call_checked("SdkAgentService", "DeleteAgent", json!({}))
+    };
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = listener.local_addr()?;
+    let server = std::thread::spawn(move || -> std::io::Result<()> {
+        for reply in ["HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n", ""] {
+            let (mut socket, _) = listener.accept()?;
+            socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+            let mut reader = BufReader::new(&socket);
+            while !line(&mut reader).unwrap().is_empty() {}
+            reader.read_exact(&mut [0; 2])?;
+            socket.write_all(reply.as_bytes())?;
+        }
+        Ok(())
+    });
+    assert!(matches!(delete(address), Err(RequestError::Refused(_))));
+    assert!(matches!(delete(address), Err(RequestError::Unconfirmed(_))));
+    server.join().unwrap()?;
+    assert!(matches!(delete(address), Err(RequestError::Refused(_))));
+    Ok(())
+}
+
+#[test]
 fn connect_frames_require_a_trailer_and_preserve_errors() {
     let mut bytes = frame(br#"{}"#);
     bytes.extend(frame(br#"{"sdkMessage":{"type":"future-event"}}"#));

@@ -7,7 +7,7 @@ use std::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::super::backend::DeleteError;
+use super::super::backend::RequestError;
 use super::{
     approvals_reviewer,
     contract::{
@@ -77,14 +77,14 @@ impl<R: BufRead, W: Write> CodexConnection<R, W> {
             .map_err(|error| format!("decode Codex app-server response: {error}"))
     }
 
-    pub(super) fn delete_thread(&mut self, session_id: &str) -> Result<(), DeleteError> {
+    pub(super) fn delete_thread(&mut self, session_id: &str) -> Result<(), RequestError> {
         let reply = self
             .send_request("thread/delete", json!({"threadId": session_id}))
             .and_then(|id| self.read_response(&id))
-            .map_err(DeleteError::Unconfirmed)?;
+            .map_err(RequestError::Unconfirmed)?;
         decode_response(reply)
             .map(|_| ())
-            .map_err(DeleteError::Refused)
+            .map_err(RequestError::Refused)
     }
 
     pub(super) fn wait_response_value(&mut self, id: &CodexRequestId) -> Result<Value, String> {

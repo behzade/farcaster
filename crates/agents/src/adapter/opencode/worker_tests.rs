@@ -1058,36 +1058,14 @@ fn native_startup_merges_direct_farcaster_mcp() {
 fn promotion_failures_do_not_skip_later_followups_or_interrupt() {
     use super::super::{
         client::OpenCodeClient,
-        contract::{OpenCodeHttpRequest, OpenCodeHttpResponse, OpenCodeHttpTransport},
+        client_tests::{FakeTransport, response},
     };
 
-    struct Transport {
-        responses: VecDeque<OpenCodeHttpResponse>,
-        requests: Vec<OpenCodeHttpRequest>,
-    }
-    impl OpenCodeHttpTransport for Transport {
-        fn execute(
-            &mut self,
-            request: OpenCodeHttpRequest,
-        ) -> Result<OpenCodeHttpResponse, String> {
-            self.requests.push(request);
-            self.responses
-                .pop_front()
-                .ok_or_else(|| "missing response".into())
-        }
-    }
-    let response = |status, body: Value| OpenCodeHttpResponse {
-        status,
-        body: serde_json::to_vec(&body).expect("test response serializes"),
-    };
-    let transport = Transport {
-        responses: VecDeque::from([
-            response(500, json!({"_tag":"Failure", "message":"first failed"})),
-            response(204, Value::Null),
-            response(200, json!({"interrupted":true})),
-        ]),
-        requests: Vec::new(),
-    };
+    let transport = FakeTransport::with_responses([
+        response(500, json!({"_tag":"Failure", "message":"first failed"})),
+        response(204, Value::Null),
+        response(200, json!({"interrupted":true})),
+    ]);
     let mut client = OpenCodeClient::new(transport);
     let (interrupted, errors) =
         promote_followups_and_interrupt(&mut client, "session-1", ["first", "second"]);
@@ -1112,31 +1090,10 @@ fn promotion_failures_do_not_skip_later_followups_or_interrupt() {
 fn model_override_only_decides_new_sessions() -> Result<(), String> {
     use super::super::{
         client::OpenCodeClient,
-        contract::{
-            OpenCodeHttpMethod, OpenCodeHttpRequest, OpenCodeHttpResponse, OpenCodeHttpTransport,
-            OpenCodeModelSelection, OpenCodeSession,
-        },
+        client_tests::{FakeTransport, response},
+        contract::{OpenCodeHttpMethod, OpenCodeModelSelection, OpenCodeSession},
     };
 
-    struct Transport {
-        responses: VecDeque<OpenCodeHttpResponse>,
-        requests: Vec<OpenCodeHttpRequest>,
-    }
-    impl OpenCodeHttpTransport for Transport {
-        fn execute(
-            &mut self,
-            request: OpenCodeHttpRequest,
-        ) -> Result<OpenCodeHttpResponse, String> {
-            self.requests.push(request);
-            self.responses
-                .pop_front()
-                .ok_or_else(|| "missing response".into())
-        }
-    }
-    let response = |status, body: Value| OpenCodeHttpResponse {
-        status,
-        body: serde_json::to_vec(&body).expect("test response serializes"),
-    };
     let session = |model: Value| -> OpenCodeSession {
         serde_json::from_value(json!({
             "id": "ses_1",
@@ -1159,10 +1116,8 @@ fn model_override_only_decides_new_sessions() -> Result<(), String> {
         variant: Some("high".into()),
     };
 
-    let mut client = OpenCodeClient::new(Transport {
-        responses: VecDeque::from([response(204, Value::Null)]),
-        requests: Vec::new(),
-    });
+    let mut client =
+        OpenCodeClient::new(FakeTransport::with_responses([response(204, Value::Null)]));
     let selected = resolve_session_model(
         &mut client,
         &launch(crate::SessionStart::New(None)),
@@ -1184,10 +1139,7 @@ fn model_override_only_decides_new_sessions() -> Result<(), String> {
         id: "sonnet".into(),
         variant: Some("low".into()),
     };
-    let mut client = OpenCodeClient::new(Transport {
-        responses: VecDeque::new(),
-        requests: Vec::new(),
-    });
+    let mut client = OpenCodeClient::new(FakeTransport::default());
     let selected = resolve_session_model(
         &mut client,
         &launch(crate::SessionStart::Resume(
@@ -1207,10 +1159,7 @@ fn model_override_only_decides_new_sessions() -> Result<(), String> {
         id: "gemini-3-pro".into(),
         variant: None,
     };
-    let mut client = OpenCodeClient::new(Transport {
-        responses: VecDeque::new(),
-        requests: Vec::new(),
-    });
+    let mut client = OpenCodeClient::new(FakeTransport::default());
     let selected = resolve_session_model(
         &mut client,
         &launch(crate::SessionStart::Fork("/project/opencode/ses_1".into())),
@@ -1223,13 +1172,10 @@ fn model_override_only_decides_new_sessions() -> Result<(), String> {
         "forks must inherit the source session's model"
     );
 
-    let mut client = OpenCodeClient::new(Transport {
-        responses: VecDeque::from([response(
-            200,
-            json!({"data": {"providerID": "opencode", "id": "fallback"}}),
-        )]),
-        requests: Vec::new(),
-    });
+    let mut client = OpenCodeClient::new(FakeTransport::with_responses([response(
+        200,
+        json!({"data": {"providerID": "opencode", "id": "fallback"}}),
+    )]));
     let selected = resolve_session_model(
         &mut client,
         &launch(crate::SessionStart::New(None)),

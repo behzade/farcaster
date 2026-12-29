@@ -23,15 +23,10 @@ pub struct OpenCodeHttpResponse {
 }
 
 pub trait OpenCodeHttpTransport {
-    fn execute(&mut self, request: OpenCodeHttpRequest) -> Result<OpenCodeHttpResponse, String>;
-
-    fn execute_prompt(
+    fn execute(
         &mut self,
         request: OpenCodeHttpRequest,
-    ) -> Result<OpenCodeHttpResponse, OpenCodePromptDispatchError> {
-        self.execute(request)
-            .map_err(|error| OpenCodePromptDispatchError::Unsent(error.into()))
-    }
+    ) -> Result<OpenCodeHttpResponse, super::super::backend::RequestError>;
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
