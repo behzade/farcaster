@@ -2,9 +2,24 @@ use rusqlite::Connection;
 use std::path::PathBuf;
 
 use crate::{
-    CompletionRequirement, EditAction, EditRequest, EditResult, ProjectSelection, SearchRequest,
+    CompletionRequirement, EditAction, EditResult, ProjectGraph, ProjectSelection, SearchRequest,
     SearchResult, SqliteAdapter, WorkGraph,
 };
+
+fn edit_project(
+    connection: &mut Connection,
+    project: &std::path::Path,
+    operation: &str,
+    action: EditAction,
+) -> Result<(EditResult, ProjectGraph), String> {
+    WorkGraph::new(SqliteAdapter::borrow(connection))
+        .edit_with_project(
+            canonical_project(project)?,
+            format!("workgraph-{operation}-{}", operation_id()?),
+            |_| Ok(action),
+        )
+        .map_err(|error| error.to_string())
+}
 
 pub fn create_plan(
     connection: &mut Connection,
@@ -12,27 +27,22 @@ pub fn create_plan(
     title: String,
     root_title: String,
 ) -> Result<(ProjectSelection, u64), String> {
-    let project_key = canonical_project(&project)?;
-    let result = WorkGraph::new(SqliteAdapter::borrow(connection))
-        .edit(&EditRequest {
-            project: project_key,
-            idempotency_key: format!("workgraph-create-plan-{}", operation_id()?),
-            action: EditAction::CreatePlan {
-                title,
-                root_title,
-                files: Vec::new(),
-                completion: CompletionRequirement::RevisionOrObservation,
-            },
-        })
-        .map_err(|error| error.to_string())?;
+    let (result, graph) = edit_project(
+        connection,
+        &project,
+        "create-plan",
+        EditAction::CreatePlan {
+            title,
+            root_title,
+            files: Vec::new(),
+            completion: CompletionRequirement::RevisionOrObservation,
+        },
+    )?;
     let EditResult::Plan(snapshot) = result else {
         return Err("work graph returned an unexpected plan result".into());
     };
     let number = snapshot.plan.root_node;
-    Ok((
-        load_selected_plan(connection, project, None, Some(snapshot.plan.number))?,
-        number,
-    ))
+    Ok((selection(graph, None, Some(snapshot.plan.number))?, number))
 }
 
 pub fn add_node(
@@ -44,25 +54,23 @@ pub fn add_node(
     after: Option<u64>,
     session_id: Option<String>,
 ) -> Result<(ProjectSelection, u64), String> {
-    let project_key = canonical_project(&project)?;
-    let result = WorkGraph::new(SqliteAdapter::borrow(connection))
-        .edit(&EditRequest {
-            project: project_key,
-            idempotency_key: format!("workgraph-add-node-{}", operation_id()?),
-            action: EditAction::AddNode {
-                plan,
-                title,
-                files,
-                completion: CompletionRequirement::RevisionOrObservation,
-                after,
-            },
-        })
-        .map_err(|error| error.to_string())?;
+    let (result, graph) = edit_project(
+        connection,
+        &project,
+        "add-node",
+        EditAction::AddNode {
+            plan,
+            title,
+            files,
+            completion: CompletionRequirement::RevisionOrObservation,
+            after,
+        },
+    )?;
     let EditResult::Node(node) = result else {
         return Err("work graph returned an unexpected node result".into());
     };
     Ok((
-        load_selected_plan(connection, project, session_id.as_deref(), Some(plan))?,
+        selection(graph, session_id.as_deref(), Some(plan))?,
         node.number,
     ))
 }
@@ -74,19 +82,17 @@ pub fn link_session(
     session_id: String,
     session_path: String,
 ) -> Result<ProjectSelection, String> {
-    let project_key = canonical_project(&project)?;
-    WorkGraph::new(SqliteAdapter::borrow(connection))
-        .edit(&EditRequest {
-            project: project_key,
-            idempotency_key: format!("workgraph-link-walk-{walk}-{}", operation_id()?),
-            action: EditAction::LinkSession {
-                walk,
-                session_id: session_id.clone(),
-                session_path,
-            },
-        })
-        .map_err(|error| error.to_string())?;
-    load_plan(connection, project, Some(&session_id))
+    let (_, graph) = edit_project(
+        connection,
+        &project,
+        &format!("link-walk-{walk}"),
+        EditAction::LinkSession {
+            walk,
+            session_id: session_id.clone(),
+            session_path,
+        },
+    )?;
+    selection(graph, Some(&session_id), None)
 }
 
 pub fn load_plan(
@@ -113,6 +119,14 @@ pub fn load_selected_plan(
     else {
         return Err("work graph returned an unexpected project result".into());
     };
+    selection(graph, session_id, plan)
+}
+
+fn selection(
+    graph: ProjectGraph,
+    session_id: Option<&str>,
+    plan: Option<u64>,
+) -> Result<ProjectSelection, String> {
     let mut selection = ProjectSelection {
         plans: graph.plans.clone(),
         graph,

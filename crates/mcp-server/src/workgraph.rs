@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, HashSet},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -7,8 +8,8 @@ use rmcp::schemars;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use workgraph::{
-    EditAction, EditRequest, EditResult, Evidence, EvidenceKind, Node, NodeDraft, Outcome,
-    ProjectGraph, SearchRequest, SearchResult, SqliteAdapter, WorkGraph,
+    EditAction, EditResult, Evidence, EvidenceKind, Node, NodeDraft, Outcome, ProjectGraph,
+    SearchRequest, SearchResult, SqliteAdapter, TaskState, WorkGraph, WorkGraphError,
 };
 
 use crate::agents::CallerContext;
@@ -125,82 +126,121 @@ fn project_graph(
     })
 }
 
-fn task_view(
-    graph: &ProjectGraph,
-    node: &Node,
-    identity: Option<&(String, String)>,
-    details: bool,
-) -> Value {
-    let state = graph.task_state(node.number);
-    let completed = state.as_ref().and_then(|state| state.completion.as_ref());
-    let owner = state.as_ref().and_then(|state| state.owner.as_ref());
-    let predecessors: Vec<_> = graph
-        .edges
-        .iter()
-        .filter(|edge| edge.to == node.number)
-        .map(|edge| edge.from)
-        .collect();
-    let blockers: Vec<_> = predecessors
-        .iter()
-        .copied()
-        .filter(|number| {
-            graph
-                .task_state(*number)
-                .is_none_or(|state| state.completion.is_none())
-        })
-        .collect();
-    let status = if completed.is_some() {
-        "completed"
-    } else if owner.is_some() {
-        "claimed"
-    } else if blockers.is_empty() {
-        "ready"
-    } else {
-        "blocked"
-    };
-    let mut view = json!({
-        "task": node.number,
-        "plan": node.plan_number,
-        "title": node.title,
-        "owner": owner.map(|owner| &owner.session_id),
-        "ownedByYou": owner.is_some_and(|owner| identity.is_some_and(|(id, _)| owner.session_id == *id)),
-        "status": status,
-        "blockers": blockers,
-    });
-    if details {
-        let successors: Vec<_> = graph
-            .edges
-            .iter()
-            .filter(|edge| edge.from == node.number)
-            .map(|edge| edge.to)
-            .collect();
-        let mut completion = json!(completed);
-        if let Some(outcome) = completion.get_mut("outcome").and_then(Value::as_object_mut)
-            && outcome.get("note")
-                == outcome
-                    .get("evidence")
-                    .and_then(|value| value.get("reference"))
-        {
-            outcome.remove("note");
-        }
-        view["acceptance"] = json!(node.acceptance);
-        view["predecessors"] = json!(predecessors);
-        view["successors"] = json!(successors);
-        view["completion"] = completion;
-    }
-    view
+struct TaskViews<'a> {
+    states: HashMap<u64, &'a TaskState>,
+    predecessors: HashMap<u64, Vec<u64>>,
+    graph: &'a ProjectGraph,
 }
 
-fn task_views(
-    graph: &ProjectGraph,
-    tasks: &[u64],
-    identity: Option<&(String, String)>,
-) -> Vec<Value> {
-    tasks
-        .iter()
-        .filter_map(|task| graph.nodes.iter().find(|node| node.number == *task))
-        .map(|node| task_view(graph, node, identity, false))
-        .collect()
+impl<'a> TaskViews<'a> {
+    fn new(graph: &'a ProjectGraph) -> Self {
+        let states = graph
+            .tasks
+            .iter()
+            .map(|state| (state.task, state))
+            .collect();
+        let mut predecessors = HashMap::<_, Vec<_>>::new();
+        for edge in &graph.edges {
+            predecessors.entry(edge.to).or_default().push(edge.from);
+        }
+        Self {
+            states,
+            predecessors,
+            graph,
+        }
+    }
+
+    fn predecessors(&self, number: u64) -> &[u64] {
+        self.predecessors.get(&number).map_or(&[], Vec::as_slice)
+    }
+
+    fn blockers(&self, number: u64) -> impl Iterator<Item = u64> + '_ {
+        self.predecessors(number).iter().copied().filter(|task| {
+            self.states
+                .get(task)
+                .is_none_or(|state| state.completion.is_none())
+        })
+    }
+
+    fn status(&self, number: u64) -> &'static str {
+        let state = self.states.get(&number);
+        if state.is_some_and(|state| state.completion.is_some()) {
+            "completed"
+        } else if state.is_some_and(|state| state.owner.is_some()) {
+            "claimed"
+        } else if self.blockers(number).next().is_none() {
+            "ready"
+        } else {
+            "blocked"
+        }
+    }
+
+    fn view(&self, node: &Node, identity: Option<&str>, details: bool) -> Value {
+        let state = self.states.get(&node.number);
+        let completed = state.and_then(|state| state.completion.as_ref());
+        let owner = state.and_then(|state| state.owner.as_ref());
+        let blockers: Vec<_> = self.blockers(node.number).collect();
+        let mut view = json!({
+            "task": node.number,
+            "plan": node.plan_number,
+            "title": node.title,
+            "owner": owner.map(|owner| &owner.session_id),
+            "ownedByYou": owner.is_some_and(|owner| identity == Some(owner.session_id.as_str())),
+            "status": self.status(node.number),
+            "blockers": blockers,
+        });
+        if details {
+            let successors: Vec<_> = self
+                .graph
+                .edges
+                .iter()
+                .filter(|edge| edge.from == node.number)
+                .map(|edge| edge.to)
+                .collect();
+            let mut completion = json!(completed);
+            if let Some(outcome) = completion.get_mut("outcome").and_then(Value::as_object_mut)
+                && outcome.get("note")
+                    == outcome
+                        .get("evidence")
+                        .and_then(|value| value.get("reference"))
+            {
+                outcome.remove("note");
+            }
+            view["acceptance"] = json!(node.acceptance);
+            view["predecessors"] = json!(self.predecessors(node.number));
+            view["successors"] = json!(successors);
+            view["completion"] = completion;
+        }
+        view
+    }
+
+    fn mutation(&self, nodes: &[Node], identity: Option<&str>, completed: Option<u64>) -> Value {
+        let tasks: Vec<_> = nodes
+            .iter()
+            .map(|node| self.view(node, identity, false))
+            .collect();
+        let mut response = json!({"tasks": tasks});
+        if let Some(task) = completed {
+            let successors: HashSet<_> = self
+                .graph
+                .edges
+                .iter()
+                .filter(|edge| edge.from == task)
+                .map(|edge| edge.to)
+                .collect();
+            let ready: Vec<_> = self
+                .graph
+                .nodes
+                .iter()
+                .filter(|node| {
+                    successors.contains(&node.number) && self.status(node.number) == "ready"
+                })
+                .map(|node| self.view(node, identity, false))
+                .collect();
+            response["newlyReady"] = Value::Array(ready);
+        }
+        response
+    }
 }
 
 pub(super) fn search_store(
@@ -217,16 +257,17 @@ pub(super) fn search_store(
     if params.task.is_some() && (params.after.is_some() || !params.query.trim().is_empty()) {
         return Err("task lookup cannot use query or after".into());
     }
-    let identity = session_identity_store(store, caller).ok();
+    let identity = session_identity_store(store, caller)
+        .ok()
+        .map(|value| value.0);
     let graph = project_graph(store, caller)?;
+    let views = TaskViews::new(&graph);
     if let Some(task) = params.task {
         let node = graph
-            .nodes
-            .iter()
-            .find(|node| node.number == task)
+            .task_node(task)
             .ok_or_else(|| "task not found".to_owned())?;
         return Ok(
-            json!({"tasks": [task_view(&graph, node, identity.as_ref(), true)], "nextAfter": null}),
+            json!({"tasks": [views.view(node, identity.as_deref(), true)], "nextAfter": null}),
         );
     }
     let query = params.query.trim().to_lowercase();
@@ -243,12 +284,8 @@ pub(super) fn search_store(
     nodes.sort_unstable_by_key(|node| node.number);
     let mut tasks = nodes
         .into_iter()
-        .map(|node| task_view(&graph, node, identity.as_ref(), false))
-        .filter(|task| {
-            params
-                .status
-                .matches(task["status"].as_str().unwrap_or_default())
-        })
+        .filter(|node| params.status.matches(views.status(node.number)))
+        .map(|node| views.view(node, identity.as_deref(), false))
         .take(limit + 1)
         .collect::<Vec<_>>();
     let next_after = if tasks.len() > limit {
@@ -266,10 +303,8 @@ pub(super) fn patch_store(
     params: PatchParams,
 ) -> Result<Value, String> {
     let count = params.nodes.len();
-    let result = edit(
-        store,
-        caller,
-        EditAction::CreateTasks {
+    let (_, graph) = edit_project(store, caller, |_| {
+        Ok(EditAction::CreateTasks {
             nodes: params
                 .nodes
                 .into_iter()
@@ -280,19 +315,11 @@ pub(super) fn patch_store(
                 .collect(),
             after: params.after,
             before: params.before,
-        },
-    )?;
-    let EditResult::Tasks(snapshot) = result else {
-        return Err("work graph returned an unexpected edit result".into());
-    };
-    let mut tasks = snapshot
-        .nodes
-        .iter()
-        .map(|node| node.number)
-        .collect::<Vec<_>>();
-    tasks.sort_unstable();
-    let created = tasks.split_off(tasks.len().saturating_sub(count));
-    mutation_response(store, caller, &created)
+        })
+    })?;
+    // create_tasks appends the chain in request order, including insertions.
+    let created = &graph.nodes[graph.nodes.len() - count..];
+    Ok(TaskViews::new(&graph).mutation(created, None, None))
 }
 
 pub(super) fn claim_store(
@@ -301,16 +328,13 @@ pub(super) fn claim_store(
     params: TaskParams,
 ) -> Result<Value, String> {
     let (session_id, session_path) = session_identity_store(store, caller)?;
-    edit(
-        store,
-        caller,
-        EditAction::ClaimTask {
+    task_edit(store, caller, &session_id, |_| {
+        Ok(EditAction::ClaimTask {
             task: params.task,
-            session_id,
+            session_id: session_id.clone(),
             session_path,
-        },
-    )?;
-    mutation_response(store, caller, &[params.task])
+        })
+    })
 }
 
 pub(super) fn release_store(
@@ -319,15 +343,12 @@ pub(super) fn release_store(
     params: TaskParams,
 ) -> Result<Value, String> {
     let (session_id, _) = session_identity_store(store, caller)?;
-    edit(
-        store,
-        caller,
-        EditAction::ReleaseTask {
+    task_edit(store, caller, &session_id, |_| {
+        Ok(EditAction::ReleaseTask {
             task: params.task,
-            session_id,
-        },
-    )?;
-    mutation_response(store, caller, &[params.task])
+            session_id: session_id.clone(),
+        })
+    })
 }
 
 pub(super) fn complete_store(
@@ -335,78 +356,71 @@ pub(super) fn complete_store(
     caller: &CallerContext,
     params: CompleteParams,
 ) -> Result<Value, String> {
-    let identity = session_identity_store(store, caller)?;
-    let graph = project_graph(store, caller)?;
-    let node = graph
-        .nodes
-        .iter()
-        .find(|node| node.number == params.task)
-        .ok_or_else(|| "task not found".to_owned())?;
-    let evidence_kind = match node.completion {
-        workgraph::CompletionRequirement::File => EvidenceKind::File,
-        workgraph::CompletionRequirement::RevisionOrObservation
-        | workgraph::CompletionRequirement::Observation => EvidenceKind::Observation,
-    };
-    edit(
-        store,
-        caller,
-        EditAction::CompleteTask {
+    let (session_id, _) = session_identity_store(store, caller)?;
+    task_edit(store, caller, &session_id, |graph| {
+        let node = graph
+            .task_node(params.task)
+            .ok_or(WorkGraphError::NodeNotFound)?;
+        let kind = match node.completion {
+            workgraph::CompletionRequirement::File => EvidenceKind::File,
+            workgraph::CompletionRequirement::RevisionOrObservation
+            | workgraph::CompletionRequirement::Observation => EvidenceKind::Observation,
+        };
+        Ok(EditAction::CompleteTask {
             task: params.task,
-            session_id: identity.0.clone(),
+            session_id: session_id.clone(),
             outcome: Outcome {
                 note: params.evidence.clone(),
                 evidence: Evidence {
-                    kind: evidence_kind,
+                    kind,
                     reference: params.evidence,
                 },
             },
-        },
-    )?;
-    let updated = project_graph(store, caller)?;
-    let newly_ready = updated
-        .nodes
-        .iter()
-        .filter(|node| {
-            updated
-                .edges
-                .iter()
-                .any(|edge| edge.from == params.task && edge.to == node.number)
         })
-        .map(|node| task_view(&updated, node, Some(&identity), false))
-        .filter(|task| task["status"] == "ready")
-        .collect::<Vec<_>>();
-    Ok(json!({
-        "tasks": task_views(&updated, &[params.task], Some(&identity)),
-        "newlyReady": newly_ready,
-    }))
+    })
 }
 
-fn mutation_response(
+fn task_edit(
     store: &mut crate::storage::StateStore,
     caller: &CallerContext,
-    tasks: &[u64],
+    identity: &str,
+    action: impl FnOnce(&ProjectGraph) -> Result<EditAction, WorkGraphError>,
 ) -> Result<Value, String> {
-    let graph = project_graph(store, caller)?;
-    let identity = session_identity_store(store, caller).ok();
-    Ok(json!({"tasks": task_views(&graph, tasks, identity.as_ref())}))
+    let (result, graph) = edit_project(store, caller, action)?;
+    let EditResult::Task(state) = result else {
+        return Err("work graph returned an unexpected edit result".into());
+    };
+    let task = state.task;
+    let node = graph
+        .task_node(task)
+        .ok_or_else(|| "task not found".to_owned())?;
+    Ok(TaskViews::new(&graph).mutation(
+        std::slice::from_ref(node),
+        Some(identity),
+        state.completion.is_some().then_some(task),
+    ))
 }
 
+fn edit_project(
+    store: &mut crate::storage::StateStore,
+    caller: &CallerContext,
+    action: impl FnOnce(&ProjectGraph) -> Result<EditAction, WorkGraphError>,
+) -> Result<(EditResult, ProjectGraph), String> {
+    store.with_connection(|connection| {
+        let adapter = SqliteAdapter::borrow(connection);
+        WorkGraph::new(adapter)
+            .edit_with_project(project_key(caller)?, operation_id()?, action)
+            .map_err(|error| error.to_string())
+    })
+}
+
+#[cfg(test)]
 fn edit(
     store: &mut crate::storage::StateStore,
     caller: &CallerContext,
     action: EditAction,
 ) -> Result<EditResult, String> {
-    store.with_connection(|connection| {
-        let adapter = SqliteAdapter::borrow(connection);
-        let mut graph = WorkGraph::new(adapter);
-        graph
-            .edit(&EditRequest {
-                project: project_key(caller)?,
-                idempotency_key: operation_id()?,
-                action,
-            })
-            .map_err(|error| error.to_string())
-    })
+    edit_project(store, caller, |_| Ok(action)).map(|(result, _)| result)
 }
 
 fn project_key(caller: &CallerContext) -> Result<String, String> {

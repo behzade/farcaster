@@ -13,6 +13,7 @@ use crate::{
 
 #[derive(Default)]
 struct MemoryPersistence {
+    reads: std::rc::Rc<std::cell::Cell<usize>>,
     projects: HashMap<String, StoredProject>,
     receipts: HashMap<String, IdempotencyReceipt>,
 }
@@ -55,6 +56,7 @@ impl WorkGraphTransaction for MemoryTransaction<'_> {
     }
 
     fn project(&self, project: &str) -> Result<Option<StoredProject>, PersistenceError> {
+        self.state.reads.set(self.state.reads.get() + 1);
         Ok(self.state.projects.get(project).cloned())
     }
 
@@ -1069,4 +1071,45 @@ fn core_rejects_cycles_stale_walks_and_idempotency_conflicts() {
         action: EditAction::CreateWalk { plan },
     });
     assert!(matches!(conflict, Err(WorkGraphError::IdempotencyConflict)));
+}
+
+#[test]
+fn edit_with_project_reads_once_and_replays_without_another_walk_step() {
+    let store = MemoryPersistence::default();
+    let reads = store.reads.clone();
+    let mut graph = WorkGraph::new(store);
+    let (_, task, _) = create_plan(&mut graph);
+    edit(
+        &mut graph,
+        "claim",
+        EditAction::ClaimTask {
+            task,
+            session_id: "owner".into(),
+            session_path: "/session".into(),
+        },
+    );
+    let mut complete = |note| {
+        reads.set(0);
+        let result = graph.edit_with_project("/project".into(), "complete".into(), |project| {
+            assert!(project.task_node(task).is_some());
+            Ok(EditAction::CompleteTask {
+                task,
+                session_id: "owner".into(),
+                outcome: task_outcome(note),
+            })
+        });
+        assert_eq!(reads.get(), 1);
+        result
+    };
+    let first = complete("checked").expect("complete");
+    assert_eq!(first.1.steps.len(), 1);
+    assert_eq!(
+        first.0,
+        EditResult::Task(first.1.task_state(task).expect("completed task"))
+    );
+    assert_eq!(complete("checked").expect("replay"), first);
+    assert!(matches!(
+        complete("changed"),
+        Err(WorkGraphError::IdempotencyConflict)
+    ));
 }

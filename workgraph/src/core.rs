@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod patch;
@@ -103,6 +104,14 @@ pub trait WorkGraphTransaction {
         value: &StoredProject,
         updated_at: i64,
     ) -> Result<(), PersistenceError>;
+    fn save_edit(
+        &mut self,
+        request: &EditRequest,
+        value: &StoredProject,
+        updated_at: i64,
+    ) -> Result<(), PersistenceError> {
+        self.save_project(&request.project, value, updated_at)
+    }
     fn commit(self) -> Result<(), PersistenceError>;
 }
 
@@ -126,17 +135,18 @@ impl<P: Persistence> WorkGraph<P> {
         let mut stored = transaction
             .project(project)?
             .unwrap_or_else(StoredProject::new);
-        materialize_task_states(&mut stored.graph);
         match request {
-            SearchRequest::Project { .. } => Ok(SearchResult::Project(stored.graph)),
+            SearchRequest::Project { .. } => {
+                materialize_task_states(&mut stored.graph, None);
+                Ok(SearchResult::Project(stored.graph))
+            }
             SearchRequest::Plan { plan, walk, .. } => {
                 Ok(SearchResult::Plan(snapshot(&stored.graph, *plan, *walk)?))
             }
             SearchRequest::Node { plan, number, .. } => stored
                 .graph
-                .nodes
-                .iter()
-                .find(|node| node.plan_number == *plan && node.number == *number)
+                .task_node(*number)
+                .filter(|node| node.plan_number == *plan)
                 .cloned()
                 .map(SearchResult::Node)
                 .ok_or(WorkGraphError::NodeNotFound),
@@ -153,25 +163,83 @@ impl<P: Persistence> WorkGraph<P> {
 
     pub fn edit(&mut self, request: &EditRequest) -> Result<EditResult, WorkGraphError> {
         validate_request(request)?;
-        let fingerprint = serde_json::to_string(request)?;
-        let mut transaction = self.persistence.begin(TransactionMode::Write)?;
-        if let Some(receipt) = transaction.idempotency_receipt(&request.idempotency_key)? {
-            if receipt.fingerprint != fingerprint {
-                return Err(WorkGraphError::IdempotencyConflict);
-            }
-            return Ok(receipt.result);
+        let transaction = self.persistence.begin(TransactionMode::Write)?;
+        let (fingerprint, replay) = check_receipt(&transaction, request)?;
+        if let Some(result) = replay {
+            return Ok(result);
         }
-        let now = now_ms()?;
-        let mut stored = transaction
-            .project(&request.project)?
-            .unwrap_or_else(StoredProject::new);
-        materialize_task_states(&mut stored.graph);
-        let result = apply_edit(&mut stored, request, now)?;
-        transaction.save_project(&request.project, &stored, now)?;
-        transaction.record_idempotency(&request.idempotency_key, &fingerprint, &result, now)?;
-        transaction.commit()?;
-        Ok(result)
+        let stored = load_for_edit(&transaction, &request.project)?;
+        commit_edit(transaction, stored, request, &fingerprint).map(|(result, _)| result)
     }
+
+    /// Build the action against the same snapshot used for the edit. On replay,
+    /// return the original receipt alongside the current project.
+    pub fn edit_with_project(
+        &mut self,
+        project: String,
+        idempotency_key: String,
+        action: impl FnOnce(&ProjectGraph) -> Result<EditAction, WorkGraphError>,
+    ) -> Result<(EditResult, ProjectGraph), WorkGraphError> {
+        let transaction = self.persistence.begin(TransactionMode::Write)?;
+        let stored = load_for_edit(&transaction, &project)?;
+        let request = EditRequest {
+            project,
+            idempotency_key,
+            action: action(&stored.graph)?,
+        };
+        validate_request(&request)?;
+        let (fingerprint, replay) = check_receipt(&transaction, &request)?;
+        if let Some(result) = replay {
+            return Ok((result, stored.graph));
+        }
+        commit_edit(transaction, stored, &request, &fingerprint)
+    }
+}
+
+fn load_for_edit(
+    transaction: &impl WorkGraphTransaction,
+    project: &str,
+) -> Result<StoredProject, WorkGraphError> {
+    let mut stored = transaction
+        .project(project)?
+        .unwrap_or_else(StoredProject::new);
+    materialize_task_states(&mut stored.graph, None);
+    Ok(stored)
+}
+
+fn check_receipt(
+    transaction: &impl WorkGraphTransaction,
+    request: &EditRequest,
+) -> Result<(String, Option<EditResult>), WorkGraphError> {
+    let fingerprint = serde_json::to_string(request)?;
+    let receipt = transaction.idempotency_receipt(&request.idempotency_key)?;
+    if receipt
+        .as_ref()
+        .is_some_and(|receipt| receipt.fingerprint != fingerprint)
+    {
+        return Err(WorkGraphError::IdempotencyConflict);
+    }
+    Ok((fingerprint, receipt.map(|receipt| receipt.result)))
+}
+
+fn commit_edit(
+    mut transaction: impl WorkGraphTransaction,
+    mut stored: StoredProject,
+    request: &EditRequest,
+    fingerprint: &str,
+) -> Result<(EditResult, ProjectGraph), WorkGraphError> {
+    let now = now_ms()?;
+    let result = apply_edit(&mut stored, request, now)?;
+    transaction.save_edit(request, &stored, now)?;
+    transaction.record_idempotency(&request.idempotency_key, fingerprint, &result, now)?;
+    transaction.commit()?;
+    if matches!(
+        request.action,
+        EditAction::Advance { .. } | EditAction::Complete { .. }
+    ) {
+        materialize_task_states(&mut stored.graph, None);
+    }
+    Ok((result, stored.graph))
 }
 
 fn apply_edit(
@@ -219,13 +287,7 @@ fn apply_edit(
                 updated_at: now,
             };
             stored.graph.plans.push(plan.clone());
-            stored.graph.nodes.push(root);
-            stored.graph.tasks.push(TaskState {
-                plan_number,
-                task: node_number,
-                owner: None,
-                completion: None,
-            });
+            stored.graph.push_node(root);
             stored.graph.walks.push(walk);
             Ok(EditResult::Plan(snapshot(
                 &stored.graph,
@@ -256,13 +318,7 @@ fn apply_edit(
                 created_at: now,
                 updated_at: now,
             };
-            stored.graph.nodes.push(node.clone());
-            stored.graph.tasks.push(TaskState {
-                plan_number: *plan,
-                task: number,
-                owner: None,
-                completion: None,
-            });
+            stored.graph.push_node(node.clone());
             if let Some(from) = after {
                 stored.graph.edges.push(Edge {
                     plan_number: *plan,
@@ -519,6 +575,72 @@ fn apply_edit(
     }
 }
 
+impl ProjectGraph {
+    // Writers append nodes in number order. Keep a fallback for older imports
+    // with gaps or a different order.
+    pub fn task_node(&self, number: u64) -> Option<&Node> {
+        dense_index(number)
+            .and_then(|index| self.nodes.get(index))
+            .filter(|node| node.number == number)
+            .or_else(|| self.nodes.iter().find(|node| node.number == number))
+    }
+
+    fn push_node(&mut self, node: Node) {
+        self.tasks.push(TaskState::idle(&node));
+        self.nodes.push(node);
+    }
+
+    pub(crate) fn has_explicit_tasks(&self) -> bool {
+        self.tasks.len() == self.nodes.len()
+            && self.tasks.iter().zip(&self.nodes).all(|(state, node)| {
+                state.task == node.number && state.plan_number == node.plan_number
+            })
+            && self.steps.iter().all(|step| {
+                dense_index(step.node_number)
+                    .and_then(|index| self.tasks.get(index))
+                    .is_some_and(|task| task.task == step.node_number && task.completion.is_some())
+            })
+    }
+
+    pub(crate) fn task_position(&self, number: u64) -> Result<usize, WorkGraphError> {
+        dense_index(number)
+            .filter(|&index| {
+                self.tasks
+                    .get(index)
+                    .is_some_and(|state| state.task == number)
+            })
+            .or_else(|| self.tasks.iter().position(|state| state.task == number))
+            .ok_or(WorkGraphError::NodeNotFound)
+    }
+
+    fn owned_task_position(&self, task: u64, session_id: &str) -> Result<usize, WorkGraphError> {
+        let index = self.task_position(task)?;
+        if self.tasks[index]
+            .owner
+            .as_ref()
+            .is_none_or(|owner| owner.session_id != session_id)
+        {
+            return Err(WorkGraphError::NotTaskOwner);
+        }
+        Ok(index)
+    }
+}
+
+fn dense_index(number: u64) -> Option<usize> {
+    number.checked_sub(1)?.try_into().ok()
+}
+
+impl TaskState {
+    fn idle(node: &Node) -> Self {
+        Self {
+            plan_number: node.plan_number,
+            task: node.number,
+            owner: None,
+            completion: None,
+        }
+    }
+}
+
 fn claim_task(
     stored: &mut StoredProject,
     task: u64,
@@ -528,12 +650,10 @@ fn claim_task(
 ) -> Result<TaskState, WorkGraphError> {
     let plan_number = stored
         .graph
-        .nodes
-        .iter()
-        .find(|node| node.number == task)
-        .map(|node| node.plan_number)
-        .ok_or(WorkGraphError::NodeNotFound)?;
-    let state_index = ensure_task_state(&mut stored.graph, plan_number, task);
+        .task_node(task)
+        .ok_or(WorkGraphError::NodeNotFound)?
+        .plan_number;
+    let state_index = stored.graph.task_position(task)?;
     let state = &stored.graph.tasks[state_index];
     if state.completion.is_some() {
         return Err(WorkGraphError::TaskCompleted);
@@ -545,27 +665,27 @@ fn claim_task(
     {
         return Err(WorkGraphError::TaskClaimed);
     }
-    if stored.graph.tasks.iter().any(|state| {
-        state.task != task
-            && state
-                .owner
-                .as_ref()
-                .is_some_and(|owner| owner.session_id == session_id)
-    }) {
-        return Err(WorkGraphError::ActiveTaskConflict);
-    }
-    let blocked = stored
+    let mut blockers: HashSet<_> = stored
         .graph
         .edges
         .iter()
         .filter(|edge| edge.plan_number == plan_number && edge.to == task)
-        .any(|edge| {
-            stored
-                .graph
-                .task_state(edge.from)
-                .is_none_or(|state| state.completion.is_none())
-        });
-    if blocked {
+        .map(|edge| edge.from)
+        .collect();
+    for state in &stored.graph.tasks {
+        if state.task != task
+            && state
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.session_id == session_id)
+        {
+            return Err(WorkGraphError::ActiveTaskConflict);
+        }
+        if state.completion.is_some() {
+            blockers.remove(&state.task);
+        }
+    }
+    if !blockers.is_empty() {
         return Err(WorkGraphError::TaskBlocked);
     }
 
@@ -586,21 +706,11 @@ fn release_task(
     session_id: &str,
     now: i64,
 ) -> Result<TaskState, WorkGraphError> {
-    let plan_number = stored
+    stored
         .graph
-        .nodes
-        .iter()
-        .find(|node| node.number == task)
-        .map(|node| node.plan_number)
+        .task_node(task)
         .ok_or(WorkGraphError::NodeNotFound)?;
-    let state_index = ensure_task_state(&mut stored.graph, plan_number, task);
-    if stored.graph.tasks[state_index]
-        .owner
-        .as_ref()
-        .is_none_or(|owner| owner.session_id != session_id)
-    {
-        return Err(WorkGraphError::NotTaskOwner);
-    }
+    let state_index = stored.graph.owned_task_position(task, session_id)?;
     clear_session_task(&mut stored.graph, task, session_id, now);
     stored.graph.tasks[state_index].owner = None;
     Ok(stored.graph.tasks[state_index].clone())
@@ -615,22 +725,12 @@ fn complete_task(
 ) -> Result<TaskState, WorkGraphError> {
     let node = stored
         .graph
-        .nodes
-        .iter()
-        .find(|node| node.number == task)
-        .cloned()
+        .task_node(task)
         .ok_or(WorkGraphError::NodeNotFound)?;
     if !node.completion.accepts(outcome.evidence.kind) {
         return Err(WorkGraphError::EvidenceMismatch);
     }
-    let state_index = ensure_task_state(&mut stored.graph, node.plan_number, task);
-    if stored.graph.tasks[state_index]
-        .owner
-        .as_ref()
-        .is_none_or(|owner| owner.session_id != session_id)
-    {
-        return Err(WorkGraphError::NotTaskOwner);
-    }
+    let state_index = stored.graph.owned_task_position(task, session_id)?;
 
     if let Some(link) = stored
         .graph
@@ -672,39 +772,81 @@ fn complete_task(
     Ok(state.clone())
 }
 
-fn materialize_task_states(graph: &mut ProjectGraph) {
-    let projected = graph
+fn restore_idle_tasks(graph: &mut ProjectGraph) {
+    if graph.tasks.len() >= graph.nodes.len() {
+        return;
+    }
+    // Merge ordered sparse rows in node order without copying evidence.
+    let mut nodes = graph.nodes.iter();
+    if !graph
+        .tasks
+        .iter()
+        .all(|task| nodes.any(|node| node.number == task.task))
+    {
+        return;
+    }
+    let mut states = std::mem::take(&mut graph.tasks).into_iter().peekable();
+    graph.tasks = graph
         .nodes
         .iter()
-        .filter_map(|node| graph.task_state(node.number))
-        .collect::<Vec<_>>();
-    for state in projected {
-        if let Some(existing) = graph
-            .tasks
-            .iter_mut()
-            .find(|existing| existing.task == state.task)
-        {
-            if existing.completion.is_none() {
-                existing.completion = state.completion;
-            }
-        } else {
-            graph.tasks.push(state);
-        }
-    }
+        .map(|node| {
+            states
+                .next_if(|state| state.task == node.number)
+                .unwrap_or_else(|| TaskState::idle(node))
+        })
+        .collect();
 }
 
-fn ensure_task_state(graph: &mut ProjectGraph, plan_number: u64, task: u64) -> usize {
-    if let Some(index) = graph.tasks.iter().position(|state| state.task == task) {
-        return index;
+pub(crate) fn materialize_task_states(graph: &mut ProjectGraph, deleting: Option<&HashSet<&str>>) {
+    if deleting.is_none() {
+        restore_idle_tasks(graph);
     }
-    let state = graph.task_state(task).unwrap_or(TaskState {
-        plan_number,
-        task,
-        owner: None,
-        completion: None,
-    });
-    graph.tasks.push(state);
-    graph.tasks.len() - 1
+    if (deleting.is_some() && graph.steps.is_empty()) || graph.has_explicit_tasks() {
+        return;
+    }
+    // Older projects may have only walk history, or no rows for idle tasks.
+    let mut positions = HashMap::with_capacity(graph.nodes.len());
+    for (index, state) in graph.tasks.iter().enumerate() {
+        positions.entry(state.task).or_insert(index);
+    }
+    let mut latest = HashMap::<u64, &WalkStep>::new();
+    for step in &graph.steps {
+        let current = latest.entry(step.node_number).or_insert(step);
+        if step.completed_at >= current.completed_at {
+            *current = step;
+        }
+    }
+    let mut sessions = HashMap::new();
+    for link in &graph.sessions {
+        sessions.entry(link.walk_number).or_insert(&link.session_id);
+    }
+    for node in &graph.nodes {
+        let legacy = latest.get(&node.number).map(|step| {
+            let session_id = sessions
+                .get(&step.walk_number)
+                .map_or("legacy", |id| id.as_str());
+            (step, session_id)
+        });
+        if let Some(keys) = deleting
+            && legacy.is_none_or(|(_, id)| !keys.contains(id))
+        {
+            continue;
+        }
+        let index = *positions.entry(node.number).or_insert_with(|| {
+            graph.tasks.push(TaskState::idle(node));
+            graph.tasks.len() - 1
+        });
+        let state = &mut graph.tasks[index];
+        if state.completion.is_none()
+            && let Some((step, session_id)) = legacy
+        {
+            state.completion = Some(TaskCompletion {
+                session_id: session_id.to_owned(),
+                outcome: step.outcome.clone(),
+                completed_at: step.completed_at,
+            });
+        }
+    }
 }
 
 fn position_session_at_task(

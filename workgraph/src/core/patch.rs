@@ -1,6 +1,6 @@
 use crate::contract::{
     CompletionRequirement, Edge, EditAction, EditRequest, Node, NodeDraft, Plan, PlanSnapshot,
-    StoredProject, TaskState, Walk,
+    StoredProject, Walk,
 };
 
 use super::{
@@ -333,7 +333,7 @@ fn append_node_chain(
                 to: number,
             });
         }
-        stored.graph.nodes.push(Node {
+        stored.graph.push_node(Node {
             plan_number,
             number,
             title: draft.title.trim().to_owned(),
@@ -343,12 +343,6 @@ fn append_node_chain(
             version: 1,
             created_at: now,
             updated_at: now,
-        });
-        stored.graph.tasks.push(TaskState {
-            plan_number,
-            task: number,
-            owner: None,
-            completion: None,
         });
         previous = Some(number);
     }
