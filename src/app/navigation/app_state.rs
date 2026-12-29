@@ -7,6 +7,7 @@ pub(in crate::app) struct NavigationState {
     pub(in crate::app) search: Entity<InputState>,
     pub(in crate::app) message_hit: Option<crate::storage::MessageHit>,
     pub(in crate::app) session_filter: String,
+    pub(in crate::app) session_filter_edited: bool,
     pub(in crate::app) search_focus: FocusHandle,
     pub(in crate::app) chat: ui::navigation::ChatNavigation,
     pub(in crate::app) _search_subscription: Subscription,
@@ -23,11 +24,20 @@ pub(in crate::app) struct PendingModelAccess {
 
 impl FarcasterApp {
     pub(in crate::app) fn update_session_filter(&mut self, cx: &mut Context<Self>) {
-        let query = self.navigation.search.read(cx).value();
-        let query = query.trim();
-        self.navigation.session_filter = query.to_lowercase();
+        let query = self
+            .navigation
+            .search
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        if self.navigation.session_filter == query {
+            return;
+        }
+        self.sessions.visible = self.sessions.all.filtered_families(&query);
+        self.navigation.session_filter = query;
+        self.navigation.session_filter_edited = true;
         self.notify_session_rail(cx);
-        self.send(RuntimeCommand::LoadSessions(query.to_owned()), cx);
     }
 
     pub(in crate::app) fn clear_session_filter(
@@ -45,3 +55,7 @@ impl FarcasterApp {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "app_state_tests.rs"]
+mod tests;

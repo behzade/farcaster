@@ -617,6 +617,15 @@ impl FarcasterApp {
         self.reconcile_pending_session_titles(&mut sessions, &mut all_sessions);
         let sessions = sessions::SessionCatalog::from(sessions);
         let all_sessions = sessions::SessionCatalog::from(all_sessions);
+        // A late filtered refresh must not override a local search or its clearing.
+        let query = &self.navigation.session_filter;
+        let stale_filter =
+            self.navigation.session_filter_edited && sessions.len() != all_sessions.len();
+        let sessions = if query.is_empty() && !stale_filter {
+            sessions
+        } else {
+            all_sessions.filtered_families(query)
+        };
         let catalog_changed = session_catalog_changed(
             &self.sessions.visible,
             &self.sessions.all,
@@ -1124,10 +1133,10 @@ impl FarcasterApp {
                 );
                 dirty.composer |= self.snapshot.selected_session.as_ref() == Some(&session.path);
                 let running_changed = self.update_worker_catalog_row(&session, dirty, cx);
-                let query = self.navigation.search.read(cx).value();
+                let query = &self.navigation.session_filter;
                 let previous = self.sessions.visible.by_key(&session.catalog_key());
                 dirty.rail |= previous.is_none_or(|old| old.is_running != session.is_running);
-                let layout_changed = !query.trim().is_empty()
+                let layout_changed = !query.is_empty()
                     || previous.is_none_or(|old| {
                         old.app_session_id <= 0
                             || old.path != session.path
@@ -1140,14 +1149,10 @@ impl FarcasterApp {
                             || old.archived != session.archived
                     });
                 dirty.active_rows_changed(layout_changed);
-                if query.trim().is_empty() {
+                if query.is_empty() {
                     self.sessions.visible.upsert_by_recency(session);
                 } else {
-                    let visible = crate::sessions::filter_session_tree(
-                        self.sessions.all.to_vec(),
-                        query.trim(),
-                    )
-                    .into();
+                    let visible = self.sessions.all.filtered_families(query);
                     dirty.archive_change(archive_catalog_change(
                         &self.sessions.visible,
                         &self.sessions.all,

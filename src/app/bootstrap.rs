@@ -317,6 +317,7 @@ impl FarcasterApp {
                 search: inputs.search,
                 message_hit: None,
                 session_filter: String::new(),
+                session_filter_edited: false,
                 search_focus: inputs.search_focus,
                 chat: ui::navigation::ChatNavigation {
                     focus: cx.focus_handle(),
