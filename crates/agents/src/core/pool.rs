@@ -858,8 +858,7 @@ impl WorkerPool {
             }
         }
         if failures.is_empty() {
-            stop.confirm(&mut state);
-            Ok(())
+            stop.confirm(&mut state)
         } else {
             Err(failures.join("; "))
         }

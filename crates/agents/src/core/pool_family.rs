@@ -45,26 +45,35 @@ impl WorkerFamilyStop {
 
     // Record the result under the shutdown lock. A failed attempt can drop
     // its guard after a successful retry has already released its own.
-    pub(super) fn confirm(&self, state: &mut PoolState) {
-        let Some(mut completed) = state.stopping_families.remove(&self.key) else {
-            return;
+    pub(super) fn confirm(&self, state: &mut PoolState) -> Result<(), String> {
+        let cleaned_up = |fence: &FamilyFence| {
+            fence.workers.iter().all(|id| {
+                state
+                    .records
+                    .get(id)
+                    .is_none_or(|record| record.cleanup_confirmed.load(Ordering::SeqCst))
+            })
         };
-        // A later binding merge cannot make this shutdown cover new workers.
-        state.stopping_families.retain(|_, other| {
-            if other.covered_by(&completed)
-                && other.workers.iter().all(|id| {
-                    state
-                        .records
-                        .get(id)
-                        .is_none_or(|record| record.cleanup_confirmed.load(Ordering::SeqCst))
-                })
-            {
-                other.confirmed = true;
-            }
-            other.holds != 0 || !other.confirmed
-        });
-        completed.confirmed = true;
+        let mut completed = state
+            .stopping_families
+            .remove(&self.key)
+            .ok_or("missing family stop")?;
+        // A concurrent stop may have found more children for this same key
+        // while we waited for setup or retirement.
+        completed.confirmed = cleaned_up(&completed);
+        let result = if completed.confirmed {
+            state.stopping_families.retain(|_, other| {
+                if other.covered_by(&completed) && cleaned_up(other) {
+                    other.confirmed = true;
+                }
+                other.holds != 0 || !other.confirmed
+            });
+            Ok(())
+        } else {
+            Err("Could not confirm cleanup of all workers in the session family".into())
+        };
         state.stopping_families.insert(self.key.clone(), completed);
+        result
     }
 }
 
