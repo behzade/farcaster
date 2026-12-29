@@ -699,7 +699,20 @@ impl FarcasterApp {
             PickerCommand::ChangeDraftProject(project) => {
                 if let Some(path) = self.local_checkout_path(project) {
                     self.close_picker(window, cx);
-                    self.change_draft_project(path, window, cx);
+                    if self.project.pending_trust_command.is_none()
+                        && self.editable_draft_project().as_ref() == Some(&path)
+                        && let Some(expected) = self.project.remote_ids.get_mut(&path)
+                        && *expected != project.0
+                    {
+                        // The path stayed the same, but the user selected its new repository.
+                        // First send rechecks this ID before using the checkout.
+                        *expected = project.0;
+                        self.project.launch_task = None;
+                        self.project.launch = None;
+                        self.notify_composer(cx);
+                    } else {
+                        self.change_draft_project(path, window, cx);
+                    }
                     self.composer.focus.focus(window, cx);
                 }
             }

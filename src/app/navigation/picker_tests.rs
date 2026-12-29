@@ -248,8 +248,25 @@ fn new_session_uses_the_shared_project_id_and_current_machine_checkout(
             });
             assert!(cx.debug_bounds("session-project-label:shared").is_some());
 
+            // A background refresh must preserve the draft's expected repository,
+            // but explicitly choosing the same directory accepts the displayed ID.
+            let previous = [0; 16];
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
+                    app.project.remote_ids.insert(second.clone(), previous);
+                    app.open_picker(
+                        PickerScope::Projects(ProjectPickerIntent::ChangeDraft),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    assert_eq!(app.project.remote_ids[&second], previous);
+                    app.execute_picker_row(&id, window, cx);
+                    assert_eq!(app.project.remote_ids[&second], uid);
                     app.remove_project_from_picker(&second, window, cx);
                 });
             });

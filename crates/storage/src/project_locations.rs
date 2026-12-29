@@ -623,7 +623,21 @@ impl StateStore {
         &mut self,
         location: &ProjectLocation,
     ) -> Result<Vec<PathBuf>, String> {
-        let mut paths = self.project_directories(location.uid)?;
+        self.available_directories(location, true)
+    }
+
+    pub fn available_default_directories(
+        &mut self,
+        location: &ProjectLocation,
+    ) -> Result<Vec<PathBuf>, String> {
+        self.available_directories(location, false)
+    }
+
+    fn available_directories(
+        &self,
+        location: &ProjectLocation,
+        include_managed: bool,
+    ) -> Result<Vec<PathBuf>, String> {
         let mut roots = self
             .connection
             .prepare(
@@ -642,17 +656,28 @@ impl StateStore {
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
+        let mut paths = Vec::new();
         let mut listed = HashSet::new();
         let mut discovered = Vec::new();
+        let mut unavailable = HashSet::new();
         for (root, checkout) in roots {
-            if !listed.contains(&root)
-                && checkout.is_dir()
+            if !checkout.is_dir() {
+                continue;
+            }
+            // Plain directories use their own path as the root. A registered
+            // Git checkout must still be readable to appear as a launch target.
+            if Path::new(&root) != checkout
+                && !listed.contains(&root)
                 && repository_allowed(&self.connection, &checkout)
-                && let Ok(list) = git(&checkout, &["worktree", "list", "--porcelain", "-z"])
             {
+                let Ok(list) = git(&checkout, &["worktree", "list", "--porcelain", "-z"]) else {
+                    unavailable.insert(checkout);
+                    continue;
+                };
                 listed.insert(root);
                 discovered.extend(worktree_paths(&list).filter(|path| path.is_dir()));
             }
+            paths.push(checkout);
         }
         let managed = self.managed_worktree_roots()?;
         // A registered chat directory already represents its managed checkout.
@@ -667,24 +692,18 @@ impl StateStore {
             .connection
             .prepare("SELECT path FROM projects WHERE deleted_at IS NOT NULL")
             .map_err(|error| error.to_string())?;
-        let excluded = excluded
+        for path in excluded
             .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))
             .map_err(|error| error.to_string())?
-            .collect::<Result<HashSet<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        paths.retain(|p| !excluded.contains(p));
+        {
+            unavailable.insert(path.map_err(|error| error.to_string())?);
+        }
+        paths.retain(|p| {
+            !unavailable.contains(p)
+                && (include_managed || !p.ancestors().any(|parent| managed.contains(parent)))
+        });
         paths.sort();
         paths.dedup();
-        Ok(paths)
-    }
-
-    pub fn available_default_directories(
-        &mut self,
-        location: &ProjectLocation,
-    ) -> Result<Vec<PathBuf>, String> {
-        let mut paths = self.available_project_directories(location)?;
-        let managed = self.managed_worktree_roots()?;
-        paths.retain(|path| !managed.iter().any(|worktree| path.starts_with(worktree)));
         Ok(paths)
     }
 
@@ -698,18 +717,6 @@ impl StateStore {
             .map_err(|error| error.to_string())?
             .collect::<Result<HashSet<_>, _>>()
             .map_err(|error| error.to_string())
-    }
-
-    pub fn project_directories(&self, uid: [u8; 16]) -> Result<Vec<PathBuf>, String> {
-        let mut stmt=self.connection.prepare("SELECT p.path FROM projects p JOIN project_locations l ON l.location_id=p.id JOIN project_roots r ON r.path=l.root_path WHERE r.project_uid=?1 AND p.deleted_at IS NULL ORDER BY p.path").map_err(|e|e.to_string())?;
-        stmt.query_map([uid], |r| r.get::<_, String>(0).map(PathBuf::from))
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| match r {
-                Ok(p) if !p.is_dir() => None,
-                other => Some(other),
-            })
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())
     }
 }
 
