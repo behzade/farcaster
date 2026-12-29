@@ -72,7 +72,7 @@ impl AgentLaunchConfig {
 
     pub(super) fn cached_command(&self, project: &Path) -> Option<std::process::Command> {
         #[cfg(all(not(test), any(target_os = "linux", target_os = "macos")))]
-        let environment = Some(super::shell_environment::cached_environment(project)?);
+        let environment = Some(super::shell_environment::cached_environment(project).ok()??);
         #[cfg(any(test, not(any(target_os = "linux", target_os = "macos"))))]
         let environment = None;
         self.command_with_environment(project, environment).ok()

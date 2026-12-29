@@ -42,7 +42,7 @@ fn startup_trust_with_agent_dir(project: &Path, agent_dir: &Path) -> Result<Star
 pub fn effective_decision(project: &Path) -> Result<Option<(PathBuf, bool)>, String> {
     // Read the same overrides as the launched backend without starting a shell
     // on the UI thread. Before a project environment exists, use startup trust.
-    let shell = super::super::shell_environment::cached_environment(project);
+    let shell = super::super::shell_environment::cached_environment(project)?;
     let environment = match shell {
         Some(vars) => trust_environment_from(project, |name| {
             vars.iter()

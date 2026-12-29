@@ -6,7 +6,7 @@ use std::{
     os::unix::ffi::OsStringExt as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, OnceLock},
+    sync::{LazyLock, Mutex, MutexGuard},
 };
 
 const PROJECT_PATH_HANDOFF: &str = "FARCASTER_CAPTURED_PROJECT_PATH";
@@ -16,29 +16,33 @@ const CAPTURE_COMMAND: &str = "/bin/sh -c \"command stty -echo -opost; command p
 
 pub type Environment = Vec<(OsString, OsString)>;
 
-static SHELL_ENVIRONMENTS: OnceLock<Mutex<HashMap<PathBuf, Environment>>> = OnceLock::new();
+type Environments = HashMap<PathBuf, Environment>;
+
+fn environments() -> Result<MutexGuard<'static, Environments>, String> {
+    static CACHE: LazyLock<Mutex<Environments>> = LazyLock::new(Default::default);
+    CACHE
+        .lock()
+        .map_err(|_| "shell environment cache is poisoned".into())
+}
+
+fn environment_key(project: &Path) -> PathBuf {
+    project
+        .canonicalize()
+        .unwrap_or_else(|_| project.to_path_buf())
+}
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn set_test_project_environment(project: &Path, environment: Environment) {
-    SHELL_ENVIRONMENTS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
+    let key = project.canonicalize().expect("fixture project");
+    environments()
         .expect("shell environment cache")
-        .insert(
-            project.canonicalize().expect("fixture project"),
-            environment,
-        );
+        .insert(key, environment);
 }
 
-pub(super) fn cached_environment(project: &Path) -> Option<Environment> {
-    let key = project.canonicalize().ok()?;
-    SHELL_ENVIRONMENTS
-        .get()?
-        .try_lock()
-        .ok()?
-        .get(&key)
-        .cloned()
-        .map(with_project_path_handoff)
+pub(super) fn cached_environment(project: &Path) -> Result<Option<Environment>, String> {
+    let key = environment_key(project);
+    let environment = environments()?.get(&key).cloned();
+    Ok(environment.map(with_project_path_handoff))
 }
 
 pub fn project_shell_environment(project: &Path) -> Result<Option<Environment>, String> {
@@ -75,18 +79,19 @@ pub fn app_shell_environment() -> Result<Environment, String> {
 }
 
 fn shell_environment_at(working_directory: &Path) -> Result<Environment, String> {
-    let key = working_directory
-        .canonicalize()
-        .unwrap_or_else(|_| working_directory.to_path_buf());
-    let environments = SHELL_ENVIRONMENTS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut environments = environments
-        .lock()
-        .map_err(|_| "shell environment cache is poisoned".to_owned())?;
-    if let Some(environment) = environments.get(&key) {
+    // Serialize login shells, but never block reads of a running project's
+    // environment while a different shell starts.
+    static CAPTURE: Mutex<()> = Mutex::new(());
+    let key = environment_key(working_directory);
+    if let Some(environment) = environments()?.get(&key) {
+        return Ok(environment.clone());
+    }
+    let _capture = CAPTURE.lock().map_err(|_| "shell capture is unavailable")?;
+    if let Some(environment) = environments()?.get(&key) {
         return Ok(environment.clone());
     }
     let environment = capture_login_shell_environment(&default_login_shell(), working_directory)?;
-    environments.insert(key, environment.clone());
+    environments()?.insert(key, environment.clone());
     Ok(environment)
 }
 
