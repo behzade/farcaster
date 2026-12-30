@@ -96,7 +96,8 @@ fn resumed_worker_keeps_model_limits_and_effort_in_sync() -> Result<(), String> 
                 Err(error) => return Err(error.to_string()),
             };
             stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
+                .set_nonblocking(false)
+                .and_then(|()| stream.set_read_timeout(Some(Duration::from_secs(5))))
                 .map_err(|error| error.to_string())?;
             let mut header = Vec::new();
             let mut byte = [0];

@@ -1902,7 +1902,8 @@ fn http_sse_prompt_and_escape_flow_preserves_exact_delivery_and_liveness() -> Re
             };
             let timeout = Some(Duration::from_secs(5));
             stream
-                .set_read_timeout(timeout)
+                .set_nonblocking(false)
+                .and_then(|()| stream.set_read_timeout(timeout))
                 .and_then(|()| stream.set_write_timeout(timeout))
                 .map_err(|error| error.to_string())?;
             let recorded = Arc::clone(&recorded);

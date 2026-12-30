@@ -90,8 +90,10 @@ fn serve(
     hold: bool,
     truncate: bool,
 ) {
+    // macOS inherits the listener's nonblocking mode on accepted sockets.
     socket
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_nonblocking(false)
+        .and_then(|()| socket.set_read_timeout(Some(Duration::from_secs(5))))
         .expect("timeout");
     let mut head = Vec::new();
     let mut byte = [0];
