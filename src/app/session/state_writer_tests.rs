@@ -705,6 +705,9 @@ fn draft_handoff_ignores_superseded_edits_and_navigation(cx: &mut gpui::TestAppC
                     app.new_session(project.into(), window, cx);
                     let next = app.sessions.selected_draft.clone().unwrap();
                     assert_ne!(id, next);
+                    app.resume_draft(id.clone(), project.join("next"), window, cx);
+                    assert_eq!(app.sessions.selected_draft.as_ref(), Some(&next));
+                    app.resume_draft(next.clone(), project.into(), window, cx);
                     (id, next)
                 })
             });

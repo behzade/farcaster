@@ -956,6 +956,9 @@ fn cursor_selection_requires_sign_in_for_the_selected_account(cx: &mut gpui::Tes
                     assert!(!FarcasterApp::harness_sign_in_required(Backend::Cursor, Some(id)));
                     app.change_draft_harness_profile(Backend::Cursor, id.into(), window, cx);
                     assert_eq!(app.sessions.preferred_profile_id.as_deref(), Some(id));
+                    // Clicking the same draft while its account is saving must still route it.
+                    let selected = app.sessions.selected_draft.clone().unwrap();
+                    app.resume_draft(selected, app.project.path.clone(), window, cx);
                     futures::executor::block_on(app.sessions.writer.flush()).unwrap();
                 });
             });

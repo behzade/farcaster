@@ -29,6 +29,7 @@ pub(in crate::app) struct DraftChange {
     revision: u64,
     intent: u64,
     sequence: u64,
+    resume_after_save: Option<bool>,
     pub(in crate::app) first_send: Option<crate::app::composer::submissions::FirstSend>,
 }
 
@@ -121,6 +122,7 @@ impl FarcasterApp {
                             revision,
                             intent: self.lifecycle.navigation_intent,
                             sequence: self.lifecycle.switch_sequence,
+                            resume_after_save: None,
                             first_send: None,
                         },
                     );
@@ -136,6 +138,20 @@ impl FarcasterApp {
         self.notify_session_rail(cx);
         self.notify_composer(cx);
         cx.notify();
+    }
+
+    // Resuming a saved draft reads its profile from storage. Wait for the edit even
+    // when the user has left the draft and clicked it again before the write finished.
+    pub(super) fn defer_draft_selection(&mut self, id: &str, restore_center: bool) -> bool {
+        let Some(change) = self.sessions.draft_changes.get_mut(id) else {
+            return false;
+        };
+        change.intent = self.lifecycle.navigation_intent;
+        change.sequence = self.lifecycle.switch_sequence;
+        let current =
+            self.sessions.selected_draft.as_deref() == Some(id) && !self.snapshot.history_preview;
+        change.resume_after_save = (!current).then_some(restore_center);
+        true
     }
 
     pub(super) fn finish_draft_save(
@@ -212,8 +228,8 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let id = snapshot.id;
-        let Some(row) = self.sessions.drafts.iter_mut().find(|row| row.id == id) else {
+        let id = &snapshot.id;
+        let Some(row) = self.sessions.drafts.iter_mut().find(|row| &row.id == id) else {
             return Ok(());
         };
         if !row.can_change_project()
@@ -229,7 +245,7 @@ impl FarcasterApp {
                 row.harness = change.original.harness;
                 row.profile_id = change.original.profile_id;
                 if row.app_session_id > 0 {
-                    self.save_session_draft(&id);
+                    self.save_session_draft(id);
                 }
                 if change.first_send.is_some() {
                     cx.background_spawn(async move {
@@ -248,35 +264,40 @@ impl FarcasterApp {
                 change.original.app_session_id = identity.get();
                 self.adopt_draft_identity(id.clone(), identity);
                 self.remember_rail_projects([snapshot.project.clone()]);
-                if self.lifecycle.navigation_intent == change.intent
-                    && self.lifecycle.switch_sequence == change.sequence
-                    && self.sessions.selected_draft.as_ref() == Some(&id)
-                    && self.editable_draft_harness().is_some()
-                    && self.project.pending_trust_command.as_ref().is_none_or(|command| {
-                        matches!(command, RuntimeCommand::NewSession { id: pending, .. } if pending == &id)
+                if self.lifecycle.navigation_intent != change.intent
+                    || self.lifecycle.switch_sequence != change.sequence
+                {
+                    return Ok(());
+                }
+                if let Some(restore_center) = change.resume_after_save {
+                    self.resume_draft_restoring_center(
+                        snapshot.id,
+                        snapshot.project,
+                        restore_center,
+                        window,
+                        cx,
+                    );
+                    return Ok(());
+                }
+                if self.editable_draft_id() != Some(id.as_str())
+                    || self.project.pending_trust_command.as_ref().is_some_and(|command| {
+                        !matches!(command, RuntimeCommand::NewSession { id: pending, .. } if pending == id)
                     })
                 {
-                    if self.project.pending_trust_command.take().is_some() {
-                        self.dismiss_project_trust(window, cx);
-                    }
-                    self.begin_navigation_from_draft(Some(change.original));
-                    if self.project.path != snapshot.project {
-                        self.select_project_for_navigation(snapshot.project.clone(), cx);
-                    }
-                    self.remember_session_selection();
-                    if let Some(first) = change.first_send {
-                        first.await_route(self, cx);
-                    }
-                    self.send_navigation_command(
-                        &snapshot.project,
-                        RuntimeCommand::NewSession {
-                            request: None, id, harness: snapshot.harness,
-                            profile_id: snapshot.profile_id,
-                            project: snapshot.project.clone(),
-                        },
-                        window, cx,
-                    );
+                    return Ok(());
                 }
+                if self.project.pending_trust_command.take().is_some() {
+                    self.dismiss_project_trust(window, cx);
+                }
+                self.begin_navigation_from_draft(Some(change.original));
+                if self.project.path != snapshot.project {
+                    self.select_project_for_navigation(snapshot.project.clone(), cx);
+                }
+                self.remember_session_selection();
+                if let Some(first) = change.first_send {
+                    first.await_route(self, cx);
+                }
+                self.start_new_draft(&snapshot, window, cx);
             }
         }
         Ok(())

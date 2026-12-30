@@ -1042,7 +1042,7 @@ impl FarcasterApp {
         cx.notify();
     }
 
-    fn start_new_draft(
+    pub(super) fn start_new_draft(
         &mut self,
         draft: &crate::sessions::DraftSession,
         window: &mut Window,
@@ -1192,6 +1192,10 @@ impl FarcasterApp {
         cx: &mut Context<Self>,
     ) {
         self.begin_navigation_intent(cx);
+        if self.defer_draft_selection(&id, restore_center) {
+            self.close_sessions_sheet_after_selection(window, cx);
+            return;
+        }
         if self.project.pending_trust_command.is_some() {
             return;
         }
