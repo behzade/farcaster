@@ -883,18 +883,37 @@ fn access_mode_command_precedes_catalog_load_when_actor_snapshot_is_delayed() {
 fn reconfiguring_a_resident_draft_waits_for_its_actors_profile_snapshot() {
     let project = PathBuf::from("/project");
     let key = "draft:profile-switch";
-    let mut fixture = SupervisorFixture::new("catalog", project.clone(), None);
-    for (sequence, profile) in [(1, "first"), (2, "second")] {
-        fixture
-            .commands
-            .send(RuntimeCommand::NewSession {
-                request: Some(sequence),
-                id: "profile-switch".into(),
-                harness: Some(Backend::Codex),
+    // Only the supervisor can see the saved account. The actor must use the
+    // account that the supervisor approved when it acknowledged the route.
+    let temp = tempfile::tempdir().unwrap();
+    let mut state = StateStore::open_at(&temp.path().join("state.sqlite3")).unwrap();
+    let harness = Some(Backend::Codex);
+    let mut draft =
+        sessions::DraftSession::with_id(harness, "profile-switch".into(), project.clone());
+    draft.profile_id = Some("saved".into());
+    state.allocate_app_session_id(&draft).unwrap();
+    let mut fixture = SupervisorFixture::new("catalog", project.clone(), Some(state));
+    for (sequence, profile) in [(1, "first"), (2, "second"), (3, "saved")] {
+        let request = Some(sequence);
+        let id = draft.id.clone();
+        let project = project.clone();
+        let command = if profile == "saved" {
+            RuntimeCommand::ResumeDraft {
+                request,
+                id,
+                harness,
+                project,
+            }
+        } else {
+            RuntimeCommand::NewSession {
+                request,
+                id,
+                harness,
                 profile_id: Some(profile.into()),
-                project: project.clone(),
-            })
-            .unwrap();
+                project,
+            }
+        };
+        fixture.commands.send(command).unwrap();
         assert!(fixture.supervisor.process_next_command());
         let events = fixture.drain();
         assert!(

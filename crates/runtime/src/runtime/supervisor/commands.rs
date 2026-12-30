@@ -371,13 +371,13 @@ impl Supervisor {
         harness: Backend,
         project: PathBuf,
         target: &str,
-        launch_target: Option<LaunchTarget<'_>>,
+        resolved: Option<AgentLaunchConfig>,
     ) {
         let Some(sender) = &self.configuration_tx else {
             return;
         };
         let process_command =
-            match self.configuration_process_command(harness, &project, target, launch_target) {
+            match self.configuration_process_command(harness, &project, target, resolved) {
                 Ok(config) => config,
                 Err(error) => {
                     self.report_configuration_error(error);
@@ -426,28 +426,30 @@ impl Supervisor {
         harness: Backend,
         project: &std::path::Path,
         target: &str,
-        launch_target: Option<LaunchTarget<'_>>,
+        resolved: Option<AgentLaunchConfig>,
     ) -> Result<AgentLaunchConfig, String> {
-        let launch_target = launch_target
-            .or_else(|| {
-                self.latest
-                    .get(target)
-                    .and_then(|snapshot| snapshot.selected_session.as_deref())
-                    .or_else(|| {
-                        self.actor_paths
-                            .iter()
-                            .find_map(|(path, key)| (key == target).then_some(path.as_path()))
-                    })
-                    .or_else(|| crate::sessions::session_path(target))
-                    .map(|p| LaunchTarget::Session(p, Some(harness)))
-                    .or_else(|| crate::sessions::draft_id(target).map(LaunchTarget::Draft))
-            })
-            .ok_or_else(|| format!("Missing launch target: {target}"))?;
-        let mut command = configuration_for_target(
-            &self.process_command,
-            self.catalog_state.as_ref(),
-            launch_target,
-        )?;
+        let mut command = if let Some(command) = resolved {
+            command
+        } else {
+            let launch_target = self
+                .latest
+                .get(target)
+                .and_then(|snapshot| snapshot.selected_session.as_deref())
+                .or_else(|| {
+                    self.actor_paths
+                        .iter()
+                        .find_map(|(path, key)| (key == target).then_some(path.as_path()))
+                })
+                .or_else(|| crate::sessions::session_path(target))
+                .map(|p| LaunchTarget::Session(p, Some(harness)))
+                .or_else(|| crate::sessions::draft_id(target).map(LaunchTarget::Draft))
+                .ok_or_else(|| format!("Missing launch target: {target}"))?;
+            configuration_for_target(
+                &self.process_command,
+                self.catalog_state.as_ref(),
+                launch_target,
+            )?
+        };
         if let Some((requested_harness, requested_project, requested_mode)) =
             self.requested_access_modes.get(target)
             && *requested_harness == harness
@@ -706,12 +708,12 @@ impl Supervisor {
                         | RuntimeCommand::RestartSession { request, .. } => *request,
                         _ => None,
                     };
-                    let profile_id = match configuration_for_target(
+                    let resolved = match configuration_for_target(
                         &self.process_command,
                         self.catalog_state.as_ref(),
                         LaunchTarget::for_command(&command).expect("routed session target"),
                     ) {
-                        Ok(config) => config.profile_id,
+                        Ok(config) => config,
                         Err(error) => {
                             if let Some(sequence) = sequence {
                                 let _ = self
@@ -722,6 +724,7 @@ impl Supervisor {
                             return true;
                         }
                     };
+                    let profile_id = resolved.profile_id.clone();
                     if matches!(
                         &command,
                         RuntimeCommand::NewSession { .. } | RuntimeCommand::ResumeDraft { .. }
@@ -733,12 +736,7 @@ impl Supervisor {
                         self.latest.remove(&key);
                     }
                     if let Some(harness) = harness {
-                        self.request_configuration(
-                            harness,
-                            project.clone(),
-                            &key,
-                            LaunchTarget::for_command(&command),
-                        );
+                        self.request_configuration(harness, project.clone(), &key, Some(resolved));
                     }
                     self.clock = self.clock.saturating_add(1);
                     self.last_touch.insert(key.clone(), self.clock);

@@ -564,9 +564,25 @@ fn send_configured_command(
     access_mode: Option<HarnessAccessMode>,
     profile_id: Option<&str>,
 ) {
+    // Both draft commands stage a blank chat. Give the actor the account we
+    // resolved before acknowledging the route, even for an existing draft.
+    let command = match command {
+        RuntimeCommand::ResumeDraft {
+            request,
+            id,
+            harness,
+            project,
+        } => RuntimeCommand::NewSession {
+            request,
+            id,
+            harness,
+            project,
+            profile_id: profile_id.map(str::to_owned),
+        },
+        command => command,
+    };
     let defaults_harness = match &command {
-        RuntimeCommand::NewSession { harness, .. }
-        | RuntimeCommand::ResumeDraft { harness, .. } => *harness,
+        RuntimeCommand::NewSession { harness, .. } => *harness,
         _ => None,
     };
     let defaults = defaults_harness.map(|harness| {
