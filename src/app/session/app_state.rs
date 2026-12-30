@@ -18,7 +18,7 @@ pub(in crate::app) struct SessionState {
     pub(in crate::app) draft_receipts: super::state_writer::DraftReceipts,
     pub(in crate::app) allocating_drafts: HashMap<String, sessions::DraftSession>,
     pub(in crate::app) draft_changes: HashMap<String, super::drafts::DraftChange>,
-    pub(in crate::app) draft_folders: HashMap<String, u64>,
+    pub(in crate::app) pending_draft_starts: HashSet<String>,
     pub(in crate::app) pending_draft_saves: HashSet<String>,
     pub(in crate::app) pending_folder_drafts: HashMap<String, u64>,
     pub(in crate::app) selected_draft: Option<String>,

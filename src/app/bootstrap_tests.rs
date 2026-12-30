@@ -155,6 +155,9 @@ fn startup_restores_a_draft_then_opens_its_bound_history(cx: &mut gpui::TestAppC
                         input.set_value("unfinished request", window, cx)
                     });
                     app.capture_composer_session(cx);
+                    app.sessions.folders.create("Work".into(), None);
+                    let folder = app.sessions.folders.folders.last().unwrap().id;
+                    assert!(app.assign_session_folder(0, Some(folder), cx));
                     assert!(app.sync_drafts_before_quit(&target));
                     app.remember_session_selection();
                     let shutdown = subscriptions::pending_shutdown_drafts(app).unwrap();
@@ -163,6 +166,12 @@ fn startup_restores_a_draft_then_opens_its_bound_history(cx: &mut gpui::TestAppC
                     shutdown().unwrap();
                     let restored = persisted::load(project, None, cx);
                     assert_eq!(restored.initial_draft.id, id);
+                    assert_eq!(
+                        restored
+                            .session_folders
+                            .folder_for(restored.initial_draft.app_session_id),
+                        Some(folder)
+                    );
                     assert!(restored.initial_session.is_none());
                     assert_eq!(
                         restored.composer_sessions.current().text,

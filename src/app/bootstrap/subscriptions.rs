@@ -120,24 +120,36 @@ pub(super) fn pending_shutdown_drafts(
             (
                 row.clone(),
                 app.composer.sessions.buffer_record(&key),
+                app.sessions.pending_folder_drafts.get(&row.id).copied(),
                 selected,
             )
         })
         .collect::<Vec<_>>();
+    let folders = pending
+        .iter()
+        .any(|(_, _, folder, _)| folder.is_some())
+        .then(|| app.sessions.folders.clone());
     (!pending.is_empty()).then_some(move || {
         persistence::shared()?.with(|store| {
-            for (draft, record, selected) in pending {
+            let mut changes = crate::storage::SessionStateChanges {
+                folders,
+                ..Default::default()
+            };
+            for (draft, record, folder, selected) in pending {
                 let project = draft.project.clone();
                 let id = store.save_draft_with_identity(draft)?;
                 if let Some(record) = record {
                     store.save_composer_session(&record)?;
                 }
-                if selected {
-                    store.save_session_changes(&crate::storage::SessionStateChanges {
-                        selected_sessions: [(project, Some(id.get()))].into(),
-                        ..Default::default()
-                    })?;
+                if let (Some(folder), Some(folders)) = (folder, &mut changes.folders) {
+                    folders.assign(id.get(), Some(folder));
                 }
+                if selected {
+                    changes.selected_sessions.insert(project, Some(id.get()));
+                }
+            }
+            if !changes.is_empty() {
+                store.save_session_changes(&changes)?;
             }
             Ok(())
         })

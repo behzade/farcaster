@@ -851,65 +851,114 @@ fn typing_then_clearing_a_draft_still_counts_as_engagement(cx: &mut gpui::TestAp
 fn failed_first_engagement_save_keeps_the_draft_and_retries_before_quit(
     cx: &mut gpui::TestAppContext,
 ) {
-    crate::app::test_support::with_offline_app(
+    check_draft_retry(
         concat!(
             module_path!(),
             "::failed_first_engagement_save_keeps_the_draft_and_retries_before_quit"
         ),
+        false,
         cx,
-        |cx, app, _, _| {
-            let (id, mut store) = cx.update(|window, cx| {
-                app.update(cx, |app, cx| {
-                    let id = app.sessions.selected_draft.clone().expect("draft");
-                    let mut store = crate::app::persistence::open().expect("store");
-                    store.with_connection(|connection| connection.execute_batch(
-                        "CREATE TRIGGER reject_draft BEFORE INSERT ON sessions BEGIN SELECT RAISE(FAIL,'fixture draft save failure'); END;"
-                    )).expect("reject writes");
+    );
+}
+
+#[gpui::test]
+fn quit_retries_a_failed_folder_draft_and_its_text(cx: &mut gpui::TestAppContext) {
+    check_draft_retry(
+        concat!(
+            module_path!(),
+            "::quit_retries_a_failed_folder_draft_and_its_text"
+        ),
+        true,
+        cx,
+    );
+}
+
+fn check_draft_retry(test: &str, in_folder: bool, cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(test, cx, |cx, app, _, project| {
+        let (id, folder, mut store) = cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                let mut store = crate::app::persistence::open().expect("store");
+                let reject = "CREATE TRIGGER reject_draft BEFORE INSERT ON sessions
+                        BEGIN SELECT RAISE(FAIL,'fixture draft save failure'); END;";
+                store
+                    .with_connection(|connection| connection.execute_batch(reject))
+                    .expect("reject writes");
+                let folder = if in_folder {
+                    app.sessions.folders.create("Work".into(), None);
+                    let folder = app.sessions.folders.folders.last().unwrap().id;
+                    app.new_session_with_folder(project.into(), Some(folder), window, cx);
+                    let target = app.composer.sessions.current_buffer().to_owned();
+                    app.composer.sessions = crate::app::composer::sessions::load(target, cx).0;
+                    app.composer.input.update(cx, |input, cx| {
+                        input.set_value("keep this", window, cx);
+                    });
+                    Some(folder)
+                } else {
                     app.set_thinking_level(Some("high".into()), cx);
                     app.set_thinking_level(None, cx);
-                    app.request_application_quit(window, cx);
-                    futures::executor::block_on(app.sessions.writer.flush()).unwrap();
-                    (id, store)
-                })
+                    None
+                };
+                let id = app.sessions.selected_draft.clone().expect("draft");
+                app.request_application_quit(window, cx);
+                futures::executor::block_on(app.sessions.writer.flush()).unwrap();
+                (id, folder, store)
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                assert!(!app.lifecycle.saving_before_quit);
+                assert!(
+                    app.sessions
+                        .error
+                        .as_ref()
+                        .unwrap()
+                        .contains("fixture draft save failure")
+                );
+                assert_eq!(app.sessions.selected_draft.as_deref(), Some(id.as_str()));
+                assert!(app.sessions.pending_draft_saves.contains(&id));
+                assert!(store.load_drafts().expect("drafts").is_empty());
+                store
+                    .with_connection(|connection| {
+                        connection.execute_batch("DROP TRIGGER reject_draft;")
+                    })
+                    .expect("allow writes");
+                assert!(app.sync_drafts_before_quit(&draft_target(&id)));
+                futures::executor::block_on(app.sessions.writer.flush()).unwrap();
             });
-            cx.run_until_parked();
-            cx.update(|_, cx| {
-                app.update(cx, |app, _| {
-                    assert!(!app.lifecycle.saving_before_quit);
-                    assert!(
-                        app.sessions
-                            .error
-                            .as_ref()
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                assert!(!app.sessions.pending_draft_saves.contains(&id));
+                let saved = store
+                    .load_drafts()
+                    .unwrap()
+                    .into_iter()
+                    .find(|draft| draft.id == id)
+                    .unwrap();
+                if let Some(folder) = folder {
+                    futures::executor::block_on(app.sessions.writer.flush()).unwrap();
+                    futures::executor::block_on(app.composer.sessions.flush()).unwrap();
+                    assert_eq!(
+                        store
+                            .load_session_folders()
                             .unwrap()
-                            .contains("fixture draft save failure")
+                            .folder_for(saved.app_session_id),
+                        Some(folder)
                     );
-                    assert_eq!(app.sessions.selected_draft.as_deref(), Some(id.as_str()));
-                    assert!(app.sessions.pending_draft_saves.contains(&id));
-                    assert!(store.load_drafts().expect("drafts").is_empty());
-                    store
-                        .with_connection(|connection| {
-                            connection.execute_batch("DROP TRIGGER reject_draft;")
-                        })
-                        .expect("allow writes");
-                    assert!(app.sync_drafts_before_quit(&draft_target(&id)));
-                    futures::executor::block_on(app.sessions.writer.flush()).unwrap();
-                });
-            });
-            cx.run_until_parked();
-            cx.update(|_, cx| {
-                app.update(cx, |app, _| {
-                    assert!(!app.sessions.pending_draft_saves.contains(&id));
                     assert!(
                         store
-                            .load_drafts()
-                            .expect("drafts")
+                            .load_composer_buffers()
+                            .unwrap()
                             .iter()
-                            .any(|draft| draft.id == id)
+                            .any(|buffer| buffer.target == draft_target(&id)
+                                && buffer.text == "keep this")
                     );
-                });
+                }
             });
-        },
-    );
+        });
+    });
 }
 
 #[gpui::test]

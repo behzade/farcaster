@@ -986,14 +986,7 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if folder.is_some_and(|id| {
-            !self
-                .sessions
-                .folders
-                .folders
-                .iter()
-                .any(|folder| folder.id == id)
-        }) {
+        if folder.is_some_and(|id| !self.sessions.folders.contains_folder(id)) {
             self.sessions.error = Some("This folder no longer exists".into());
             self.notify_session_rail(cx);
             return;
@@ -1007,10 +1000,16 @@ impl FarcasterApp {
             self.sessions.preferred_harness,
             self.sessions.preferred_profile_id.clone(),
         );
-        if let Some(folder) = folder
-            && !self.save_new_folder_draft(draft.clone(), folder, window, cx)
-        {
-            return;
+        if let Some(folder) = folder {
+            if let Err(error) = self.queue_draft_allocation(draft.clone()) {
+                self.sessions.error = Some(error);
+                self.notify_session_rail(cx);
+                return;
+            }
+            self.sessions.pending_draft_starts.insert(draft.id.clone());
+            self.sessions
+                .pending_folder_drafts
+                .insert(draft.id.clone(), folder);
         }
         let draft_key = draft_target(&draft.id);
         self.begin_navigation();
@@ -1062,100 +1061,6 @@ impl FarcasterApp {
         );
     }
 
-    fn save_new_folder_draft(
-        &mut self,
-        draft: crate::sessions::DraftSession,
-        folder: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let receipt = match self.sessions.writer.save_draft_with_identity(draft.clone()) {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                self.sessions.error = Some(error);
-                self.notify_session_rail(cx);
-                return false;
-            }
-        };
-        self.sessions.pending_draft_saves.remove(&draft.id);
-        self.sessions
-            .pending_folder_drafts
-            .insert(draft.id.clone(), folder);
-        cx.spawn_in(window, async move |weak, cx| {
-            let result = receipt
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Session state writer stopped before saving".into()));
-            let _ = weak.update_in(cx, |app, window, cx| {
-                app.finish_new_folder_draft(draft, result, window, cx);
-            });
-        })
-        .detach();
-        true
-    }
-
-    fn finish_new_folder_draft(
-        &mut self,
-        mut original: crate::sessions::DraftSession,
-        result: Result<crate::sessions::AppSessionId, String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(folder) = self.sessions.pending_folder_drafts.remove(&original.id) else {
-            return;
-        };
-        let Some(row) = self
-            .sessions
-            .drafts
-            .iter_mut()
-            .find(|row| row.id == original.id)
-        else {
-            return;
-        };
-        match result {
-            Ok(id) => {
-                original.app_session_id = id.get();
-                row.app_session_id = id.get();
-                self.sessions
-                    .draft_session_ids
-                    .insert(row.id.clone(), id.get());
-                if *row != original
-                    && let Err(error) = self.sessions.writer.save_draft(row.clone())
-                {
-                    self.sessions.error = Some(error);
-                }
-                let current = row.clone();
-                if self
-                    .sessions
-                    .folders
-                    .folders
-                    .iter()
-                    .any(|item| item.id == folder)
-                {
-                    self.assign_session_folder(id.get(), Some(folder), cx);
-                }
-                if self.sessions.selected_draft.as_deref() == Some(&current.id)
-                    && self.project.path == current.project
-                    && self.composer.sessions.current_target() == draft_target(&current.id)
-                {
-                    self.remember_session_selection();
-                    self.start_new_draft(&current, window, cx);
-                }
-            }
-            Err(error) => {
-                self.sessions.error = Some(error);
-                self.sessions
-                    .pending_draft_saves
-                    .insert(original.id.clone());
-                self.sessions
-                    .pending_folder_drafts
-                    .insert(original.id, folder);
-            }
-        }
-        self.notify_session_rail(cx);
-        self.notify_composer(cx);
-    }
-
     pub(in crate::app) fn resume_draft(
         &mut self,
         id: String,
@@ -1199,11 +1104,9 @@ impl FarcasterApp {
         if self.project.pending_trust_command.is_some() {
             return;
         }
-        if self.sessions.pending_draft_saves.contains(&id)
-            && let Some(&folder) = self.sessions.pending_folder_drafts.get(&id)
-            && let Some(row) = self.sessions.drafts.iter().find(|row| row.id == id)
-        {
-            self.save_new_folder_draft(row.clone(), folder, window, cx);
+        if self.sessions.pending_draft_starts.contains(&id) && !self.save_session_draft(&id) {
+            self.notify_session_rail(cx);
+            return;
         }
         if self.sessions.selected_draft.as_deref() == Some(id.as_str())
             && !self.snapshot.history_preview
@@ -1320,6 +1223,7 @@ impl FarcasterApp {
         self.sessions.pending_draft_saves.remove(id);
         self.sessions.submitted_drafts.remove(id);
         self.clear_run_status(&target);
+        self.sessions.pending_draft_starts.remove(id);
         self.sessions.pending_folder_drafts.remove(id);
         if was_selected {
             self.begin_navigation_intent(cx);

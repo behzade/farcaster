@@ -415,7 +415,7 @@ impl FarcasterApp {
             && self.project.navigation_trust.is_none()
             && !self.awaiting_selection_snapshot()
             && self.sessions.selected_draft.as_ref().is_none_or(|id| {
-                !self.sessions.pending_folder_drafts.contains_key(id)
+                !self.sessions.pending_draft_starts.contains(id)
                     && !self.sessions.draft_changes.contains_key(id)
             })
     }

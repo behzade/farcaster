@@ -32,11 +32,7 @@ pub(in crate::app) fn draft_folder(
     pending: &HashMap<String, u64>,
 ) -> Option<u64> {
     match pending.get(&draft.id) {
-        Some(id) => folders
-            .folders
-            .iter()
-            .any(|folder| folder.id == *id)
-            .then_some(*id),
+        Some(id) => folders.contains_folder(*id).then_some(*id),
         None => folders.folder_for(draft.app_session_id),
     }
 }
@@ -200,14 +196,14 @@ impl FarcasterApp {
             };
             let id = draft.id.clone();
             let Some(folder) = folder else {
-                self.sessions.draft_folders.remove(&id);
+                self.sessions.pending_folder_drafts.remove(&id);
                 return true;
             };
             if !self.save_session_draft(&id) {
                 self.notify_session_rail(cx);
                 return false;
             }
-            self.sessions.draft_folders.insert(id, folder);
+            self.sessions.pending_folder_drafts.insert(id, folder);
             return true;
         }
         if self.sessions.folders.folder_for(session) == folder {
@@ -230,7 +226,7 @@ impl FarcasterApp {
                     pending.previous = pending.previous.filter(|id| next.contains_folder(*id));
                 }
                 self.sessions
-                    .draft_folders
+                    .pending_folder_drafts
                     .retain(|_, id| next.contains_folder(*id));
                 self.sessions.folders = next;
                 self.notify_session_rail(cx);

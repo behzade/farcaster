@@ -42,14 +42,27 @@ impl FarcasterApp {
         true
     }
 
-    fn persist_session_draft(&mut self, id: &str) -> Result<(), String> {
-        if self.sessions.pending_folder_drafts.contains_key(id) {
-            return Ok(());
+    pub(super) fn queue_draft_allocation(&mut self, snapshot: DraftSession) -> Result<(), String> {
+        if let Some(last) = self.sessions.allocating_drafts.get_mut(&snapshot.id) {
+            *last = snapshot;
+        } else {
+            self.sessions
+                .draft_receipts
+                .save(&self.sessions.writer, &snapshot)?;
+            self.sessions
+                .pending_draft_saves
+                .insert(snapshot.id.clone());
+            self.sessions
+                .allocating_drafts
+                .insert(snapshot.id.clone(), snapshot);
         }
+        Ok(())
+    }
+
+    fn persist_session_draft(&mut self, id: &str) -> Result<(), String> {
         let Some(draft) = self.sessions.drafts.iter_mut().find(|draft| draft.id == id) else {
             return Ok(());
         };
-        self.sessions.pending_draft_saves.insert(id.to_owned());
         if draft.app_session_id <= 0 {
             if self.sessions.draft_changes.contains_key(id) {
                 return Ok(());
@@ -59,18 +72,9 @@ impl FarcasterApp {
             if let Some(confirmed) = self.sessions.archive_writes.confirmed(&target) {
                 snapshot.archived = confirmed;
             }
-            if let Some(last) = self.sessions.allocating_drafts.get_mut(id) {
-                *last = snapshot;
-            } else {
-                self.sessions
-                    .draft_receipts
-                    .save(&self.sessions.writer, &snapshot)?;
-                self.sessions
-                    .allocating_drafts
-                    .insert(id.to_owned(), snapshot);
-            }
-            return Ok(());
+            return self.queue_draft_allocation(snapshot);
         }
+        self.sessions.pending_draft_saves.insert(id.to_owned());
         let project = draft.project.clone();
         self.sessions.writer.save_draft(draft.clone())?;
         self.sessions.allocating_drafts.remove(id);
@@ -93,10 +97,11 @@ impl FarcasterApp {
         let Some(row) = self.sessions.drafts.iter().find(|row| row.id == id) else {
             return;
         };
-        if self.sessions.pending_folder_drafts.contains_key(&id) {
+        if self.sessions.pending_draft_starts.contains(&id) {
             if row.project != self.project.path {
                 self.select_project_for_navigation(row.project.clone(), cx);
             }
+            self.save_session_draft(&id);
         } else {
             // The identity receipt commits this exact snapshot after earlier writes.
             // Keep the original route across rapid edits for trust cancellation.
@@ -181,11 +186,21 @@ impl FarcasterApp {
             self.finish_draft_allocation(snapshot, result)
         };
 
-        if let Some(folder) = self.sessions.draft_folders.remove(&id)
-            && let Some(&session) = self.sessions.draft_session_ids.get(&id)
+        if let Some(&session) = self.sessions.draft_session_ids.get(&id)
             && session > 0
         {
-            self.assign_session_folder(session, Some(folder), cx);
+            if let Some(folder) = self.sessions.pending_folder_drafts.remove(&id) {
+                self.assign_session_folder(session, Some(folder), cx);
+            }
+            if self.sessions.pending_draft_starts.remove(&id)
+                && self.sessions.selected_draft.as_ref() == Some(&id)
+                && self.composer.sessions.current_target() == draft_target(&id)
+                && let Some(row) = self.sessions.drafts.iter().find(|row| row.id == id)
+                && self.project.path == row.project
+            {
+                self.start_new_draft(&row.clone(), window, cx);
+                self.notify_composer(cx);
+            }
         }
         if let Err(error) = &outcome {
             self.sessions.error = Some(error.clone());
@@ -203,9 +218,14 @@ impl FarcasterApp {
         let latest = self.sessions.allocating_drafts.remove(id);
         match result {
             Ok(identity) => {
+                let changed = latest.filter(|row| row != &snapshot);
+                if self.sessions.pending_draft_starts.contains(id)
+                    && let Some(latest) = changed.as_ref()
+                {
+                    return self.queue_draft_allocation(latest.clone());
+                }
                 self.adopt_draft_identity(id.clone(), identity);
-                if let Some(mut latest) = latest
-                    && latest != snapshot
+                if let Some(mut latest) = changed
                     && self.sessions.draft_session_ids.get(id) == Some(&identity.get())
                 {
                     latest.app_session_id = identity.get();
@@ -533,7 +553,7 @@ impl FarcasterApp {
         };
         let id = id.to_owned();
         let id = id.as_str();
-        if self.sessions.pending_folder_drafts.contains_key(id)
+        if self.sessions.pending_draft_starts.contains(id)
             || target != draft_target(id)
             || self.sessions.submitted_drafts.contains_key(id)
             || has_pending_submission(&self.composer.pending_submissions, target)

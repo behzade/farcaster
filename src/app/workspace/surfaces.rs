@@ -1197,7 +1197,7 @@ impl FarcasterApp {
                 .sessions
                 .selected_draft
                 .as_ref()
-                .is_some_and(|id| self.sessions.pending_folder_drafts.contains_key(id))
+                .is_some_and(|id| self.sessions.pending_draft_starts.contains(id))
         {
             self.restore_rejected_selection(window, cx);
         }

@@ -165,7 +165,7 @@ impl FarcasterApp {
             _ => {}
         }
         if matches!(&command, RuntimeCommand::NewSession { id, .. }
-            if self.sessions.pending_folder_drafts.contains_key(id))
+            if self.sessions.pending_draft_starts.contains(id))
         {
             return;
         }
