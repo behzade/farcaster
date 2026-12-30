@@ -1112,7 +1112,13 @@ impl FarcasterApp {
             return;
         }
         let current = self.showing_draft(&id);
-        if current && (self.awaiting_selection_snapshot() || self.draft_profile_matches_runtime()) {
+        // A routed draft may never receive a matching snapshot if its actor
+        // couldn't load the saved account. Let a new click retry that route.
+        let waiting_for_actor = self.lifecycle.awaiting_draft_snapshot.as_ref() == Some(&id);
+        if current
+            && (self.lifecycle.awaiting_switch_route.is_some()
+                || (!waiting_for_actor && self.draft_profile_matches_runtime()))
+        {
             self.notify_composer(cx);
             self.close_sessions_sheet_after_selection(window, cx);
             return;
@@ -1196,7 +1202,7 @@ impl FarcasterApp {
             self.sessions.selected_draft = Some(id);
         }
         self.select_project_for_navigation(project.clone(), cx);
-        if restore_center {
+        if !current && restore_center {
             self.restore_center_surface(project.clone(), window, cx);
         }
         self.send_navigation_command(&project, command, window, cx);

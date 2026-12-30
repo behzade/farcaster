@@ -1259,7 +1259,10 @@ fn cold_saved_codex_chat_draws_recent_rows_before_full_read(cx: &mut gpui::TestA
 
 #[gpui::test]
 fn resuming_a_draft_keeps_late_editor_text_out_of_its_input(cx: &mut gpui::TestAppContext) {
-    use crate::{protocol::ExtensionUiRequest, runtime::RuntimeEvent, sessions::DraftSession};
+    use crate::{
+        app::AppSurface, protocol::ExtensionUiRequest, runtime::RuntimeEvent,
+        sessions::DraftSession,
+    };
 
     crate::app::test_support::with_offline_app(
         concat!(
@@ -1293,23 +1296,40 @@ fn resuming_a_draft_keeps_late_editor_text_out_of_its_input(cx: &mut gpui::TestA
                 window.draw(cx).clear(cx);
             });
             cx.run_until_parked();
-            let request = std::iter::from_fn(|| runtime.try_recv_command())
-                .find_map(|command| match command {
-                    RuntimeCommand::ResumeDraft { request, .. } => request,
-                    _ => None,
-                })
-                .expect("resume dispatched");
-            runtime.send_event(RuntimeEvent::SelectionRouted(request));
+            let acknowledge_resume = || {
+                let request = std::iter::from_fn(|| runtime.try_recv_command())
+                    .find_map(|command| match command {
+                        RuntimeCommand::ResumeDraft { request, .. } => request,
+                        _ => None,
+                    })
+                    .expect("resume dispatched");
+                runtime.send_event(RuntimeEvent::SelectionRouted(request));
+            };
+            acknowledge_resume();
             cx.update(|window, cx| {
-                app.update(cx, |app, cx| app.drain_runtime(cx));
+                app.update(cx, |app, cx| {
+                    let mut stale = app.snapshot.clone();
+                    std::sync::Arc::make_mut(&mut stale).profile_id = Some("old-account".into());
+                    runtime.send_event(RuntimeEvent::Snapshot {
+                        generation: app.runtime_generation,
+                        snapshot: stale,
+                    });
+                    app.drain_runtime(cx);
+                });
                 window.draw(cx).clear(cx);
             });
             cx.run_until_parked();
-            cx.update(|_, cx| {
-                let app = app.read(cx);
-                assert_eq!(app.composer.input.read(cx).value().as_ref(), "draft text");
-                assert!(app.awaiting_selection_snapshot());
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    assert_eq!(app.composer.input.read(cx).value().as_ref(), "draft text");
+                    assert!(app.awaiting_selection_snapshot());
+                    app.workspace.surface = AppSurface::Terminal;
+                    app.resume_draft("resume".into(), project.into(), window, cx);
+                    assert_eq!(app.workspace.surface, AppSurface::Terminal);
+                });
             });
+            cx.run_until_parked();
+            acknowledge_resume();
             let path = project.join("materialized");
             let row = crate::sessions::SessionSummary::from_cached_for_harness(
                 "native".into(),
