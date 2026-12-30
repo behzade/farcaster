@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 description = "Durable work graph core for the Pi native app"
 
 [dependencies]
-rusqlite = { version = "0.37.0", features = ["bundled"] }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 thiserror = "2.0.19"
