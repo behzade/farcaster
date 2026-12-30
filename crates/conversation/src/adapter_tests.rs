@@ -66,8 +66,47 @@ fn citation_and_inbox_preserve_substantive_text() {
 }
 
 #[test]
+fn file_citations_link_outputs_and_keep_inline_source_locations() {
+    let source = concat!(
+        r#":codex-file-citation{path="/tmp/report.pdf" purpose="output"}"#,
+        "\n\n",
+        r#"See :codex-file-citation{path="/tmp/notes.docx" purpose="source" page_number="4"}"#,
+        r#" and :codex-file-citation{path="/tmp/data.xlsx" purpose="source" artifact_kind="workbook" sheet="Sales Q1" range="C27"}."#,
+    );
+    let expected = concat!(
+        "[report.pdf](</tmp/report.pdf>)\n\n",
+        "See [notes.docx · p. 4](</tmp/notes.docx>) and [data.xlsx · Sales Q1!C27](</tmp/data.xlsx>).",
+    );
+    assert_eq!(reply(source).text, expected);
+    for (backend, text) in [(Backend::Codex, expected), (Backend::Pi, source)] {
+        assert_eq!(
+            searchable_reply(Some(backend), source).as_deref(),
+            Some(text)
+        );
+    }
+}
+
+#[test]
+fn streaming_waits_for_the_closing_brace_outside_the_file_name() {
+    let mut state = ConversationState::default();
+    state.set_backend(Some(Backend::Codex));
+    let source = r#"See :codex-file-citation{path="/tmp/a} b.md" purpose="output"}"#;
+    let live = |text| state.project_message(&message(text), true);
+    for end in "See :".len()..source.len() {
+        assert_eq!(live(&source[..end])[0].text, "See ");
+    }
+    assert_eq!(live(source)[0].text, "See [a} b.md](</tmp/a%7D%20b.md>)");
+}
+
+#[test]
 fn preserve_examples_unknown_directives_and_user_text() {
     for text in [
+        r#"Use `:codex-file-citation{path="/tmp/a.pdf" purpose="output"}`."#,
+        r#"[:codex-file-citation{path="/tmp/a.pdf" purpose="source"}](url)"#,
+        r#":codex-file-citation{path="/tmp/a.pdf" purpose="output" mode="live"}"#,
+        r#":codex-file-citation{path="file.pdf" purpose="output"}"#,
+        r#":codex-file-citation{path="//example.org/a.pdf" purpose="output"}"#,
+        r#":codex-file-citation{path="/tmp/incomplete"#,
         "```text\n::git-stage{cwd=\"/tmp\"}\n```",
         "~~~\n::browser-complete{title=\"Example\"}\n~~~",
         "    ::browser-complete{title=\"Example\"}",

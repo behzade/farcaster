@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::Value;
 
+const SEARCH_PROJECTION_VERSION: &str = "3";
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MessageHit {
     pub session_id: i64,
@@ -42,13 +44,16 @@ fn search(
     query: &str,
     cancelled: impl Fn() -> bool,
 ) -> rusqlite::Result<Vec<MessageHit>> {
-    let current = "SELECT 1 FROM meta WHERE key='message_search_projection' AND value='2'";
-    if !db.prepare_cached(current)?.exists([])? {
+    let current = |db: &Connection| {
+        db.prepare_cached("SELECT 1 FROM meta WHERE key='message_search_projection' AND value=?1")?
+            .exists([SEARCH_PROJECTION_VERSION])
+    };
+    if !current(db)? {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         // Another search may have installed the index while we waited for the writer.
         if !tx.table_exists(None, "message_search_pending")? {
             tx.execute_batch(include_str!("message_search.sql"))?;
-        } else if !tx.prepare_cached(current)?.exists([])? {
+        } else if !current(&tx)? {
             // Existing excerpts and jump offsets were based on raw assistant
             // text. Refresh just the indexed replies via the normal queue.
             tx.execute_batch(
@@ -57,8 +62,9 @@ fn search(
                  JOIN transcript_messages m USING(session_id,item_key) WHERE m.user_message=0",
             )?;
         }
-        tx.execute_batch(
-            "INSERT OR REPLACE INTO meta(key,value) VALUES('message_search_projection','2')",
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES('message_search_projection',?1)",
+            [SEARCH_PROJECTION_VERSION],
         )?;
         tx.commit()?;
     }

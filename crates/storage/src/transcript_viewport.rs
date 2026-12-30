@@ -7,7 +7,7 @@ use farcaster_conversation::markdown_structure::{MarkdownIndex, MarkdownStructur
 
 type Error = Box<dyn std::error::Error>;
 // Bump when projection or handoff identity changes independently of the schema.
-const VIEWPORT_VERSION: u8 = 3;
+const VIEWPORT_VERSION: u8 = 4;
 const TAIL_MESSAGES: usize = 64;
 const REPAIR_QUIET_PERIOD: Duration = Duration::from_millis(150);
 const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;

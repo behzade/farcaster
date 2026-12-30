@@ -11,16 +11,26 @@ const STAGE: &str = "::git-stage{";
 const COMMIT: &str = "::git-commit{";
 const REVIEW: &str = "::code-comment{";
 const INBOX: &str = "::inbox-item{";
+const FILE_CITATION: &str = ":codex-file-citation{";
 const VISUAL: &str = "\u{e200}visualize\u{e202}";
 const CITE: &str = "\u{e200}cite\u{e202}";
 const END: char = '\u{e201}';
 
 pub(super) fn candidate(text: &str) -> bool {
     text.contains('\u{e200}')
-        || text == ":"
-        || text.ends_with("\n:")
+        || text.contains(FILE_CITATION)
+        || partial_file_prefix(text).is_some()
         || text.starts_with("::")
         || text.contains("\n::")
+}
+
+fn partial_file_prefix(text: &str) -> Option<usize> {
+    let pos = text.rfind(':')?;
+    (FILE_CITATION.starts_with(&text[pos..]) && file_boundary(&text[..pos])).then_some(pos)
+}
+
+fn file_boundary(before: &str) -> bool {
+    before.is_empty() || before.ends_with(char::is_whitespace) || before.ends_with(['(', '[', '*'])
 }
 
 // Follow the enclosing Markdown nodes so code, links and quotes stay literal.
@@ -78,14 +88,13 @@ fn render_body(body: &str, allowed: &impl Fn(usize) -> bool) -> String {
             }
         } else {
             let mut start = 0;
-            for (pos, _) in raw.match_indices(CITE) {
-                if allowed(offset + pos)
-                    && let Some((refs, tail)) = raw[pos + CITE.len()..].split_once(END)
-                    && refs.split('\u{e202}').all(valid_reference)
+            for (pos, _) in raw.match_indices([':', '\u{e200}']) {
+                if pos >= start
+                    && allowed(offset + pos)
+                    && let Some((replacement, tail)) = inline_citation(raw, pos)
                 {
-                    // Saved messages contain opaque search IDs without URLs.
                     text.push_str(&raw[start..pos]);
-                    text.push_str("*(source unavailable)*");
+                    text.push_str(&replacement);
                     start = raw.len() - tail.len();
                 }
             }
@@ -102,6 +111,15 @@ fn last_line(text: &str) -> (&str, &str) {
 
 fn visible_prefix<'a>(source: &'a str, allowed: &impl Fn(usize) -> bool) -> &'a str {
     let (body, last) = last_line(source);
+    // A closing brace can also be part of a quoted filename.
+    let unfinished_file = last.rfind(FILE_CITATION).filter(|&pos| {
+        file_boundary(&last[..pos]) && take_attributes(&last[pos..], FILE_CITATION).is_none()
+    });
+    if let Some(pos) = unfinished_file.or_else(|| partial_file_prefix(last))
+        && allowed(body.len() + pos)
+    {
+        return &source[..body.len() + pos];
+    }
     if !last.is_empty()
         && allowed(body.len())
         && [BROWSER, STAGE, COMMIT, REVIEW, INBOX]
@@ -198,6 +216,23 @@ fn revisions(text: &str) -> Vec<String> {
     result
 }
 
+fn inline_citation(line: &str, pos: usize) -> Option<(String, &str)> {
+    let (before, rest) = line.split_at(pos);
+    if let Some(payload) = rest.strip_prefix(CITE) {
+        // Saved messages contain opaque search IDs without URLs.
+        let (refs, tail) = payload.split_once(END)?;
+        return refs
+            .split('\u{e202}')
+            .all(valid_reference)
+            .then(|| ("*(source unavailable)*".into(), tail));
+    }
+    if !file_boundary(before) {
+        return None;
+    }
+    let (fields, tail) = take_attributes(rest, FILE_CITATION)?;
+    Some((file_citation(fields)?, tail))
+}
+
 fn valid_reference(id: &str) -> bool {
     id.strip_prefix("turn").is_some_and(|suffix| {
         suffix.starts_with(|c: char| c.is_ascii_digit())
@@ -254,6 +289,33 @@ fn review_comment(mut fields: Map<String, Value>) -> Option<String> {
     })
 }
 
+fn file_citation(mut fields: Map<String, Value>) -> Option<String> {
+    let path = string(&mut fields, "path")?;
+    let name = Path::new(&path).file_name()?.to_str()?;
+    if fields.contains_key("artifact_kind") {
+        string(&mut fields, "artifact_kind")?;
+    }
+    let label = match string(&mut fields, "purpose")?.as_str() {
+        "source" if fields.contains_key("page_number") => {
+            let page = string(&mut fields, "page_number")?
+                .parse::<std::num::NonZeroU32>()
+                .ok()?;
+            format!("{name} · p. {page}")
+        }
+        "source" if fields.contains_key("sheet") => {
+            let sheet = string(&mut fields, "sheet")?;
+            let range = string(&mut fields, "range")?;
+            format!("{name} · {sheet}!{range}")
+        }
+        "output" | "source" => name.to_owned(),
+        _ => return None,
+    };
+    if !fields.is_empty() {
+        return None;
+    }
+    file_link(&label, &path, None)
+}
+
 fn file_link(label: &str, path: &str, line: Option<u64>) -> Option<String> {
     // Keep local paths usable in Markdown renderers which strip file: URLs.
     // Relative review paths resolve against the session project.
@@ -298,14 +360,22 @@ fn string(fields: &mut Map<String, Value>, key: &str) -> Option<String> {
     (!value.trim().is_empty() && !value.contains(['\0', '\r', '\n'])).then_some(value)
 }
 
+fn attributes(line: &str, prefix: &str) -> Option<Map<String, Value>> {
+    let (fields, tail) = take_attributes(line, prefix)?;
+    tail.is_empty().then_some(fields)
+}
+
 // Values use JSON string escaping. Splitting on whitespace or '}' loses quoted
 // paths, braces in code examples, and escaped quotes in review comments.
-fn attributes(line: &str, prefix: &str) -> Option<Map<String, Value>> {
-    let mut rest = line.strip_prefix(prefix)?.strip_suffix('}')?.trim();
+fn take_attributes<'a>(line: &'a str, prefix: &str) -> Option<(Map<String, Value>, &'a str)> {
+    let mut rest = line.strip_prefix(prefix)?.trim_start();
     let mut fields = Map::new();
-    while !rest.is_empty() {
+    loop {
+        if let Some(tail) = rest.strip_prefix('}') {
+            return Some((fields, tail));
+        }
         let (key, tail) = rest.split_once('=')?;
-        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphabetic()) {
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') {
             return None;
         }
         let mut values = serde_json::Deserializer::from_str(tail).into_iter::<Value>();
@@ -314,10 +384,9 @@ fn attributes(line: &str, prefix: &str) -> Option<Map<String, Value>> {
             return None;
         }
         rest = &tail[values.byte_offset()..];
-        if !rest.is_empty() && !rest.starts_with(' ') {
+        if !rest.starts_with([' ', '}']) {
             return None;
         }
         rest = rest.trim_start();
     }
-    Some(fields)
 }
