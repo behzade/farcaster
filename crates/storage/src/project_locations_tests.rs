@@ -718,7 +718,7 @@ fn missing_default_recovers_to_a_registered_clone_and_skips_managed_worktrees() 
     assert!(recovered.new_directory);
     assert_eq!(
         store.available_default_directories(recovered).unwrap(),
-        [other.clone()]
+        std::slice::from_ref(&other)
     );
     assert!(
         StateStore::open_at(&db)
