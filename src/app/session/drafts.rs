@@ -57,9 +57,6 @@ impl FarcasterApp {
                 .draft_receipts
                 .save(&self.sessions.writer, &snapshot)?;
             self.sessions
-                .pending_draft_saves
-                .insert(snapshot.id.clone());
-            self.sessions
                 .allocating_drafts
                 .insert(snapshot.id.clone(), snapshot);
         }
@@ -70,6 +67,7 @@ impl FarcasterApp {
         let Some(draft) = self.sessions.drafts.iter_mut().find(|draft| draft.id == id) else {
             return Ok(());
         };
+        self.sessions.pending_draft_saves.insert(id.to_owned());
         if draft.app_session_id <= 0 {
             if self.sessions.draft_changes.contains_key(id) {
                 return Ok(());
@@ -81,7 +79,6 @@ impl FarcasterApp {
             }
             return self.queue_draft_allocation(snapshot);
         }
-        self.sessions.pending_draft_saves.insert(id.to_owned());
         let project = draft.project.clone();
         self.sessions.writer.save_draft(draft.clone())?;
         self.sessions.allocating_drafts.remove(id);

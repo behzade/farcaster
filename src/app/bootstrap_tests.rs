@@ -160,10 +160,25 @@ fn startup_restores_a_draft_then_opens_its_bound_history(cx: &mut gpui::TestAppC
                     assert!(app.assign_session_folder(0, Some(folder), cx));
                     assert!(app.sync_drafts_before_quit(&target));
                     app.remember_session_selection();
+                    let mut rejected = crate::app::session::draft_store::new(
+                        project.into(),
+                        Some(crate::agents::Backend::Pi),
+                        None,
+                    );
+                    rejected.id = "rejected-at-shutdown".into();
+                    app.sessions.pending_draft_saves.insert(rejected.id.clone());
+                    app.sessions.drafts.push(rejected);
                     let shutdown = subscriptions::pending_shutdown_drafts(app).unwrap();
                     futures::executor::block_on(app.sessions.writer.flush()).unwrap();
                     futures::executor::block_on(app.composer.sessions.flush()).unwrap();
-                    shutdown().unwrap();
+                    let reject = "CREATE TRIGGER reject_shutdown BEFORE INSERT ON sessions
+                        WHEN NEW.client_key='rejected-at-shutdown'
+                        BEGIN SELECT RAISE(FAIL,'fixture shutdown failure'); END;";
+                    crate::app::persistence::open()
+                        .unwrap()
+                        .with_connection(|db| db.execute_batch(reject))
+                        .unwrap();
+                    assert!(shutdown().unwrap_err().contains("fixture shutdown failure"));
                     let restored = persisted::load(project, None, cx);
                     assert_eq!(restored.initial_draft.id, id);
                     assert_eq!(

@@ -135,11 +135,22 @@ pub(super) fn pending_shutdown_drafts(
                 folders,
                 ..Default::default()
             };
+            // Shutdown won't retry. Keep each saved draft's folder and selection
+            // even if another draft or its text could not be saved.
+            let mut errors = Vec::new();
             for (draft, record, folder, selected) in pending {
                 let project = draft.project.clone();
-                let id = store.save_draft_with_identity(draft)?;
-                if let Some(record) = record {
-                    store.save_composer_session(&record)?;
+                let id = match store.save_draft_with_identity(draft) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        errors.push(error);
+                        continue;
+                    }
+                };
+                if let Some(record) = record
+                    && let Err(error) = store.save_composer_session(&record)
+                {
+                    errors.push(error);
                 }
                 if let (Some(folder), Some(folders)) = (folder, &mut changes.folders) {
                     folders.assign(id.get(), Some(folder));
@@ -148,10 +159,16 @@ pub(super) fn pending_shutdown_drafts(
                     changes.selected_sessions.insert(project, Some(id.get()));
                 }
             }
-            if !changes.is_empty() {
-                store.save_session_changes(&changes)?;
+            if !changes.is_empty()
+                && let Err(error) = store.save_session_changes(&changes)
+            {
+                errors.push(error);
             }
-            Ok(())
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join("\n"))
+            }
         })
     })
 }

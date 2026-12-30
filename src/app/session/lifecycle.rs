@@ -1007,6 +1007,7 @@ impl FarcasterApp {
                 self.notify_session_rail(cx);
                 return;
             }
+            self.sessions.pending_draft_saves.insert(draft.id.clone());
             self.sessions.pending_draft_starts.insert(draft.id.clone());
             self.sessions
                 .pending_folder_drafts
