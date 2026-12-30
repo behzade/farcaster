@@ -188,22 +188,30 @@ impl FarcasterApp {
         folder: Option<u64>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.sessions.folders.folder_for(session) == folder {
-            return true;
-        }
-        let mut session = session;
-        if let Some(index) = self
-            .sessions
-            .drafts
-            .iter()
-            .position(|draft| draft.app_session_id <= 0 && draft.app_session_id == session)
-        {
-            let id = self.sessions.drafts[index].id.clone();
-            if !self.save_draft_before_handoff(&id) {
+        self.sessions.folder_moves.remove(&session);
+        if session <= 0 {
+            let Some(draft) = self
+                .sessions
+                .drafts
+                .iter()
+                .find(|row| row.app_session_id == session)
+            else {
+                return folder.is_none();
+            };
+            let id = draft.id.clone();
+            let Some(folder) = folder else {
+                self.sessions.draft_folders.remove(&id);
+                return true;
+            };
+            if !self.save_session_draft(&id) {
                 self.notify_session_rail(cx);
                 return false;
             }
-            session = self.sessions.drafts[index].app_session_id;
+            self.sessions.draft_folders.insert(id, folder);
+            return true;
+        }
+        if self.sessions.folders.folder_for(session) == folder {
+            return true;
         }
         let mut next = self.sessions.folders.clone();
         next.assign(session, folder);
@@ -221,6 +229,9 @@ impl FarcasterApp {
                 for pending in self.sessions.folder_moves.values_mut() {
                     pending.previous = pending.previous.filter(|id| next.contains_folder(*id));
                 }
+                self.sessions
+                    .draft_folders
+                    .retain(|_, id| next.contains_folder(*id));
                 self.sessions.folders = next;
                 self.notify_session_rail(cx);
                 true

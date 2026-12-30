@@ -157,8 +157,10 @@ fn startup_restores_a_draft_then_opens_its_bound_history(cx: &mut gpui::TestAppC
                     app.capture_composer_session(cx);
                     assert!(app.sync_drafts_before_quit(&target));
                     app.remember_session_selection();
+                    let shutdown = subscriptions::pending_shutdown_drafts(app).unwrap();
                     futures::executor::block_on(app.sessions.writer.flush()).unwrap();
                     futures::executor::block_on(app.composer.sessions.flush()).unwrap();
+                    shutdown().unwrap();
                     let restored = persisted::load(project, None, cx);
                     assert_eq!(restored.initial_draft.id, id);
                     assert!(restored.initial_session.is_none());

@@ -49,16 +49,47 @@ pub(in crate::app) struct FirstSend {
     files: Vec<ComposerFile>,
     backend: crate::agents::Backend,
     profile: Option<String>,
+    intent: u64,
+    sequence: u64,
 }
 
 impl FirstSend {
     fn unchanged(&self, app: &FarcasterApp, cx: &Context<FarcasterApp>) -> bool {
-        app.sessions.selected_draft.as_ref() == Some(&self.draft)
+        self.intent == app.lifecycle.navigation_intent
+            && self.sequence == app.lifecycle.switch_sequence
+            && app.sessions.selected_draft.as_ref() == Some(&self.draft)
+            && app.composer.sessions.current_target() == crate::sessions::draft_target(&self.draft)
+            && !app.sessions.draft_changes.contains_key(&self.draft)
             && self.path == app.project.path
-            && app.snapshot.harness == Some(self.backend)
-            && app.active_profile_id() == self.profile
+            && app.active_harness_and_profile() == (Some(self.backend), self.profile.as_deref())
             && app.composer.input.read(cx).value().as_ref() == self.editor
             && app.current_composer_files() == self.files
+    }
+
+    fn matches_runtime(&self, app: &FarcasterApp) -> bool {
+        app.snapshot.project == self.path
+            && app.snapshot.harness == Some(self.backend)
+            && app.snapshot.profile_id == self.profile
+            && app.snapshot.selected_session.is_none()
+    }
+
+    pub(in crate::app) fn await_route(
+        mut self,
+        app: &mut FarcasterApp,
+        cx: &Context<FarcasterApp>,
+    ) {
+        self.sequence = app.lifecycle.switch_sequence;
+        if self.unchanged(app, cx) {
+            app.project.first_send = Some(self);
+        }
+    }
+}
+
+pub(in crate::app) fn release_unused_worktree(path: &Path) {
+    if let Err(error) = crate::app::project::locations::open_store()
+        .and_then(|mut store| store.release_unused_worktree(path))
+    {
+        zlog::warn!("Release canceled worktree: {error}");
     }
 }
 
@@ -148,30 +179,35 @@ impl FarcasterApp {
                 files: self.current_composer_files().to_vec(),
                 backend,
                 profile: self.active_profile_id(),
+                intent: self.lifecycle.navigation_intent,
+                sequence: self.lifecycle.switch_sequence,
             };
             self.project.preparing = Some(id.clone());
             let source = project.clone();
             cx.spawn_in(window, async move |weak, cx| {
                 if lookup {
                     let result = cx
-                        .background_spawn(
-                            async move { crate::app::project::locations::load(&source) },
-                        )
+                        .background_spawn(async move {
+                            crate::app::project::locations::load_checked(&source, expected)
+                        })
                         .await;
                     let _ = weak.update_in(cx, |app, window, cx| {
                         app.project.preparing = None;
-                        if !first.unchanged(app, cx) {
+                        if !first.unchanged(app, cx) || !first.matches_runtime(app) {
+                            app.notify_composer(cx);
                             return;
                         }
                         match result {
                             Ok(launch) => {
-                                if expected.is_some_and(|uid| uid != launch.0.uid) {
-                                    app.sessions.error = Some("The repository at this directory changed. Select the project again.".into());
-                                    app.notify_session_rail(cx);
-                                } else {
-                                    app.apply_project_launch(launch);
-                                    app.submit_to_project(first.text, first.mode, first.advance, true, window, cx);
-                                }
+                                app.apply_project_launch(launch);
+                                app.submit_to_project(
+                                    first.text,
+                                    first.mode,
+                                    first.advance,
+                                    true,
+                                    window,
+                                    cx,
+                                );
                             }
                             Err(error) => {
                                 app.sessions.error = Some(error);
@@ -204,10 +240,12 @@ impl FarcasterApp {
                     match result {
                         Ok(path) => {
                             app.change_draft_project(path.clone(), window, cx);
-                            if app.project.path == path {
+                            // The writer owns this checkout until its receipt. Only the
+                            // matching draft change can arm the prompt for its new route.
+                            if let Some(change) = app.sessions.draft_changes.get_mut(&first.draft) {
                                 unused = None;
                                 first.path = path;
-                                app.project.first_send = Some(first);
+                                change.first_send = Some(first);
                             }
                         }
                         Err(error) => {
@@ -219,14 +257,8 @@ impl FarcasterApp {
                     cx.notify();
                 });
                 if let Some(path) = unused {
-                    cx.background_spawn(async move {
-                        if let Err(error) = crate::app::project::locations::open_store()
-                            .and_then(|mut s| s.release_unused_worktree(&path))
-                        {
-                            zlog::warn!("Release canceled worktree: {error}");
-                        }
-                    })
-                    .await;
+                    cx.background_spawn(async move { release_unused_worktree(&path) })
+                        .await;
                 }
                 let _ = weak.update_in(cx, |app, window, cx| {
                     app.project.preparing = None;
@@ -382,11 +414,10 @@ impl FarcasterApp {
             && !self.project.saving_location
             && self.project.navigation_trust.is_none()
             && !self.awaiting_selection_snapshot()
-            && self
-                .sessions
-                .selected_draft
-                .as_ref()
-                .is_none_or(|id| !self.sessions.pending_folder_drafts.contains_key(id))
+            && self.sessions.selected_draft.as_ref().is_none_or(|id| {
+                !self.sessions.pending_folder_drafts.contains_key(id)
+                    && !self.sessions.draft_changes.contains_key(id)
+            })
     }
 
     pub(in crate::app) fn resolve_pending_submission(
@@ -397,7 +428,7 @@ impl FarcasterApp {
         if let Some(first) = &self.project.first_send {
             if !first.unchanged(self, cx) {
                 self.project.first_send = None;
-            } else if self.snapshot.project == first.path
+            } else if first.matches_runtime(self)
                 && self.can_submit()
                 && self.project.pending_trust_command.is_none()
                 && let Some(first) = self.project.first_send.take()

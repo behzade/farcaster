@@ -1,13 +1,13 @@
 use crate::{agents::Backend, runtime::RunStatus};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     path::PathBuf,
     sync::Arc,
 };
 
-use gpui::{Context, Window};
+use gpui::{AppContext as _, Context, Window};
 
-use super::FarcasterApp;
+use super::{FarcasterApp, state_writer::DraftIdentity};
 use crate::{
     app::composer::{
         sessions::{draft_target, session_target},
@@ -24,24 +24,24 @@ use crate::{
 #[cfg(test)]
 use crate::sessions::{provisional_session_title, submitted_draft_associations};
 
+pub(in crate::app) struct DraftChange {
+    original: DraftSession,
+    revision: u64,
+    intent: u64,
+    sequence: u64,
+    pub(in crate::app) first_send: Option<crate::app::composer::submissions::FirstSend>,
+}
+
 impl FarcasterApp {
     pub(in crate::app) fn save_session_draft(&mut self, id: &str) -> bool {
-        self.save_draft_snapshot(id, false)
-    }
-
-    pub(in crate::app) fn save_draft_before_handoff(&mut self, id: &str) -> bool {
-        self.save_draft_snapshot(id, true)
-    }
-
-    fn save_draft_snapshot(&mut self, id: &str, needs_identity_now: bool) -> bool {
-        if let Err(error) = self.persist_session_draft(id, needs_identity_now) {
+        if let Err(error) = self.persist_session_draft(id) {
             self.sessions.error = Some(error);
             return false;
         }
         true
     }
 
-    fn persist_session_draft(&mut self, id: &str, needs_identity_now: bool) -> Result<(), String> {
+    fn persist_session_draft(&mut self, id: &str) -> Result<(), String> {
         if self.sessions.pending_folder_drafts.contains_key(id) {
             return Ok(());
         }
@@ -49,36 +49,26 @@ impl FarcasterApp {
             return Ok(());
         };
         self.sessions.pending_draft_saves.insert(id.to_owned());
-        let project = draft.project.clone();
         if draft.app_session_id <= 0 {
+            if self.sessions.draft_changes.contains_key(id) {
+                return Ok(());
+            }
             let mut snapshot = draft.clone();
             let target = crate::runtime::ArchiveTarget::Draft(id.to_owned());
             if let Some(confirmed) = self.sessions.archive_writes.confirmed(&target) {
                 snapshot.archived = confirmed;
             }
-            if !needs_identity_now {
-                if let Some(last) = self.sessions.allocating_drafts.get_mut(id) {
-                    *last = snapshot;
-                } else {
-                    let receipt = self
-                        .sessions
-                        .writer
-                        .save_draft_with_identity(snapshot.clone())?;
-                    self.sessions
-                        .draft_receipts
-                        .try_send((snapshot.clone(), receipt))
-                        .map_err(|_| "Draft save observer stopped".to_owned())?;
-                    self.sessions
-                        .allocating_drafts
-                        .insert(id.to_owned(), snapshot);
-                }
-                return Ok(());
+            if let Some(last) = self.sessions.allocating_drafts.get_mut(id) {
+                *last = snapshot;
+            } else {
+                self.sessions.save_draft_with_receipt(&snapshot)?;
+                self.sessions
+                    .allocating_drafts
+                    .insert(id.to_owned(), snapshot);
             }
-            let app_session_id = self.sessions.writer.save_draft_before_handoff(snapshot)?;
-            self.sessions.allocating_drafts.remove(id);
-            self.adopt_draft_identity(id.to_owned(), app_session_id);
             return Ok(());
         }
+        let project = draft.project.clone();
         self.sessions.writer.save_draft(draft.clone())?;
         self.sessions.allocating_drafts.remove(id);
         self.sessions.pending_draft_saves.remove(id);
@@ -95,73 +85,183 @@ impl FarcasterApp {
         }
     }
 
-    fn finish_draft_change(
-        &mut self,
-        mut previous: DraftSession,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn save_draft_change(&mut self, previous: DraftSession, cx: &mut Context<Self>) {
         let id = previous.id.clone();
+        let Some(row) = self.sessions.drafts.iter().find(|row| row.id == id) else {
+            return;
+        };
         if self.sessions.pending_folder_drafts.contains_key(&id) {
-            if let Some(row) = self.sessions.drafts.iter().find(|row| row.id == id)
-                && row.project != self.project.path
-            {
+            if row.project != self.project.path {
                 self.select_project_for_navigation(row.project.clone(), cx);
             }
-            self.notify_session_rail(cx);
-            self.notify_composer(cx);
-            return;
-        }
-        if !self.save_draft_before_handoff(&id) {
-            if let Some(draft) = self.sessions.drafts.iter_mut().find(|draft| draft.id == id) {
-                previous.app_session_id = draft.app_session_id;
-                *draft = previous;
-            }
-            self.notify_session_rail(cx);
-            return;
-        }
-        match futures::executor::block_on(self.sessions.writer.flush()) {
-            Ok(()) => {
-                let draft = self
-                    .sessions
-                    .drafts
-                    .iter()
-                    .find(|row| row.id == id)
-                    .expect("changed draft was saved");
-                let project = draft.project.clone();
-                let harness = draft.harness;
-                let profile_id = draft.profile_id.clone();
-                previous.app_session_id = draft.app_session_id;
-                if self.project.pending_trust_command.take().is_some() {
-                    self.dismiss_project_trust(window, cx);
-                }
-                self.begin_navigation_from_draft(Some(previous));
-                if self.project.path != project {
-                    self.select_project(project.clone(), cx);
-                }
-                self.send_project_command(
-                    &project,
-                    RuntimeCommand::NewSession {
-                        request: self.lifecycle.awaiting_switch_route,
+        } else {
+            // The identity receipt commits this exact snapshot after earlier writes.
+            // Keep the original route across rapid edits for trust cancellation.
+            match self.sessions.save_draft_with_receipt(row) {
+                Ok(revision) => {
+                    self.sessions.allocating_drafts.remove(&id);
+                    if row.app_session_id <= 0 {
+                        self.sessions.pending_draft_saves.insert(id.clone());
+                    }
+                    let original = self
+                        .sessions
+                        .draft_changes
+                        .remove(&id)
+                        .map_or(previous, |change| change.original);
+                    self.sessions.draft_changes.insert(
                         id,
-                        harness,
-                        profile_id,
-                        project: project.clone(),
-                    },
-                    window,
-                    cx,
-                );
-            }
-            Err(error) => {
-                if let Some(draft) = self.sessions.drafts.iter_mut().find(|draft| draft.id == id) {
-                    previous.app_session_id = draft.app_session_id;
-                    *draft = previous;
-                    let _ = self.sessions.writer.save_draft(draft.clone());
+                        DraftChange {
+                            original,
+                            revision,
+                            intent: self.lifecycle.navigation_intent,
+                            sequence: self.lifecycle.switch_sequence,
+                            first_send: None,
+                        },
+                    );
                 }
-                self.sessions.error = Some(error);
+                Err(error) => {
+                    if let Some(row) = self.sessions.drafts.iter_mut().find(|row| row.id == id) {
+                        *row = previous;
+                    }
+                    self.sessions.error = Some(error);
+                }
             }
         }
         self.notify_session_rail(cx);
+        self.notify_composer(cx);
+        cx.notify();
+    }
+
+    pub(super) fn finish_draft_save(
+        &mut self,
+        snapshot: DraftSession,
+        revision: u64,
+        result: DraftIdentity,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = snapshot.id.clone();
+        if let Entry::Occupied(change) = self.sessions.draft_changes.entry(id.clone()) {
+            if change.get().revision != revision {
+                // A superseded first save can still allocate the id needed by a rollback.
+                if let Ok(identity) = result {
+                    self.adopt_draft_identity(id, identity);
+                }
+                return;
+            }
+            let change = change.remove();
+            self.finish_draft_change(snapshot, change, result, window, cx);
+        } else {
+            self.finish_draft_allocation(snapshot, result);
+        }
+
+        if let Some(folder) = self.sessions.draft_folders.remove(&id)
+            && let Some(&session) = self.sessions.draft_session_ids.get(&id)
+            && session > 0
+        {
+            self.assign_session_folder(session, Some(folder), cx);
+        }
+        self.notify_session_rail(cx);
+    }
+
+    fn finish_draft_allocation(&mut self, snapshot: DraftSession, result: DraftIdentity) {
+        let id = &snapshot.id;
+        let latest = self.sessions.allocating_drafts.remove(id);
+        match result {
+            Ok(identity) => {
+                self.adopt_draft_identity(id.clone(), identity);
+                if let Some(mut latest) = latest
+                    && latest != snapshot
+                    && self.sessions.draft_session_ids.get(id) == Some(&identity.get())
+                {
+                    latest.app_session_id = identity.get();
+                    if let Err(error) = self.sessions.writer.save_draft(latest) {
+                        self.sessions.error = Some(error);
+                    }
+                }
+            }
+            Err(error) if latest.is_some() && self.sessions.pending_draft_saves.contains(id) => {
+                self.sessions.error = Some(error);
+            }
+            Err(_) => {}
+        }
+    }
+
+    fn finish_draft_change(
+        &mut self,
+        snapshot: DraftSession,
+        mut change: DraftChange,
+        result: DraftIdentity,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = snapshot.id;
+        let Some(row) = self.sessions.drafts.iter_mut().find(|row| row.id == id) else {
+            return;
+        };
+        if !row.can_change_project()
+            || row.harness != snapshot.harness
+            || row.profile_id != snapshot.profile_id
+            || row.project != snapshot.project
+        {
+            return;
+        }
+        match result {
+            Err(error) => {
+                row.project = change.original.project;
+                row.harness = change.original.harness;
+                row.profile_id = change.original.profile_id;
+                if row.app_session_id > 0 {
+                    self.save_session_draft(&id);
+                }
+                if change.first_send.is_some() {
+                    cx.background_spawn(async move {
+                        crate::app::composer::submissions::release_unused_worktree(
+                            &snapshot.project,
+                        );
+                    })
+                    .detach();
+                }
+                self.sessions.error = Some(error);
+            }
+            Ok(identity) => {
+                if row.app_session_id > 0 && row.app_session_id != identity.get() {
+                    return;
+                }
+                change.original.app_session_id = identity.get();
+                self.adopt_draft_identity(id.clone(), identity);
+                self.remember_rail_projects([snapshot.project.clone()]);
+                if self.lifecycle.navigation_intent == change.intent
+                    && self.lifecycle.switch_sequence == change.sequence
+                    && self.sessions.selected_draft.as_ref() == Some(&id)
+                    && self.editable_draft_harness().is_some()
+                    && self.project.pending_trust_command.as_ref().is_none_or(|command| {
+                        matches!(command, RuntimeCommand::NewSession { id: pending, .. } if pending == &id)
+                    })
+                {
+                    if self.project.pending_trust_command.take().is_some() {
+                        self.dismiss_project_trust(window, cx);
+                    }
+                    self.begin_navigation_from_draft(Some(change.original));
+                    if self.project.path != snapshot.project {
+                        self.select_project_for_navigation(snapshot.project.clone(), cx);
+                    }
+                    self.remember_session_selection();
+                    if let Some(first) = change.first_send {
+                        first.await_route(self, cx);
+                    }
+                    self.send_navigation_command(
+                        &snapshot.project,
+                        RuntimeCommand::NewSession {
+                            request: None, id, harness: snapshot.harness,
+                            profile_id: snapshot.profile_id,
+                            project: snapshot.project.clone(),
+                        },
+                        window, cx,
+                    );
+                }
+            }
+        }
         self.notify_composer(cx);
         cx.notify();
     }
@@ -275,14 +375,13 @@ impl FarcasterApp {
         &mut self,
         harness: Backend,
         profile_id: Option<String>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(id) = self.sessions.selected_draft.clone() else {
+        let Some(id) = self.editable_draft_id().map(str::to_owned) else {
             return;
         };
-        if self.editable_draft_harness().is_none()
-            || self.project.pending_trust_command.as_ref().is_some_and(|command| {
+        if self.project.pending_trust_command.as_ref().is_some_and(|command| {
                 !matches!(command, RuntimeCommand::NewSession { id: pending, .. } if pending == &id)
             })
         {
@@ -295,10 +394,11 @@ impl FarcasterApp {
             cx.notify();
             return;
         }
-        if let Err(error) = crate::app::persistence::open().and_then(|store| {
-            store.save_preferred_harness(harness)?;
-            store.save_preferred_profile_id(profile_id.as_deref())
-        }) {
+        if let Err(error) = self
+            .sessions
+            .writer
+            .save_harness_preference(harness, profile_id.clone())
+        {
             self.sessions.error = Some(error);
             self.notify_session_rail(cx);
             cx.notify();
@@ -316,7 +416,7 @@ impl FarcasterApp {
             self.engage_current_draft();
             return;
         }
-        self.finish_draft_change(previous, window, cx);
+        self.save_draft_change(previous, cx);
     }
 
     fn materialize_selected_draft(&mut self, id: &str) -> &mut DraftSession {
@@ -341,61 +441,45 @@ impl FarcasterApp {
     pub(in crate::app) fn change_draft_project(
         &mut self,
         project: PathBuf,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.project.pending_trust_command.is_some() {
             return;
         }
-        let Some(id) = self.sessions.selected_draft.clone() else {
+        let Some(id) = self.editable_draft_id().map(str::to_owned) else {
             return;
         };
-        let target = draft_target(&id);
-        if self.sessions.submitted_drafts.contains_key(&id)
-            || has_pending_submission(&self.composer.pending_submissions, &target)
-        {
-            return;
-        }
-        if self.composer.sessions.current_target() != target {
-            return;
-        }
         let draft = self.materialize_selected_draft(&id);
         let previous = draft.clone();
         if draft.change_project(project) {
-            self.finish_draft_change(previous, window, cx);
+            self.save_draft_change(previous, cx);
         }
     }
 
     pub(in crate::app) fn engage_current_draft(&mut self) {
-        let Some(id) = self.sessions.selected_draft.clone() else {
+        let Some(id) = self.editable_draft_id() else {
             return;
         };
-        if self.composer.sessions.current_target() != draft_target(&id) {
-            return;
-        }
-        let Some(draft) = self.sessions.drafts.iter().find(|draft| draft.id == id) else {
-            return;
-        };
-        if draft.app_session_id <= 0
-            && !self.sessions.submitted_drafts.contains_key(&id)
-            && !self.sessions.allocating_drafts.contains_key(&id)
-            && !has_pending_submission(
-                &self.composer.pending_submissions,
-                self.composer.sessions.current_target(),
-            )
+        if !self.sessions.allocating_drafts.contains_key(id)
+            && !self.sessions.draft_changes.contains_key(id)
+            && self
+                .sessions
+                .drafts
+                .iter()
+                .any(|draft| draft.id == id && draft.app_session_id <= 0)
         {
+            let id = id.to_owned();
             self.save_session_draft(&id);
         }
     }
 
     pub(in crate::app) fn sync_drafts_before_quit(&mut self, target: &str) -> bool {
-        if !self.sync_draft_before_leaving(target, true) {
+        if !self.sync_draft_before_leaving(target) {
             return false;
         }
         for id in self.sessions.pending_draft_saves.clone() {
-            if !self.sessions.submitted_drafts.contains_key(&id)
-                && !self.save_draft_before_handoff(&id)
-            {
+            if !self.sessions.submitted_drafts.contains_key(&id) && !self.save_session_draft(&id) {
                 return false;
             }
         }
@@ -403,10 +487,10 @@ impl FarcasterApp {
     }
 
     pub(in crate::app) fn park_current_draft(&mut self, target: &str) {
-        self.sync_draft_before_leaving(target, false);
+        self.sync_draft_before_leaving(target);
     }
 
-    fn sync_draft_before_leaving(&mut self, target: &str, needs_identity_now: bool) -> bool {
+    fn sync_draft_before_leaving(&mut self, target: &str) -> bool {
         let Some(id) = self.sessions.selected_draft.as_deref() else {
             return true;
         };
@@ -459,7 +543,7 @@ impl FarcasterApp {
             self.snapshot.harness,
         );
         if changed || app_session_id <= 0 || self.sessions.pending_draft_saves.contains(id) {
-            return self.save_draft_snapshot(id, needs_identity_now);
+            return self.save_session_draft(id);
         }
         true
     }

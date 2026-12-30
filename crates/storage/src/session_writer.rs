@@ -103,15 +103,6 @@ impl SessionStateWriter {
         Ok(receiver)
     }
 
-    pub fn save_draft_before_handoff(
-        &self,
-        draft: DraftSession,
-    ) -> Result<crate::sessions::AppSessionId, String> {
-        self.save_draft_with_identity(draft)?
-            .recv_blocking()
-            .map_err(|_| "Session state writer stopped before saving".to_owned())?
-    }
-
     pub fn save_harness_preference(
         &self,
         harness: crate::Backend,

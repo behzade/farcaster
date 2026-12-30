@@ -89,53 +89,97 @@ impl SessionStateWriter {
     }
 }
 
-type DraftIdentity = Result<crate::sessions::AppSessionId, String>;
-pub(in crate::app) type DraftReceipts =
-    async_channel::Sender<(DraftSession, async_channel::Receiver<DraftIdentity>)>;
+pub(super) type DraftIdentity = Result<crate::sessions::AppSessionId, String>;
+
+pub(in crate::app) struct DraftReceipts {
+    sender: async_channel::Sender<DraftReceipt>,
+}
+
+enum DraftReceipt {
+    Save {
+        snapshot: DraftSession,
+        revision: u64,
+        receipt: async_channel::Receiver<DraftIdentity>,
+    },
+    Drain(futures::channel::oneshot::Sender<Result<(), String>>),
+}
+
+impl super::SessionState {
+    pub(super) fn save_draft_with_receipt(&self, draft: &DraftSession) -> Result<u64, String> {
+        let receipt = self.writer.save_draft_with_identity(draft.clone())?;
+        let revision = self.writer.revision();
+        self.draft_receipts
+            .sender
+            .try_send(DraftReceipt::Save {
+                snapshot: draft.clone(),
+                revision,
+                receipt,
+            })
+            .map_err(|_| "Draft save observer stopped".to_owned())?;
+        Ok(revision)
+    }
+
+    pub(in crate::app) fn drain_draft_receipts(
+        &self,
+    ) -> impl Future<Output = Result<(), String>> + use<> {
+        let (done, drafts) = futures::channel::oneshot::channel();
+        let _ = self
+            .draft_receipts
+            .sender
+            .try_send(DraftReceipt::Drain(done));
+        async move {
+            drafts
+                .await
+                .map_err(|_| "Draft save observer stopped".to_owned())?
+        }
+    }
+
+    fn draft_save_result(&self) -> Result<(), String> {
+        if self
+            .pending_draft_saves
+            .iter()
+            .any(|id| !self.submitted_drafts.contains_key(id))
+        {
+            return Err(self
+                .error
+                .clone()
+                .unwrap_or_else(|| "Draft save failed".into()));
+        }
+        Ok(())
+    }
+}
 
 pub(in crate::app) fn observe_draft_receipts(
+    window: &mut gpui::Window,
     cx: &mut gpui::Context<FarcasterApp>,
 ) -> DraftReceipts {
-    let (sender, receipts) =
-        async_channel::unbounded::<(DraftSession, async_channel::Receiver<DraftIdentity>)>();
-    cx.spawn(async move |weak, cx| {
-        while let Ok((snapshot, receipt)) = receipts.recv().await {
-            let result = receipt
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Session state writer stopped before saving".into()));
-            if weak
-                .update(cx, |app, cx| {
-                    let id = &snapshot.id;
-                    let latest = app.sessions.allocating_drafts.remove(id);
-                    match result {
-                        Ok(identity) => {
-                            app.adopt_draft_identity(id.clone(), identity);
-                            if let Some(mut latest) = latest
-                                && latest != snapshot
-                                && app.sessions.draft_session_ids.get(id) == Some(&identity.get())
-                            {
-                                latest.app_session_id = identity.get();
-                                if let Err(error) = app.sessions.writer.save_draft(latest) {
-                                    app.sessions.error = Some(error);
-                                }
-                            }
-                        }
-                        Err(error) if app.sessions.pending_draft_saves.contains(id) => {
-                            app.sessions.error = Some(error);
-                        }
-                        Err(_) => return,
-                    }
-                    app.notify_session_rail(cx);
-                })
-                .is_err()
-            {
+    let (sender, receipts) = async_channel::unbounded();
+    cx.spawn_in(window, async move |weak, cx| {
+        while let Ok(next) = receipts.recv().await {
+            let update = match next {
+                DraftReceipt::Save {
+                    snapshot,
+                    revision,
+                    receipt,
+                } => {
+                    let result = receipt.recv().await.unwrap_or_else(|_| {
+                        Err("Session state writer stopped before saving".into())
+                    });
+                    weak.update_in(cx, |app, window, cx| {
+                        app.finish_draft_save(snapshot, revision, result, window, cx);
+                    })
+                }
+                DraftReceipt::Drain(done) => weak.update(cx, |app, _| {
+                    let _ = done.send(app.sessions.draft_save_result());
+                }),
+            };
+            if update.is_err() {
                 break;
             }
         }
     })
     .detach();
-    sender
+    DraftReceipts { sender }
 }
 
 pub(in crate::app) fn observe_updates(
@@ -158,6 +202,9 @@ pub(in crate::app) fn observe_updates(
     })
     .detach();
 }
+
+#[cfg(test)]
+pub(in crate::app) use tests::paused_writer;
 
 #[cfg(test)]
 #[path = "state_writer_tests.rs"]

@@ -31,12 +31,6 @@ pub(in crate::app) fn revision(previous: i64) -> i64 {
     now.max(previous.saturating_add(1))
 }
 
-pub(in crate::app) fn load(
-    path: &Path,
-) -> Result<(crate::storage::ProjectLocation, Vec<PathBuf>), String> {
-    load_checked(path, None)
-}
-
 pub(in crate::app) fn load_checked(
     path: &Path,
     expected: Option<[u8; 16]>,

@@ -271,7 +271,7 @@ fn check_rejected_first_prompt(
                 assert!(app.composer.pending_submissions.is_empty());
                 assert!(app.editable_draft_project().is_some());
                 assert!(app.editable_draft_harness().is_some());
-                assert!(app.save_draft_before_handoff(&draft));
+                assert!(app.save_session_draft(&draft));
                 futures::executor::block_on(app.sessions.writer.flush()).unwrap();
                 let saved = || {
                     repository
@@ -1004,12 +1004,32 @@ fn submission_delivery_only_treats_registered_names_as_commands() {
 
 #[gpui::test]
 fn first_send_waits_for_the_managed_worktree_route(cx: &mut gpui::TestAppContext) {
-    use crate::agents::Backend;
-    crate::app::test_support::with_prepared_offline_app(
+    check_managed_first_send(
         concat!(
             module_path!(),
             "::first_send_waits_for_the_managed_worktree_route"
         ),
+        false,
+        cx,
+    );
+}
+
+#[gpui::test]
+fn editing_during_worktree_save_cancels_the_first_send(cx: &mut gpui::TestAppContext) {
+    check_managed_first_send(
+        concat!(
+            module_path!(),
+            "::editing_during_worktree_save_cancels_the_first_send"
+        ),
+        true,
+        cx,
+    );
+}
+
+fn check_managed_first_send(test: &str, edit_during_save: bool, cx: &mut gpui::TestAppContext) {
+    use crate::agents::Backend;
+    crate::app::test_support::with_prepared_offline_app(
+        test,
         cx,
         |path| {
             for args in [
@@ -1048,7 +1068,7 @@ fn first_send_waits_for_the_managed_worktree_route(cx: &mut gpui::TestAppContext
                     let location = store.project_location(project).unwrap();
                     store.set_project_mode(location.uid, true, 1).unwrap();
                     app.apply_project_launch(
-                        crate::app::project::locations::load(project).unwrap(),
+                        crate::app::project::locations::load_checked(project, None).unwrap(),
                     );
                     assert!(!parent.exists());
                     let id = app.sessions.selected_draft.clone().unwrap();
@@ -1082,13 +1102,39 @@ fn first_send_waits_for_the_managed_worktree_route(cx: &mut gpui::TestAppContext
                 !std::iter::from_fn(|| runtime.try_recv_command())
                     .any(|command| matches!(command, RuntimeCommand::Prompt { .. }))
             );
+            let (writer, release) = crate::app::session::state_writer::paused_writer();
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
+                    app.sessions.writer = writer;
                     app.composer
                         .input
                         .update(cx, |input, cx| input.set_value("hello", window, cx));
                     app.submit("hello".into(), PromptMode::Normal, window, cx);
                 })
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    assert!(app.sessions.draft_changes[&id].first_send.is_some());
+                    assert!(!app.can_submit());
+                    app.resolve_pending_submission(window, cx);
+                    assert_eq!(app.project.path, project);
+                    if edit_during_save {
+                        app.composer.input.update(cx, |input, cx| {
+                            input.set_value("edited", window, cx);
+                        });
+                    }
+                })
+            });
+            assert!(
+                !std::iter::from_fn(|| runtime.try_recv_command()).any(|command| matches!(
+                    command,
+                    RuntimeCommand::NewSession { .. } | RuntimeCommand::Prompt { .. }
+                ))
+            );
+            release.send(()).unwrap();
+            cx.update(|_, cx| {
+                futures::executor::block_on(app.read(cx).sessions.writer.flush()).unwrap();
             });
             cx.run_until_parked();
             let (request, checkout) = std::iter::from_fn(|| runtime.try_recv_command())
@@ -1109,11 +1155,30 @@ fn first_send_waits_for_the_managed_worktree_route(cx: &mut gpui::TestAppContext
                     assert_eq!(app.sessions.selected_draft.as_ref(), Some(&id));
                     assert_eq!(app.lifecycle.awaiting_switch_route, request);
                     app.resolve_pending_submission(window, cx);
-                    assert!(app.project.first_send.is_some());
-                    app.lifecycle.awaiting_switch_route = None;
-                    Arc::make_mut(&mut app.snapshot).project = checkout.clone();
+                    assert_eq!(app.project.first_send.is_some(), !edit_during_save);
+                    runtime.send_event(crate::runtime::RuntimeEvent::SelectionRouted(
+                        request.unwrap(),
+                    ));
+                    let snapshot = |path| crate::runtime::RuntimeEvent::Snapshot {
+                        generation: 1,
+                        snapshot: Arc::new(crate::runtime::RuntimeSnapshot {
+                            harness: Some(Backend::Codex),
+                            project: path,
+                            ..Default::default()
+                        }),
+                    };
+                    runtime.send_event(snapshot(project.to_owned()));
+                    app.drain_runtime(cx);
+                    app.resolve_pending_submission(window, cx);
+                    assert_eq!(app.project.first_send.is_some(), !edit_during_save);
+                    runtime.send_event(snapshot(checkout.clone()));
+                    app.drain_runtime(cx);
+                    app.resolve_pending_submission(window, cx);
                     app.resolve_pending_submission(window, cx);
                     assert!(app.project.first_send.is_none());
+                    if edit_during_save {
+                        assert_eq!(app.composer.input.read(cx).value().as_ref(), "edited");
+                    }
                 })
             });
             let prompts = std::iter::from_fn(|| runtime.try_recv_command())
@@ -1124,9 +1189,50 @@ fn first_send_waits_for_the_managed_worktree_route(cx: &mut gpui::TestAppContext
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            assert_eq!(
-                prompts,
-                vec![(crate::sessions::draft_target(&id), "hello".into())]
+            if edit_during_save {
+                assert!(prompts.is_empty());
+            } else {
+                assert_eq!(
+                    prompts,
+                    vec![(crate::sessions::draft_target(&id), "hello".into())]
+                );
+            }
+        },
+    );
+}
+
+#[gpui::test]
+fn first_send_rechecks_the_runtime_after_project_lookup(cx: &mut gpui::TestAppContext) {
+    use crate::agents::Backend;
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::first_send_rechecks_the_runtime_after_project_lookup"
+        ),
+        cx,
+        |cx, app, runtime, _| {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.project.launch = None;
+                    app.sessions.drafts[0].harness = Some(Backend::Codex);
+                    Arc::make_mut(&mut app.snapshot).harness = Some(Backend::Codex);
+                    app.composer
+                        .input
+                        .update(cx, |input, cx| input.set_value("keep me", window, cx));
+                    app.submit("keep me".into(), PromptMode::Normal, window, cx);
+                    assert!(app.project.preparing.is_some());
+                    Arc::make_mut(&mut app.snapshot).profile_id = Some("different account".into());
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                assert!(app.project.preparing.is_none());
+                assert_eq!(app.composer.input.read(cx).value().as_ref(), "keep me");
+            });
+            assert!(
+                !std::iter::from_fn(|| runtime.try_recv_command())
+                    .any(|command| matches!(command, RuntimeCommand::Prompt { .. }))
             );
         },
     );

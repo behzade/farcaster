@@ -673,3 +673,107 @@ fn idless_draft_archive_returns_while_its_first_save_is_blocked(cx: &mut gpui::T
         },
     );
 }
+
+#[gpui::test]
+fn draft_handoff_ignores_superseded_edits_and_navigation(cx: &mut gpui::TestAppContext) {
+    use crate::{agents::Backend, runtime::RuntimeCommand};
+
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::draft_handoff_ignores_superseded_edits_and_navigation"
+        ),
+        cx,
+        |cx, app, runtime, project| {
+            let (writer, release) = paused_writer();
+            let (first, second) = cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.sessions.writer = writer;
+                    let id = app.sessions.selected_draft.clone().unwrap();
+                    app.change_draft_project(project.join("next"), window, cx);
+                    assert!(!app.can_submit());
+                    app.change_draft_harness(Backend::Claude, window, cx);
+                    app.change_draft_harness(Backend::Pi, window, cx);
+                    assert!(app.sessions.draft_changes.contains_key(&id));
+                    assert!(app.project.pending_trust_command.is_none());
+                    app.new_session(project.into(), window, cx);
+                    let next = app.sessions.selected_draft.clone().unwrap();
+                    assert_ne!(id, next);
+                    (id, next)
+                })
+            });
+            release.send(()).unwrap();
+            cx.update(|_, cx| {
+                futures::executor::block_on(app.read(cx).sessions.writer.flush()).unwrap()
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                assert_eq!(app.sessions.selected_draft.as_ref(), Some(&second));
+                assert_eq!(app.project.path, project);
+                assert!(app.sessions.draft_changes.is_empty());
+                assert!(app.sessions.draft_session_ids[&first] > 0);
+                assert!(!matches!(&app.project.pending_trust_command,
+                    Some(RuntimeCommand::NewSession { id, .. }) if id == &first));
+            });
+            assert!(!std::iter::from_fn(|| runtime.try_recv_command()).any(
+                |command| matches!(command, RuntimeCommand::NewSession { id, .. } if id == first)
+            ));
+            let saved = persistence::open()
+                .unwrap()
+                .load_drafts()
+                .unwrap()
+                .into_iter()
+                .find(|row| row.id == first)
+                .unwrap();
+            assert_eq!(saved.harness, Some(Backend::Pi));
+            assert_eq!(
+                saved.project,
+                crate::sessions::normalize_session_path(&project.join("next"))
+            );
+        },
+    );
+}
+
+#[gpui::test]
+fn draft_folder_assignment_waits_for_identity(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::draft_folder_assignment_waits_for_identity"
+        ),
+        cx,
+        |cx, app, _, _| {
+            let (writer, release) = paused_writer();
+            let (id, folder) = cx.update(|_, cx| {
+                app.update(cx, |app, cx| {
+                    app.sessions.writer = writer;
+                    app.sessions.folders.create("Work".into(), None);
+                    let folder = app.sessions.folders.folders.last().unwrap().id;
+                    assert!(app.assign_session_folder(0, Some(folder), cx));
+                    assert!(app.sessions.folders.membership.is_empty());
+                    (app.sessions.selected_draft.clone().unwrap(), folder)
+                })
+            });
+            release.send(()).unwrap();
+            cx.update(|_, cx| {
+                futures::executor::block_on(app.read(cx).sessions.writer.flush()).unwrap()
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                let session = app.sessions.draft_session_ids[&id];
+                assert_eq!(app.sessions.folders.folder_for(session), Some(folder));
+                futures::executor::block_on(app.sessions.writer.flush()).unwrap();
+                assert_eq!(
+                    persistence::open()
+                        .unwrap()
+                        .load_session_folders()
+                        .unwrap()
+                        .folder_for(session),
+                    Some(folder)
+                );
+            });
+        },
+    );
+}

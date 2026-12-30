@@ -320,9 +320,15 @@ impl<A: Clone + Eq> ComposerSessions<A> {
         )
     }
 
+    pub fn buffer_record(&self, target: &str) -> Option<ComposerRecord<A>> {
+        self.sessions
+            .get(target)
+            .map(|session| session.record(target.to_owned()))
+    }
+
     pub fn resave_buffer(&self, target: &str) {
-        if let Some(session) = self.sessions.get(target) {
-            self.persistence.save(session.record(target.to_owned()));
+        if let Some(record) = self.buffer_record(target) {
+            self.persistence.save(record);
         }
     }
 

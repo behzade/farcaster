@@ -104,11 +104,14 @@ impl FarcasterApp {
         self.lifecycle.saving_before_quit = true;
         let revision = self.sessions.writer.revision();
         let composer_revision = self.composer.sessions.persistence_revision();
+        // The observer adopts newly allocated ids and resaves their composer buffers.
+        // Its writes advance the revisions and trigger another flush below.
+        let drafts = self.sessions.drain_draft_receipts();
         let flush = self.sessions.writer.flush();
         let composer_flush = self.composer.sessions.flush();
         cx.spawn(async move |weak, cx| {
-            let (session, composer) = futures::join!(flush, composer_flush);
-            let result = session.and(composer);
+            let (session, composer, drafts) = futures::join!(flush, composer_flush, drafts);
+            let result = session.and(composer).and(drafts);
             let _ = weak.update(cx, |app, cx| match result {
                 Ok(())
                     if app.sessions.writer.revision() == revision

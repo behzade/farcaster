@@ -23,9 +23,15 @@ pub(super) fn create(
         this.remember_session_selection();
         let flush = this.sessions.writer.flush();
         let composer_flush = this.composer.sessions.flush();
+        let pending = pending_shutdown_drafts(this);
+        let executor = cx.background_executor().clone();
         async move {
             let (session, composer) = futures::join!(flush, composer_flush);
-            if let Err(error) = session.and(composer) {
+            let mut result = session.and(composer);
+            if let Some(save) = pending {
+                result = result.and(executor.spawn(async move { save() }).await);
+            }
+            if let Err(error) = result {
                 zlog::error!("Session state could not be saved during shutdown: {error}");
             }
         }
@@ -92,6 +98,50 @@ pub(super) fn create(
         editor_command,
         window_placement,
     }
+}
+
+// Direct system shutdown drops the window before it polls the quit future.
+// The receipt observer can no longer resave buffers that raced id allocation.
+pub(super) fn pending_shutdown_drafts(
+    app: &FarcasterApp,
+) -> Option<impl FnOnce() -> Result<(), String> + Send + use<>> {
+    let pending = app
+        .sessions
+        .drafts
+        .iter()
+        .filter(|row| {
+            row.app_session_id <= 0
+                && app.sessions.pending_draft_saves.contains(&row.id)
+                && !app.sessions.submitted_drafts.contains_key(&row.id)
+        })
+        .map(|row| {
+            let key = crate::sessions::draft_target(&row.id);
+            let selected = app.composer.sessions.current_target() == key;
+            (
+                row.clone(),
+                app.composer.sessions.buffer_record(&key),
+                selected,
+            )
+        })
+        .collect::<Vec<_>>();
+    (!pending.is_empty()).then_some(move || {
+        persistence::shared()?.with(|store| {
+            for (draft, record, selected) in pending {
+                let project = draft.project.clone();
+                let id = store.save_draft_with_identity(draft)?;
+                if let Some(record) = record {
+                    store.save_composer_session(&record)?;
+                }
+                if selected {
+                    store.save_session_changes(&crate::storage::SessionStateChanges {
+                        selected_sessions: [(project, Some(id.get()))].into(),
+                        ..Default::default()
+                    })?;
+                }
+            }
+            Ok(())
+        })
+    })
 }
 
 fn subscribe_composer(

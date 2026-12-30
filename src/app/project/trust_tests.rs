@@ -248,27 +248,41 @@ fn cold_draft_waits_for_its_snapshot_and_keeps_its_project_on_trust_cancel(
             runtime.send_event(RuntimeEvent::SelectionRouted(sequence));
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
-                app.drain_runtime(cx);
-                assert_eq!(app.snapshot.harness, Some(displayed.harness));
-                assert!(!app.can_submit());
-                app.submit(text.into(), PromptMode::Normal, window, cx);
-                assert!(!std::iter::from_fn(|| runtime.try_recv_command())
-                    .any(|command| matches!(command, RuntimeCommand::Prompt { .. })));
-                let snapshot = |harness| std::sync::Arc::new(RuntimeSnapshot {
-                    harness: Some(harness), project: project.into(), ..Default::default()
+                    app.drain_runtime(cx);
+                    assert_eq!(app.snapshot.harness, Some(displayed.harness));
+                    assert!(!app.can_submit());
+                    app.submit(text.into(), PromptMode::Normal, window, cx);
+                    assert!(
+                        !std::iter::from_fn(|| runtime.try_recv_command())
+                            .any(|command| matches!(command, RuntimeCommand::Prompt { .. }))
+                    );
+                    let snapshot = |harness| {
+                        std::sync::Arc::new(RuntimeSnapshot {
+                            harness: Some(harness),
+                            project: project.into(),
+                            ..Default::default()
+                        })
+                    };
+                    runtime.send_event(RuntimeEvent::Snapshot {
+                        generation: 2,
+                        snapshot: snapshot(displayed.harness),
+                    });
+                    app.drain_runtime(cx);
+                    assert!(!app.can_submit());
+                    assert_eq!(app.composer.input.read(cx).value().as_ref(), text);
+                    runtime.send_event(RuntimeEvent::Snapshot {
+                        generation: 2,
+                        snapshot: snapshot(Backend::Codex),
+                    });
+                    app.drain_runtime(cx);
+                    assert!(app.can_submit());
+                    app.change_draft_project(other.path().into(), window, cx);
+                    futures::executor::block_on(app.sessions.writer.flush()).unwrap();
                 });
-                runtime.send_event(RuntimeEvent::Snapshot {
-                    generation: 2, snapshot: snapshot(displayed.harness),
-                });
-                app.drain_runtime(cx);
-                assert!(!app.can_submit());
-                assert_eq!(app.composer.input.read(cx).value().as_ref(), text);
-                runtime.send_event(RuntimeEvent::Snapshot {
-                    generation: 2, snapshot: snapshot(Backend::Codex),
-                });
-                app.drain_runtime(cx);
-                assert!(app.can_submit());
-                app.change_draft_project(other.path().into(), window, cx);
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
                 assert!(matches!(&app.project.pending_trust_command, Some(RuntimeCommand::NewSession { project, .. }) if project == other.path()));
                 app.dismiss_project_trust(window, cx);
                 let original_project = crate::sessions::normalize_session_path(project);

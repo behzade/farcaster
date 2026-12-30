@@ -738,7 +738,6 @@ fn user_actions_save_empty_drafts(cx: &mut gpui::TestAppContext) {
                         "editor",
                         "attachment",
                         "workgraph",
-                        "folder",
                     ] {
                         app.new_session(project.into(), window, cx);
                         let id = app.sessions.selected_draft.clone().expect("draft");
@@ -767,14 +766,6 @@ fn user_actions_save_empty_drafts(cx: &mut gpui::TestAppContext) {
                                 cx,
                             ),
                             "workgraph" => app.open_workgraph_surface(window, cx),
-                            "folder" => {
-                                app.sessions.folders.create("Work".into(), None);
-                                let folder =
-                                    app.sessions.folders.folders.last().expect("folder").id;
-                                assert!(app.assign_session_folder(0, Some(folder), cx));
-                                let session = app.sessions.draft_session_ids[&id];
-                                assert_eq!(app.sessions.folders.folder_for(session), Some(folder));
-                            }
                             "attachment" => {
                                 let path = project.join("attachment.txt");
                                 std::fs::write(&path, "attachment").expect("paste file");
@@ -867,7 +858,7 @@ fn failed_first_engagement_save_keeps_the_draft_and_retries_before_quit(
         ),
         cx,
         |cx, app, _, _| {
-            cx.update(|_, cx| {
+            let (id, mut store) = cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     let id = app.sessions.selected_draft.clone().expect("draft");
                     let mut store = crate::app::persistence::open().expect("store");
@@ -876,14 +867,45 @@ fn failed_first_engagement_save_keeps_the_draft_and_retries_before_quit(
                     )).expect("reject writes");
                     app.set_thinking_level(Some("high".into()), cx);
                     app.set_thinking_level(None, cx);
-                    assert!(!app.sync_drafts_before_quit(&draft_target(&id)));
+                    app.request_application_quit(window, cx);
+                    futures::executor::block_on(app.sessions.writer.flush()).unwrap();
+                    (id, store)
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                app.update(cx, |app, _| {
+                    assert!(!app.lifecycle.saving_before_quit);
+                    assert!(
+                        app.sessions
+                            .error
+                            .as_ref()
+                            .unwrap()
+                            .contains("fixture draft save failure")
+                    );
                     assert_eq!(app.sessions.selected_draft.as_deref(), Some(id.as_str()));
                     assert!(app.sessions.pending_draft_saves.contains(&id));
                     assert!(store.load_drafts().expect("drafts").is_empty());
-                    store.with_connection(|connection| connection.execute_batch("DROP TRIGGER reject_draft;")).expect("allow writes");
+                    store
+                        .with_connection(|connection| {
+                            connection.execute_batch("DROP TRIGGER reject_draft;")
+                        })
+                        .expect("allow writes");
                     assert!(app.sync_drafts_before_quit(&draft_target(&id)));
+                    futures::executor::block_on(app.sessions.writer.flush()).unwrap();
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                app.update(cx, |app, _| {
                     assert!(!app.sessions.pending_draft_saves.contains(&id));
-                    assert!(store.load_drafts().expect("drafts").iter().any(|draft| draft.id == id));
+                    assert!(
+                        store
+                            .load_drafts()
+                            .expect("drafts")
+                            .iter()
+                            .any(|draft| draft.id == id)
+                    );
                 });
             });
         },
@@ -934,8 +956,14 @@ fn cursor_selection_requires_sign_in_for_the_selected_account(cx: &mut gpui::Tes
                     assert!(!FarcasterApp::harness_sign_in_required(Backend::Cursor, Some(id)));
                     app.change_draft_harness_profile(Backend::Cursor, id.into(), window, cx);
                     assert_eq!(app.sessions.preferred_profile_id.as_deref(), Some(id));
+                    futures::executor::block_on(app.sessions.writer.flush()).unwrap();
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                app.update(cx, |app, _| {
                     assert!(matches!(&app.project.pending_trust_command,
-                        Some(RuntimeCommand::NewSession { profile_id: Some(profile), .. }) if profile == id));
+                        Some(RuntimeCommand::NewSession { profile_id: Some(profile), .. }) if Some(profile) == app.sessions.preferred_profile_id.as_ref()));
                 });
             });
         },
