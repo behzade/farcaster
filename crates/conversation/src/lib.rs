@@ -292,6 +292,8 @@ pub struct QueueState {
     pub follow_up: Vec<String>,
     pub steering_ids: Vec<String>,
     pub follow_up_ids: Vec<String>,
+    /// Backend request ID to local submission ID for the current queue.
+    pub client_submission_ids: HashMap<String, String>,
     pub cancellable_ids: Vec<String>,
 }
 
@@ -318,6 +320,7 @@ impl QueueState {
                 queue.remove(index);
                 if index < ids.len() {
                     let id = ids.remove(index);
+                    self.client_submission_ids.remove(&id);
                     self.cancellable_ids.retain(|candidate| candidate != &id);
                 }
                 return;

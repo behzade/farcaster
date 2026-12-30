@@ -581,6 +581,9 @@ impl RuntimeOwner {
                         live_status_changed,
                     )
                 };
+                if snapshot_changed && event.kind() == &SessionActivityKind::QueueUpdated {
+                    self.link_queue_submissions();
+                }
                 let should_publish = (!previewing && snapshot_changed) || live_status_changed;
                 if session_starting {
                     self.send(SessionCommand::LoadState);
@@ -750,6 +753,26 @@ impl RuntimeOwner {
         self.publish();
     }
 
+    fn link_queue_submissions(&mut self) {
+        let queue = &self.active_snapshot().conversation.queue;
+        let submissions = queue
+            .steering_ids
+            .iter()
+            .chain(&queue.follow_up_ids)
+            .filter_map(|id| {
+                let submission = match &self.pending_prompt {
+                    Some(prompt) if prompt.request_id() == Some(id) => {
+                        prompt.submission_id.as_ref()?
+                    }
+                    _ => &self.pending_queued_prompts.get(id)?.submission_id,
+                };
+                Some((id.clone(), submission.clone()))
+            })
+            .collect();
+        let queue = &mut conversation_mut(self.active_snapshot_mut()).queue;
+        queue.client_submission_ids = submissions;
+    }
+
     fn update_prompt_queue(&mut self) {
         if self.saved_prompts.is_empty() && self.queued_prompts.is_empty() {
             self.snapshot.prompt_queue = None;
@@ -761,6 +784,7 @@ impl RuntimeOwner {
                 && previous.follow_up == source.follow_up
                 && previous.steering_ids == source.steering_ids
                 && previous.follow_up_ids == source.follow_up_ids
+                && previous.client_submission_ids == source.client_submission_ids
                 && previous
                     .cancellable_ids
                     .iter()

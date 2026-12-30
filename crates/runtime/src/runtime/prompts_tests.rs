@@ -440,6 +440,19 @@ fn command_entry_sends_all_unacknowledged_inputs_before_first_escape() -> Result
     ));
     owner.apply_process_item(SessionEvent::Activity(
         json!({
+            "type": "queue_update",
+            "steering": ["steer now"], "steeringIds": ["held-1"],
+            "followUp": ["then follow", "then later"], "followUpIds": ["held-2", "held-3"]
+        })
+        .into(),
+    ));
+    let links = &owner.snapshot.prompt_queue().client_submission_ids;
+    assert_eq!(links["held-1"], "steer-id");
+    assert_eq!(links["held-2"], "follow-id");
+    assert_eq!(links["held-3"], "later-id");
+
+    owner.apply_process_item(SessionEvent::Activity(
+        json!({
             "type":"prompt_delivery",
             "submissionId":"held-2",
             "status":"delivered"

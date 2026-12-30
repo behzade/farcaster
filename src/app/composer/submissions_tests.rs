@@ -701,6 +701,33 @@ fn visible_queue_overlays_a_local_submission_already_reflected_by_the_backend() 
 }
 
 #[test]
+fn expanded_steer_keeps_its_row_when_an_earlier_send_matches_the_body() {
+    let text = "Looks good\n\n$simplify-commit";
+    let expanded = prompt_fragments::expand(text).unwrap().message;
+    let mut earlier = pending();
+    earlier.id = "plain".into();
+    earlier.text = expanded.clone();
+    let steer = PendingSubmission {
+        id: "local".into(),
+        submitted_at: earlier.submitted_at + Duration::from_millis(1),
+        text: text.into(),
+        ..pending()
+    };
+    let native = crate::conversation::QueueState {
+        steering: vec![expanded.clone()],
+        steering_ids: vec!["backend".into()],
+        client_submission_ids: [("backend".into(), steer.id.clone())].into(),
+        cancellable_ids: vec!["backend".into()],
+        ..Default::default()
+    };
+    let submissions = [(earlier.id.clone(), earlier), (steer.id.clone(), steer)].into();
+    let visible = visible_prompt_queue(&native, &submissions, "session:compacting");
+    assert_eq!(visible.steering, [text, expanded.as_str()]);
+    assert_eq!(visible.steering_ids, ["backend", "plain"]);
+    assert!(visible.can_cancel("backend"));
+}
+
+#[test]
 fn visible_queue_matches_the_trimmed_payload_and_keeps_repeated_submissions() {
     let mut local = pending();
     local.text = "  same text\n".into();

@@ -637,9 +637,25 @@ pub(in crate::app) fn visible_prompt_queue(
         .values()
         .filter(|submission| submission.submitted_target == target && submission.result.is_none())
         .collect::<Vec<_>>();
+    if submissions.is_empty() {
+        return visible;
+    }
     submissions.sort_by(|left, right| submission_order(left, right));
-    let mut matched_steering = vec![false; visible.steering.len()];
-    let mut matched_follow_up = vec![false; visible.follow_up.len()];
+
+    // Reserve known rows before matching by content. Prompt expansion can
+    // change the whole body, and cancellation still needs the backend ID.
+    let owners = |ids: &[String]| {
+        ids.iter()
+            .map(|id| {
+                native
+                    .client_submission_ids
+                    .get(id)
+                    .or_else(|| pending.get(id).map(|submission| &submission.id))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut matched_steering = owners(&visible.steering_ids);
+    let mut matched_follow_up = owners(&visible.follow_up_ids);
     for submission in submissions {
         let (messages, matched, ids) = match submission.mode {
             PromptMode::Steer => (
@@ -655,13 +671,10 @@ pub(in crate::app) fn visible_prompt_queue(
             PromptMode::Normal => continue,
         };
         let preview = pending_queue_preview(submission);
-        // A backend may assign its own queue IDs. Prefer an exact ID and
-        // reserve other local IDs for their own submissions before falling back.
-        let mut available = (0..messages.len())
-            .filter(|&index| !matched[index] && !pending.contains_key(&ids[index]));
-        let index = ids
+        let mut available = (0..matched.len()).filter(|&index| matched[index].is_none());
+        let index = matched
             .iter()
-            .position(|id| id == &submission.id)
+            .position(|owner| *owner == Some(&submission.id))
             .or_else(|| {
                 available
                     .clone()
@@ -673,7 +686,7 @@ pub(in crate::app) fn visible_prompt_queue(
                 })
             });
         if let Some(index) = index {
-            matched[index] = true;
+            matched[index] = Some(&submission.id);
             messages[index] = preview;
             if ids[index].is_empty() {
                 ids[index] = submission.id.clone();
@@ -681,7 +694,6 @@ pub(in crate::app) fn visible_prompt_queue(
         } else {
             messages.push(preview);
             ids.push(submission.id.clone());
-            matched.push(true);
         }
     }
     visible
