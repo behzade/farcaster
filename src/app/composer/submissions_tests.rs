@@ -1210,7 +1210,7 @@ fn first_send_rechecks_the_runtime_after_project_lookup(cx: &mut gpui::TestAppCo
             "::first_send_rechecks_the_runtime_after_project_lookup"
         ),
         cx,
-        |cx, app, runtime, _| {
+        |cx, app, runtime, project| {
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     app.project.launch = None;
@@ -1225,10 +1225,16 @@ fn first_send_rechecks_the_runtime_after_project_lookup(cx: &mut gpui::TestAppCo
                 })
             });
             cx.run_until_parked();
-            cx.update(|_, cx| {
-                let app = app.read(cx);
-                assert!(app.project.preparing.is_none());
-                assert_eq!(app.composer.input.read(cx).value().as_ref(), "keep me");
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    assert!(app.project.preparing.is_none());
+                    assert_eq!(app.composer.input.read(cx).value().as_ref(), "keep me");
+                    app.apply_project_launch(
+                        crate::app::project::locations::load_checked(project, None).unwrap(),
+                    );
+                    app.submit("keep me".into(), PromptMode::Normal, window, cx);
+                    assert_eq!(app.composer.input.read(cx).value().as_ref(), "keep me");
+                });
             });
             assert!(
                 !std::iter::from_fn(|| runtime.try_recv_command())

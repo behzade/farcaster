@@ -705,9 +705,13 @@ fn draft_handoff_ignores_superseded_edits_and_navigation(cx: &mut gpui::TestAppC
                     app.new_session(project.into(), window, cx);
                     let next = app.sessions.selected_draft.clone().unwrap();
                     assert_ne!(id, next);
+                    app.cancel_pending_session_switch();
+                    assert!(app.can_submit());
                     app.resume_draft(id.clone(), project.join("next"), window, cx);
+                    assert!(!app.can_submit());
                     assert_eq!(app.sessions.selected_draft.as_ref(), Some(&next));
                     app.resume_draft(next.clone(), project.into(), window, cx);
+                    assert!(app.can_submit());
                     (id, next)
                 })
             });
@@ -740,6 +744,41 @@ fn draft_handoff_ignores_superseded_edits_and_navigation(cx: &mut gpui::TestAppC
                 saved.project,
                 crate::sessions::normalize_session_path(&project.join("next"))
             );
+        },
+    );
+}
+
+#[gpui::test]
+fn restored_draft_routes_its_pending_account_change(cx: &mut gpui::TestAppContext) {
+    use crate::{agents::Backend, runtime::RuntimeCommand};
+
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::restored_draft_routes_its_pending_account_change"
+        ),
+        cx,
+        |cx, app, _, project| {
+            let id = cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    let id = app.sessions.selected_draft.clone().unwrap();
+                    app.change_draft_harness(Backend::Claude, window, cx);
+                    app.new_session(project.into(), window, cx);
+                    assert_ne!(app.sessions.selected_draft.as_ref(), Some(&id));
+                    app.resume_draft(id.clone(), project.into(), window, cx);
+                    app.restore_rejected_selection(window, cx);
+                    assert_eq!(app.sessions.selected_draft.as_ref(), Some(&id));
+                    assert!(!app.can_submit());
+                    futures::executor::block_on(app.sessions.writer.flush()).unwrap();
+                    id
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                assert!(matches!(&app.project.pending_trust_command,
+                    Some(RuntimeCommand::NewSession { id: target, harness: Some(Backend::Claude), .. }) if target == &id));
+            });
         },
     );
 }

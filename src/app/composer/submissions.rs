@@ -152,13 +152,20 @@ impl FarcasterApp {
             return;
         };
         let project = self.project.path.clone();
+        let draft = self.editable_draft_project();
+        if draft.is_some() && !self.draft_profile_matches_runtime() {
+            self.sessions.error =
+                Some("The draft account changed. Select the draft again before sending.".into());
+            self.notify_session_rail(cx);
+            return;
+        }
         if !self.ensure_backend_trust(backend, &project, window, cx) {
             return;
         }
         let expected = self.project.remote_ids.get(&project).copied();
         let lookup = self.project.launch.is_none() || (expected.is_some() && !verified);
         if let Some(id) = self.sessions.selected_draft.clone()
-            && self.editable_draft_project().is_some()
+            && draft.is_some()
             && (lookup
                 || self
                     .project

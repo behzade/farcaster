@@ -33,6 +33,13 @@ pub(in crate::app) struct DraftChange {
     pub(in crate::app) first_send: Option<crate::app::composer::submissions::FirstSend>,
 }
 
+impl DraftChange {
+    fn is_current(&self, app: &FarcasterApp) -> bool {
+        self.intent == app.lifecycle.navigation_intent
+            && self.sequence == app.lifecycle.switch_sequence
+    }
+}
+
 impl FarcasterApp {
     pub(in crate::app) fn save_session_draft(&mut self, id: &str) -> bool {
         if let Err(error) = self.persist_session_draft(id) {
@@ -145,16 +152,26 @@ impl FarcasterApp {
         cx.notify();
     }
 
+    pub(super) fn awaiting_draft_selection(&self) -> bool {
+        self.sessions
+            .draft_changes
+            .values()
+            .any(|change| change.resume_after_save.is_some() && change.is_current(self))
+    }
+
+    pub(super) fn showing_draft(&self, id: &str) -> bool {
+        self.sessions.selected_draft.as_deref() == Some(id) && !self.snapshot.history_preview
+    }
+
     // Resuming a saved draft reads its profile from storage. Wait for the edit even
     // when the user has left the draft and clicked it again before the write finished.
     pub(super) fn defer_draft_selection(&mut self, id: &str, restore_center: bool) -> bool {
+        let current = self.showing_draft(id);
         let Some(change) = self.sessions.draft_changes.get_mut(id) else {
             return false;
         };
         change.intent = self.lifecycle.navigation_intent;
         change.sequence = self.lifecycle.switch_sequence;
-        let current =
-            self.sessions.selected_draft.as_deref() == Some(id) && !self.snapshot.history_preview;
         change.resume_after_save = (!current).then_some(restore_center);
         true
     }
@@ -284,12 +301,12 @@ impl FarcasterApp {
                 change.original.app_session_id = identity.get();
                 self.adopt_draft_identity(id.clone(), identity);
                 self.remember_rail_projects([snapshot.project.clone()]);
-                if self.lifecycle.navigation_intent != change.intent
-                    || self.lifecycle.switch_sequence != change.sequence
-                {
+                if !change.is_current(self) {
                     return Ok(());
                 }
-                if let Some(restore_center) = change.resume_after_save {
+                if let Some(restore_center) = change.resume_after_save
+                    && !self.showing_draft(id)
+                {
                     self.resume_draft_restoring_center(
                         snapshot.id,
                         snapshot.project,
@@ -382,6 +399,10 @@ impl FarcasterApp {
             Some(row) => (Some(row.harness), row.profile_id.as_deref()),
             None => (self.snapshot.harness, self.snapshot.profile_id.as_deref()),
         }
+    }
+
+    pub(in crate::app) fn draft_profile_matches_runtime(&self) -> bool {
+        self.active_harness_and_profile().1 == self.snapshot.profile_id.as_deref()
     }
 
     pub(in crate::app) fn active_harness(&self) -> Option<Backend> {

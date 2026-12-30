@@ -187,6 +187,7 @@ impl FarcasterApp {
 
     pub(in crate::app) fn awaiting_selection_snapshot(&self) -> bool {
         self.lifecycle.opening_local.is_some()
+            || self.awaiting_draft_selection()
             || self.lifecycle.awaiting_switch_route.is_some()
             || self.lifecycle.pending_session_switch.is_some()
             || self
@@ -1098,6 +1099,7 @@ impl FarcasterApp {
     ) {
         self.begin_navigation_intent(cx);
         if self.defer_draft_selection(&id, restore_center) {
+            self.notify_composer(cx);
             self.close_sessions_sheet_after_selection(window, cx);
             return;
         }
@@ -1108,9 +1110,8 @@ impl FarcasterApp {
             self.notify_session_rail(cx);
             return;
         }
-        if self.sessions.selected_draft.as_deref() == Some(id.as_str())
-            && !self.snapshot.history_preview
-        {
+        if self.showing_draft(&id) && self.draft_profile_matches_runtime() {
+            self.notify_composer(cx);
             self.close_sessions_sheet_after_selection(window, cx);
             return;
         }
