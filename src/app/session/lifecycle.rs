@@ -1111,7 +1111,8 @@ impl FarcasterApp {
             self.notify_session_rail(cx);
             return;
         }
-        if self.showing_draft(&id) && self.draft_profile_matches_runtime() {
+        let current = self.showing_draft(&id);
+        if current && (self.awaiting_selection_snapshot() || self.draft_profile_matches_runtime()) {
             self.notify_composer(cx);
             self.close_sessions_sheet_after_selection(window, cx);
             return;
@@ -1190,8 +1191,10 @@ impl FarcasterApp {
         };
         self.reset_run_panel_scroll(cx);
         self.begin_navigation();
-        self.switch_composer_target(draft_target(&id), window, cx);
-        self.sessions.selected_draft = Some(id);
+        if !current {
+            self.switch_composer_target(draft_target(&id), window, cx);
+            self.sessions.selected_draft = Some(id);
+        }
         self.select_project_for_navigation(project.clone(), cx);
         if restore_center {
             self.restore_center_surface(project.clone(), window, cx);

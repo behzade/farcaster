@@ -656,8 +656,12 @@ fn untouched_drafts_prune_on_switch_and_quit(cx: &mut gpui::TestAppContext) {
                     let snapshot = std::sync::Arc::make_mut(&mut app.snapshot);
                     std::sync::Arc::make_mut(&mut snapshot.conversation)
                         .push_transport_error("old session".into());
+                    snapshot.profile_id = Some("old-account".into());
                     app.sessions.preferred_harness = Some(Backend::Codex);
                     app.new_session(project.into(), window, cx);
+                    let fresh = app.sessions.selected_draft.clone().unwrap();
+                    app.resume_draft(fresh.clone(), project.into(), window, cx);
+                    assert!(app.sessions.drafts.iter().any(|draft| draft.id == fresh));
                     assert!(
                         !app.sessions
                             .drafts
