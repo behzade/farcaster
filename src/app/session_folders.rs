@@ -154,8 +154,7 @@ impl FarcasterApp {
                 }
                 if let Err(error) = result {
                     let mut next = app.sessions.folders.clone();
-                    let previous = pending.previous.filter(|id| next.contains_folder(*id));
-                    next.assign(session, previous);
+                    next.assign(session, pending.previous);
                     app.save_session_folders(next, cx);
                     app.sessions.error = Some(error);
                     app.notify_session_rail(cx);
@@ -218,6 +217,10 @@ impl FarcasterApp {
     ) -> bool {
         match self.sessions.writer.save_folders(next.clone()) {
             Ok(()) => {
+                // A new folder can reuse a deleted id before a pending save finishes.
+                for pending in self.sessions.folder_moves.values_mut() {
+                    pending.previous = pending.previous.filter(|id| next.contains_folder(*id));
+                }
                 self.sessions.folders = next;
                 self.notify_session_rail(cx);
                 true

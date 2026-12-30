@@ -259,13 +259,12 @@ fn failed_handoffs_restore_drafts_and_folder_membership(cx: &mut gpui::TestAppCo
                     app.finish_archive(request, Err(error), cx);
                     assert_eq!(app.sessions.drafts[0], draft);
 
-                    app.sessions.folders.create("Original".into(), None);
-                    let original = app.sessions.folders.folders.last().unwrap().id;
-                    app.sessions
-                        .folders
-                        .assign(draft.app_session_id, Some(original));
                     app.sessions.folders.create("Folder".into(), None);
                     let folder = app.sessions.folders.folders.last().unwrap().id;
+                    app.sessions
+                        .folders
+                        .create("Original".into(), Some(draft.app_session_id));
+                    let original = app.sessions.folders.folders.last().unwrap().id;
                     let row = archived_row(project, draft.app_session_id);
                     let key = row.catalog_key();
                     app.sessions.all = vec![row].into();
@@ -275,7 +274,12 @@ fn failed_handoffs_restore_drafts_and_folder_membership(cx: &mut gpui::TestAppCo
                         window,
                         cx,
                     );
-                    app.sessions.folders.remove(original);
+                    let mut next = app.sessions.folders.clone();
+                    next.remove(original);
+                    assert!(app.save_session_folders(next, cx));
+                    let mut next = app.sessions.folders.clone();
+                    next.create("Replacement".into(), None);
+                    assert!(app.save_session_folders(next, cx));
                     assert!(futures::executor::block_on(app.sessions.writer.flush()).is_err());
                 })
             });
