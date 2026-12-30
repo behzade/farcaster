@@ -4,7 +4,12 @@ use crate::app::{AppSurface, FarcasterApp};
 
 actions!(
     farcaster,
-    [CopySelection, ClipboardCopyAlias, ClipboardPasteAlias]
+    [
+        CopySelection,
+        AddSelectionToChat,
+        ClipboardCopyAlias,
+        ClipboardPasteAlias
+    ]
 );
 
 impl FarcasterApp {

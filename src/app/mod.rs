@@ -57,7 +57,6 @@ use gpui::{
 use gpui_component::input::{
     EditorState, InputEvent, InputState, TextDecorationCollection, TextareaState,
 };
-use workspace::Terminal;
 use workspace::neovim::NvimEditor;
 use workspace::terminal_editor::TerminalEditor;
 

@@ -20,7 +20,6 @@ use crate::{
         views::session_rail::draft_title,
         workspace::editor::effective_editor_choice,
     },
-    storage::EditorChoice,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,7 +96,6 @@ impl FarcasterApp {
         });
         let compact = style == TabStyle::IconsOnly;
         let project = self.workspace_project();
-        let editor = effective_editor_choice(self.settings.editor_choice, &project);
         let (harness, title) = self.workspace_session();
         let title_size = if narrow_toolbar(layout.width) {
             t.type_scale.body
@@ -122,7 +120,7 @@ impl FarcasterApp {
             .when_some(recording, |row, meter| {
                 row.child(div().flex_none().w(meter_width).child(meter.clone()))
             })
-            .child(self.render_surface_switcher(entity.clone(), editor, harness, style));
+            .child(self.render_surface_switcher(entity.clone(), &project, harness, style));
 
         div()
             .flex_none()
@@ -140,7 +138,7 @@ impl FarcasterApp {
     fn render_surface_switcher(
         &self,
         entity: WeakEntity<Self>,
-        editor: EditorChoice,
+        project: &std::path::Path,
         harness: Option<Backend>,
         style: TabStyle,
     ) -> impl IntoElement {
@@ -151,6 +149,8 @@ impl FarcasterApp {
             ("Ctrl", "Ctrl+G Ctrl+G anywhere")
         };
         let icons_only = style == TabStyle::IconsOnly;
+        let editor = effective_editor_choice(self.settings.editor_choice, project);
+        let status = self.workspace.terminal.status(project);
         // Keep button widths stable when the selected label changes weight.
         let tab = |surface,
                    id: &'static str,
@@ -194,7 +194,21 @@ impl FarcasterApp {
                     })
                     .when(!icons_only, |tab| {
                         tab.child(div().min_w_0().truncate().child(caption))
-                    }),
+                    })
+                    .when_some(
+                        status.filter(|_| surface == AppSurface::Terminal),
+                        |tab, status| {
+                            tab.relative().child(
+                                div()
+                                    .absolute()
+                                    .right(t.size(2.))
+                                    .top(t.size(2.))
+                                    .size(t.size(7.))
+                                    .rounded_full()
+                                    .bg(super::terminal::status_color(status.state)),
+                            )
+                        },
+                    ),
                 move |window, cx| {
                     let _ = entity.update(cx, |app, cx| action(app, window, cx));
                 },
@@ -240,7 +254,8 @@ impl FarcasterApp {
                 "show-terminal-surface",
                 "Terminal",
                 format!(
-                    "Terminal · Ghostty ({modifier}+T in app views; {} anywhere)",
+                    "Terminal · {}Ghostty ({modifier}+T in app views; {} anywhere)",
+                    status.map_or_else(String::new, |status| format!("{} · ", status.label)),
                     command_key(Command::Terminal)
                 ),
                 (AppIcon::Ghostty, AppIcon::TerminalWindow),

@@ -92,18 +92,27 @@ fn parse(source: &'static str) -> (Option<String>, String) {
 }
 
 pub(super) fn tokens(input: &str) -> impl Iterator<Item = (usize, usize, &str)> {
-    let mut start = None;
+    use farcaster_conversation::markdown_chunks::{markdown_fence, markdown_fence_closes};
+
+    // Quoted replies and pasted terminal output are literal, even if they
+    // contain a prompt name such as $commit.
+    let mut fence = None;
     input
-        .char_indices()
-        .chain(std::iter::once((input.len(), ' ')))
-        .filter_map(move |(index, character)| {
-            if character.is_whitespace() {
-                let token_start = start.take()?;
-                Some((token_start, index, &input[token_start..index]))
-            } else {
-                start.get_or_insert(index);
-                None
+        .lines()
+        .filter(move |line| {
+            if let Some(open) = fence {
+                if markdown_fence_closes(line, open) {
+                    fence = None;
+                }
+                return false;
             }
+            fence = markdown_fence(line, 0, line.len());
+            fence.is_none() && !line.trim_start().starts_with('>')
+        })
+        .flat_map(str::split_whitespace)
+        .map(|token| {
+            let range = input.substr_range(token).expect("token from input");
+            (range.start, range.end, token)
         })
 }
 

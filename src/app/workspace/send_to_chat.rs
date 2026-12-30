@@ -10,6 +10,19 @@ mod destinations;
 pub(in crate::app) use destinations::CodeDestination;
 use destinations::DestinationPicker;
 
+fn fenced_selection(text: &str) -> String {
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    format!("{fence}\n{text}\n{fence}")
+}
+
+fn quoted_selection(text: &str) -> String {
+    text.lines()
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 impl CodeContext {
     pub fn location(&self) -> String {
         if self.mode == "n" {
@@ -28,18 +41,11 @@ impl CodeContext {
     }
 
     pub fn prompt(&self, instruction: &str) -> String {
-        let longest = self
-            .text
-            .split(|c| c != '`')
-            .map(str::len)
-            .max()
-            .unwrap_or(0);
-        let fence = "`".repeat(longest.max(2) + 1);
         format!(
-            "{}\n\n{}\n{fence}\n{}\n{fence}",
+            "{}\n\n{}\n{}",
             instruction.trim(),
             self.location(),
-            self.text
+            fenced_selection(&self.text)
         )
     }
 }
@@ -65,6 +71,93 @@ impl SendToChat {
 }
 
 impl FarcasterApp {
+    pub(in crate::app) fn quote_in_reply(
+        &mut self,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.surface == AppSurface::Chat && !text.trim().is_empty() {
+            self.insert_chat_block(quoted_selection(text), window, cx);
+        }
+    }
+
+    pub(in crate::app) fn add_selection_to_chat(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.surface == AppSurface::Chat {
+            if let Some(text) = self.transcript_selected_text(window, cx) {
+                self.quote_in_reply(&text, window, cx);
+            }
+            return;
+        }
+        if let Some(view) = self.workspace.terminal.view() {
+            self.add_terminal_selection(view.entity_id(), window, cx);
+        }
+    }
+
+    pub(in crate::app) fn add_terminal_selection(
+        &mut self,
+        id: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.surface != AppSurface::Terminal
+            || self.workspace.terminal.project.as_ref() != Some(&self.workspace_project())
+        {
+            return;
+        }
+        let selection = self
+            .workspace
+            .terminal
+            .pane(id)
+            .and_then(|pane| pane.view.read(cx).selected_text());
+        let Some(text) = selection.filter(|text| !text.trim().is_empty()) else {
+            self.notify_workspace_error(
+                "Add to chat",
+                "Select some terminal output first.".into(),
+                cx,
+            );
+            return;
+        };
+        self.insert_chat_block(
+            fenced_selection(text.strip_suffix('\n').unwrap_or(&text)),
+            window,
+            cx,
+        );
+    }
+
+    fn insert_chat_block(&mut self, block: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace_switch_blocked()
+            || self.awaiting_selection_snapshot()
+            || self.extensions.active.dialog.is_some()
+        {
+            self.notify_workspace_error(
+                "Add to chat",
+                "The chat composer is unavailable.".into(),
+                cx,
+            );
+            return;
+        }
+        self.show_chat_surface(window, cx);
+        self.composer.input.update(cx, |input, cx| {
+            let value = input.value();
+            let before = &value[..input.cursor()];
+            let gap = if before.is_empty() || before.ends_with("\n\n") {
+                ""
+            } else if before.ends_with('\n') {
+                "\n"
+            } else {
+                "\n\n"
+            };
+            input.insert(format!("{gap}{block}\n\n"), window, cx);
+        });
+        self.capture_composer_session(cx);
+        self.notify_composer(cx);
+    }
+
     pub(super) fn current_code_destination(&self) -> Option<CodeDestination> {
         if self.awaiting_selection_snapshot() {
             return None;

@@ -576,11 +576,11 @@ fn native_actions_use_the_selected_project_while_the_snapshot_is_stale(
                     app.activate_terminal_for_project(old_project.clone(), window, cx);
                     assert!(app.overlays.view.project_trust);
                     assert_eq!(app.project.trust_project.as_ref(), Some(&old_project));
-                    assert!(app.workspace.terminal.view.is_none());
+                    assert!(app.workspace.terminal.view().is_none());
                     app.save_project_trust(TrustChoice::TrustProject, window, cx);
                     assert!(app.project.repository.allows_execution_in(project));
                     assert!(!app.project.repository.allows_execution_in(&old_project));
-                    assert!(app.workspace.terminal.view.is_none());
+                    assert!(app.workspace.terminal.view().is_none());
                 })
             });
         },

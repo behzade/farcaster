@@ -2,7 +2,9 @@ use gpui::{Context, InteractiveElement as _, ParentElement as _};
 
 use super::super::FarcasterApp;
 use crate::app::composer::submissions::ComposerSubmit;
-use crate::app::ui::keyboard::{ClipboardCopyAlias, ClipboardPasteAlias, CopySelection};
+use crate::app::ui::keyboard::{
+    AddSelectionToChat, ClipboardCopyAlias, ClipboardPasteAlias, CopySelection,
+};
 use crate::app::workspace::{CycleWorkspaceBackward, CycleWorkspaceForward};
 use crate::app::{
     AbortRun, AddProject, CloseCurrent, DismissSurface, EscapePrefix, FocusComposer,
@@ -24,6 +26,9 @@ pub(in crate::app::views) fn bind_actions(
 ) -> gpui::Div {
     root.on_action(cx.listener(|this, _: &CopySelection, window, cx| {
         this.copy_selection(window, cx);
+    }))
+    .on_action(cx.listener(|this, _: &AddSelectionToChat, window, cx| {
+        this.add_selection_to_chat(window, cx);
     }))
     .on_action(
         cx.listener(|this, _: &crate::app::IncreaseTranscriptFontSize, _, cx| {

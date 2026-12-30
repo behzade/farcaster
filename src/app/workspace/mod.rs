@@ -3,9 +3,7 @@ use std::time::Duration;
 use super::*;
 
 mod app_state;
-pub(in crate::app) use app_state::{
-    EditorState, SettingsState, SettingsTab, TerminalState, WorkspaceState,
-};
+pub(in crate::app) use app_state::{EditorState, SettingsState, SettingsTab, WorkspaceState};
 
 mod covered_refresh;
 
@@ -26,7 +24,7 @@ pub(in crate::app) mod review;
 pub(in crate::app) mod runtime_picker;
 pub(in crate::app) mod send_to_chat;
 mod surfaces;
-mod terminal;
+pub(in crate::app) mod terminal;
 pub(in crate::app) mod terminal_editor;
 pub(in crate::app) mod theme_settings;
 pub(in crate::app) mod voice;

@@ -22,6 +22,7 @@ use crate::{
     app::ui::theme::{Appearance, MONO_FONT_FAMILY, appearance, highlight_theme, theme},
     app::{
         FarcasterApp,
+        ui::keyboard::{AddSelectionToChat, CopySelection},
         views::transcript::{
             list::{self, TranscriptListState, transcript_list_grouped},
             markdown::{MarkdownStateKey, TranscriptMarkdownCache},
@@ -494,14 +495,29 @@ fn transcript_context_menu(
             let selected_text = selection_state.copy_selection_text(window, cx);
             let mut menu = menu.min_w(theme().size(190.0));
             if let Some(text) = selected_text {
+                let text = gpui::SharedString::from(text);
+                let quote = entity.clone();
+                let excerpt = text.clone();
+                let run = entity.clone();
+                let command = text.clone();
                 menu = menu
                     .item(
                         PopupMenuItem::new("Copy")
-                            .action(Box::new(crate::app::ui::keyboard::CopySelection))
+                            .action(Box::new(CopySelection))
                             .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                             }),
                     )
+                    .item(PopupMenuItem::new("Quote in reply")
+                        .action(Box::new(AddSelectionToChat))
+                        .on_click(move |_, window, cx| {
+                            let _ = quote.update(cx, |app, cx| app.quote_in_reply(&excerpt, window, cx));
+                        }))
+                    .item(PopupMenuItem::new("Run selection in terminal…").on_click(move |_, window, cx| {
+                        let _ = run.update(cx, |app, cx| {
+                            app.review_terminal_command(command.clone(), window, cx)
+                        });
+                    }))
                     .separator();
             }
 

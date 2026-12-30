@@ -102,7 +102,11 @@ impl FarcasterApp {
         let native_surface_covered = native_surface
             && self.workspace.native_surface_covered
             && self.native_surface_obscured(window, cx);
-        let main = if native_surface_covered {
+        let main = if self.workspace.surface == AppSurface::Terminal
+            && self.workspace.terminal.view().is_some()
+        {
+            self.render_terminal_workspace(entity.clone(), native_surface_covered)
+        } else if native_surface_covered {
             div()
                 .size_full()
                 .min_h_0()
@@ -113,19 +117,13 @@ impl FarcasterApp {
                     },
                 )
                 .into_any_element()
+        } else if self.workspace.surface == AppSurface::Editor
+            && (self.workspace.editor.view.is_some()
+                || self.workspace.editor.terminal_editor_view.is_some())
+        {
+            self.render_editor_surface()
         } else {
-            match self.workspace.surface {
-                AppSurface::Editor
-                    if self.workspace.editor.view.is_some()
-                        || self.workspace.editor.terminal_editor_view.is_some() =>
-                {
-                    self.render_editor_surface()
-                }
-                AppSurface::Terminal if self.workspace.terminal.view.is_some() => {
-                    self.render_terminal_workspace()
-                }
-                _ => self.render_chat_main(entity.clone(), window.viewport_size()),
-            }
+            self.render_chat_main(entity.clone(), window.viewport_size())
         };
         div()
             .relative()

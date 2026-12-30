@@ -369,10 +369,22 @@ fn workspace_shortcuts_route_by_context_on_both_platforms(cx: &mut gpui::TestApp
                     .flat_map(|command| command.into_bindings(cx))
                     .collect(),
             );
-            for context in [APP_INPUT_CONTEXT, NATIVE_INPUT_CONTEXT, "Input"] {
+            let selection_key = format!("{platform}-shift-l");
+            for context in [
+                APP_INPUT_CONTEXT,
+                NATIVE_INPUT_CONTEXT,
+                "Input",
+                "FarcasterChat",
+                "FarcasterTerminal",
+            ] {
                 let app = context == APP_INPUT_CONTEXT;
                 let workspace = app || context == NATIVE_INPUT_CONTEXT;
                 for (key, expected) in [
+                    (
+                        selection_key.as_str(),
+                        matches!(context, "FarcasterChat" | "FarcasterTerminal")
+                            .then_some(super::AddSelectionToChat.name()),
+                    ),
                     ("f1", app.then_some(super::FocusComposer.name())),
                     ("f2", app.then_some(super::ShowEditor.name())),
                     ("f3", app.then_some(super::ShowTerminal.name())),

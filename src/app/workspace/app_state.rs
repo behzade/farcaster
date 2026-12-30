@@ -2,7 +2,7 @@ use crate::app::*;
 
 pub(in crate::app) struct WorkspaceState {
     pub(in crate::app) editor: EditorState,
-    pub(in crate::app) terminal: TerminalState,
+    pub(in crate::app) terminal: super::terminal::TerminalState,
     pub(in crate::app) native_surface_snapshot: Option<Arc<RenderImage>>,
     pub(in crate::app) native_surface_covered: bool,
     pub(in crate::app) native_surface_refresh: Option<Task<()>>,
@@ -31,12 +31,6 @@ pub(in crate::app) struct EditorState {
     pub(in crate::app) ready: bool,
     pub(in crate::app) request_generation: u64,
     pub(in crate::app) return_focus: Option<FocusHandle>,
-}
-
-pub(in crate::app) struct TerminalState {
-    pub(in crate::app) view: Option<Entity<Terminal>>,
-    pub(in crate::app) project: Option<PathBuf>,
-    pub(in crate::app) project_terminals: HashMap<PathBuf, Entity<Terminal>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

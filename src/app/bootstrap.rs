@@ -343,11 +343,7 @@ impl FarcasterApp {
                     request_generation: 0,
                     return_focus: None,
                 },
-                terminal: workspace::TerminalState {
-                    view: None,
-                    project: None,
-                    project_terminals: HashMap::new(),
-                },
+                terminal: Default::default(),
                 native_surface_snapshot: None,
                 native_surface_refresh: None,
                 native_surface_covered: false,

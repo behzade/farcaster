@@ -56,8 +56,8 @@ let
   ];
 in
 assert lib.assertMsg (
-  ghostty.version == "0.4.2-rc.1"
-) "Refresh packaging/ghostty-zig-deps.json when upgrading gpui-libghostty";
+  ghostty.version == "0.4.2-rc.2"
+) "Refresh packaging/ghostty-zig-deps.nix when upgrading gpui-libghostty";
 rustPlatform.buildRustPackage {
   pname = "farcaster";
   inherit (manifest.package) version;

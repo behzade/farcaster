@@ -159,7 +159,14 @@ pub(super) fn render_message(
         .as_ref()
         .filter(|_| last && !item.streaming)
         .map(|git| super::git::controls(key, git, entity.clone()));
-    let text = align_message_text(with_transcript_images(text, entity, cx), item)
+    let allow_run = item.kind == TranscriptKind::Assistant
+        && !item.streaming
+        && !item.is_error
+        && !matches!(
+            row,
+            TranscriptRow::MessageChunk { fence: Some(_), .. } | TranscriptRow::StreamChunk { .. }
+        );
+    let text = align_message_text(with_transcript_images(text, entity, allow_run, cx), item)
         .text_color(item_color(item));
     let outer = outer
         .w_full()

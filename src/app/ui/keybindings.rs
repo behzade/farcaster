@@ -1,5 +1,5 @@
 use crate::app::WORKGRAPH_KEY_CONTEXT;
-use crate::app::ui::keyboard::CopySelection;
+use crate::app::ui::keyboard::{AddSelectionToChat, CopySelection};
 use crate::app::views::dialogs::send_to_chat::{NextCodeDestination, PreviousCodeDestination};
 use crate::app::workspace::{CycleWorkspaceBackward, CycleWorkspaceForward};
 use crate::app::{
@@ -478,6 +478,18 @@ fn registry_for_platform(prefix: &str) -> Vec<Command> {
             [Shortcut::new("ctrl-shift-tab", named("FarcasterApp"))],
         )
         .in_picker(),
+        Command::new(
+            AddSelectionToChat,
+            "Selection",
+            "Quote chat or add terminal selection to chat",
+            [Shortcut::new(
+                format!("{prefix}-shift-l"),
+                Predicate::Or(
+                    Box::new(named("FarcasterChat")),
+                    Box::new(named("FarcasterTerminal")),
+                ),
+            )],
+        ),
         Command::new(
             CopySelection,
             "Selection",

@@ -11,7 +11,10 @@ use crate::{
 };
 
 pub(in crate::app) enum PendingTrustAction {
-    Terminal(PathBuf),
+    Terminal {
+        project: PathBuf,
+        review: Option<crate::app::workspace::terminal::CommandReview>,
+    },
     Editor(EditorRequest),
     EditorTab {
         project: PathBuf,
@@ -32,7 +35,7 @@ pub(in crate::app) enum PendingTrustAction {
 impl PendingTrustAction {
     fn project(&self) -> &Path {
         match self {
-            Self::Terminal(project)
+            Self::Terminal { project, .. }
             | Self::EditorTab { project, .. }
             | Self::SendToChat { project, .. } => project,
             Self::Editor(EditorRequest::Project(project))
@@ -96,7 +99,7 @@ impl FarcasterApp {
         let current_project = self.workspace_project();
         if matches!(
             &action,
-            PendingTrustAction::Terminal(_)
+            PendingTrustAction::Terminal { .. }
                 | PendingTrustAction::Editor(_)
                 | PendingTrustAction::EditorTab { .. }
         ) && action.project() != current_project.as_path()
@@ -104,8 +107,8 @@ impl FarcasterApp {
             return;
         }
         match action {
-            PendingTrustAction::Terminal(project) => {
-                self.activate_terminal_for_project(project, window, cx);
+            PendingTrustAction::Terminal { project, review } => {
+                self.open_project_terminal(project, review, window, cx);
             }
             PendingTrustAction::Editor(request) => {
                 self.open_editor_request(request, window, cx);

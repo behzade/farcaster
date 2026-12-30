@@ -1,8 +1,6 @@
 use std::{path::PathBuf, sync::Arc};
 
-use gpui::{
-    AppContext as _, Context, FocusHandle, Focusable as _, Image, RenderImage, Window, actions,
-};
+use gpui::{AppContext as _, Context, FocusHandle, Focusable as _, Image, Window, actions};
 
 use super::covered_refresh::{CoveredRefresh, RefreshStep};
 use super::{AppSurface, FarcasterApp, ImagePreview, PostRenderFocus};
@@ -232,6 +230,9 @@ impl FarcasterApp {
         let changed = self.workspace.surface != surface;
         self.workspace.surface = surface;
         if changed {
+            if surface != AppSurface::Terminal {
+                self.workspace.terminal.review = None;
+            }
             self.navigation.chat.activation.clear();
             self.workspace.editor.request_generation =
                 self.workspace.editor.request_generation.wrapping_add(1);
@@ -254,7 +255,7 @@ impl FarcasterApp {
                     && (self.workspace.editor.view.is_some()
                         || self.workspace.editor.terminal_editor_view.is_some())
             }
-            AppSurface::Terminal => self.workspace.terminal.view.is_some(),
+            AppSurface::Terminal => self.workspace.terminal.view().is_some(),
             AppSurface::Chat | AppSurface::Work => false,
         }
     }
@@ -266,51 +267,38 @@ impl FarcasterApp {
         if !self.workspace.native_surface_covered {
             self.workspace.native_surface_covered = self.native_workspace_surface_ready();
             if self.workspace.native_surface_covered {
-                self.workspace.native_surface_snapshot = match self.workspace.surface {
-                    AppSurface::Editor => self
-                        .workspace
-                        .editor
-                        .view
-                        .as_ref()
-                        .and_then(|editor| editor.update(cx, |editor, cx| editor.snapshot(cx)).ok())
-                        .or_else(|| {
-                            self.workspace
-                                .editor
-                                .terminal_editor_view
-                                .as_ref()
-                                .and_then(|editor| {
-                                    editor.update(cx, |editor, cx| editor.snapshot(cx)).ok()
-                                })
-                        }),
-                    AppSurface::Terminal => {
-                        self.workspace.terminal.view.as_ref().and_then(|terminal| {
-                            terminal.update(cx, |terminal, _| terminal.snapshot()).ok()
-                        })
-                    }
-                    AppSurface::Chat | AppSurface::Work => None,
-                };
+                self.capture_workspace_surface_snapshot(cx);
             }
         }
         self.hide_native_workspace_surfaces(cx);
     }
 
-    fn capture_workspace_surface_snapshot(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<Arc<RenderImage>> {
+    fn capture_workspace_surface_snapshot(&mut self, cx: &mut Context<Self>) {
         match self.workspace.surface {
-            AppSurface::Editor => self
-                .workspace
-                .editor
-                .view
-                .as_ref()
-                .and_then(|editor| editor.update(cx, |editor, cx| editor.snapshot(cx)).ok()),
-            AppSurface::Terminal => {
-                self.workspace.terminal.view.as_ref().and_then(|terminal| {
-                    terminal.update(cx, |terminal, _| terminal.snapshot()).ok()
-                })
+            AppSurface::Editor => {
+                let editor = &self.workspace.editor;
+                let image = editor
+                    .view
+                    .as_ref()
+                    .and_then(|view| view.update(cx, |editor, cx| editor.snapshot(cx)).ok())
+                    .or_else(|| {
+                        editor
+                            .terminal_editor_view
+                            .as_ref()
+                            .and_then(|view| view.update(cx, |editor, cx| editor.snapshot(cx)).ok())
+                    });
+                if image.is_some() {
+                    self.workspace.native_surface_snapshot = image;
+                }
             }
-            AppSurface::Chat | AppSurface::Work => None,
+            AppSurface::Terminal => {
+                for pane in self.workspace.terminal.panes_mut() {
+                    if let Ok(image) = pane.view.update(cx, |terminal, _| terminal.snapshot()) {
+                        pane.snapshot = Some(image);
+                    }
+                }
+            }
+            AppSurface::Chat | AppSurface::Work => {}
         }
     }
 
@@ -319,8 +307,7 @@ impl FarcasterApp {
             AppSurface::Terminal => self
                 .workspace
                 .terminal
-                .view
-                .as_ref()
+                .view()
                 .map(|terminal| terminal.update(cx, |terminal, _| terminal.frame_count()))
                 .unwrap_or(0),
             AppSurface::Editor => self
@@ -354,10 +341,8 @@ impl FarcasterApp {
                     match refresh.observe(frames) {
                         RefreshStep::Wait => false,
                         RefreshStep::Capture => {
-                            if let Some(snapshot) = this.capture_workspace_surface_snapshot(cx) {
-                                this.workspace.native_surface_snapshot = Some(snapshot);
-                                cx.notify();
-                            }
+                            this.capture_workspace_surface_snapshot(cx);
+                            cx.notify();
                             true
                         }
                     }
@@ -381,6 +366,11 @@ impl FarcasterApp {
             self.set_terminal_hidden_rendering(false, cx);
             if let Some(snapshot) = self.workspace.native_surface_snapshot.take() {
                 let _ = window.drop_image(snapshot);
+            }
+            for pane in self.workspace.terminal.panes_mut() {
+                if let Some(snapshot) = pane.snapshot.take() {
+                    let _ = window.drop_image(snapshot);
+                }
             }
         }
         if overlay_active {
@@ -567,7 +557,7 @@ impl FarcasterApp {
                         }
                     }
                     AppSurface::Terminal => {
-                        if let Some(terminal) = self.workspace.terminal.view.as_ref() {
+                        if let Some(terminal) = self.workspace.terminal.view() {
                             terminal.update(cx, |terminal, cx| terminal.focus(window, cx));
                         }
                     }

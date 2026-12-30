@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn quoted_excerpts_do_not_expand_commands_or_change_reply_offsets() {
+    let excerpt = "> $commit\n> $show\n\n````\n$commit\n```\n$show\n````\n\n";
+    assert!(expand(excerpt).is_none());
+    let input = format!("{excerpt}سلام $show");
+    assert_eq!(
+        expand(&input).unwrap().message,
+        format!("{excerpt}سلام {}", expand("$show").unwrap().message)
+    );
+}
+
+#[test]
 fn catalog_comes_from_the_checked_in_fragments() {
     assert_eq!(
         commands()

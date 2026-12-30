@@ -306,3 +306,50 @@ fn destinations_keep_current_then_recent_chats_in_this_project() {
         ["Current chat", "recent", "old"]
     );
 }
+
+#[gpui::test]
+fn terminal_and_chat_excerpts_preserve_draft_and_never_submit(cx: &mut gpui::TestAppContext) {
+    crate::app::test_support::with_offline_app(
+        concat!(
+            module_path!(),
+            "::terminal_and_chat_excerpts_preserve_draft_and_never_submit"
+        ),
+        cx,
+        |cx, app, runtime, _| {
+            cx.update(|window, cx| {
+                app.update(cx, |app, cx| {
+                    app.composer.input.update(cx, |input, cx| {
+                        input.set_value("اول آخر", window, cx);
+                        let cursor = "اول".len();
+                        input.set_selected_range(cursor..cursor, cx);
+                    });
+                    app.quote_in_reply("one\n\n  two", window, cx);
+                    assert_eq!(
+                        app.composer.input.read(cx).value().as_ref(),
+                        "اول\n\n> one\n> \n>   two\n\n آخر"
+                    );
+                    app.set_surface(AppSurface::Terminal, cx);
+                    app.insert_chat_block(fenced_selection("A\n```\nB"), window, cx);
+                    assert_eq!(app.workspace.surface, AppSurface::Chat);
+                    assert_eq!(
+                        app.composer.input.read(cx).value().as_ref(),
+                        "اول\n\n> one\n> \n>   two\n\n````\nA\n```\nB\n````\n\n آخر"
+                    );
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                assert!(app.read(cx).composer.focus.is_focused(window));
+            });
+            cx.simulate_keystrokes(&crate::app::ui::keybindings::application_key("z"));
+            cx.update(|_, cx| {
+                let app = app.read(cx);
+                assert_eq!(
+                    app.composer.input.read(cx).value().as_ref(),
+                    "اول\n\n> one\n> \n>   two\n\n آخر"
+                );
+            });
+            assert!(runtime.try_recv_command().is_none());
+        },
+    );
+}
