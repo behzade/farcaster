@@ -417,9 +417,7 @@ fn connections(app: &FarcasterApp, entity: WeakEntity<FarcasterApp>) -> AnyEleme
                         move |window, cx| {
                             let preview = preview.clone();
                             let _ = open.update(cx, |this, cx| {
-                                this.open_session_store_migration_from_settings(
-                                    preview, window, cx,
-                                )
+                                this.open_session_store_migration_from_settings(preview, window, cx)
                             });
                         },
                     ))

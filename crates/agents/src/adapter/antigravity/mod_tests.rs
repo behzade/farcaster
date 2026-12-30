@@ -235,10 +235,7 @@ done
                 match response.result {
                     Ok(crate::SessionResponsePayload::LoadState(state)) => {
                         assert_eq!(state.session_id, "fork-2");
-                        assert_eq!(
-                            state.session_file.as_deref(),
-                            expected_fork_path.to_str()
-                        );
+                        assert_eq!(state.session_file.as_deref(), expected_fork_path.to_str());
                         saw_state = true;
                     }
                     Ok(crate::SessionResponsePayload::LoadHistory(

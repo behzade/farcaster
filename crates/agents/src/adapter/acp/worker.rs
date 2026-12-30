@@ -1512,10 +1512,12 @@ impl AcpWorkerSession {
                 BackgroundTurn::None
             };
             if self.profile.backend == Backend::Antigravity {
-                crate::accounts::publish_account_event(crate::accounts::AccountEvent::LimitsStale {
-                    backend: Backend::Antigravity,
-                    profile_id: self.profile_id.clone(),
-                });
+                crate::accounts::publish_account_event(
+                    crate::accounts::AccountEvent::LimitsStale {
+                        backend: Backend::Antigravity,
+                        profile_id: self.profile_id.clone(),
+                    },
+                );
             }
             WorkerEvent::Settled { output }
         }

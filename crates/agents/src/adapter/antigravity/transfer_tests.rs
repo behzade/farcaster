@@ -114,10 +114,8 @@ fn config_for(agy: PathBuf, locators: PathBuf) -> AgentLaunchConfig {
 #[cfg(unix)]
 #[test]
 fn delete_uses_acp_when_advertised_and_falls_back_to_cli_clean_otherwise() {
-    for (advertise_acp, expected_line) in [
-        (true, "acp-delete root-1"),
-        (false, "cli-clean root-1"),
-    ] {
+    for (advertise_acp, expected_line) in [(true, "acp-delete root-1"), (false, "cli-clean root-1")]
+    {
         let dir = tempfile::tempdir().expect("tempdir");
         let (agy, log) = fixture_agy(dir.path(), advertise_acp, false);
         let config = config_for(agy, dir.path().join("locators"));
@@ -139,33 +137,31 @@ fn move_family_forks_to_destination_deletes_sources_and_reports_new_ids() {
     let (agy, log) = fixture_agy(dir.path(), false, false);
     let config = config_for(agy, dir.path().join("locators"));
     let root_dir = config.locator_root().expect("locator root");
-    let root_path =
-        main_session::external_session_path(&root_dir, Backend::Antigravity, "root-1");
-    let child_path = main_session::external_session_path(
-        &root_dir,
-        Backend::Antigravity,
-        "child-1",
-    );
+    let root_path = main_session::external_session_path(&root_dir, Backend::Antigravity, "root-1");
+    let child_path =
+        main_session::external_session_path(&root_dir, Backend::Antigravity, "child-1");
     let family = [
         summary(root_path.clone(), "root-1", &source_project, None),
-        summary(child_path.clone(), "child-1", &source_project, Some("root-1")),
+        summary(
+            child_path.clone(),
+            "child-1",
+            &source_project,
+            Some("root-1"),
+        ),
     ];
 
     let transfer = move_family(&config, &family, &target_project).expect("move succeeds");
-    let expected_root = main_session::external_session_path(
-        &root_dir,
-        Backend::Antigravity,
-        "root-moved",
-    );
-    let expected_child = main_session::external_session_path(
-        &root_dir,
-        Backend::Antigravity,
-        "child-moved",
-    );
+    let expected_root =
+        main_session::external_session_path(&root_dir, Backend::Antigravity, "root-moved");
+    let expected_child =
+        main_session::external_session_path(&root_dir, Backend::Antigravity, "child-moved");
     assert_eq!(transfer.root, expected_root);
     assert_eq!(transfer.paths.get(&root_path), Some(&expected_root));
     assert_eq!(transfer.paths.get(&child_path), Some(&expected_child));
-    assert_eq!(transfer.ids.get("root-1").map(String::as_str), Some("root-moved"));
+    assert_eq!(
+        transfer.ids.get("root-1").map(String::as_str),
+        Some("root-moved")
+    );
     assert_eq!(
         transfer.ids.get("child-1").map(String::as_str),
         Some("child-moved")
@@ -217,13 +213,9 @@ fn move_family_rolls_back_created_forks_when_a_later_fork_fails() {
     let (agy, log) = fixture_agy(dir.path(), false, true);
     let config = config_for(agy, dir.path().join("locators"));
     let root_dir = config.locator_root().expect("locator root");
-    let root_path =
-        main_session::external_session_path(&root_dir, Backend::Antigravity, "root-1");
-    let child_path = main_session::external_session_path(
-        &root_dir,
-        Backend::Antigravity,
-        "child-1",
-    );
+    let root_path = main_session::external_session_path(&root_dir, Backend::Antigravity, "root-1");
+    let child_path =
+        main_session::external_session_path(&root_dir, Backend::Antigravity, "child-1");
     let family = [
         summary(root_path, "root-1", &source_project, None),
         summary(child_path, "child-1", &source_project, Some("root-1")),

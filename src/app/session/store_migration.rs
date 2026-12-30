@@ -132,9 +132,12 @@ impl FarcasterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(migration_id) = self.sessions.store_migration.as_ref().and_then(|dialog| {
-            (!dialog.is_copying()).then_some(dialog.preview.migration_id)
-        }) else {
+        let Some(migration_id) = self
+            .sessions
+            .store_migration
+            .as_ref()
+            .and_then(|dialog| (!dialog.is_copying()).then_some(dialog.preview.migration_id))
+        else {
             return;
         };
         if let Err(error) = crate::app::persistence::open()
@@ -200,7 +203,9 @@ impl FarcasterApp {
                 }
                 if report.failed_sessions.is_empty()
                     && crate::app::persistence::open()
-                        .and_then(|store| store.dismiss_session_store_migration(report.migration_id))
+                        .and_then(|store| {
+                            store.dismiss_session_store_migration(report.migration_id)
+                        })
                         .is_ok()
                 {
                     self.sessions

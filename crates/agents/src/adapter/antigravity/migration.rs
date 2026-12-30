@@ -195,8 +195,8 @@ fn valid_session_id(id: &str) -> bool {
 }
 
 fn snapshot_sqlite_file(source: &Path, destination: &Path) -> Result<CopyOutcome, String> {
-    let mut file = fs::File::open(source)
-        .map_err(|error| format!("open {}: {error}", source.display()))?;
+    let mut file =
+        fs::File::open(source).map_err(|error| format!("open {}: {error}", source.display()))?;
     if !file
         .metadata()
         .map_err(|error| format!("inspect {}: {error}", source.display()))?
@@ -272,8 +272,7 @@ fn copy_optional_file(source: &Path, destination: &Path) -> Result<(), String> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("create {}: {error}", parent.display()))?;
+    fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
     let mut temp = tempfile::Builder::new()
         .prefix(".farcaster-migrate-")
         .suffix(".tmp")
@@ -310,8 +309,7 @@ fn copy_optional_dir(source: &Path, destination: &Path) -> Result<(), String> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .map_err(|error| format!("create {}: {error}", parent.display()))?;
+    fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
     let stage = tempfile::Builder::new()
         .prefix(".farcaster-migrate-")
         .tempdir_in(parent)

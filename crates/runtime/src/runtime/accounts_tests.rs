@@ -461,7 +461,11 @@ fn staleness_skips_recently_updated_scopes_and_refreshes_missing_failed_or_aged_
             profile_id: None,
         })
         .unwrap();
-    scoped.tick(&AgentLaunchConfig::default(), Path::new("/project"), &scoped_tx);
+    scoped.tick(
+        &AgentLaunchConfig::default(),
+        Path::new("/project"),
+        &scoped_tx,
+    );
     assert!(scoped.refresh_max_age.is_none());
     assert_eq!(
         scoped.stale_scopes.get(&(Backend::Antigravity, None)),

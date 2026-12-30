@@ -33,8 +33,8 @@ fn voice_shortcut_persists_and_reset_restores_defaults() -> Result<(), Box<dyn s
 }
 
 #[test]
-fn dismissed_session_store_migrations_persist_across_reopens() -> Result<(), Box<dyn std::error::Error>>
-{
+fn dismissed_session_store_migrations_persist_across_reopens()
+-> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let database = directory.path().join("state.sqlite3");
     let store = StateStore::open_at(&database)?;

@@ -199,7 +199,9 @@ fn read_usage(mut command: Command, now: i64) -> UsageRead {
     }
     let value: Value = match serde_json::from_slice(&stdout) {
         Ok(value) => value,
-        Err(error) => return UsageRead::Failed(format!("Decode Antigravity usage output: {error}")),
+        Err(error) => {
+            return UsageRead::Failed(format!("Decode Antigravity usage output: {error}"));
+        }
     };
     match parse_usage_limits(&value, now) {
         Some(limits) => UsageRead::Limits(limits),
@@ -253,7 +255,11 @@ pub(super) fn parse_usage_limits(value: &Value, now: i64) -> Option<Vec<AccountL
                 .filter(|id| !id.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("{group_name}:{window}"));
-            let label = bucket_label(group_name, window, bucket.get("name").and_then(Value::as_str));
+            let label = bucket_label(
+                group_name,
+                window,
+                bucket.get("name").and_then(Value::as_str),
+            );
             let resets_at = bucket
                 .get("reset_time")
                 .and_then(Value::as_str)
