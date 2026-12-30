@@ -1,4 +1,4 @@
-use gpui::{Context, InteractiveElement as _};
+use gpui::{Context, InteractiveElement as _, ParentElement as _};
 
 use super::super::FarcasterApp;
 use crate::app::composer::submissions::ComposerSubmit;
@@ -15,8 +15,7 @@ use crate::app::{
 };
 
 pub(super) fn bind(root: gpui::Div, cx: &mut Context<FarcasterApp>) -> gpui::Div {
-    let root = bind_actions(root, cx);
-    bind_pointer_interactions(root, cx)
+    bind_actions(root, cx).child(super::sidebar_resize::resize_listener(cx.weak_entity()))
 }
 
 pub(in crate::app::views) fn bind_actions(
@@ -216,25 +215,4 @@ pub(in crate::app::views) fn bind_actions(
     .on_action(cx.listener(|this, _: &SwitchSession9, window, cx| {
         this.switch_to_session_number(9, window, cx);
     }))
-}
-
-fn bind_pointer_interactions(root: gpui::Div, cx: &mut Context<FarcasterApp>) -> gpui::Div {
-    root.on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-        if event.dragging() {
-            this.update_sidebar_resize(event.position, cx);
-            this.update_rail_panel_resize(event.position.y, cx);
-        } else {
-            this.finish_resizes(cx);
-        }
-    }))
-    .on_mouse_up(
-        gpui::MouseButton::Left,
-        cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
-            this.release_sidebar_resize(event.position, cx)
-        }),
-    )
-    .on_mouse_up_out(
-        gpui::MouseButton::Left,
-        cx.listener(|this, _, _, cx| this.finish_resizes(cx)),
-    )
 }

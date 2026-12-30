@@ -1,14 +1,12 @@
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Pixels, Point};
+use gpui::{
+    Context, DispatchPhase, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Styled as _, WeakEntity, canvas,
+};
 
 use super::FarcasterApp;
-
-#[derive(Clone, Copy)]
-pub(super) enum Sidebar {
-    Sessions,
-    SourceControl,
-}
+use crate::app::ui::layout::Sidebar;
 
 pub(in crate::app) struct SidebarResize {
     sidebar: Sidebar,
@@ -28,6 +26,41 @@ impl SidebarResize {
     }
 }
 
+// Session details occlude the root hitbox. Follow active resizes at the window
+// so the divider keeps tracking the pointer over the panel.
+pub(super) fn resize_listener(app: WeakEntity<FarcasterApp>) -> impl IntoElement {
+    let active = move |cx: &gpui::App| {
+        app.upgrade().filter(|app| {
+            let views = &app.read(cx).views;
+            views.sidebar_resize.is_some()
+                || views.working_panel.is_resizing()
+                || views.archived_panel.is_resizing()
+        })
+    };
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let drag = active.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture
+                    && let Some(app) = drag(cx)
+                {
+                    app.update(cx, |app, cx| app.track_resize(event, cx));
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture
+                    && event.button == MouseButton::Left
+                    && let Some(app) = active(cx)
+                {
+                    app.update(cx, |app, cx| app.release_resize(event.position, cx));
+                }
+            });
+        },
+    )
+    .absolute()
+}
+
 impl FarcasterApp {
     pub(super) fn begin_sidebar_resize(
         &mut self,
@@ -44,15 +77,20 @@ impl FarcasterApp {
         });
         match sidebar {
             Sidebar::Sessions => self.begin_session_rail_resize(position.x, cx),
-            Sidebar::SourceControl => self.begin_run_panel_resize(position.x, cx),
+            Sidebar::Details => self.begin_run_panel_resize(position.x, cx),
         }
     }
 
-    pub(super) fn update_sidebar_resize(
-        &mut self,
-        position: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    fn track_resize(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if event.dragging() {
+            self.update_sidebar_resize(event.position, cx);
+            self.update_rail_panel_resize(event.position.y, cx);
+        } else {
+            self.finish_resizes(cx);
+        }
+    }
+
+    fn update_sidebar_resize(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(resize) = self.views.sidebar_resize.as_mut() else {
             return;
         };
@@ -62,24 +100,20 @@ impl FarcasterApp {
         }
         match resize.sidebar {
             Sidebar::Sessions => self.update_session_rail_resize(position.x, cx),
-            Sidebar::SourceControl => self.update_run_panel_resize(position.x, cx),
+            Sidebar::Details => self.update_run_panel_resize(position.x, cx),
         }
     }
 
-    pub(super) fn release_sidebar_resize(
-        &mut self,
-        position: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        let collapse = self.views.sidebar_resize.take().and_then(|mut resize| {
-            resize.track(position);
-            resize.is_click(Instant::now()).then_some(resize.sidebar)
-        });
+    fn release_resize(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.update_sidebar_resize(position, cx);
+        let click = self
+            .views
+            .sidebar_resize
+            .take()
+            .filter(|resize| resize.is_click(Instant::now()));
         self.finish_resizes(cx);
-        match collapse {
-            Some(Sidebar::Sessions) => self.toggle_session_rail(cx),
-            Some(Sidebar::SourceControl) if self.inspecting_run() => self.toggle_run_panel(cx),
-            _ => {}
+        if let Some(resize) = click {
+            self.toggle_sidebar(resize.sidebar, cx);
         }
     }
 }

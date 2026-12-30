@@ -119,7 +119,18 @@ fn toolbar_tracks_panes_and_stays_put_across_views(cx: &mut gpui::TestAppContext
                 }
             }
 
+            let windowed = cx.debug_bounds("workspace-sidebar-toggle").unwrap();
+            let toggle_fullscreen = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| {
+                    window.toggle_fullscreen();
+                    window.draw(cx).clear(cx);
+                });
+            };
+            toggle_fullscreen(cx);
             let toggle = cx.debug_bounds("workspace-sidebar-toggle").unwrap();
+            assert_eq!(toggle.left(), crate::app::ui::grid::sidebar_inset());
+            #[cfg(target_os = "macos")]
+            assert!(windowed.left() > toggle.left());
             for hidden in [true, false] {
                 click(cx, "workspace-sidebar-toggle");
                 assert_eq!(cx.debug_bounds("workspace-sidebar-toggle"), Some(toggle));
@@ -130,6 +141,8 @@ fn toolbar_tracks_panes_and_stays_put_across_views(cx: &mut gpui::TestAppContext
                 );
                 assert!(controls(cx)[0].left() > toggle.right());
             }
+            toggle_fullscreen(cx);
+            assert_eq!(cx.debug_bounds("workspace-sidebar-toggle"), Some(windowed));
 
             let positions = controls(cx);
             for surface in [AppSurface::Editor, AppSurface::Terminal, AppSurface::Chat] {

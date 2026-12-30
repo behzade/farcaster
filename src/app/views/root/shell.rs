@@ -3,14 +3,14 @@ use gpui::{
     Styled as _, StyledImage as _, WeakEntity, div, img, prelude::FluentBuilder as _,
 };
 
-use super::{super::FarcasterApp, draft, sidebar_resize::Sidebar};
+use super::{super::FarcasterApp, draft};
 use crate::app::{
     AppSurface,
     ui::{
         accessibility::cached_panel,
         layout::{
-            ChatColumn, WorkspaceLayout, composer_bottom_clearance, layout_mode, shows_left_inline,
-            shows_right_inline,
+            ChatColumn, Sidebar, WorkspaceLayout, composer_bottom_clearance, layout_mode,
+            shows_left_inline, shows_right_inline,
         },
         primitives::{
             AppTooltip as _, RaisedEdge, activates_button, icon_control, on_press_control,
@@ -25,17 +25,18 @@ const SIDEBAR_EDGE_WIDTH: f32 = 16.0;
 impl FarcasterApp {
     pub(in crate::app::views) fn workspace_layout(
         &self,
-        width: Pixels,
+        window: &gpui::Window,
         cx: &gpui::App,
     ) -> WorkspaceLayout {
+        let width = window.viewport_size().width;
         let mode = layout_mode(width);
         WorkspaceLayout {
             width,
+            fullscreen: window.is_fullscreen(),
             mode,
             sessions: (shows_left_inline(mode) && !self.workspace.session_rail_hidden)
                 .then(|| self.views.session_rail.read(cx).width()),
-            details: (shows_right_inline(mode)
-                && (!self.inspecting_run() || !self.workspace.run_panel_hidden))
+            details: (shows_right_inline(mode) && !self.workspace.run_panel_hidden)
                 .then(|| self.views.run_panel.read(cx).width()),
         }
     }
@@ -170,14 +171,16 @@ impl FarcasterApp {
         self.visible_review().is_some() || self.views.workgraph_inspector_issue.is_some()
     }
 
-    pub(in crate::app) fn toggle_session_rail(&mut self, cx: &mut gpui::Context<Self>) {
-        self.workspace.session_rail_hidden = !self.workspace.session_rail_hidden;
-        self.save_panel_layout();
-        cx.notify();
-    }
-
-    pub(in crate::app) fn toggle_run_panel(&mut self, cx: &mut gpui::Context<Self>) {
-        self.workspace.run_panel_hidden = !self.workspace.run_panel_hidden;
+    pub(in crate::app::views) fn toggle_sidebar(
+        &mut self,
+        sidebar: Sidebar,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let hidden = match sidebar {
+            Sidebar::Sessions => &mut self.workspace.session_rail_hidden,
+            Sidebar::Details => &mut self.workspace.run_panel_hidden,
+        };
+        *hidden = !*hidden;
         self.save_panel_layout();
         cx.notify();
     }
@@ -210,7 +213,7 @@ impl FarcasterApp {
         cx: &gpui::Context<Self>,
     ) -> AnyElement {
         let entity = cx.entity().downgrade();
-        let layout = self.workspace_layout(window.viewport_size().width, cx);
+        let layout = self.workspace_layout(window, cx);
         let accessibility_active = window.is_a11y_active();
         let native_modal = self.modal_rendered_in_native_window();
         let pane = |width| {
@@ -240,7 +243,7 @@ impl FarcasterApp {
                                 ))
                             },
                         ))
-                        .child(resize_handle(Sidebar::Sessions, entity.clone(), true)),
+                        .child(resize_handle(Sidebar::Sessions, entity.clone())),
                 )
             })
             .child(
@@ -254,8 +257,7 @@ impl FarcasterApp {
                     .child(self.render_workspace_main(entity.clone(), layout, window, cx)),
             )
             .when_some(layout.details, |shell, width| {
-                let inspector = self.inspecting_run();
-                let covered = self.overlays.view.run && (!inspector || native_modal);
+                let covered = self.overlays.view.run && (!self.inspecting_run() || native_modal);
                 shell.child(
                     pane(width)
                         .child(self.project_tools(entity.clone(), layout))
@@ -271,40 +273,28 @@ impl FarcasterApp {
                                 ))
                             }
                         }))
-                        .child(resize_handle(
-                            Sidebar::SourceControl,
-                            entity.clone(),
-                            inspector,
-                        )),
+                        .child(resize_handle(Sidebar::Details, entity.clone())),
                 )
             })
             .when(layout.sessions_collapsed(), |shell| {
                 shell.child(expand_sidebar_control(Sidebar::Sessions, entity.clone()))
             })
             .when(layout.details_collapsed(), |shell| {
-                shell.child(expand_sidebar_control(Sidebar::SourceControl, entity))
+                shell.child(expand_sidebar_control(Sidebar::Details, entity))
             })
             .into_any_element()
     }
 }
 
-fn resize_handle(
-    sidebar: Sidebar,
-    entity: WeakEntity<FarcasterApp>,
-    collapsible: bool,
-) -> impl gpui::IntoElement {
+fn resize_handle(sidebar: Sidebar, entity: WeakEntity<FarcasterApp>) -> impl gpui::IntoElement {
     let (id, right) = match sidebar {
         Sidebar::Sessions => ("session-rail-resize", true),
-        Sidebar::SourceControl => ("run-panel-resize", false),
+        Sidebar::Details => ("run-panel-resize", false),
     };
     div()
         .id(id)
         .debug_selector(move || id.to_owned())
-        .app_tooltip(if collapsible {
-            "Drag to resize · Click to hide"
-        } else {
-            "Drag to resize"
-        })
+        .app_tooltip("Drag to resize · Click to hide")
         .absolute()
         .top_0()
         .bottom_0()
@@ -336,14 +326,11 @@ fn expand_sidebar_control(
 ) -> impl gpui::IntoElement {
     let (group, id, label) = match sidebar {
         Sidebar::Sessions => ("session-rail-edge", "toggle-session-rail", "Show sessions"),
-        Sidebar::SourceControl => ("run-panel-edge", "toggle-run-panel", "Show source control"),
+        Sidebar::Details => ("run-panel-edge", "toggle-run-panel", "Show session details"),
     };
     let click = entity.clone();
     let expand = move |entity: &WeakEntity<FarcasterApp>, cx: &mut gpui::App| {
-        let _ = entity.update(cx, |app, cx| match sidebar {
-            Sidebar::Sessions => app.toggle_session_rail(cx),
-            Sidebar::SourceControl => app.toggle_run_panel(cx),
-        });
+        let _ = entity.update(cx, |app, cx| app.toggle_sidebar(sidebar, cx));
     };
     div()
         .id(group)
@@ -352,9 +339,7 @@ fn expand_sidebar_control(
         .top_0()
         .bottom_0()
         .when(matches!(sidebar, Sidebar::Sessions), |edge| edge.left_0())
-        .when(matches!(sidebar, Sidebar::SourceControl), |edge| {
-            edge.right_0()
-        })
+        .when(matches!(sidebar, Sidebar::Details), |edge| edge.right_0())
         .w(theme().size(SIDEBAR_EDGE_WIDTH))
         .flex()
         .items_center()

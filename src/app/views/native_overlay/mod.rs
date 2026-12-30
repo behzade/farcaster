@@ -84,7 +84,7 @@ impl FarcasterApp {
                 OverlayInput::Modal,
             );
         }
-        let (left, width) = self.native_workspace_width(viewport.width, cx);
+        let (left, width) = self.native_workspace_width(window, cx);
         let height = self
             .overlays
             .modal
@@ -99,8 +99,8 @@ impl FarcasterApp {
         )
     }
 
-    fn native_workspace_width(&self, width: Pixels, cx: &App) -> (Pixels, Pixels) {
-        let layout = self.workspace_layout(width, cx);
+    fn native_workspace_width(&self, window: &Window, cx: &App) -> (Pixels, Pixels) {
+        let layout = self.workspace_layout(window, cx);
         (
             layout.sessions.unwrap_or_default(),
             layout.center_width().max(px(1.0)),
@@ -418,7 +418,7 @@ impl Render for ModalWindow {
                 app.extensions.active.dialog,
                 Some(crate::protocol::ExtensionUiRequest::WorkerModel { .. })
             ) {
-                let (left, width) = app.native_workspace_width(window.viewport_size().width, cx);
+                let (left, width) = app.native_workspace_width(window, cx);
                 let dismiss = owner.clone();
                 root.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                     let _ = dismiss

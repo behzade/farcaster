@@ -9,7 +9,7 @@ use crate::app::{
     ui::{
         assets::AppIcon,
         grid::header_height,
-        layout::{WorkspaceLayout, narrow_toolbar, shows_left_inline, shows_right_inline},
+        layout::{Sidebar, WorkspaceLayout, narrow_toolbar, shows_left_inline, shows_right_inline},
         primitives::{
             AppIconSize, ButtonTone, Dropdown, DropdownItem, app_icon, icon_button_with_size,
         },
@@ -119,7 +119,7 @@ impl FarcasterApp {
             None,
             move |app, window, cx| {
                 if shows_left_inline(layout.mode) {
-                    app.toggle_session_rail(cx);
+                    app.toggle_sidebar(Sidebar::Sessions, cx);
                 } else {
                     app.open_sessions_sheet(window, cx);
                 }
@@ -204,7 +204,7 @@ impl FarcasterApp {
                 None,
                 move |app, window, cx| {
                     if shows_right_inline(layout.mode) {
-                        app.toggle_run_panel(cx);
+                        app.toggle_sidebar(Sidebar::Details, cx);
                     } else {
                         app.open_run_sheet(window, cx);
                     }

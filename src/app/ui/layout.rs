@@ -83,8 +83,15 @@ pub(crate) const fn shows_right_inline(mode: LayoutMode) -> bool {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) enum Sidebar {
+    Sessions,
+    Details,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct WorkspaceLayout {
     pub width: Pixels,
+    pub fullscreen: bool,
     pub mode: LayoutMode,
     pub sessions: Option<Pixels>,
     pub details: Option<Pixels>,
@@ -111,8 +118,8 @@ impl WorkspaceLayout {
 
     pub fn window_controls_inset(self) -> Pixels {
         let t = theme();
-        if !cfg!(target_os = "macos") {
-            t.size(12.)
+        if !cfg!(target_os = "macos") || self.fullscreen {
+            super::grid::sidebar_inset()
         } else if narrow_toolbar(self.width) {
             t.size(76.)
         } else {
