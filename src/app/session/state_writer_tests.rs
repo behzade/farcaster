@@ -152,10 +152,11 @@ fn first_edits_survive_switching_before_draft_allocation(cx: &mut gpui::TestAppC
             };
             edit("first", cx);
             edit("latest first draft", cx);
-            let second = cx.update(|window, cx| {
+            let (second, drain) = cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
+                    let drain = app.sessions.draft_receipts.drain();
                     app.new_session(project.into(), window, cx);
-                    app.composer.sessions.current_buffer().to_owned()
+                    (app.composer.sessions.current_buffer().to_owned(), drain)
                 })
             });
             assert_ne!(first, second);
@@ -170,6 +171,7 @@ fn first_edits_survive_switching_before_draft_allocation(cx: &mut gpui::TestAppC
                 futures::executor::block_on(app.read(cx).sessions.writer.flush()).unwrap();
             });
             cx.run_until_parked();
+            futures::executor::block_on(drain).expect("a later save is not a failure");
             cx.update(|_, cx| {
                 let app = app.read(cx);
                 assert_eq!(app.composer.sessions.current_buffer(), second);
@@ -198,7 +200,7 @@ fn failed_handoffs_restore_drafts_and_folder_membership(cx: &mut gpui::TestAppCo
         ),
         cx,
         |cx, app, runtime, project| {
-            let (mut draft, failed) = cx.update(|window, cx| {
+            let (mut draft, failed, drain) = cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     futures::executor::block_on(app.sessions.writer.flush())
                         .expect("initial saves");
@@ -226,10 +228,14 @@ fn failed_handoffs_restore_drafts_and_folder_membership(cx: &mut gpui::TestAppCo
 
                     app.change_draft_harness(Backend::Claude, window, cx);
                     assert!(futures::executor::block_on(app.sessions.writer.flush()).is_err());
-                    (draft, failed)
+                    (draft, failed, app.sessions.draft_receipts.drain())
                 })
             });
             cx.run_until_parked();
+            assert_eq!(
+                futures::executor::block_on(drain),
+                Err("fixture write failure".into())
+            );
             cx.update(|window, cx| {
                 app.update(cx, |app, cx| {
                     assert_eq!(app.sessions.drafts[0], draft);

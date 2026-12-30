@@ -106,7 +106,7 @@ impl FarcasterApp {
         let composer_revision = self.composer.sessions.persistence_revision();
         // The observer adopts newly allocated ids and resaves their composer buffers.
         // Its writes advance the revisions and trigger another flush below.
-        let drafts = self.sessions.drain_draft_receipts();
+        let drafts = self.sessions.draft_receipts.drain();
         let flush = self.sessions.writer.flush();
         let composer_flush = self.composer.sessions.flush();
         cx.spawn(async move |weak, cx| {

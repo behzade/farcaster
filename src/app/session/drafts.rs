@@ -61,7 +61,9 @@ impl FarcasterApp {
             if let Some(last) = self.sessions.allocating_drafts.get_mut(id) {
                 *last = snapshot;
             } else {
-                self.sessions.save_draft_with_receipt(&snapshot)?;
+                self.sessions
+                    .draft_receipts
+                    .save(&self.sessions.writer, &snapshot)?;
                 self.sessions
                     .allocating_drafts
                     .insert(id.to_owned(), snapshot);
@@ -97,7 +99,11 @@ impl FarcasterApp {
         } else {
             // The identity receipt commits this exact snapshot after earlier writes.
             // Keep the original route across rapid edits for trust cancellation.
-            match self.sessions.save_draft_with_receipt(row) {
+            match self
+                .sessions
+                .draft_receipts
+                .save(&self.sessions.writer, row)
+            {
                 Ok(revision) => {
                     self.sessions.allocating_drafts.remove(&id);
                     if row.app_session_id <= 0 {
@@ -139,21 +145,25 @@ impl FarcasterApp {
         result: DraftIdentity,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         let id = snapshot.id.clone();
-        if let Entry::Occupied(change) = self.sessions.draft_changes.entry(id.clone()) {
+        let outcome = if let Entry::Occupied(change) = self.sessions.draft_changes.entry(id.clone())
+        {
             if change.get().revision != revision {
                 // A superseded first save can still allocate the id needed by a rollback.
                 if let Ok(identity) = result {
                     self.adopt_draft_identity(id, identity);
                 }
-                return;
+                return Ok(());
             }
             let change = change.remove();
-            self.finish_draft_change(snapshot, change, result, window, cx);
+            let outcome = self.finish_draft_change(snapshot, change, result, window, cx);
+            self.notify_composer(cx);
+            cx.notify();
+            outcome
         } else {
-            self.finish_draft_allocation(snapshot, result);
-        }
+            self.finish_draft_allocation(snapshot, result)
+        };
 
         if let Some(folder) = self.sessions.draft_folders.remove(&id)
             && let Some(&session) = self.sessions.draft_session_ids.get(&id)
@@ -161,10 +171,18 @@ impl FarcasterApp {
         {
             self.assign_session_folder(session, Some(folder), cx);
         }
+        if let Err(error) = &outcome {
+            self.sessions.error = Some(error.clone());
+        }
         self.notify_session_rail(cx);
+        outcome
     }
 
-    fn finish_draft_allocation(&mut self, snapshot: DraftSession, result: DraftIdentity) {
+    fn finish_draft_allocation(
+        &mut self,
+        snapshot: DraftSession,
+        result: DraftIdentity,
+    ) -> Result<(), String> {
         let id = &snapshot.id;
         let latest = self.sessions.allocating_drafts.remove(id);
         match result {
@@ -175,16 +193,15 @@ impl FarcasterApp {
                     && self.sessions.draft_session_ids.get(id) == Some(&identity.get())
                 {
                     latest.app_session_id = identity.get();
-                    if let Err(error) = self.sessions.writer.save_draft(latest) {
-                        self.sessions.error = Some(error);
-                    }
+                    self.sessions.writer.save_draft(latest)?;
                 }
             }
             Err(error) if latest.is_some() && self.sessions.pending_draft_saves.contains(id) => {
-                self.sessions.error = Some(error);
+                return Err(error);
             }
             Err(_) => {}
         }
+        Ok(())
     }
 
     fn finish_draft_change(
@@ -194,17 +211,17 @@ impl FarcasterApp {
         result: DraftIdentity,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         let id = snapshot.id;
         let Some(row) = self.sessions.drafts.iter_mut().find(|row| row.id == id) else {
-            return;
+            return Ok(());
         };
         if !row.can_change_project()
             || row.harness != snapshot.harness
             || row.profile_id != snapshot.profile_id
             || row.project != snapshot.project
         {
-            return;
+            return Ok(());
         }
         match result {
             Err(error) => {
@@ -222,11 +239,11 @@ impl FarcasterApp {
                     })
                     .detach();
                 }
-                self.sessions.error = Some(error);
+                return Err(error);
             }
             Ok(identity) => {
                 if row.app_session_id > 0 && row.app_session_id != identity.get() {
-                    return;
+                    return Ok(());
                 }
                 change.original.app_session_id = identity.get();
                 self.adopt_draft_identity(id.clone(), identity);
@@ -262,8 +279,7 @@ impl FarcasterApp {
                 }
             }
         }
-        self.notify_composer(cx);
-        cx.notify();
+        Ok(())
     }
 
     pub(in crate::app) fn available_projects(&self) -> Vec<PathBuf> {
